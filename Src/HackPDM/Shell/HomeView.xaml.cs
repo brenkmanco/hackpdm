@@ -62,6 +62,12 @@ public sealed partial class HomeView : Page
 		ShellOverlayCanvas.Children.Clear();
 	}
 
+	/// <summary>The rail page last navigated to (for automation).</summary>
+	internal NavigatePageMenu CurrentMenu => _currentMenu;
+
+	/// <summary>The page type each rail item shows (for automation).</summary>
+	internal static Type PageTypeOf( NavigatePageMenu page ) => Pages[ page ].Page;
+
 	/// <summary>The frame that hosts the page selected in the navigation menu.</summary>
 	internal Frame ContentFrame => NavFrame;
 
@@ -198,7 +204,7 @@ public sealed partial class HomeView : Page
 		}
 	}
 
-	private void GoBack()
+	internal void GoBack()
 	{
 		PruneStaleBackStack( AppComposition.Session.IsLoggedIn );
 		if( !NavFrame.CanGoBack )

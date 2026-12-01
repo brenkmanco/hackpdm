@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
@@ -37,6 +39,29 @@ public sealed partial class MessageBox : Page
 	private Window? _window;
 	private Button? _defaultButton;
 
+	/// <summary>A message box that is open right now (for automation: <c>dialogs.list</c> / <c>dialogs.respond</c>).</summary>
+	internal sealed record OpenDialog( int Id, string Caption, string Message, MessageBoxButtons Buttons, DateTimeOffset OpenedAt, MessageBox Page );
+
+	private static readonly Lock OpenGate = new();
+	private static readonly List<OpenDialog> Open = [];
+	private static int _nextDialogId;
+
+	/// <summary>Raised on the UI thread when a message box opens (true) or closes (false, with its result).</summary>
+	internal static event Action<OpenDialog, bool, DialogResult?>? DialogChanged;
+
+	internal static IReadOnlyList<OpenDialog> OpenDialogs
+	{
+		get { lock( OpenGate ) return [ .. Open ]; }
+	}
+
+	/// <summary>The results the buttons of <paramref name="buttons"/> produce.</summary>
+	internal static IReadOnlyList<DialogResult> ResultsFor( MessageBoxButtons buttons )
+		=> [ .. ( Layouts.GetValueOrDefault( buttons ) ?? Layouts[ MessageBoxButtons.OK ] ).Select( s => s.Result ) ];
+
+	/// <summary>Answers an open message box as if its button had been clicked. Must run on the UI thread.</summary>
+	internal void RespondForAutomation( DialogResult result ) => Close( result );
+
+
 	public MessageBox()
 	{
 		InitializeComponent();
@@ -47,10 +72,26 @@ public sealed partial class MessageBox : Page
 	internal void CloseForTest( DialogResult result ) => Close( result );
 #endif
 
-	private void Populate( string message, MessageBoxButtons buttons, Window window, TaskCompletionSource<DialogResult> result )
+	private void Populate( string message, MessageBoxButtons buttons, Window window, TaskCompletionSource<DialogResult> result, string caption )
 	{
 		_window = window;
 		_result = result;
+		OpenDialog entry = new( Interlocked.Increment( ref _nextDialogId ), caption, message, buttons, DateTimeOffset.Now, this );
+		lock( OpenGate )
+			Open.Add( entry );
+		try { DialogChanged?.Invoke( entry, true, null ); }
+		catch { }
+		_ = result.Task.ContinueWith( t =>
+		{
+			lock( OpenGate )
+				Open.Remove( entry );
+			DialogResult? answer = t.IsCompletedSuccessfully ? t.Result : null;
+			UiDispatcher.RunOrPost( () =>
+			{
+				try { DialogChanged?.Invoke( entry, false, answer ); }
+				catch { }
+			} );
+		}, TaskScheduler.Default );
 
 		ScrollView text = new()
 		{
@@ -156,7 +197,7 @@ public sealed partial class MessageBox : Page
 				int height = Math.Clamp( 170 + wrappedLines * 22, 260, 480 );
 				WindowHelper.ResizeWindow( window, width, height );
 				( window.Content as Frame )?.Content = page;
-				page.Populate( message, buttons, window, result );
+				page.Populate( message, buttons, window, result, window.Title );
 			} );
 		}
 		catch( Exception ex )

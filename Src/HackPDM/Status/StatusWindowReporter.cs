@@ -67,8 +67,13 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 	/// <summary>Starts a scope that captures errors and cancellations across one or more workflow calls on the current async flow.</summary>
 	public OperationScope BeginTrackingScope() => new( _currentScope );
 
+	/// <summary>Raised for every status line an operation logs (on the logging thread); used by automation to stream progress.</summary>
+	public event Action<StatusMessage, string>? Logged;
+
 	public void Log( StatusMessage statusMessage, string message )
 	{
+		try { Logged?.Invoke( statusMessage, message ); }
+		catch { }
 		if( statusMessage == StatusMessage.ERROR )
 		{
 			OperationState? op = _currentOp.Value;

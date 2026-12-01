@@ -835,7 +835,7 @@ internal static class SmokeTestRunner
 			var pixels = await bitmap.GetPixelsAsync();
 			byte[] bgra = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray( pixels );
 			Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( path ) )! );
-			await File.WriteAllBytesAsync( path, Png.FromBgra( bgra, bitmap.PixelWidth, bitmap.PixelHeight ) );
+			await File.WriteAllBytesAsync( path, PngEncoder.FromBgra( bgra, bitmap.PixelWidth, bitmap.PixelHeight ) );
 			return $"; screenshot {bitmap.PixelWidth}x{bitmap.PixelHeight} at {path}";
 		}
 		catch( Exception e )

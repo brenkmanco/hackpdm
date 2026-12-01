@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 
+using HackPDM.Core.Automation;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Search;
@@ -89,10 +90,18 @@ public sealed class DialogService : IDialogService
 		string? caption = null,
 		MessageBoxButtons buttons = MessageBoxButtons.OK,
 		MessageBoxIcon icon = MessageBoxIcon.Information )
-		=> MessageBox.ShowAsync( message, caption, buttons, icon );
+	{
+		// an automation caller may have asked for dialogs raised by its operation to be answered without showing them
+		if( AutomationDialogScope.TryAutoAnswer( message, caption, buttons, out DialogResult automated ) )
+		{
+			HackLogger.Info( "Automation", $"Auto-answered dialog '{caption}' with {automated}: {message}" );
+			return Task.FromResult( automated );
+		}
+		return MessageBox.ShowAsync( message, caption, buttons, icon );
+	}
 
 	public async Task<bool> ConfirmAsync( string message, string caption, MessageBoxIcon icon = MessageBoxIcon.Question )
-		=> await MessageBox.ShowAsync( message, caption, MessageBoxButtons.YesNoCancel, icon ) is DialogResult.Yes or DialogResult.OK;
+		=> await ShowMessageAsync( message, caption, MessageBoxButtons.YesNoCancel, icon ) is DialogResult.Yes or DialogResult.OK;
 
 	public void ShowStatusWindow() => UiDispatcher.RunOrPost( _status.Show );
 	public void ToggleStatusWindow() => UiDispatcher.RunOrPost( _status.Toggle );

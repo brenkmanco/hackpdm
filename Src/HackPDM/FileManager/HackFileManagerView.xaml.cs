@@ -52,6 +52,27 @@ public sealed partial class HackFileManagerView : Page
 
 	/// <summary>The in-flight directory selection (smoke tests wait on it).</summary>
 	public Task? TreeSelectionTask { get; private set; }
+
+	/// <summary>
+	/// Selects <paramref name="rows"/> in the entry list as if the user had clicked them (view model, visible list
+	/// and details pane), so selection-based commands such as Get Latest or Check Out act on them. Used by automation.
+	/// </summary>
+	internal Task SelectEntriesForAutomationAsync( IReadOnlyList<EntryRow> rows )
+	{
+		ViewModel.SelectedEntries = rows;
+		if( ViewModel.IsGroupingEnabled )
+		{
+			GroupedEntryList.SelectedItems.Clear();
+			foreach( EntryRow row in rows )
+				GroupedEntryList.SelectedItems.Add( row );
+		}
+		else
+		{
+			OdooEntryList.SetSelectionBatch( rows );
+		}
+		ViewModel.SelectedEntries = rows;
+		return ViewModel.ShowEntryDetailsAsync( rows.Count == 1 ? rows[ 0 ] : null );
+	}
 	/// <summary>The tree node whose entries are loading or loaded (see OdooDirectoryTree_SelectionChanged).</summary>
 	private TreeViewNode? _loadingNode;
 	private string? _loadingTreePath;

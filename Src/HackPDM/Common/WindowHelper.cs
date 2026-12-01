@@ -269,6 +269,7 @@ public static partial class WindowHelper
 			FinishActivation( window, preset );
 		}
 		AppComposition.Theme.Attach( window );
+		Automation.AutomationWindows.Track( window );
 		return window;
 	}
 
@@ -295,6 +296,7 @@ public static partial class WindowHelper
 		}
 		AppComposition.Theme.Attach( window );
 		PageWindows.AddOrUpdate( page, window );
+		Automation.AutomationWindows.Track( window );
 		return window;
 	}
 

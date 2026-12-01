@@ -2,10 +2,10 @@ using System;
 using System.IO;
 using System.IO.Compression;
 
-namespace HackPDM.SmokeTests;
+namespace HackPDM.Common;
 
-/// <summary>A minimal PNG writer for the smoke test's screenshots (RGBA, no filtering).</summary>
-internal static class Png
+/// <summary>A minimal PNG writer (RGBA, no filtering) for smoke-test and automation screenshots.</summary>
+internal static class PngEncoder
 {
 	private static readonly uint[] CrcTable = BuildCrcTable();
 

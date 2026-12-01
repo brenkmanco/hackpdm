@@ -108,6 +108,7 @@ public sealed partial class HackApp : Application
 	{
 		if( IsSmokeTestActive() )
 			return;
+		try { Automation.AutomationHost.Stop(); } catch { }
 		try { AppComposition.DisposeLocalFilesIfCreated(); } catch { }
 		Environment.Exit( 1 );
 	}
@@ -144,6 +145,7 @@ public sealed partial class HackApp : Application
 		HomePage = new HomeView();
 		mainWindow.ContentFrame.Content = HomePage;
 		AppComposition.Theme.Attach( Window );
+		Automation.AutomationHost.Initialize( Window );
 
 		StartSmokeTestsIfEnabled();
 	}
@@ -215,6 +217,7 @@ public sealed partial class HackApp : Application
 
 	private void Window_Closed( object sender, WindowEventArgs args )
 	{
+		try { Automation.AutomationHost.Stop(); } catch { }
 		try { AppComposition.DisposeLocalFilesIfCreated(); } catch { }
 		if( IsSmokeTestActive() )
 		{
