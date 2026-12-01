@@ -62,12 +62,19 @@ public sealed class BigFileFactAttribute : FactAttribute
 	}
 }
 
+/// <summary>An ISettingsProvider kept in memory; like the real provider, setting null removes the key.</summary>
 internal sealed class InMemorySettingsProvider : ISettingsProvider
 {
 	private readonly ConcurrentDictionary<string, object?> _values = new();
 	public T? Get<T>( string key, T? defaultValue = default )
 		=> _values.TryGetValue( key, out var v ) && v is T t ? t : defaultValue;
-	public void Set<T>( string key, T value ) => _values[ key ] = value;
+	public void Set<T>( string key, T value )
+	{
+		if( value is null )
+			_values.TryRemove( key, out _ );
+		else
+			_values[ key ] = value;
+	}
 	public bool Contains( string key ) => _values.ContainsKey( key );
 	public void Remove( string key ) => _values.TryRemove( key, out _ );
 }

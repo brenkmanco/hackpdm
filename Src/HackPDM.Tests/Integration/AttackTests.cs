@@ -13,34 +13,27 @@ namespace HackPDM.Tests.Integration;
 /// use bypasses the server's user-level guards, so it would hide most of these.
 /// </summary>
 [Collection( OdooCollection.Name )]
-public sealed class AttackTests : IAsyncLifetime
+public sealed class AttackTests : LiveVaultTests, IAsyncLifetime
 {
 	private const string Password = "hackpdm-attack-pw";
 
 	private readonly ITestOutputHelper _output;
 	private readonly string _root = Path.Combine( Path.GetTempPath(), $"hackpdm-atk-{Guid.NewGuid():N}" );
 	private readonly string _folder = $"AT{Guid.NewGuid():N}"[ ..14 ];
-	private readonly HackPDM.Core.Configuration.ISettingsProvider? _previousSettings = HackDefaults.Instance.SettingsProvider;
-	private readonly string _previousPwa = HackDefaults.Instance.PwaPathAbsolute;
-	private readonly RecordingReporter _reporter = new();
-	private readonly PdmWorkflowService _service;
 	private string _alice = "", _bob = "";
 	private int _aliceId, _bobId;
 
 	public AttackTests( ITestOutputHelper output )
 	{
 		_output = output;
-		_service = new PdmWorkflowService( _reporter );
 	}
 
 	public async Task InitializeAsync()
 	{
 		if( !OdooTestServer.IsConfigured )
 			return;
-		OdooTestServer.ConfigureClient();
-		HackDefaults.Instance.SettingsProvider = new InMemorySettingsProvider();
-		OdooDefaults.Instance.OdooId = await OdooTestServer.LoginAsync();
-		await OdooDefaults.Instance.InitializeAsync();
+		UseTestServer( null );
+		await LoginAndInitializeAsync();
 
 		string tag = Guid.NewGuid().ToString( "N" )[ ..8 ];
 		(_alice, _aliceId) = await CreateUserAsync( $"atk-alice-{tag}" );
@@ -61,9 +54,7 @@ public sealed class AttackTests : IAsyncLifetime
 					await _service.PermanentDeleteAsync( ids );
 			}
 		}
-		HackDefaults.Instance.SettingsProvider = _previousSettings;
-		HackDefaults.Instance.PwaPathAbsolute = _previousPwa;
-		try { Directory.Delete( _root, true ); } catch { }
+		RestoreDefaults( _root );
 	}
 
 	#region users and helpers
@@ -157,8 +148,6 @@ public sealed class AttackTests : IAsyncLifetime
 		return await commit.ServerCommit();
 	}
 
-	private void Clear() { while( _reporter.Lines.TryDequeue( out _ ) ) { } while( _reporter.Notices.TryDequeue( out _ ) ) { } }
-
 	#endregion
 
 	#region someone else's file
@@ -172,7 +161,7 @@ public sealed class AttackTests : IAsyncLifetime
 		Assert.Equal( _aliceId, await HolderAsync( "held.txt" ) );
 
 		await AsBobAsync();
-		Clear();
+		_reporter.Clear();
 		await _service.CheckoutAsync( [ id ] );
 		Assert.Contains( _reporter.Errors, e => e.Contains( "Cannot check out held.txt: it is checked out to" ) );
 		await _service.UnCheckoutAsync( [ id ] );
@@ -201,7 +190,7 @@ public sealed class AttackTests : IAsyncLifetime
 		await AsBobAsync();
 		string bobs = Write( BobVault, "free.txt", "bob's unreviewed change\n" );
 
-		Clear();
+		_reporter.Clear();
 		await _service.CommitAsync( [ Hack( bobs ) ] );
 		Assert.Contains( _reporter.Errors, e => e.Contains( "not checked out to current user" ) );
 
@@ -265,7 +254,7 @@ public sealed class AttackTests : IAsyncLifetime
 
 		await AsBobAsync();
 		Assert.True( new FileInfo( PathIn( BobVault, "older.txt" ) ).IsReadOnly );
-		Clear();
+		_reporter.Clear();
 		await _service.GetLatestAsync( [ id ] );
 
 		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
@@ -305,14 +294,14 @@ public sealed class AttackTests : IAsyncLifetime
 		string good = Write( BobVault, "good.txt", "fine\n" );
 		string bad = Write( BobVault, name, "bad name\n" );
 
-		Clear();
+		_reporter.Clear();
 		await _service.CommitAsync( [ Hack( good ), Hack( bad ) ] );
 
 		Assert.Null( await EntryAsync( name ) );
 		if( _reporter.Lines.Any( l => l.StartsWith( "SKIP" ) && l.Contains( name ) ) )
 			return; // no file type at all ("trailing dot."): left out, and said so
 		Assert.Contains( _reporter.Lines, l => l.StartsWith( "ERROR" ) );
-		Assert.DoesNotContain( _reporter.Notices, n => n.EndsWith( "Completed!" ) );
+		Assert.DoesNotContain( _reporter.Notices, n => n.Message.EndsWith( "Completed!" ) );
 		Assert.Null( await EntryAsync( "good.txt" ) ); // one commit: all or nothing
 	}
 
@@ -325,7 +314,7 @@ public sealed class AttackTests : IAsyncLifetime
 		string upper = Write( BobVault, "Case.txt", "upper\n" );
 		string lower = Write( BobVault, "case.txt", "lower\n" );
 
-		Clear();
+		_reporter.Clear();
 		await _service.CommitAsync( [ Hack( upper ), Hack( lower ) ] );
 
 		Assert.Contains( _reporter.Lines, l => l.StartsWith( "ERROR" ) );
@@ -341,7 +330,7 @@ public sealed class AttackTests : IAsyncLifetime
 		HackFile picked = Hack( gone );
 		File.Delete( gone );
 
-		Clear();
+		_reporter.Clear();
 		await _service.CommitAsync( [ picked ] ); // must not throw
 		Assert.Null( await EntryAsync( "vanishing.txt" ) );
 		Assert.Contains( _reporter.Errors, e => e.Contains( "no longer there" ) );
@@ -352,7 +341,7 @@ public sealed class AttackTests : IAsyncLifetime
 	{
 		int id = await SharedFileAsync( "keep.txt", "keep me\n" );
 		await AsBobAsync();
-		Clear();
+		_reporter.Clear();
 		bool deleted = await _service.PermanentDeleteAsync( [ id ] );
 		Assert.False( deleted );
 		await AsAdminAsync();

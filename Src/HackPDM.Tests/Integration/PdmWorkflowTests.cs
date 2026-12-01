@@ -5,26 +5,81 @@ using HackPDM.Tests.Core;
 
 namespace HackPDM.Tests.Integration;
 
-/// <summary>Collects everything a workflow reports instead of showing a status window.</summary>
-internal sealed class RecordingReporter : IOperationReporter
+/// <summary>
+/// Collects everything a workflow reports instead of showing a status window. A pausable reporter
+/// hands out a pause controller for pausable operations and lets the test cancel the current one.
+/// </summary>
+internal sealed class RecordingReporter( bool pausable = false ) : IOperationReporter
 {
-	public ConcurrentQueue<string> Lines { get; } = new();
-	public ConcurrentQueue<string> Notices { get; } = new();
-	public IEnumerable<string> Errors => Lines.Where( l => l.StartsWith( $"{StatusMessage.ERROR}:" ) );
+	public ConcurrentQueue<(StatusMessage Status, string Message)> Logs { get; } = new();
+	public ConcurrentQueue<(string Caption, string Message)> Notices { get; } = new();
+	public IEnumerable<string> Lines => Logs.Select( l => $"{l.Status}: {l.Message}" );
+	public IEnumerable<string> Errors => Logs.Where( l => l.Status == StatusMessage.ERROR ).Select( l => $"{l.Status}: {l.Message}" );
+	public OperationPauseController? PauseController { get; private set; }
+	public CancellationTokenSource? CurrentCancellation { get; private set; }
+	public int Total { get; private set; }
+	public int Processed { get; private set; }
+	public int Skipped { get; private set; }
+	public int CompletedCount { get; private set; }
+	public long DownloadedBytes { get; private set; }
+	public long UploadedBytes { get; private set; }
 
-	public void Log( StatusMessage status, string message ) => Lines.Enqueue( $"{status}: {message}" );
+	public void Log( StatusMessage status, string message ) => Logs.Enqueue( ( status, message ) );
 	public void ShowWindow() { }
-	public CancellationTokenSource BeginOperation() => new();
-	public void Cancel() { }
-	public void SetTotal( int total ) { }
-	public void Advance( int processed, int skipped = 0 ) { }
-	public void SetProcessed( int processed ) { }
-	public void AddDownloadedBytes( long bytes ) { }
-	public void AddUploadedBytes( long bytes ) { }
-	public void Complete() { }
-	public Task NotifyAsync( string message, string caption = "Status" ) { Notices.Enqueue( $"{caption}: {message}" ); return Task.CompletedTask; }
 
-	public string Dump() => string.Join( "\n", Lines ) + "\n-- notices --\n" + string.Join( "\n", Notices );
+	public CancellationTokenSource BeginOperation() => BeginOperation( canPause: false );
+
+	public CancellationTokenSource BeginOperation( bool canPause )
+	{
+		if( !pausable )
+			return new CancellationTokenSource();
+		CurrentCancellation?.Dispose();
+		CurrentCancellation = new CancellationTokenSource();
+		PauseController = canPause ? new OperationPauseController() : null;
+		return CurrentCancellation;
+	}
+
+	public void Cancel() => CurrentCancellation?.Cancel();
+	public void SetTotal( int total ) => Total = total;
+
+	public void Advance( int processed, int skipped = 0 )
+	{
+		Processed += processed + skipped;
+		Skipped += skipped;
+	}
+
+	public void SetProcessed( int processed ) => Processed = processed;
+
+	public void RestoreProgress( int total, int processed, int skipped, long downloadedBytes )
+	{
+		Total = total;
+		Processed = processed;
+		Skipped = skipped;
+		DownloadedBytes += downloadedBytes;
+	}
+
+	public void AddDownloadedBytes( long bytes ) => DownloadedBytes += bytes;
+	public void AddUploadedBytes( long bytes ) => UploadedBytes += bytes;
+
+	public void Complete()
+	{
+		PauseController?.ResetForCompletion();
+		CompletedCount++;
+	}
+
+	public Task NotifyAsync( string message, string caption = "Status" )
+	{
+		Notices.Enqueue( ( caption, message ) );
+		return Task.CompletedTask;
+	}
+
+	public void Clear()
+	{
+		Logs.Clear();
+		Notices.Clear();
+	}
+
+	public string Dump() => string.Join( "\n", Lines ) + "\n-- notices --\n" + string.Join( "\n", Notices.Select( n => $"{n.Caption}: {n.Message}" ) );
 }
 
 /// <summary>
@@ -34,40 +89,26 @@ internal sealed class RecordingReporter : IOperationReporter
 /// delete and historical versions. Each test works in its own uniquely named folder.
 /// </summary>
 [Collection( OdooCollection.Name )]
-public class PdmWorkflowTests : IAsyncLifetime
+public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 {
 	private readonly string _vault = Path.Combine( Path.GetTempPath(), $"hackpdm-vault-{Guid.NewGuid():N}" );
 	private readonly string _otherVault = Path.Combine( Path.GetTempPath(), $"hackpdm-vault2-{Guid.NewGuid():N}" );
 	private readonly string _folder = $"WF{Guid.NewGuid():N}"[ ..14 ];
-	private readonly HackPDM.Core.Configuration.ISettingsProvider? _previousSettings = HackDefaults.Instance.SettingsProvider;
-	private readonly string _previousPwa = HackDefaults.Instance.PwaPathAbsolute;
-	private readonly RecordingReporter _reporter = new();
-	private readonly PdmWorkflowService _service;
 	private int _me;
-
-	public PdmWorkflowTests() => _service = new PdmWorkflowService( _reporter );
 
 	public async Task InitializeAsync()
 	{
 		if( !OdooTestServer.IsConfigured )
 			return;
-		OdooTestServer.ConfigureClient();
 		Directory.CreateDirectory( _vault );
-		HackDefaults.Instance.SettingsProvider = new InMemorySettingsProvider();
-		HackDefaults.Instance.PwaPathAbsolute = _vault;
-
-		_me = await OdooTestServer.LoginAsync();
-		OdooDefaults.Instance.OdooId = _me;
-		await OdooDefaults.Instance.InitializeAsync();
+		UseTestServer( _vault );
+		_me = await LoginAndInitializeAsync();
 		Assert.NotNull( OdooDefaults.Instance.MyNode );
 	}
 
 	public Task DisposeAsync()
 	{
-		HackDefaults.Instance.SettingsProvider = _previousSettings;
-		HackDefaults.Instance.PwaPathAbsolute = _previousPwa;
-		foreach( string dir in new[] { _vault, _otherVault } )
-			try { Directory.Delete( dir, true ); } catch { }
+		RestoreDefaults( _vault, _otherVault );
 		return Task.CompletedTask;
 	}
 
@@ -170,11 +211,11 @@ public class PdmWorkflowTests : IAsyncLifetime
 		AssertNoErrors();
 		Assert.Equal( "alpha\n", File.ReadAllText( LocalPath( _otherVault, "Sub", "a.txt" ) ) );
 		Assert.Equal( "bravo bravo\n", File.ReadAllText( LocalPath( _otherVault, "Sub", "Deeper", "b.txt" ) ) );
-		Assert.Contains( _reporter.Notices, n => n.Contains( "Completed! 2 downloaded" ) );
+		Assert.Contains( _reporter.Notices, n => n.Message.Contains( "Completed! 2 downloaded" ) );
 
 		// a second get latest has nothing new to fetch
 		await _service.GetLatestAsync( ids );
-		Assert.Contains( _reporter.Notices, n => n.Contains( "0 downloaded, 2 already up to date" ) );
+		Assert.Contains( _reporter.Notices, n => n.Message.Contains( "0 downloaded, 2 already up to date" ) );
 	}
 
 	[OdooFact]
@@ -343,7 +384,7 @@ public class PdmWorkflowTests : IAsyncLifetime
 		// checked out: a second version, now the latest
 		await _service.CheckoutAsync( [ entryId ] );
 		File.WriteAllText( a, "version two\n" );
-		while( _reporter.Lines.TryDequeue( out _ ) ) { }
+		_reporter.Logs.Clear();
 		await CommitAsync( a );
 		AssertNoErrors();
 

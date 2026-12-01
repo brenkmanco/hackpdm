@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Threading.Tasks;
 using Xunit;
 using HackPDM.Tests.Mocks;
@@ -8,78 +7,40 @@ namespace HackPDM.Tests.Operations;
 
 public class DeleteOperationsValidationTests
 {
-    [Fact]
-    public async Task PermanentDeleteVersionProperty_NullOrEmptyIds_ReturnsFalseImmediately()
+    public static TheoryData<string> Operations =>
+    [
+        nameof(DeleteOperations.PermanentDeleteVersionProperty),
+        nameof(DeleteOperations.PermanentDeleteVersionRelationships),
+        nameof(DeleteOperations.PermanentDeleteVersions),
+        nameof(DeleteOperations.PermanentDeleteEntry),
+        "LogicalDeleteEntries",
+        "LogicalUnDeleteEntries",
+    ];
+
+    private static async Task<bool> Invoke(string operation, bool useNull, MockStatusLogger logger)
     {
-        var logger = new MockStatusLogger();
-
-        bool resultNull = await DeleteOperations.PermanentDeleteVersionProperty(null!, logger);
-        bool resultEmpty = await DeleteOperations.PermanentDeleteVersionProperty([], logger);
-
-        Assert.False(resultNull);
-        Assert.False(resultEmpty);
-        Assert.Equal(0, logger.Count);
+        int[]? ids = useNull ? null : [];
+        HpEntry[]? entries = useNull ? null : [];
+        return operation switch
+        {
+            nameof(DeleteOperations.PermanentDeleteVersionProperty) => await DeleteOperations.PermanentDeleteVersionProperty(ids, logger),
+            nameof(DeleteOperations.PermanentDeleteVersionRelationships) => await DeleteOperations.PermanentDeleteVersionRelationships(ids, logger),
+            nameof(DeleteOperations.PermanentDeleteVersions) => await DeleteOperations.PermanentDeleteVersions(ids, logger),
+            nameof(DeleteOperations.PermanentDeleteEntry) => await DeleteOperations.PermanentDeleteEntry(ids, logger),
+            "LogicalDeleteEntries" => await DeleteOperations.SetDeletedAsync(entries, true, logger),
+            "LogicalUnDeleteEntries" => await DeleteOperations.SetDeletedAsync(entries, false, logger),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
+        };
     }
 
-    [Fact]
-    public async Task PermanentDeleteVersionRelationships_NullOrEmptyIds_ReturnsFalseImmediately()
+    [Theory]
+    [MemberData(nameof(Operations))]
+    public async Task NullOrEmptyIds_ReturnsFalseImmediately(string operation)
     {
         var logger = new MockStatusLogger();
 
-        bool resultNull = await DeleteOperations.PermanentDeleteVersionRelationships(null!, logger);
-        bool resultEmpty = await DeleteOperations.PermanentDeleteVersionRelationships([], logger);
-
-        Assert.False(resultNull);
-        Assert.False(resultEmpty);
-        Assert.Equal(0, logger.Count);
-    }
-
-    [Fact]
-    public async Task PermanentDeleteVersions_NullOrEmptyIds_ReturnsFalseImmediately()
-    {
-        var logger = new MockStatusLogger();
-
-        bool resultNull = await DeleteOperations.PermanentDeleteVersions(null!, logger);
-        bool resultEmpty = await DeleteOperations.PermanentDeleteVersions([], logger);
-
-        Assert.False(resultNull);
-        Assert.False(resultEmpty);
-        Assert.Equal(0, logger.Count);
-    }
-
-    [Fact]
-    public async Task PermanentDeleteEntry_NullOrEmptyIds_ReturnsFalseImmediately()
-    {
-        var logger = new MockStatusLogger();
-
-        bool resultNull = await DeleteOperations.PermanentDeleteEntry(null!, logger);
-        bool resultEmpty = await DeleteOperations.PermanentDeleteEntry([], logger);
-
-        Assert.False(resultNull);
-        Assert.False(resultEmpty);
-        Assert.Equal(0, logger.Count);
-    }
-
-    [Fact]
-    public async Task LogicalDeleteEntries_NullOrEmptyArray_ReturnsFalseImmediately()
-    {
-        var logger = new MockStatusLogger();
-
-        bool resultNull = await DeleteOperations.SetDeletedAsync(null, true, logger);
-        bool resultEmpty = await DeleteOperations.SetDeletedAsync([], true, logger);
-
-        Assert.False(resultNull);
-        Assert.False(resultEmpty);
-        Assert.Equal(0, logger.Count);
-    }
-
-    [Fact]
-    public async Task LogicalUnDeleteEntries_NullOrEmptyArray_ReturnsFalseImmediately()
-    {
-        var logger = new MockStatusLogger();
-
-        bool resultNull = await DeleteOperations.SetDeletedAsync(null, false, logger);
-        bool resultEmpty = await DeleteOperations.SetDeletedAsync([], false, logger);
+        bool resultNull = await Invoke(operation, true, logger);
+        bool resultEmpty = await Invoke(operation, false, logger);
 
         Assert.False(resultNull);
         Assert.False(resultEmpty);
