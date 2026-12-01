@@ -1,15 +1,9 @@
-import io
-import os
 from odoo import models, fields, api, Command
 from odoo.exceptions import AccessError, UserError, ValidationError
-import hashlib as hash
 import base64
 import logging
-import urllib.parse
-import magic
 
 from . import hp_guard
-from . import hp_legacy
 
 _logger = logging.getLogger(__name__)
 
@@ -516,47 +510,6 @@ class hp_version(models.Model):
             return []
 
     @api.model
-    def get_entries_from_children(self, entryID):
-        """Meant to return the file ids an entry's latest version depends on.
-
-        Not usable as written: it adds the starting entry's id on every step, and reads ``child_id``
-        from the child versions, which raises AttributeError as soon as the version has a dependency.
-        Use :meth:`get_recursive_dependency_entries`.
-
-        Args:
-            entryID (int): The hp.entry id.
-
-        Returns:
-            set[int] | None: The starting entry's id, or None.
-
-        Raises:
-            IndexError: No entry has that id.
-            AttributeError: The latest version has dependencies.
-        """
-        entry_ids = set()
-        entry = self.env["hp.entry"].search([('id', '=', entryID)])[0]
-        if entry:
-            return self._iterative_add_entries(entry.latest_version_id)
-        return None
-
-    def _iterative_add_entries(self, version):
-        stack = [version]
-        entry_ids = set()
-
-        while stack:
-            current_version = stack.pop()
-            if current_version.entry_id.id in entry_ids:
-                continue
-
-            entry_ids.add(version.entry_id.id)
-
-            if current_version.child_ids:
-                stack.extend(v.child_id for v in current_version.child_ids)
-        if len(entry_ids) > 0:
-            return entry_ids
-        return None
-
-    @api.model
     def read_contents(self, version_id, offset=0, length=None):
         """Reads part of a version's file, so a large file can be downloaded in pieces.
 
@@ -602,37 +555,6 @@ class hp_version(models.Model):
             "size": attachment.file_size,
             "checksum": attachment.checksum or "",
         }
-
-    @api.model
-    def _create_attachment(self, file_contents:bytes, field_name:str):
-        file_name = f"{self.id}.{self.name}"
-        file_contents_b64 = base64.b64encode(file_contents).decode('utf-8')
-        mime_type = magic.Magic(mime=True).from_buffer(file_contents)
-
-        values = {
-            'name': file_name,
-            'type': 'binary',
-            'datas': file_contents_b64,
-            'res_model': self._name,
-            'res_field': field_name,
-            'res_id': self.id,
-            'mimetype': mime_type,
-        }
-        try:
-            attachment = self.env['ir.attachment'].create(values)
-            return attachment
-        except Exception as e:
-            logging.error(e)
-            return None
-
-    @api.model
-    def _get_attachments(self, record, field_name):
-        attachment_model = self.env['ir.attachment']
-        attachments = attachment_model.search([
-            ('res_id', '=', record.id),
-            ('res_field', '=', field_name),
-        ])
-        return attachments
 
     @api.model
     def checkout_entry(self, version_id, node):
@@ -686,117 +608,6 @@ class hp_version(models.Model):
         else:
             raise UserError(f"'{entry.name}' is already checked out to {entry.checkout_user.name}")
         return True
-
-    @api.model
-    def checkout_entries(self, version_ids, node):
-        """Checks out several files with :meth:`checkout_entry`, all or nothing.
-
-        If one fails, the RPC call fails and none of the checkouts are kept.
-
-        Args:
-            version_ids (list[int]): hp.version ids, one per file.
-            node (int | str): The caller's computer, as an hp.node id or name.
-
-        Returns:
-            bool: True.
-
-        Raises:
-            UserError: As for :meth:`checkout_entry`, for the first file that cannot be checked out.
-        """
-        for version_id in version_ids:
-            self.checkout_entry(version_id, node)
-        return True
-
-    @api.model
-    @api.depends('entry_id', 'file_ext', 'name')
-    def migrate_webdav_files_to_records(self):
-        """One-off migration: downloads each version's file from the old WebDAV server into an attachment.
-
-        Administrators only. Versions that already have a file are skipped; commits after every
-        version. The WebDAV address and login come from the ``hackpdm.legacy_webdav_*`` system
-        parameters (see ``hp_legacy``).
-
-        Args:
-            None.
-
-        Returns:
-            None: nothing.
-
-        Raises:
-            AccessError: The caller is not an administrator.
-            UserError: A ``hackpdm.legacy_webdav_*`` system parameter is not set.
-        """
-        hp_guard.require_admin(self.env, "migrate_webdav_files_to_records")
-        web_dav = hp_legacy.LegacyWebDav(self.env)
-        all_records = self.env[self._name].search([])
-
-        for record in all_records:
-            attachment = record._get_attachments(record, "file_contents")
-            if attachment and len(attachment)>0:
-                logging.info(f"version record {attachment[0].res_id} has attachment id {attachment[0].id} named: {attachment[0].name}")
-                continue
-            file_contents = web_dav.get_file_from_webdav(record.entry_id.id, record.id, record.file_ext)
-            if file_contents != b'':
-                try:
-                    attachment = record._create_attachment(file_contents, "file_contents")
-                except (OSError, ValueError) as exc:
-                    _logger.warning("didn't create attachment %s.%s: %s", record.id, record.name, exc)
-                if (attachment != None):
-                    logging.info(f"attachment id {attachment.id} created for version record {attachment.res_id} named: {attachment.name}")
-            else:
-                logging.warning(f"didn't create attachment {record.id}.{record.name}")
-            self.env.cr.commit()
-
-
-    @api.model
-    @api.depends('name')
-    def migrate_image_from_database(self):
-        """One-off migration: copies preview images from the old HackPDM database into attachments.
-
-        Administrators only. Versions that already have a preview are skipped; commits after every
-        version. The old database comes from the ``hackpdm.legacy_db_url`` system parameter (see
-        ``hp_legacy``).
-
-        Args:
-            None.
-
-        Returns:
-            None: nothing.
-
-        Raises:
-            AccessError: The caller is not an administrator.
-            UserError: The ``hackpdm.legacy_db_url`` system parameter is not set.
-        """
-        hp_guard.require_admin(self.env, "migrate_image_from_database")
-        hackpdm = hp_legacy.LegacyDatabase(self.env)
-        all_records = self.env[self._name].search([])
-
-        for record in all_records:
-            attachment = record._get_attachments(record, "preview_image")
-            if attachment and len(attachment)>0:
-                logging.info(f"version record {attachment[0].res_id} has preview_image")
-                continue
-
-            try:
-                raw_image = hackpdm.preview_image(record.id)
-                if raw_image:
-                    attachment = record._create_attachment(raw_image, "preview_image")
-                    if (attachment != None):
-                        logging.info(f"attachment id {attachment.id} created for version record {attachment.res_id} named: {attachment.name}")
-                    else:
-                        logging.warning(f"didn't create preview_image attachment {record.id}.{record.name}")
-                else:
-                    logging.warning(f"empty preview_image in db")
-            except Exception as e:
-                logging.error(e)
-            self.env.cr.commit()
-
-    @api.model
-    def _delete_all_records(self):
-        all_records = self.env["ir.attachment"].search([("res_model", "=", "hp.version")])
-        logging.info(f"deleting {len(all_records)} records linked to hp.version")
-        all_records.unlink()
-        logging.info(f"attachments deleted successfully")
 
     @api.model
     def display_all_fnames(self):
@@ -904,22 +715,3 @@ class hp_version_property(models.Model):
         related='version_id.entry_id',
         string='entry ID',
     )
-
-
-# class hp_version_relationship(models.Model):
-#     #base fields
-#     _name = 'hp.version.relationship'
-#     _description = 'hp version relationship'
-#     _inherit = 'hp.common.model'
-
-#     #fields
-
-#     #relational fields
-#     parent_id = fields.Many2one(
-#         comodel_name='hp.version',
-#         string='version parent',
-#     )
-#     child_id = fields.Many2one(
-#         comodel_name='hp.version',
-#         string='version child',
-#     )

@@ -6,22 +6,18 @@ import importlib.util
 import os
 
 from odoo.exceptions import AccessError, UserError, ValidationError
-from odoo.tests import TransactionCase, tagged
+from odoo.tests import tagged
 
-
-def b64(data: bytes) -> str:
-    return base64.b64encode(data).decode()
+from .common import HackpdmCase, b64
 
 
 @tagged("post_install", "-at_install")
-class TestServerFunctions(TransactionCase):
+class TestServerFunctions(HackpdmCase):
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        group_user = cls.env.ref("hackpdm.group_pdm_user")
-        cls.alice = cls.env["res.users"].with_context(no_reset_password=True).create(
-            {"name": "Alice Functions", "login": "hp_fn_alice", "groups_id": [(6, 0, group_user.ids)]})
+        cls.alice = cls._create_user("Alice Functions", "hp_fn_alice")
         cls.node = cls.env["hp.node"].create({"name": "hp-fn-node"})
         cls.parts_cat = cls.env["hp.category"].create({"name": "hp-fn parts"})
         cls.other_cat = cls.env["hp.category"].create({"name": "hp-fn other"})
@@ -42,23 +38,6 @@ class TestServerFunctions(TransactionCase):
         cls.env["hp.version"].create({"entry_id": cls.nested.id, "file_contents": b64(b"nested")})
 
     # ------------------------------------------------------------ helpers
-
-    def _next_rpc(self):
-        # each client call is its own transaction: write everything, then read back from the database
-        self.env.flush_all()
-        self.env.invalidate_all()
-
-    def _commit(self, user):
-        return self.env["hp.pdm.commit"].with_user(user).create({"name": "test commit", "node_by": self.node.id})
-
-    def _stage(self, user, commit, model, payload):
-        """One hp.record.staged row, as HpBaseModelTransport.PreStageRec builds it."""
-        return self.env["hp.record.staged"].with_user(user).create({
-            "commit_id": commit.id, "committing_id": commit.id, "target_model": model, "payload": payload})
-
-    def _checkout(self, user, version):
-        self.env["hp.version"].with_user(user).checkout_entry(version.id, self.node.id)
-        self._next_rpc()
 
     # ------------------------------------------------------------ commit
 

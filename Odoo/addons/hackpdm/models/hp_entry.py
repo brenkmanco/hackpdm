@@ -212,22 +212,6 @@ class hp_entry(models.Model):
         checked_out = bool(value) == (operator == "=")
         return [("checkout_user", "!=" if checked_out else "=", False)]
 
-    def first_helper(self, key = lambda x: True):
-        """Returns the first record of this recordset that satisfies a predicate.
-
-        A Python helper; it takes a function, so it cannot be called over RPC.
-
-        Args:
-            key (Callable[[record], bool], optional): The test. Defaults to accepting any record.
-
-        Returns:
-            hp.entry | bool: The first matching record, or False when none matches.
-        """
-        try:
-            return next(x for x in self if key(x))
-        except StopIteration:
-            return False
-
     @api.depends('directory_complete_name', 'name')
     def _compute_windows_path(self):
         for rec in self:
@@ -238,7 +222,6 @@ class hp_entry(models.Model):
                 rec.windows_complete_path = windows_path
                 rec.windows_complete_name = windows_path_name
 
-    #@api.depends('version_ids')
     def _compute_all_properties(self):
         for record in self:
             if record.version_ids:
@@ -337,43 +320,3 @@ class hp_entry(models.Model):
             "PDM permanent delete: uid=%s entries=%s versions=%s", self.env.uid, entries.ids, versions.ids)
         entries.unlink()
         return True
-
-    @api.model
-    def checksum_nonmatches(self, checksum):
-        """Tells whether no version in the vault has the given checksum.
-
-        Not reliable: ``checksum`` is related to the version's ir.attachment, and searches on
-        attachments skip those that belong to a field, so the search never matches and this always
-        returns True. No client calls it.
-
-        Args:
-            checksum (str): SHA-1 checksum, lowercase hex.
-
-        Returns:
-            bool: True when no version was found with that checksum.
-        """
-        hp_version = self.env["hp.version"].search([("checksum", "=", checksum)])
-        if hp_version:
-            return False
-        return True
-
-    @api.model
-    def checksum_list_nonmatches(self, checksums):
-        """Returns the checksums of versions whose checksum is not in the given list.
-
-        Not reliable, for the same reason as :meth:`checksum_nonmatches`. No client calls it.
-
-        Args:
-            checksums (list[str]): SHA-1 checksums, lowercase hex.
-
-        Returns:
-            list[str]: Checksums of the versions found outside the list.
-        """
-        unfound = []
-        hp_version = self.env["hp.version"].search([("checksum", "not in", checksums)])
-
-        if hp_version:
-            for version in hp_version:
-                unfound.append(version.checksum)
-
-        return unfound
