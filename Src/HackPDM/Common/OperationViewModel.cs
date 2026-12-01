@@ -8,6 +8,8 @@ using System.Threading.Tasks;
 
 using CommunityToolkit.Mvvm.ComponentModel;
 
+using HackPDM.Core.Configuration;
+using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 
 namespace HackPDM.Common;
@@ -71,9 +73,57 @@ public abstract class OperationViewModel( IDialogService dialogs, IOperationRepo
 	protected async Task RunOperationAsync( Func<Task> operation, string? completedMessage = null )
 	{
 		Reporter.ShowWindow();
-		await operation();
+		if( !await TryRunAsync( "Operation", operation ) )
+			return;
 		if( completedMessage is not null )
-			await Dialogs.ShowMessageAsync( completedMessage );
+			await ShowSafelyAsync( completedMessage );
+	}
+
+	/// <summary>
+	/// Runs a command body so a cancel or failure is reported instead of closing the app (audit S3-01):
+	/// async relay commands rethrow faults onto the UI thread, which reaches the fatal crash handler.
+	/// </summary>
+	protected async Task GuardAsync( string what, Func<Task> body ) => await TryRunAsync( what, body );
+
+	/// <returns>True when <paramref name="body"/> ran to completion.</returns>
+	private async Task<bool> TryRunAsync( string what, Func<Task> body )
+	{
+		try
+		{
+			await body();
+			return true;
+		}
+		catch( OperationCanceledException )
+		{
+			HackLogger.Info( what, "Cancelled." );
+			Reporter.Log( StatusMessage.INFO, $"{what}: cancelled." );
+		}
+		catch( ObjectDisposedException ) when( IsShuttingDown )
+		{
+			// the page went away while the command was awaiting; nothing left to report to
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Error( what, $"{what} failed: {ex.Message}", ex );
+			Reporter.Log( StatusMessage.ERROR, $"{what} failed: {ex.Message}" );
+			await ShowSafelyAsync( $"{what} failed: {ex.Message}", "Error", MessageBoxIcon.Error );
+		}
+		return false;
+	}
+
+	/// <summary>True once the page that owns this view model is being torn down.</summary>
+	protected virtual bool IsShuttingDown => false;
+
+	private async Task ShowSafelyAsync( string message, string? caption = null, MessageBoxIcon icon = MessageBoxIcon.Information )
+	{
+		try
+		{
+			await Dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.OK, icon );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "Dialogs", $"Could not show message '{message}': {ex.Message}", ex );
+		}
 	}
 
 	protected Task RunOnIdsAsync( IReadOnlyList<int> ids, Func<IReadOnlyList<int>, Task> operation, string? completedMessage = null )
