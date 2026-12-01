@@ -95,10 +95,23 @@ public static class DeleteOperations
 		return attachmentsDeleted && versionsDeleted;
 	}
 
+	/// <summary>
+	/// Permanently deletes entries with their versions, properties, stored files and links in one server
+	/// transaction (<c>hp.entry.permanent_delete</c>), so a failure never leaves a file half deleted.
+	/// </summary>
 	public static async Task<bool> PermanentDeleteEntry( IReadOnlyList<int>? entryIds, Action<StatusMessage, string>? log = null, CancellationToken token = default )
-		=> entryIds is { Count: > 0 }
-			&& await PermanentDeleteVersions( entryIds, log, token ).ConfigureAwait( false )
-			&& await UnlinkAsync( HpEntry.ModelName, entryIds, "entries", log, token ).ConfigureAwait( false );
+	{
+		if( entryIds is not { Count: > 0 } )
+			return false;
+		log?.Invoke( StatusMessage.PROCESSING, $"Permanently deleting entries: {string.Join( ", ", entryIds )}..." );
+		Result<bool> deleted = await OdooRpc.ExecuteAsync<bool>(
+			HpEntry.ModelName, "permanent_delete", [ entryIds.ToArray() ], DeleteTimeoutMs, token ).ConfigureAwait( false );
+		if( deleted.ValueOr( false ) )
+			log?.Invoke( StatusMessage.SUCCESS, $"Deleted entries: {string.Join( ", ", entryIds )}" );
+		else
+			log?.Invoke( StatusMessage.ERROR, $"Unable to delete entries: {deleted.Error ?? "refused"}" );
+		return deleted.ValueOr( false );
+	}
 
 	public static async Task<bool> SetDeletedAsync( HpEntry[]? entries, bool deleted, Action<StatusMessage, string>? log = null, CancellationToken token = default )
 	{

@@ -309,6 +309,36 @@ class hp_entry(models.Model):
                 record.latest_release_id = False
 
     @api.model
+    def permanent_delete(self, entry_ids):
+        """Permanently deletes files with all their versions, in one transaction; administrators only.
+
+        Removes each entry's version properties, its versions (Odoo's unlink also drops the versions'
+        stored files and dependency links) and the entries themselves. Any failure rolls back the whole
+        call, so a file is never left half deleted. Ids that no longer exist are ignored.
+
+        Args:
+            entry_ids (list[int]): hp.entry ids.
+
+        Returns:
+            bool: True.
+
+        Raises:
+            AccessError: The caller is not a HackPDM administrator.
+        """
+        hp_guard.require_admin(self.env, "permanent_delete")
+        entries = self.sudo().with_context(active_test=False).browse(entry_ids).exists()
+        if not entries:
+            return True
+        versions = entries.version_ids
+        if versions:
+            self.env['hp.version.property'].sudo().search([('version_id', 'in', versions.ids)]).unlink()
+            versions.unlink()
+        logging.getLogger(__name__).info(
+            "PDM permanent delete: uid=%s entries=%s versions=%s", self.env.uid, entries.ids, versions.ids)
+        entries.unlink()
+        return True
+
+    @api.model
     def checksum_nonmatches(self, checksum):
         """Tells whether no version in the vault has the given checksum.
 

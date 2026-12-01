@@ -1056,7 +1056,9 @@ public sealed class RpcAndWorkflowProductionTests
 
 		bool perm = await DeleteOperations.PermanentDeleteEntry( [ 1 ], log );
 		Assert.True( perm );
-		Assert.Contains( server.Calls, c => c.Model == HpEntry.ModelName && c.ModelMethod == "unlink" );
+		// audit S1-04: one atomic server call, no client-side chain of unlinks
+		Assert.Contains( server.Calls, c => c.Model == HpEntry.ModelName && c.ModelMethod == "permanent_delete" );
+		Assert.DoesNotContain( server.Calls, c => c.ModelMethod == "unlink" );
 	}
 
 	[Fact]
