@@ -1,30 +1,26 @@
 """Attempts to break the vault through the same RPC methods the client uses, as a regular user
 (not an administrator: those bypass the user-level guards). Each test is an attack that must be
 refused, plus, where it matters, the legitimate call next to it that must still work."""
-import base64
-
 from odoo.exceptions import AccessError, UserError, ValidationError
-from odoo.tests import TransactionCase, tagged
+from odoo.tests import tagged
 from odoo.tools import mute_logger
 
-
-def b64(data: bytes) -> str:
-    return base64.b64encode(data).decode()
+from .common import HackpdmCase, b64
 
 
 REFUSED = (AccessError, UserError, ValidationError)
 
 
 @tagged("post_install", "-at_install")
-class TestAttacks(TransactionCase):
+class TestAttacks(HackpdmCase):
+
+    commit_name = "attack"
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        users = cls.env["res.users"].with_context(no_reset_password=True)
-        group_user = cls.env.ref("hackpdm.group_pdm_user")
-        cls.alice = users.create({"name": "Alice Attack", "login": "hp_atk_alice", "groups_id": [(6, 0, group_user.ids)]})
-        cls.bob = users.create({"name": "Bob Attack", "login": "hp_atk_bob", "groups_id": [(6, 0, group_user.ids)]})
+        cls.alice = cls._create_user("Alice Attack", "hp_atk_alice")
+        cls.bob = cls._create_user("Bob Attack", "hp_atk_bob")
         cls.node = cls.env["hp.node"].create({"name": "hp-atk-node"})
         cls.other_node = cls.env["hp.node"].create({"name": "hp-atk-other-node"})
         cls.prop = cls.env["hp.property"].create({"name": "AtkMaterial", "prop_type": "text"})
@@ -39,22 +35,6 @@ class TestAttacks(TransactionCase):
             {"version_id": cls.part_v1.id, "prop_id": cls.prop.id, "text_value": "steel"})
 
     # ------------------------------------------------------------ helpers
-
-    def _next_rpc(self):
-        self.env.flush_all()
-        self.env.invalidate_all()
-
-    def _checkout(self, user, version):
-        self.env["hp.version"].with_user(user).checkout_entry(version.id, self.node.id)
-        self._next_rpc()
-
-    def _commit(self, user):
-        return self.env["hp.pdm.commit"].with_user(user).create({"name": "attack", "node_by": self.node.id})
-
-    def _stage(self, user, commit, model, payload, committing=None):
-        return self.env["hp.record.staged"].with_user(user).create({
-            "commit_id": commit.id, "committing_id": (committing or commit).id,
-            "target_model": model, "payload": payload})
 
     @mute_logger("root")
     def _run(self, user, commit):

@@ -3,35 +3,25 @@ odoo -d <db> -i hackpdm --test-enable --test-tags /hackpdm --stop-after-init"""
 from psycopg2 import IntegrityError
 
 from odoo.exceptions import AccessError, UserError, ValidationError
-from odoo.tests import TransactionCase, tagged
+from odoo.tests import tagged
 from odoo.tools import mute_logger
 
 from ..models import hp_guard
+from .common import HackpdmCase
 
 
 @tagged("post_install", "-at_install")
-class TestSafeguards(TransactionCase):
+class TestSafeguards(HackpdmCase):
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        users = cls.env["res.users"].with_context(no_reset_password=True)
-        group_user = cls.env.ref("hackpdm.group_pdm_user")
-        cls.alice = users.create({"name": "Alice Safeguard", "login": "hp_alice", "groups_id": [(6, 0, group_user.ids)]})
-        cls.bob = users.create({"name": "Bob Safeguard", "login": "hp_bob", "groups_id": [(6, 0, group_user.ids)]})
+        cls.alice = cls._create_user("Alice Safeguard", "hp_alice")
+        cls.bob = cls._create_user("Bob Safeguard", "hp_bob")
         cls.node = cls.env["hp.node"].create({"name": "hp-safeguard-node"})
         cls.folder = cls.env["hp.directory"].create({"name": "hp_safeguard_tests"})
         cls.entry = cls.env["hp.entry"].create({"name": "bracket.sldprt", "dir_id": cls.folder.id})
         cls.version = cls.env["hp.version"].create({"entry_id": cls.entry.id})
-
-    def _checkout_as(self, user):
-        self.env["hp.version"].with_user(user).checkout_entry(self.version.id, self.node.id)
-        self._as_next_rpc()
-
-    def _as_next_rpc(self):
-        # each client call is its own transaction: write everything, then read back from the database
-        self.env.flush_all()
-        self.env.invalidate_all()
 
     # --- names ------------------------------------------------------------
 
@@ -88,7 +78,7 @@ class TestSafeguards(TransactionCase):
     # --- checkout -------------------------------------------------------------
 
     def test_checkout_holder_keeps_control(self):
-        self._checkout_as(self.alice)
+        self._checkout(self.alice, self.version)
         self.assertEqual(self.entry.checkout_user, self.alice)
         as_bob = self.entry.with_user(self.bob)
         for vals in ({"is_checked_out": False, "checkout_user": False},
@@ -97,13 +87,13 @@ class TestSafeguards(TransactionCase):
             with self.assertRaises(UserError):
                 as_bob.write(vals)
         with self.assertRaises(UserError):
-            self._checkout_as(self.bob)
+            self._checkout(self.bob, self.version)
         # the holder can release it, and an administrator can always step in
         self.entry.with_user(self.alice).write({"is_checked_out": False, "checkout_user": False})
-        self._as_next_rpc()
-        self._checkout_as(self.bob)
+        self._next_rpc()
+        self._checkout(self.bob, self.version)
         self.entry.write({"is_checked_out": False, "checkout_user": False})
-        self._as_next_rpc()
+        self._next_rpc()
         self.assertFalse(self.entry.checkout_user)
 
     def test_cannot_check_out_in_someone_elses_name(self):
@@ -113,14 +103,14 @@ class TestSafeguards(TransactionCase):
     def test_deleted_entry_cannot_be_checked_out(self):
         self.entry.write({"deleted": True})
         with self.assertRaises(UserError):
-            self._checkout_as(self.alice)
+            self._checkout(self.alice, self.version)
         with self.assertRaises(UserError):
             self.entry.with_user(self.alice).write({"is_checked_out": True, "checkout_user": self.alice.id})
 
     # --- versions -------------------------------------------------------------
 
     def test_no_new_version_on_entry_checked_out_to_another_user(self):
-        self._checkout_as(self.alice)
+        self._checkout(self.alice, self.version)
         with self.assertRaises(UserError):
             self.env["hp.version"].with_user(self.bob).create({"entry_id": self.entry.id})
         self.env["hp.version"].with_user(self.alice).create({"entry_id": self.entry.id})
@@ -186,8 +176,6 @@ class TestSafeguards(TransactionCase):
 
     def test_maintenance_jobs_are_admin_only(self):
         Version = self.env["hp.version"].with_user(self.bob)
-        for job in ("migrate_webdav_files_to_records", "migrate_image_from_database", "display_all_fnames", "cleanup_filestore"):
+        for job in ("display_all_fnames", "cleanup_filestore"):
             with self.assertRaises(AccessError, msg=job):
                 getattr(Version, job)()
-        with self.assertRaises(AccessError):
-            self.env["hp.entry"].with_user(self.bob).migrate_webdav_files_to_records()

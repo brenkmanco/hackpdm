@@ -7,37 +7,27 @@ from datetime import timedelta
 
 from odoo import fields
 from odoo.exceptions import AccessError, UserError
-from odoo.tests import TransactionCase, tagged
+from odoo.tests import tagged
 
 from ..models.hp_upload import MAX_CHUNK_BYTES
-
-
-def b64(data: bytes) -> str:
-    return base64.b64encode(data).decode()
+from .common import HackpdmCase, b64
 
 
 @tagged("post_install", "-at_install")
-class TestTransfer(TransactionCase):
+class TestTransfer(HackpdmCase):
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        users = cls.env["res.users"].with_context(no_reset_password=True)
-        engineer = cls.env.ref("hackpdm.group_pdm_user")
-        cls.alice = users.create({"name": "Alice Transfer", "login": "hp_tr_alice", "groups_id": [(6, 0, engineer.ids)]})
-        cls.bob = users.create({"name": "Bob Transfer", "login": "hp_tr_bob", "groups_id": [(6, 0, engineer.ids)]})
-        cls.viewer = users.create({"name": "Viewer Transfer", "login": "hp_tr_viewer",
-                                   "groups_id": [(6, 0, cls.env.ref("hackpdm.group_pdm_viewer").ids)]})
+        cls.alice = cls._create_user("Alice Transfer", "hp_tr_alice")
+        cls.bob = cls._create_user("Bob Transfer", "hp_tr_bob")
+        cls.viewer = cls._create_user("Viewer Transfer", "hp_tr_viewer", "hackpdm.group_pdm_viewer")
         cls.node = cls.env["hp.node"].create({"name": "hp-tr-node"})
         cls.folder = cls.env["hp.directory"].create({"name": "hp_tr_tests"})
         # more than one chunk, and not a multiple of the chunk size
         cls.big = os.urandom(MAX_CHUNK_BYTES + 12345)
 
     # ------------------------------------------------------------ helpers
-
-    def _next_rpc(self):
-        self.env.flush_all()
-        self.env.invalidate_all()
 
     def _upload(self, user, data, finish=True):
         Upload = self.env["hp.upload"].with_user(user)
