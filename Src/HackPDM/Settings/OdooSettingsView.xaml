@@ -5,8 +5,11 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	mc:Ignorable="d">
-	<Grid Margin="12">
+	xmlns:pp="urn:wyrmpdm:penpot-sync"
+	Background="Transparent"
+	mc:Ignorable="d pp">
+	<!--  Odoo connection form, shown inside ConfigurationView's "Odoo Connection" card (Penpot: "Configuration — Light").  -->
+	<Grid ColumnSpacing="12" RowSpacing="12">
 		<Grid.RowDefinitions>
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="Auto" />
@@ -14,47 +17,82 @@
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="*" />
 		</Grid.RowDefinitions>
 		<Grid.ColumnDefinitions>
-			<ColumnDefinition Width="Auto" />
+			<ColumnDefinition Width="*" />
 			<ColumnDefinition Width="*" />
 		</Grid.ColumnDefinitions>
 
-		<TextBlock Grid.Row="0" Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center" Text="Odoo Address" />
-		<TextBox Grid.Row="0" Grid.Column="1" Margin="0,5" PlaceholderText="localhost or pdm.example.com" Text="{x:Bind ViewModel.OdooAddress, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+		<Grid Grid.Row="0" Grid.ColumnSpan="2" ColumnSpacing="12">
+			<Grid.ColumnDefinitions>
+				<ColumnDefinition Width="*" />
+				<ColumnDefinition Width="160" />
+			</Grid.ColumnDefinitions>
+			<TextBox
+				Header="Odoo Address"
+				PlaceholderText="localhost or pdm.example.com"
+				Style="{StaticResource OutlinedTextBoxStyle}"
+				Text="{x:Bind ViewModel.OdooAddress, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+			<TextBox
+				Grid.Column="1"
+				Header="Port"
+				PlaceholderText="8069 or 443"
+				Style="{StaticResource OutlinedTextBoxStyle}"
+				Text="{x:Bind ViewModel.OdooPort, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+		</Grid>
 
-		<TextBlock Grid.Row="1" Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center" Text="Odoo Port" />
-		<TextBox Grid.Row="1" Grid.Column="1" Margin="0,5" PlaceholderText="8069 (or 443 for HTTPS)" Text="{x:Bind ViewModel.OdooPort, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+		<CheckBox
+			Grid.Row="1"
+			Grid.ColumnSpan="2"
+			Content="Use HTTPS (recommended)"
+			IsChecked="{x:Bind ViewModel.OdooUseHttps, Mode=TwoWay}" />
 
-		<CheckBox Grid.Row="2" Grid.Column="1" Margin="0,5" Content="Use HTTPS (recommended)" IsChecked="{x:Bind ViewModel.OdooUseHttps, Mode=TwoWay}" />
+		<TextBox
+			Grid.Row="2"
+			Grid.Column="0"
+			Header="Database"
+			PlaceholderText="Database name (e.g. odoopdm)"
+			Style="{StaticResource OutlinedTextBoxStyle}"
+			Text="{x:Bind ViewModel.OdooDb, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+		<TextBox
+			Grid.Row="2"
+			Grid.Column="1"
+			Header="User"
+			PlaceholderText="Username or email"
+			Style="{StaticResource OutlinedTextBoxStyle}"
+			Text="{x:Bind ViewModel.OdooUser, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
-		<TextBlock Grid.Row="3" Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center" Text="Odoo DB" />
-		<TextBox Grid.Row="3" Grid.Column="1" Margin="0,5" PlaceholderText="Database name (e.g. odoopdm)" Text="{x:Bind ViewModel.OdooDb, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+		<PasswordBox
+			Grid.Row="3"
+			Grid.ColumnSpan="2"
+			Header="Password or API key"
+			KeyDown="TxtOdooPass_KeyDown"
+			Password="{x:Bind ViewModel.OdooPass, Mode=TwoWay}"
+			PlaceholderText="Password or Odoo API key"
+			Style="{StaticResource OutlinedPasswordBoxStyle}" />
 
-		<TextBlock Grid.Row="4" Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center" Text="Odoo User" />
-		<TextBox Grid.Row="4" Grid.Column="1" Margin="0,5" PlaceholderText="Username or email" Text="{x:Bind ViewModel.OdooUser, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-
-		<TextBlock Grid.Row="5" Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center" Text="Password or API key" />
-		<PasswordBox Grid.Row="5" Grid.Column="1" Margin="0,5" KeyDown="TxtOdooPass_KeyDown" Password="{x:Bind ViewModel.OdooPass, Mode=TwoWay}" PlaceholderText="Password or Odoo API key" />
-
-		<TextBlock Grid.Row="6" Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center" Text="SW Key" />
-		<TextBox Grid.Row="6" Grid.Column="1" Margin="0,5" PlaceholderText="Optional SolidWorks Document Manager key" Text="{x:Bind ViewModel.OdooSwKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-
-		<TextBlock Grid.Row="7" Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center" Text="Area Factor" />
-		<TextBox Grid.Row="7" Grid.Column="1" Margin="0,5" Text="{x:Bind ViewModel.OdooAreaFactor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+		<TextBox
+			Grid.Row="4"
+			Grid.Column="0"
+			Header="SolidWorks key"
+			PlaceholderText="Optional Document Manager key"
+			Style="{StaticResource OutlinedTextBoxStyle}"
+			Text="{x:Bind ViewModel.OdooSwKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+		<TextBox
+			Grid.Row="4"
+			Grid.Column="1"
+			Header="Area factor"
+			Style="{StaticResource OutlinedTextBoxStyle}"
+			Text="{x:Bind ViewModel.OdooAreaFactor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
 		<Button
-			Grid.Row="8"
-			Grid.Column="0"
+			pp:Id="config.odooSave"
+			Grid.Row="5"
 			Grid.ColumnSpan="2"
-			Margin="0,10,0,0"
-			HorizontalAlignment="Stretch"
-			VerticalAlignment="Bottom"
+			Margin="0,4,0,0"
+			HorizontalAlignment="Right"
 			Command="{x:Bind ViewModel.SubmitCommand}"
 			Content="Save"
-			Style="{StaticResource AccentButtonStyle}" />
+			Style="{StaticResource FilledButtonStyle}" />
 	</Grid>
 </Page>

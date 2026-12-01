@@ -13,6 +13,15 @@ public sealed class Program
     {
         try
         {
+            // On X11, OpenGL (GLX) can kill the app outright with "GLXBadContext" (X_GLXMakeCurrent), seen with NVIDIA
+            // drivers. Render with Vulkan instead; Uno falls back to software rendering where Vulkan isn't available.
+            // HACKPDM_X11_OPENGL=1 brings back OpenGL.
+            if (Environment.GetEnvironmentVariable("HACKPDM_X11_OPENGL") != "1")
+            {
+                Uno.UI.FeatureConfiguration.Rendering.UseOpenGLOnX11 = false;
+                Uno.UI.FeatureConfiguration.Rendering.UseVulkanOnX11 = true;
+            }
+
             var host = UnoPlatformHostBuilder.Create()
                 .App(() => new HackApp())
                 .UseX11()

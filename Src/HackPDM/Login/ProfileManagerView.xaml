@@ -6,11 +6,18 @@
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:common="using:HackPDM.Common"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	xmlns:rep="using:HackPDM.Core.Services"
 	xmlns:tv="using:WinUI.TableView"
-	Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
-	mc:Ignorable="d">
-	<Grid Padding="14" RowSpacing="10">
+	Background="{ThemeResource BackgroundBrush}"
+	mc:Ignorable="d pp">
+	<!--
+		Material look for this screen, built from the Penpot frames "Login — Light" / "— Dark". Elements marked pp:Id
+		are kept in step with those frames by tools/WyrmpdmSync (see design/README.md). The banner's style and text
+		colors follow the message kind (info / success Secondary Container, warnings Tertiary Container, errors Error
+		Container) and are set in ProfileManagerView.xaml.cs from theme brushes, repainted on theme changes.
+	-->
+	<Grid Margin="16" RowSpacing="12">
 		<Grid.RowDefinitions>
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="Auto" />
@@ -18,71 +25,100 @@
 			<RowDefinition Height="Auto" />
 		</Grid.RowDefinitions>
 
+		<!--  Active profile card  -->
 		<Border
+			pp:Id="login.profile"
 			Grid.Row="0"
-			Padding="12,10"
-			Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-			BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-			BorderThickness="1"
-			CornerRadius="6">
+			Padding="16,12"
+			CornerRadius="{StaticResource HackPanelCornerRadius}"
+			Style="{StaticResource HackPaneTintedStyle}">
 			<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-				<StackPanel Spacing="2">
-					<TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Active Profile" />
+				<StackPanel VerticalAlignment="Center" Spacing="2">
 					<TextBlock
-						FontSize="13"
-						FontWeight="SemiBold"
+						pp:Id="login.profileLabel"
+						Style="{StaticResource HackCaptionStyle}"
+						Text="Active Profile" />
+					<TextBlock
+						Style="{StaticResource TitleMedium}"
 						Text="{x:Bind ViewModel.ConnectionTargetText, Mode=OneWay}"
 						TextTrimming="CharacterEllipsis" />
 				</StackPanel>
 				<StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
 					<Border
-						Padding="8,4"
+						pp:Id="login.badge"
+						Padding="12,6"
 						VerticalAlignment="Center"
-						Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-						BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-						BorderThickness="1"
-						CornerRadius="4">
-						<TextBlock FontSize="12" FontWeight="SemiBold" Text="{x:Bind ViewModel.ConnectionBadgeText, Mode=OneWay}" />
+						Background="{ThemeResource SecondaryContainerBrush}"
+						CornerRadius="8">
+						<TextBlock
+							Foreground="{ThemeResource OnSecondaryContainerBrush}"
+							Style="{StaticResource LabelLarge}"
+							Text="{x:Bind ViewModel.ConnectionBadgeText, Mode=OneWay}" />
 					</Border>
 					<Button
-						Padding="10,4"
+						pp:Id="login.signOut"
 						VerticalAlignment="Center"
 						Command="{x:Bind ViewModel.LogoutCommand}"
 						Content="Sign Out"
 						IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+						Style="{StaticResource OutlinedButtonStyle}"
 						Visibility="{x:Bind ViewModel.IsLoggedIn, Mode=OneWay}" />
 				</StackPanel>
 			</Grid>
 		</Border>
 
 		<StackPanel Grid.Row="1" Spacing="8">
-			<InfoBar
-				Title="{x:Bind ViewModel.BannerTitle, Mode=OneWay}"
-				IsClosable="True"
-				IsOpen="{x:Bind ViewModel.HasBanner, Mode=TwoWay}"
-				Message="{x:Bind ViewModel.BannerMessage, Mode=OneWay}"
-				Severity="{x:Bind ViewModel.BannerSeverity, Mode=OneWay}">
-				<InfoBar.ActionButton>
-					<Button
-						Command="{x:Bind ViewModel.OpenSettingsCommand}"
-						Content="Open Configurations…"
-						Visibility="{x:Bind ViewModel.ShowOpenConfigurationsAction, Mode=OneWay}" />
-				</InfoBar.ActionButton>
-			</InfoBar>
-
+			<!--  Result banner (style set in code from the message kind)  -->
 			<Border
-				Padding="12,8"
-				Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-				BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-				BorderThickness="1"
-				CornerRadius="6"
+				x:Name="ResultBanner"
+				pp:Id="login.banner"
+				Style="{StaticResource HackBannerInfoStyle}"
+				Visibility="{x:Bind ViewModel.HasBanner, Mode=OneWay}">
+				<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+					<FontIcon
+						x:Name="BannerIcon"
+						VerticalAlignment="Center"
+						FontSize="16"
+						Glyph="&#xE946;" />
+					<StackPanel Grid.Column="1" VerticalAlignment="Center">
+						<TextBlock
+							x:Name="BannerTitleText"
+							Style="{StaticResource TitleSmall}"
+							Text="{x:Bind ViewModel.BannerTitle, Mode=OneWay}" />
+						<TextBlock
+							x:Name="BannerMessageText"
+							Style="{StaticResource BodySmall}"
+							Text="{x:Bind ViewModel.BannerMessage, Mode=OneWay}"
+							TextWrapping="Wrap" />
+					</StackPanel>
+					<StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="4">
+						<Button
+							Command="{x:Bind ViewModel.OpenSettingsCommand}"
+							Content="Open Configurations…"
+							Style="{StaticResource TextButtonStyle}"
+							Visibility="{x:Bind ViewModel.ShowOpenConfigurationsAction, Mode=OneWay}" />
+						<Button
+							x:Name="BannerDismissButton"
+							Click="DismissBanner_Click"
+							Style="{StaticResource PaneIconButtonStyle}"
+							ToolTipService.ToolTip="Dismiss">
+							<FontIcon x:Name="BannerDismissIcon" FontSize="12" Glyph="&#xE711;" />
+						</Button>
+					</StackPanel>
+				</Grid>
+			</Border>
+
+			<!--  Sign-in progress  -->
+			<Border
+				Padding="16,12"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Style="{StaticResource HackPaneTintedStyle}"
 				Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}">
-				<StackPanel Spacing="6">
+				<StackPanel Spacing="8">
 					<Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
 						<TextBlock
 							VerticalAlignment="Center"
-							FontSize="12"
-							FontWeight="SemiBold"
+							Style="{StaticResource BodyMedium}"
 							Text="{x:Bind ViewModel.LoginStatusText, Mode=OneWay}"
 							TextTrimming="CharacterEllipsis" />
 						<ProgressRing
@@ -91,17 +127,18 @@
 							Height="16"
 							IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" />
 					</Grid>
-					<ProgressBar IsIndeterminate="True" />
+					<ProgressBar Height="4" IsIndeterminate="True" />
 				</StackPanel>
 			</Border>
 		</StackPanel>
 
+		<!--  Status messages pane  -->
 		<Border
+			pp:Id="login.messages"
 			Grid.Row="2"
-			Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-			BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-			BorderThickness="1"
-			CornerRadius="6">
+			BorderThickness="{StaticResource HackPanelBorderThickness}"
+			CornerRadius="{StaticResource HackPanelCornerRadius}"
+			Style="{StaticResource HackPaneOutlinedStyle}">
 			<Grid>
 				<Grid.RowDefinitions>
 					<RowDefinition Height="Auto" />
@@ -109,48 +146,54 @@
 					<RowDefinition Height="Auto" />
 				</Grid.RowDefinitions>
 
-				<Border
+				<Grid
 					Grid.Row="0"
-					Padding="12,7"
-					BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-					BorderThickness="0,0,0,1">
-					<Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-						<StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="1">
-							<TextBlock FontSize="12" FontWeight="SemiBold" Text="Status Messages" />
-							<TextBlock
-								FontSize="11"
-								Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-								Text="{x:Bind ViewModel.StatusCountsText, Mode=OneWay}"
-								TextTrimming="CharacterEllipsis" />
-						</StackPanel>
-						<StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
-							<ComboBox
-								MinWidth="112"
-								ItemsSource="{x:Bind ViewModel.CategoryFilterOptions, Mode=OneWay}"
-								SelectedIndex="{x:Bind ViewModel.SelectedCategoryFilterIndex, Mode=TwoWay}" />
-							<ComboBox
-								MinWidth="118"
-								ItemsSource="{x:Bind ViewModel.LevelFilterOptions, Mode=OneWay}"
-								SelectedIndex="{x:Bind ViewModel.SelectedLevelFilterIndex, Mode=TwoWay}" />
-							<Button
-								Padding="8,6"
-								Command="{x:Bind ViewModel.CheckStatusCommand}"
-								IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
-								ToolTipService.ToolTip="Check configuration &amp; settings">
-								<FontIcon FontSize="12" Glyph="&#xE72C;" />
-							</Button>
-							<Button
-								Padding="8,6"
-								Command="{x:Bind ViewModel.ClearStatusCommand}"
-								IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
-								ToolTipService.ToolTip="Clear status messages">
-								<FontIcon FontSize="12" Glyph="&#xE74D;" />
-							</Button>
-						</StackPanel>
-					</Grid>
-				</Border>
+					Margin="16,12,12,8"
+					ColumnDefinitions="*,Auto"
+					ColumnSpacing="12">
+					<StackPanel VerticalAlignment="Center" Spacing="2">
+						<TextBlock
+							pp:Id="login.messagesTitle"
+							Style="{StaticResource HackPaneTitleStyle}"
+							Text="Status Messages" />
+						<TextBlock
+							Style="{StaticResource HackCaptionStyle}"
+							Text="{x:Bind ViewModel.StatusCountsText, Mode=OneWay}"
+							TextTrimming="CharacterEllipsis" />
+					</StackPanel>
+					<StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+						<ComboBox
+							MinWidth="136"
+							Header="Area"
+							ItemsSource="{x:Bind ViewModel.CategoryFilterOptions, Mode=OneWay}"
+							SelectedIndex="{x:Bind ViewModel.SelectedCategoryFilterIndex, Mode=TwoWay}"
+							Style="{StaticResource HackOutlinedComboBoxStyle}" />
+						<ComboBox
+							MinWidth="136"
+							Header="Level"
+							ItemsSource="{x:Bind ViewModel.LevelFilterOptions, Mode=OneWay}"
+							SelectedIndex="{x:Bind ViewModel.SelectedLevelFilterIndex, Mode=TwoWay}"
+							Style="{StaticResource HackOutlinedComboBoxStyle}" />
+						<Button
+							VerticalAlignment="Center"
+							Command="{x:Bind ViewModel.CheckStatusCommand}"
+							IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+							Style="{StaticResource PaneIconButtonStyle}"
+							ToolTipService.ToolTip="Check configuration &amp; settings">
+							<FontIcon FontSize="14" Glyph="&#xE72C;" />
+						</Button>
+						<Button
+							VerticalAlignment="Center"
+							Command="{x:Bind ViewModel.ClearStatusCommand}"
+							IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+							Style="{StaticResource PaneIconButtonStyle}"
+							ToolTipService.ToolTip="Clear status messages">
+							<FontIcon FontSize="14" Glyph="&#xE74D;" />
+						</Button>
+					</StackPanel>
+				</Grid>
 
-				<Grid Grid.Row="1">
+				<Grid Grid.Row="1" Margin="8,0,8,8">
 					<common:EntryTableView
 						x:Name="ProfileManStatusList"
 						AutoGenerateColumns="False"
@@ -167,7 +210,7 @@
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:BasicStatusMessage">
 										<TextBlock
-											Padding="6,0"
+											Padding="4,0"
 											VerticalAlignment="Center"
 											Text="{x:Bind TimestampText}"
 											TextTrimming="CharacterEllipsis" />
@@ -178,7 +221,7 @@
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:BasicStatusMessage">
 										<TextBlock
-											Padding="6,0"
+											Padding="4,0"
 											VerticalAlignment="Center"
 											Text="{x:Bind Status}"
 											TextTrimming="CharacterEllipsis" />
@@ -189,7 +232,7 @@
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:BasicStatusMessage">
 										<TextBlock
-											Padding="6,0"
+											Padding="4,0"
 											VerticalAlignment="Center"
 											Text="{x:Bind Category}"
 											TextTrimming="CharacterEllipsis" />
@@ -200,10 +243,11 @@
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:BasicStatusMessage">
 										<TextBlock
-											Padding="6,0"
+											Padding="4,0"
 											VerticalAlignment="Center"
 											Text="{x:Bind Message}"
-											TextTrimming="CharacterEllipsis" />
+											TextTrimming="CharacterEllipsis"
+											ToolTipService.ToolTip="{x:Bind Message}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>
@@ -216,38 +260,42 @@
 						IsHitTestVisible="False"
 						Spacing="6"
 						Visibility="{x:Bind ViewModel.IsFilteredStatusEmpty, Mode=OneWay}">
-						<FontIcon HorizontalAlignment="Center" FontSize="22" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="&#xE77B;" />
+						<FontIcon
+							HorizontalAlignment="Center"
+							FontSize="24"
+							Foreground="{ThemeResource OnSurfaceVariantBrush}"
+							Glyph="&#xE77B;" />
 						<TextBlock
 							HorizontalAlignment="Center"
-							FontSize="12"
-							FontWeight="SemiBold"
-							Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+							Foreground="{ThemeResource OnSurfaceVariantBrush}"
+							Style="{StaticResource TitleSmall}"
 							Text="{x:Bind ViewModel.EmptyHintTitle, Mode=OneWay}" />
 						<TextBlock
 							HorizontalAlignment="Center"
-							FontSize="11"
-							Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+							Style="{StaticResource HackCaptionStyle}"
 							Text="{x:Bind ViewModel.EmptyHintSubtitle, Mode=OneWay}"
 							TextAlignment="Center"
 							TextWrapping="Wrap" />
 					</StackPanel>
 				</Grid>
 
+				<!--  Selected message details  -->
 				<Border
 					Grid.Row="2"
-					Padding="12,8"
-					BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+					Padding="16,8"
+					BorderBrush="{ThemeResource OutlineVariantBrush}"
 					BorderThickness="0,1,0,0"
 					Visibility="{x:Bind ViewModel.HasSelectedStatusMessage, Mode=OneWay}">
 					<TextBlock
-						FontSize="12"
 						IsTextSelectionEnabled="True"
+						Style="{StaticResource BodySmall}"
 						Text="{x:Bind ViewModel.SelectedStatusMessageText, Mode=OneWay}"
 						TextWrapping="Wrap" />
 				</Border>
 			</Grid>
 		</Border>
 
+		<!--  Actions  -->
 		<Grid Grid.Row="3" ColumnSpacing="8">
 			<Grid.ColumnDefinitions>
 				<ColumnDefinition Width="Auto" />
@@ -257,52 +305,50 @@
 			</Grid.ColumnDefinitions>
 
 			<Button
+				pp:Id="login.configurations"
 				Grid.Column="0"
-				Height="36"
-				Padding="12,5"
 				Command="{x:Bind ViewModel.OpenSettingsCommand}"
 				Content="Configurations…"
-				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}" />
+				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+				Style="{StaticResource TextButtonStyle}" />
 			<Button
+				pp:Id="login.test"
 				Grid.Column="1"
-				Height="36"
-				Padding="12,5"
 				Command="{x:Bind ViewModel.TestConnectionCommand}"
 				Content="{x:Bind ViewModel.TestConnectionButtonText, Mode=OneWay}"
-				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}" />
+				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+				Style="{StaticResource OutlinedButtonStyle}" />
 			<Button
+				pp:Id="login.signIn"
 				Grid.Column="2"
-				Height="36"
 				MinWidth="140"
-				Padding="12,5"
 				HorizontalAlignment="Stretch"
 				Command="{x:Bind ViewModel.LoginCommand}"
 				Content="{x:Bind ViewModel.LoginButtonText, Mode=OneWay}"
 				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
-				Style="{StaticResource AccentButtonStyle}" />
-
-			<CommandBar
+				Style="{StaticResource FilledButtonStyle}" />
+			<Button
 				Grid.Column="3"
 				VerticalAlignment="Center"
-				DefaultLabelPosition="Collapsed"
-				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}">
-				<AppBarButton Icon="More" ToolTipService.ToolTip="Profile JSON &amp; Tools">
-					<AppBarButton.Flyout>
-						<MenuFlyout>
-							<MenuFlyoutItem Command="{x:Bind ViewModel.LoadProfileCommand}" Text="Load JSON Profile…" />
-							<MenuFlyoutSubItem Text="Save Profile to JSON">
-								<MenuFlyoutItem Command="{x:Bind ViewModel.SaveProfileCommand}" Text="With Password…" />
-								<MenuFlyoutItem Command="{x:Bind ViewModel.SaveProfileWithoutPasswordCommand}" Text="Without Password…" />
-							</MenuFlyoutSubItem>
-							<MenuFlyoutItem Command="{x:Bind ViewModel.CreateTemplateCommand}" Text="Create Template JSON…" />
-							<MenuFlyoutSeparator />
-							<MenuFlyoutItem Command="{x:Bind ViewModel.CheckStatusCommand}" Text="Check Configurations &amp; Settings" />
-							<MenuFlyoutItem Command="{x:Bind ViewModel.ClearStatusCommand}" Text="Clear Status Messages" />
-							<MenuFlyoutItem Click="OpenStatusLog_Click" Text="Open Status Log" />
-						</MenuFlyout>
-					</AppBarButton.Flyout>
-				</AppBarButton>
-			</CommandBar>
+				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+				Style="{StaticResource PaneIconButtonStyle}"
+				ToolTipService.ToolTip="Profile JSON &amp; Tools">
+				<FontIcon FontSize="14" Glyph="&#xE712;" />
+				<Button.Flyout>
+					<MenuFlyout Placement="TopEdgeAlignedRight">
+						<MenuFlyoutItem Command="{x:Bind ViewModel.LoadProfileCommand}" Text="Load JSON Profile…" />
+						<MenuFlyoutSubItem Text="Save Profile to JSON">
+							<MenuFlyoutItem Command="{x:Bind ViewModel.SaveProfileCommand}" Text="With Password…" />
+							<MenuFlyoutItem Command="{x:Bind ViewModel.SaveProfileWithoutPasswordCommand}" Text="Without Password…" />
+						</MenuFlyoutSubItem>
+						<MenuFlyoutItem Command="{x:Bind ViewModel.CreateTemplateCommand}" Text="Create Template JSON…" />
+						<MenuFlyoutSeparator />
+						<MenuFlyoutItem Command="{x:Bind ViewModel.CheckStatusCommand}" Text="Check Configurations &amp; Settings" />
+						<MenuFlyoutItem Command="{x:Bind ViewModel.ClearStatusCommand}" Text="Clear Status Messages" />
+						<MenuFlyoutItem Click="OpenStatusLog_Click" Text="Open Status Log" />
+					</MenuFlyout>
+				</Button.Flyout>
+			</Button>
 		</Grid>
 	</Grid>
 </Page>

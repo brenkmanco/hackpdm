@@ -120,7 +120,6 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 	[ObservableProperty] public partial bool HasBanner { get; set; }
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( BannerSeverity ) )]
 	public partial StatusMessage BannerStatus { get; set; } = StatusMessage.INFO;
 
 	[ObservableProperty] public partial string BannerTitle { get; set; } = string.Empty;
@@ -144,13 +143,6 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 	public string SelectedStatusMessageText => SelectedStatusMessage is { } m
 		? $"[{m.TimestampText}] [{m.Status}] {m.Category}: {m.Message}"
 		: string.Empty;
-	public InfoBarSeverity BannerSeverity => BannerStatus switch
-	{
-		StatusMessage.ERROR => InfoBarSeverity.Error,
-		StatusMessage.WARNING => InfoBarSeverity.Warning,
-		StatusMessage.SUCCESS => InfoBarSeverity.Success,
-		_ => InfoBarSeverity.Informational,
-	};
 
 	partial void OnSelectedCategoryFilterIndexChanged( int value ) => ApplyFilters();
 	partial void OnSelectedLevelFilterIndexChanged( int value ) => ApplyFilters();

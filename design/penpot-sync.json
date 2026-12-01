@@ -1474,6 +1474,266 @@
           "children": false
         }
       ]
+    },
+    {
+      "view": "Src/HackPDM/Login/ProfileManagerView.xaml",
+      "frame": "Login \u2014 Light",
+      "darkFrame": "Login \u2014 Dark",
+      "frameId": "5ea9b93a-8c4a-8016-8009-07c5cdf3cf8e",
+      "darkFrameId": "5ea9b93a-8c4a-8016-8009-07c5f881c1d5",
+      "elements": [
+        {
+          "anchor": "login.profile",
+          "path": "Content/Profile card",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c5ceb83c2d",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c5f9600d88",
+          "properties": {
+            "Padding": "16,12,16,12"
+          },
+          "children": false
+        },
+        {
+          "anchor": "login.profileLabel",
+          "path": "Content/Profile card/Text/Active Profile",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c5cec4a14a",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c5f97072dd",
+          "properties": {
+            "Text": "Active Profile"
+          },
+          "children": false
+        },
+        {
+          "anchor": "login.badge",
+          "path": "Content/Profile card/Badge",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c5ced055e1",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c5f97b9059",
+          "properties": {
+            "Padding": "12,6,12,6",
+            "CornerRadius": "8",
+            "Background": "SecondaryContainer"
+          },
+          "children": false
+        },
+        {
+          "anchor": "login.signOut",
+          "path": "Content/Profile card/Button",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c5ceded560",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c5f989cb00",
+          "properties": {
+            "Text": "Sign Out",
+            "Style": "OutlinedButtonStyle"
+          },
+          "children": false
+        },
+        {
+          "anchor": "login.banner",
+          "path": "Content/Result banner",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c5cee0be46",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c5f98c5ebe",
+          "properties": {},
+          "children": false
+        },
+        {
+          "anchor": "login.messages",
+          "path": "Content/Messages pane",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c5cf15e268",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c5f9c4f5b1",
+          "properties": {},
+          "children": false
+        },
+        {
+          "anchor": "login.messagesTitle",
+          "path": "Content/Messages pane/Header/Title/Status Messages",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c5cf2c19b9",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c5f9ddcdef",
+          "properties": {
+            "Text": "Status Messages"
+          },
+          "children": false
+        },
+        {
+          "anchor": "login.configurations",
+          "path": "Content/Actions/Button",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c5d12604d6",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c5fbf7cd26",
+          "properties": {
+            "Text": "Configurations\u2026",
+            "Style": "TextButtonStyle"
+          },
+          "children": false
+        },
+        {
+          "anchor": "login.test",
+          "path": "Content/Actions/Button#2",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c5d12958eb",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c5fbfc296d",
+          "properties": {
+            "Style": "OutlinedButtonStyle"
+          },
+          "children": false
+        },
+        {
+          "anchor": "login.signIn",
+          "path": "Content/Actions/Button#3",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c5d12c762e",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c5fbfff94a",
+          "properties": {
+            "Style": "FilledButtonStyle"
+          },
+          "children": false
+        }
+      ]
+    },
+    {
+      "view": "Src/HackPDM/Settings/ConfigurationView.xaml",
+      "frame": "Configuration \u2014 Light",
+      "darkFrame": "Configuration \u2014 Dark",
+      "frameId": "5ea9b93a-8c4a-8016-8009-07c9ae4c9458",
+      "darkFrameId": "5ea9b93a-8c4a-8016-8009-07c9afac9f56",
+      "elements": [
+        {
+          "anchor": "config.title",
+          "path": "Content/Column/Header/Configuration",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9aefb6661",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b06eecf5",
+          "properties": {
+            "Text": "Configuration"
+          },
+          "children": false
+        },
+        {
+          "anchor": "config.subtitle",
+          "path": "Content/Column/Header/Manage Odoo server crede\u2026",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af01e650",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b073e939",
+          "properties": {
+            "Text": "Manage Odoo server credentials and local workspace folders."
+          },
+          "children": false
+        },
+        {
+          "anchor": "config.odoo",
+          "path": "Content/Column/Odoo card",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af0736f3",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b078ba6b",
+          "properties": {
+            "Padding": "20,20,20,20"
+          },
+          "children": false
+        },
+        {
+          "anchor": "config.odooTitle",
+          "path": "Content/Column/Odoo card/Heading/Odoo Connection",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af174399",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b0886d84",
+          "properties": {
+            "Text": "Odoo Connection"
+          },
+          "children": false
+        },
+        {
+          "anchor": "config.odooCaption",
+          "path": "Content/Column/Odoo card/Heading/Endpoint host, database,\u2026",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af1e3fe0",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b08e5490",
+          "properties": {
+            "Text": "Endpoint host, database, login account, and SolidWorks Document Manager key."
+          },
+          "children": false
+        },
+        {
+          "anchor": "config.folders",
+          "path": "Content/Column/Folders card",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af5e11d9",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b0d8b62c",
+          "properties": {
+            "Padding": "20,20,20,20"
+          },
+          "children": false
+        },
+        {
+          "anchor": "config.foldersTitle",
+          "path": "Content/Column/Folders card/Heading/Local Folders",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af6f5ee4",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b0ea1d6b",
+          "properties": {
+            "Text": "Local Folders"
+          },
+          "children": false
+        },
+        {
+          "anchor": "config.foldersCaption",
+          "path": "Content/Column/Folders card/Heading/Local vault directory (P\u2026",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af76724e",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b0f08824",
+          "properties": {
+            "Text": "Local vault directory (PWA) and temporary preview/working folder."
+          },
+          "children": false
+        }
+      ]
+    },
+    {
+      "view": "Src/HackPDM/Settings/OdooSettingsView.xaml",
+      "frame": "Configuration \u2014 Light",
+      "darkFrame": "Configuration \u2014 Dark",
+      "frameId": "5ea9b93a-8c4a-8016-8009-07c9ae4c9458",
+      "darkFrameId": "5ea9b93a-8c4a-8016-8009-07c9afac9f56",
+      "elements": [
+        {
+          "anchor": "config.odooSave",
+          "path": "Content/Column/Odoo card/Form/Actions/Button",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af5bb994",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b0d61ce4",
+          "properties": {
+            "Text": "Save",
+            "Style": "FilledButtonStyle"
+          },
+          "children": false
+        }
+      ]
+    },
+    {
+      "view": "Src/HackPDM/Settings/HackSettingsView.xaml",
+      "frame": "Configuration \u2014 Light",
+      "darkFrame": "Configuration \u2014 Dark",
+      "frameId": "5ea9b93a-8c4a-8016-8009-07c9ae4c9458",
+      "darkFrameId": "5ea9b93a-8c4a-8016-8009-07c9afac9f56",
+      "elements": [
+        {
+          "anchor": "config.browsePwa",
+          "path": "Content/Column/Folders card/Form/Row/Button",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af8acc8e",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b10787bd",
+          "properties": {
+            "Text": "Browse\u2026",
+            "Style": "OutlinedButtonStyle"
+          },
+          "children": false
+        },
+        {
+          "anchor": "config.browseTemp",
+          "path": "Content/Column/Folders card/Form/Row#2/Button",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af960831",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b1148689",
+          "properties": {
+            "Text": "Browse\u2026",
+            "Style": "OutlinedButtonStyle"
+          },
+          "children": false
+        },
+        {
+          "anchor": "config.foldersSave",
+          "path": "Content/Column/Folders card/Form/Actions/Button",
+          "shape": "5ea9b93a-8c4a-8016-8009-07c9af9cde15",
+          "darkShape": "5ea9b93a-8c4a-8016-8009-07c9b11ca4c5",
+          "properties": {
+            "Text": "Save",
+            "Style": "FilledButtonStyle"
+          },
+          "children": false
+        }
+      ]
     }
   ]
 }

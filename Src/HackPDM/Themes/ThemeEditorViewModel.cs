@@ -42,7 +42,9 @@ public sealed partial class ThemeColorItem( ThemeColorKey key, bool isGroupStart
 [Bindable]
 public sealed partial class ThemeEditorViewModel : ObservableObject
 {
-	private static readonly string[] SharedPaletteTitles = [ .. ThemePresets.Palettes.Select( static p => p.Title ) ];
+	/// <summary>Menu entry 0 follows the system's light/dark setting; the presets follow it.</summary>
+	private const string SystemPaletteTitle = "System (light or dark)";
+	private static readonly string[] SharedPaletteTitles = [ SystemPaletteTitle, .. ThemePresets.Palettes.Select( static p => p.Title ) ];
 	private static readonly string[] SharedFormTitles = [ .. ThemePresets.Forms.Select( static f => f.Title ) ];
 
 	private readonly ThemeService _theme;
@@ -58,7 +60,7 @@ public sealed partial class ThemeEditorViewModel : ObservableObject
 			Colors.Add( new( key, key.Group != previousGroup ) );
 			previousGroup = key.Group;
 		}
-		SelectedPaletteIndex = PaletteIndex( _theme.Palette );
+		SelectedPaletteIndex = PaletteIndex();
 		SelectedFormIndex = FormIndex( _theme.Form );
 		ShowTreeBranchLines = _theme.ShowTreeBranchLines;
 		Refresh();
@@ -66,18 +68,20 @@ public sealed partial class ThemeEditorViewModel : ObservableObject
 		SelectedColor = Colors.Count > 0 ? Colors[ 0 ] : null;
 	}
 
-	/// <summary>The color presets, in menu order.</summary>
+	/// <summary>"System", then the color presets, in menu order.</summary>
 	public string[] PaletteTitles => SharedPaletteTitles;
 
 	/// <summary>The shape presets, in menu order.</summary>
 	public string[] FormTitles => SharedFormTitles;
 
-	private static int PaletteIndex( PaletteName name )
+	private int PaletteIndex()
 	{
+		if( _theme.FollowsSystem )
+			return 0;
 		var palettes = ThemePresets.Palettes;
 		for( int i = 0; i < palettes.Count; i++ )
-			if( palettes[ i ].Name == name )
-				return i;
+			if( palettes[ i ].Name == _theme.Palette )
+				return i + 1;
 		return -1;
 	}
 
@@ -137,9 +141,9 @@ public sealed partial class ThemeEditorViewModel : ObservableObject
 
 	partial void OnSelectedPaletteIndexChanged( int value )
 	{
-		if( value < 0 || value >= ThemePresets.Palettes.Count || ThemePresets.Palettes[ value ].Name == _theme.Palette )
+		if( value < 0 || value > ThemePresets.Palettes.Count || value == PaletteIndex() )
 			return;
-		_theme.SetPalette( ThemePresets.Palettes[ value ].Name );
+		_theme.SetPalette( value == 0 ? null : ThemePresets.Palettes[ value - 1 ].Name );
 		HasUnsavedChanges = _theme.HasUnsavedChanges;
 		Refresh();
 		PublishSelected();
@@ -251,7 +255,7 @@ public sealed partial class ThemeEditorViewModel : ObservableObject
 	{
 		_theme.Revert();
 		HasUnsavedChanges = _theme.HasUnsavedChanges;
-		SelectedPaletteIndex = PaletteIndex( _theme.Palette );
+		SelectedPaletteIndex = PaletteIndex();
 		SelectedFormIndex = FormIndex( _theme.Form );
 		ShowTreeBranchLines = _theme.ShowTreeBranchLines;
 		Refresh();
@@ -281,10 +285,10 @@ public sealed partial class ThemeEditorViewModel : ObservableObject
 		bool needsMode = _theme.NeedsRestart;
 		bool needsStyle = _theme.StyleNeedsRestart;
 		string? modeNotice = needsMode
-			? $"Previewing {EditingThemeText}. Save, then restart HackPDM to finish the switch and edit its colors (menus and dialogs also follow it after the restart)."
+			? $"Previewing {EditingThemeText}. Restart HackPDM to finish the switch and edit its colors (menus and dialogs also follow it after the restart)."
 			: null;
 		string? styleNotice = needsStyle
-			? $"Panels and the dependency graph already show the {ThemePresets.Form( _theme.Form ).Title} style; save and restart HackPDM for buttons, lists and other controls to take its corners and spacing."
+			? $"Panels and the dependency graph already show the {ThemePresets.Form( _theme.Form ).Title} style; restart HackPDM for buttons, lists and other controls to take its corners and spacing."
 			: null;
 		RestartNotice = ( modeNotice, styleNotice ) switch
 		{

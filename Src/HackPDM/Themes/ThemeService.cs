@@ -40,7 +40,6 @@ public sealed class ThemeService
 	private IReadOnlyDictionary<string, uint> _applied;
 
 	private readonly bool _runningDark = Application.Current.RequestedTheme == ApplicationTheme.Dark;
-	private readonly AppThemeMode _startupMode;
 	private readonly FormName _startupForm;
 	private ThemeSettings _savedSettings;
 	private ThemeSettings _settings;
@@ -51,11 +50,13 @@ public sealed class ThemeService
 	{
 		_settings = CloneSettings( UIStorage.GlobalData.Theme );
 		var (palette, form) = StartupTheme( _settings );
-		_settings.Palette = palette;
+		if( !_settings.FollowsSystem )
+		{
+			_settings.Palette = palette;
+			_settings.Mode = ThemePresets.Palette( palette ).IsDark ? AppThemeMode.Dark : AppThemeMode.Light;
+		}
 		_settings.Form = form;
-		_settings.Mode = ThemePresets.Palette( palette ).IsDark ? AppThemeMode.Dark : AppThemeMode.Light;
 		_savedSettings = CloneSettings( _settings );
-		_startupMode = _settings.Mode;
 		_startupForm = form;
 		_applied = ThemePresets.Palette( palette ).Scheme;
 		DropUnknownOverrides();
@@ -64,13 +65,21 @@ public sealed class ThemeService
 		UpdateTableRowHighlightBrushes();
 	}
 
-	public PaletteName Palette => _settings.EffectivePalette;
+	/// <summary>
+	/// Whether the operating system was in dark mode when HackPDM started; set by the app before any theme is read.
+	/// The "System" theme picks Light or Dark from it.
+	/// </summary>
+	public static bool SystemIsDark { get; set; }
+
+	public PaletteName Palette => _settings.ResolvePalette( SystemIsDark );
+	public bool FollowsSystem => _settings.FollowsSystem;
 	public FormName Form => _settings.Form;
 	public bool StyleNeedsRestart => _settings.Form != _startupForm;
 	public GraphTheme GraphTheme => GraphThemes.From( Palette, Form, _applied );
 	public bool ShowTreeBranchLines => _settings.ShowTreeBranchLines;
 	public bool IsDarkActive => _runningDark;
-	public bool NeedsRestart => _settings.Mode != _startupMode;
+	/// <summary>The chosen theme is light while the app runs dark, or the other way round: a restart finishes the switch.</summary>
+	public bool NeedsRestart => ThemePresets.Palette( Palette ).IsDark != _runningDark;
 	public bool HasUnsavedChanges => !SettingsEqual( _settings, _savedSettings );
 	public string SavePath => AppSettingsStore.FilePath;
 
@@ -100,7 +109,7 @@ public sealed class ThemeService
 			&& Environment.GetEnvironmentVariable( SmokeThemeVariable )?.Split( ':' ) is [ var palette, var form ] )
 			return ( ThemePresets.ParsePalette( palette ), ThemePresets.ParseForm( form ) );
 #endif
-		return ( saved.EffectivePalette, saved.Form );
+		return ( saved.ResolvePalette( SystemIsDark ), saved.Form );
 	}
 
 	/// <summary>Sets up the app resources for a preset before any page loads: colors, corners, panel borders and density.</summary>
@@ -212,13 +221,17 @@ public sealed class ThemeService
 		ApplyMode( root );
 	}
 
-	public void SetPalette( PaletteName palette )
+	/// <summary>Switches to a color preset, or with null to the system's light/dark setting; the choice is saved at once.</summary>
+	public void SetPalette( PaletteName? palette )
 	{
-		if( _settings.Palette == palette )
+		if( palette is null ? _settings.FollowsSystem : _settings.Palette == palette )
 			return;
 		CancelDeferredThemeChanged();
 		_settings.Palette = palette;
-		_settings.Mode = ThemePresets.Palette( palette ).IsDark ? AppThemeMode.Dark : AppThemeMode.Light;
+		_settings.Mode = palette is { } p
+			? ThemePresets.Palette( p ).IsDark ? AppThemeMode.Dark : AppThemeMode.Light
+			: AppThemeMode.System;
+		PersistPresetChoice();
 		ApplyScheme();
 		UpdatePanelBrush();
 		UpdateTableRowHighlightBrushes();
@@ -233,6 +246,7 @@ public sealed class ThemeService
 			return;
 		CancelDeferredThemeChanged();
 		_settings.Form = form;
+		PersistPresetChoice();
 		UpdatePanelBrush();
 		UpdateTableRowHighlightBrushes();
 		RefreshOwnedBackgrounds();
@@ -251,6 +265,21 @@ public sealed class ThemeService
 		}
 		if( changed )
 			ThemeChanged?.Invoke();
+	}
+
+	/// <summary>
+	/// Saves the chosen color and shape presets right away, so they are kept even if the editor is left without pressing
+	/// Save; color edits still wait for Save.
+	/// </summary>
+	private void PersistPresetChoice()
+	{
+		foreach( ThemeSettings target in new[] { _savedSettings, UIStorage.GlobalData.Theme } )
+		{
+			target.Palette = _settings.Palette;
+			target.Mode = _settings.Mode;
+			target.Form = _settings.Form;
+		}
+		UIStorage.SaveSafe();
 	}
 
 	private bool PresetApplies => ThemePresets.Palette( Palette ).IsDark == _runningDark;
@@ -279,12 +308,7 @@ public sealed class ThemeService
 
 	private void ApplyMode( FrameworkElement root )
 	{
-		root.RequestedTheme = _settings.Mode switch
-		{
-			AppThemeMode.Dark => ElementTheme.Dark,
-			AppThemeMode.Light => ElementTheme.Light,
-			_ => ElementTheme.Default,
-		};
+		root.RequestedTheme = ThemePresets.Palette( Palette ).IsDark ? ElementTheme.Dark : ElementTheme.Light;
 		if( _ownedBackgrounds.TryGetValue( root, out SolidColorBrush? owned ) )
 			owned.Color = PageBackgroundFor( root.ActualTheme );
 	}

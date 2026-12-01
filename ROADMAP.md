@@ -1,7 +1,7 @@
 # Roadmap: every HackPDM page designed in Figma and matched in the app
 
 **Goal:** Every HackPDM page and shared control has a Figma design (light and dark) and the app matches it, with all color coming from one Material color system that the theme presets and Theme Editor control.
-**Status:** M4 done: Dependency Graph, Search and Status designed in Penpot, restyled, linked with the sync tool and checked on screen. Next: M5, step 5.1 Login/ProfileManagerView. Updated 2026-11-25.
+**Status:** M5 in progress: 5.1 Login done; 5.2–5.4 (Configuration with its Odoo and Local Folders forms) restyled, Penpot frames "Configuration — Light/Dark" built and linked (all in sync), checked on screen. Next: 5.5 Settings/ApplicationSettingsView. Updated 2026-12-01.
 
 ## Plan
 - **Design file:** Penpot (local, http://localhost:9001) from here on; colors as a "HackPDM colors" token set per preset, components on a Components page, frames per page. The Figma file "HackPDM — Uno Material Design" (https://www.figma.com/design/qeptbte8bdjojuGv6mc6FN) keeps the Colors page and File Manager frames built so far.
@@ -62,10 +62,10 @@
 ## Phase 5: Settings and account pages (reaches M5)
 | Step | Size | Page | Status |
 |---|---|---|---|
-| 5.1 | standard | Login/ProfileManagerView | |
-| 5.2 | simple | Settings/ConfigurationView | |
-| 5.3 | simple | Settings/OdooSettingsView | |
-| 5.4 | simple | Settings/HackSettingsView | |
+| 5.1 | standard | Login/ProfileManagerView | done |
+| 5.2 | simple | Settings/ConfigurationView | done |
+| 5.3 | simple | Settings/OdooSettingsView | done |
+| 5.4 | simple | Settings/HackSettingsView | done |
 | 5.5 | simple | Settings/ApplicationSettingsView | |
 | 5.6 | standard | Settings/OdooFileTypeManagerView | |
 | 5.7 | standard | Settings/StatusSettingsView | |
@@ -81,13 +81,17 @@
 | 6.3 | simple | git commit | |
 
 ## Decisions
+- 2026-12-01: The Linux desktop build renders with Vulkan instead of OpenGL (GLX), which crashed at random with "GLXBadContext" on NVIDIA; Uno falls back to software rendering without Vulkan, and `HACKPDM_X11_OPENGL=1` brings OpenGL back (`Platforms/Desktop/Program.cs`). The theme defaults to following the system light/dark setting, and choosing a preset in the Theme Editor saves at once.
+- 2026-12-01: The main window remembers its size per page. Defaults: Configuration 1000×900, Profile Manager 1000×600, File Manager and Dependency Graph maximized (`UiSettings.DefaultPresets`). Leaving a page or closing the app saves that page's size and maximized state; a page the user hasn't sized or maximized starts at its default (`WindowHelper.Preset`, `SwitchMainWindowPage`). The window keeps its position when switching pages. Drawer-driven growth isn't saved as a page size.
+- 2026-12-01: Steps 5.2–5.4 were done together: OdooSettingsView and HackSettingsView only appear inside ConfigurationView, so one Penpot frame pair ("Configuration — Light/Dark") covers all three, with one manifest entry per view. Fields are outlined text fields with the label inside (Header); Save is a right-aligned filled button; Browse… is outlined.
+- 2026-12-01: The Login page banner is the shared banner style instead of a WinUI InfoBar: info and success Secondary Container, warnings Tertiary Container, errors Error Container, chosen with its icon and text colors in ProfileManagerView.xaml.cs and repainted on theme changes. The Windows target can't be built on Linux (Uno UNOB0014); it is built on Windows before the milestone commit.
 - 2026-11-25: Status log colors follow the banners: info Primary, warnings Tertiary (active pill Tertiary Container), errors Error (active pill Error Container); idle pills are outlined like chips. Set in StatusDialogView.xaml.cs from theme brushes, repainted on theme changes.
 - 2026-11-25: Uno Material has no outlined dropdown and its ComboBox style ignores Header, so `HackControls.xaml` has its own `HackOutlinedComboBoxStyle` (56px outlined box, Header as the label inside, Primary border when focused or open), linked to the "Text field" (Kind=Select) component; every dropdown uses it from now on.
 - 2026-11-25: Step 4.1 was committed early, together with sync tool phase 4, because the graph view carries both the restyle and the sync markers (user choice); milestone 4's own commit (4.4) covers 4.2–4.3.
 - 2026-11-25: Design and code are kept in step by `tools/WyrmpdmSync` (Penpot API + access token, both ways): preset colors and shape values ↔ tokens, components ↔ `HackControls.xaml` styles, views ↔ frames through `pp:Id` markers. New pages should be linked the same way (see `design/README.md`).
 - 2026-11-25: The dependency graph's colors come from the active Material scheme, Theme Editor changes included (`GraphThemes.FromScheme`): canvas Surface, boxes Surface Container with an Outline Variant border, links Outline, highlight / ports / clicked box Primary, chosen files' border Tertiary. The file-kind header colors and shadows stay fixed per preset because they carry meaning.
 - 2026-11-25: Graph direction (Children / Parents / Both) is a set of filter chips that act like radio buttons (`DirectionChip_Click` re-checks the chosen one).
-- 2026-11-25: On-screen checks use the `net10.0-desktop` build (`Src/HackPDM/bin/x64/Debug/net10.0-desktop/HackPDM.exe`); the WinUI exe started directly, outside Visual Studio, crashes at startup (XAML 0xc000027b) before any page loads.
+- 2026-11-25: On-screen checks use the `net10.0-desktop` build (`Src/HackPDM/bin/x64/Debug/net10.0-desktop/HackPDM.exe`); the WinUI exe started directly, outside Visual Studio, crashes at startup (XAML 0xc000027b) before any page loads. On Linux: `dotnet Src/HackPDM/bin/x64/Debug/net10.0-desktop/HackPDM.dll` (the `HackPDM` launcher needs `DOTNET_ROOT` because .NET is the snap install).
 - 2026-11-25: Design work moves from Figma (Starter plan's MCP limit) to Penpot. The design file lives on Penpot cloud and is driven through a custom MCP connector; `docker-compose.yaml` runs a local Penpot 2.18 with its MCP server, which is kept but not used for the file. `.mcp.json` holds a personal access token, so it is git-ignored. Colors are Penpot tokens and library colors, values copied from `ThemePresets`.
 - 2026-11-25: Penpot tokens are named per preset (`Light.Primary`, `Dark.Primary`, `NavyBlue.Primary`) in three always-active sets ("HackPDM colors/Light", "/Dark", "/Navy blue"), not one name switched by themes: a token set applies to the whole file, so light and dark frames could not sit side by side otherwise. A frame for another preset rebinds to that preset's tokens, as in Figma.
 - 2026-11-25: Every component is one variant set with a `Theme` property (Light, Dark) plus its own properties; each set sits on a section board with the Light background behind the light row and the Dark background behind the dark row.

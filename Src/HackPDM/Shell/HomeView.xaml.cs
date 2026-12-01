@@ -145,7 +145,7 @@ public sealed partial class HomeView : Page
 	private void ApplyWindowPreset( Window window, string config )
 	{
 		var (minWidth, minHeight) = ActiveDrawerMinimums();
-		WindowHelper.ApplyMainWindowPagePreset( window, config, minWidth, minHeight );
+		WindowHelper.SwitchMainWindowPage( window, config, minWidth, minHeight );
 	}
 
 	internal void CaptureLayoutState()

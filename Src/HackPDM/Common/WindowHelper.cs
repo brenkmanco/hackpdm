@@ -97,13 +97,15 @@ public static partial class WindowHelper
 		int defaultW = fallback?.PositionAndSize.z is > 0 ? fallback.PositionAndSize.z : 900;
 		int defaultH = fallback?.PositionAndSize.w is > 0 ? fallback.PositionAndSize.w : 620;
 
+		// A preset the user hasn't sized, moved or maximized yet starts from the defaults (size and maximized state),
+		// so changing a default reaches people whose settings file still holds an older default.
 		bool savedSizeValid = saved is not null && saved.PositionAndSize.z >= minW && saved.PositionAndSize.w >= minH;
-		int width = savedSizeValid ? saved!.PositionAndSize.z : defaultW;
-		int height = savedSizeValid ? saved!.PositionAndSize.w : defaultH;
-
 		bool hasSavedSize = saved is { HasSavedSize: true } && savedSizeValid;
 		bool hasSavedPos = saved is { HasSavedPosition: true };
-		bool isMaximized = saved is { IsMaximized: true };
+		bool userSet = hasSavedSize || hasSavedPos;
+		int width = hasSavedSize ? saved!.PositionAndSize.z : defaultW;
+		int height = hasSavedSize ? saved!.PositionAndSize.w : defaultH;
+		bool isMaximized = userSet ? saved is { IsMaximized: true } : fallback is { IsMaximized: true };
 		string title = !string.IsNullOrWhiteSpace( saved?.Title )
 			? saved.Title
 			: ( fallback?.Title ?? "Window" );
@@ -357,24 +359,16 @@ public static partial class WindowHelper
 		}
 	}
 
+	/// <summary>
+	/// Sizes the main window for the first page it shows and tracks it under that page's preset, so the window's size
+	/// and maximized state are remembered per page (see <see cref="SwitchMainWindowPage"/>).
+	/// </summary>
 	public static WindowPreset ApplyMainWindowStartupState( Window window, string initialPagePresetKey )
 	{
-		WindowPreset mainPreset = Preset( Presets.MainWindow );
-		WindowPreset pagePreset = Preset( initialPagePresetKey );
-
-		WindowPreset target = mainPreset.HasSavedSize || mainPreset.HasSavedPosition || mainPreset.IsMaximized
-			? mainPreset with
-			{
-				Title = pagePreset.Title,
-				Width = mainPreset.HasSavedSize ? mainPreset.Width : pagePreset.Width,
-				Height = mainPreset.HasSavedSize ? mainPreset.Height : pagePreset.Height,
-				MinWidth = Math.Max( mainPreset.MinWidth, pagePreset.MinWidth ),
-				MinHeight = Math.Max( mainPreset.MinHeight, pagePreset.MinHeight ),
-			}
-			: pagePreset;
-
-		ApplyPreset( window, target );
-		return target;
+		WindowPreset preset = Preset( initialPagePresetKey );
+		ApplyPreset( window, preset );
+		TrackWindow( window, initialPagePresetKey );
+		return preset;
 	}
 
 	public static void FinishActivation( Window window, WindowPreset preset )
@@ -416,36 +410,41 @@ public static partial class WindowHelper
 		}
 	}
 
-	public static void ApplyMainWindowPagePreset( Window window, string pagePresetKey, int minWidthDip = 0, int minHeightDip = 0 )
+	/// <summary>
+	/// Moves the main window to another page's preset: the size (or maximized state) the window has now is saved for
+	/// the page being left, then the next page's saved size is applied, or its default if the user hasn't set one.
+	/// The window stays where it is. Opening a drawer can still grow the window to the given minimums; that growth is
+	/// not remembered as the page's size.
+	/// </summary>
+	public static void SwitchMainWindowPage( Window window, string pagePresetKey, int minWidthDip = 0, int minHeightDip = 0 )
 	{
 		WindowPreset pagePreset = Preset( pagePresetKey );
 		window.Title = pagePreset.Title;
 		if( window.AppWindow is not { } appWindow )
 			return;
-		if( IsWindowMaximized( appWindow ) )
-			return;
 
-		WindowConfigData? mainCfg = UIStorage.GlobalData.Win.PresetWindowConfig.GetValueOrDefault( Presets.MainWindow );
-		bool userPinnedSize = mainCfg is { HasSavedSize: true };
-
-		int reqMinW = Math.Max( pagePreset.MinWidth, minWidthDip );
-		int reqMinH = Math.Max( pagePreset.MinHeight, minHeightDip );
-
-		if( userPinnedSize )
+		bool samePage = Trackers.TryGetValue( window, out WindowStateTracker? tracker )
+			&& string.Equals( tracker.PresetKey, pagePresetKey, StringComparison.Ordinal );
+		if( !samePage )
 		{
-			EnsureMinimumSize( window, reqMinW, reqMinH );
-			return;
+			RetargetTrackedWindow( window, pagePresetKey );
+			UIStorage.SaveSafe();
+			pagePreset = Preset( pagePresetKey );
+
+			bool maximizedNow = IsWindowMaximized( appWindow );
+			if( !( maximizedNow && pagePreset.IsMaximized ) )
+			{
+				WindowPreset target = pagePreset with { HasSavedPosition = false };
+				ApplyPreset( window, target, forceRestoreIfMaximized: true );
+				FinishActivation( window, target );
+			}
 		}
 
-		double scale = GetDpiScale( window );
-		var sizePx = appWindow.Size;
-		int curDipW = sizePx.Width > 0 ? PhysicalToDip( sizePx.Width, scale ) : 0;
-		int curDipH = sizePx.Height > 0 ? PhysicalToDip( sizePx.Height, scale ) : 0;
-
-		int targetDipW = Math.Max( curDipW, Math.Max( pagePreset.Width, minWidthDip ) );
-		int targetDipH = Math.Max( curDipH, Math.Max( pagePreset.Height, minHeightDip ) );
-		if( targetDipW > curDipW || targetDipH > curDipH )
-			ResizeWindow( window, targetDipW, targetDipH );
+		if( IsWindowMaximized( appWindow ) )
+			return;
+		int reqMinW = Math.Max( pagePreset.MinWidth, minWidthDip );
+		int reqMinH = Math.Max( pagePreset.MinHeight, minHeightDip );
+		EnsureMinimumSize( window, reqMinW, reqMinH );
 	}
 
 	public static void TrackWindow( Window window, string presetKey )

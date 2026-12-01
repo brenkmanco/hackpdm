@@ -40,6 +40,8 @@ public sealed partial class HackApp : Application
 		SupplementalBindableMetadataProvider.Install();
 #endif
 		RegisterCrashHandlers();
+		// before RequestedTheme is set below it still holds the system's light/dark setting
+		ThemeService.SystemIsDark = RequestedTheme == ApplicationTheme.Dark;
 		ThemeSettings savedTheme = ThemeService.ReadSavedSettings();
 		var (palette, form) = ThemeService.StartupTheme( savedTheme );
 		bool dark = ThemePresets.Palette( palette ).IsDark;
@@ -124,7 +126,6 @@ public sealed partial class HackApp : Application
 		Window.Closed += Window_Closed;
 
 		WindowPreset startupPreset = WindowHelper.ApplyMainWindowStartupState( Window, WindowHelper.Presets.ProfileManager );
-		WindowHelper.TrackWindow( Window, WindowHelper.Presets.MainWindow );
 		Window.Activate();
 		WindowHelper.FinishActivation( Window, startupPreset );
 
