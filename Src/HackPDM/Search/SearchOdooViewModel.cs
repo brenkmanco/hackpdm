@@ -68,7 +68,7 @@ public sealed partial class SearchOdooViewModel(
 			return;
 		CheckedOutMe = false;
 		DeletedRemotely = false;
-		SelectedComparer = OperatorList.FirstOrDefault();
+		// The name comparer is left as chosen: the local scan matches by name itself (audit S4-01/S4-04).
 	}
 
 	public bool AreRemoteFiltersEnabled => !LocalOnly;

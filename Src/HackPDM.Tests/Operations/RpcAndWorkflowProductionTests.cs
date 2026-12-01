@@ -1301,6 +1301,54 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.Contains( nameof( HpVersionProperty.entry_id ), propCall.Args[ 6 ].GetRawText() );
 	}
 
+	// audit S4-01: "Local only" must ask the server about the local names themselves, not the typed text with
+	// the selected comparer, or files that are on the server are listed as local-only
+	[Fact]
+	public async Task EntrySearchService_LocalOnly_MatchesServerByLocalNames_WhateverTheComparer()
+	{
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpEntry.ModelName && call.ModelMethod == "search_read" )
+			{
+				return new object[]
+				{
+					new Dictionary<string, object?> { [ "id" ] = 5, [ "name" ] = "bracket-a.sldprt", [ "directory_complete_name" ] = "root / Parts" },
+				};
+			}
+			return Array.Empty<object>();
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		string parts = Path.Combine( env.Vault, "Parts" );
+		Directory.CreateDirectory( parts );
+		File.WriteAllText( Path.Combine( parts, "Bracket-A.sldprt" ), "on the server" );
+		File.WriteAllText( Path.Combine( parts, "Local-B.txt" ), "only here" );
+
+		List<SearchRow> rows = await new EntrySearchService().SearchAsync( new EntrySearchQuery(
+			"-", "=", false, false, LocalOnly: true, 50, [] ) );
+
+		SearchRow row = Assert.Single( rows );
+		Assert.Equal( "Local-B.txt", row.Name );
+		RpcCall lookup = Assert.Single( server.Calls, c => c.Model == HpEntry.ModelName && c.ModelMethod == "search_read" );
+		string domain = lookup.Args[ 5 ].GetRawText();
+		Assert.Contains( "=ilike", domain );
+		Assert.Contains( "Bracket-A.sldprt", domain );
+		Assert.DoesNotContain( "\"-\"", domain );
+	}
+
+	[Fact]
+	public async Task EntrySearchService_LocalOnly_ServerFailure_IsReportedNotTreatedAsNoMatches()
+	{
+		await using MockOdooServer server = new( call =>
+			call.Model == HpEntry.ModelName && call.ModelMethod == "search_read"
+				? new MockHttpResponse( 200, "OK", JsonRpcErrorBody( "AccessError", "denied" ) )
+				: Array.Empty<object>() );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		File.WriteAllText( Path.Combine( env.Vault, "anything.txt" ), "x" );
+
+		await Assert.ThrowsAsync<InvalidOperationException>( () => new EntrySearchService().SearchAsync(
+			new EntrySearchQuery( "", "=", false, false, LocalOnly: true, 50, [] ) ) );
+	}
+
 	[Fact]
 	public async Task EntryDetailsService_And_DirectoryTreeService_LoadExpectedData()
 	{
