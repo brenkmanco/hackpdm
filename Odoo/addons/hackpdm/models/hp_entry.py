@@ -298,10 +298,13 @@ class hp_entry(models.Model):
 
     def _compute_latest_release(self):
         for record in self:
-            if record.release_ids:
-                latest_versions = record.version_ids.sorted(key=lambda x: x.id, reverse=True)
-                latest_version = latest_versions.first_helper(lambda x: x.release_id != False)
-                record.latest_release_id = latest_version.release_id
+            releases = record.release_ids
+            if releases:
+                # Newest released version wins; ties on the same version go to the latest release.
+                record.latest_release_id = releases.sorted(
+                    key=lambda r: (r.release_version_id.id or 0, r.release_stamp or fields.Datetime.from_string('1970-01-01'), r.id),
+                    reverse=True,
+                )[0]
             else:
                 record.latest_release_id = False
 

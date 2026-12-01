@@ -421,6 +421,14 @@ class TestServerFunctions(TransactionCase):
         self.assertEqual(review.release_id.release_user_id, self.alice)
         self.assertEqual(review.release_id.reviewer_user_id, self.env.user)
 
+        # Audit S7-01: a released file must still list in its folder and report its latest release.
+        entry = self.bracket_v1.entry_id
+        entry.invalidate_recordset()
+        self.assertEqual(entry.latest_release_id, review.release_id)
+        listing = self.env["hp.directory"].get_entries([entry.dir_id.id, False])
+        self.assertIn(entry.name, listing)
+        self.assertEqual(listing[entry.name]["release"], review.release_id.id)
+
     def test_release_review_admin_reject_persists_without_release(self):
         review = self._create_release_review()
         self._next_rpc()
