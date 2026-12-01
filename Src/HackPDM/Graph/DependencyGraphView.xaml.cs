@@ -504,12 +504,7 @@ public sealed partial class DependencyGraphView : Page
 	}
 
 	private void BranchLinesToggle_Click( object sender, RoutedEventArgs e )
-	{
-		bool show = GraphBranchLinesToggle.IsChecked == true;
-		AppComposition.Theme.SetShowTreeBranchLines( show );
-		UIStorage.SaveSafe();
-		TreeBranchGuides.RefreshTree( FolderTree, showLines: show, selectedNode: CurrentSelectedFolderNode, updateSelection: true );
-	}
+		=> TreeBranchGuides.SaveShowLines( FolderTree, GraphBranchLinesToggle.IsChecked == true, CurrentSelectedFolderNode );
 
 	/// <summary>
 	/// The direction chips work like radio buttons: a click picks that direction, and clicking the chosen chip
@@ -525,16 +520,10 @@ public sealed partial class DependencyGraphView : Page
 	}
 
 	private void ExpandAllFolders_Click( object sender, RoutedEventArgs e )
-	{
-		FolderTree.SetAllExpanded( true );
-		TreeBranchGuides.RefreshTree( FolderTree, selectedNode: CurrentSelectedFolderNode, updateSelection: true );
-	}
+		=> TreeBranchGuides.SetAllExpanded( FolderTree, true, CurrentSelectedFolderNode );
 
 	private void CollapseAllFolders_Click( object sender, RoutedEventArgs e )
-	{
-		FolderTree.SetAllExpanded( false );
-		TreeBranchGuides.RefreshTree( FolderTree, selectedNode: CurrentSelectedFolderNode, updateSelection: true );
-	}
+		=> TreeBranchGuides.SetAllExpanded( FolderTree, false, CurrentSelectedFolderNode );
 
 	private void ApplyGraphPaneLayout()
 	{

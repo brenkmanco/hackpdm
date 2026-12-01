@@ -164,8 +164,7 @@ public static class VersionFileService
 
 			if( !conflictsToVerify.IsEmpty )
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 				var conflictList = conflictsToVerify.ToList();
 				HashSet<string> known;
 				try
@@ -249,8 +248,7 @@ public static class VersionFileService
 						new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = token },
 						async ( version, ct ) =>
 						{
-							if( pause is not null )
-								await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
+							await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
 							bool ok;
 							using( OperationPauseController.EnterScope( pause ) )
 								ok = await version.DownloadFileAsync( ct ).ConfigureAwait( false );

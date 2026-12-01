@@ -65,19 +65,6 @@ class hp_directory(models.Model):
         string='entries',
     )
 
-    # parent_path_temp = fields.Char(
-    #     compute='_compute_parent_path',
-    #     recursive=True,
-    #     store=True,
-    # )
-    # @api.depends('parent_id')
-    # def _compute_parent_path(self):
-    #     for directory in self:
-    #         if directory.parent_id:
-    #             directory.parent_path_temp = f'{directory.parent_id.id}/{directory.id}/'
-    #         else:
-    #             directory.parent_path_temp = f'{directory.id}/'
-
     def init(self):
         """Creates the case-insensitive unique index on (parent_id, lower(name)) at install/upgrade.
 
@@ -108,80 +95,6 @@ class hp_directory(models.Model):
                 directory.complete_name = directory.name
                 directory.full_path = directory.name
 
-    @api.model
-    def _get_record_for_filepath(self, value, is_parent_path):
-        """ the client will pass a filepath here and then search for the filepath
-            that is applicable and return the record that it matches
-            is_parent_path indicates it is trying to find it via the parent_path
-            false means it'll try to find it by the complete_name
-        """
-        if is_parent_path:
-            if value is str:
-                split_directories = value.split(' / ')
-                split_directories[0] = "root"
-                # should look like 'root / Categories'
-                value = " / ".join(split_directories)
-            record = self.env['hp.directory'].search([('complete_name', '=', value)])[0]
-        else:
-            if value is str:
-                split_directories = value.split(' / ')
-                if split_directories[0] == "0" or split_directories[0] == "":
-                    split_directories = split_directories[1:]
-
-                # should look like '1/5/10/
-                value = "/".join(split_directories) + "/"
-            record = self.env['hp.directory'].search([('parent_path', '=', value)])[0]
-        return record
-
-    @api.model
-    def get_dir_id_for_filepath(self, value):
-        """Finds the folder whose parent_path matches the given path and returns its id.
-
-        Args:
-            value (str): The folder's parent_path, the ids of the folder and its ancestors joined by
-                "/" with a trailing "/" (e.g. "1/5/10/"). A " / " separated form is meant to be
-                converted first, but that branch never runs (it tests ``value is str``).
-
-        Returns:
-            int: The hp.directory id.
-
-        Raises:
-            IndexError: No folder has that parent_path.
-        """
-        record = self._get_record_for_filepath(value, False)
-        return record.id
-
-    @api.model
-    def get_dir_id_for_parentpath(self, value):
-        """Finds the folder whose complete_name matches the given path and returns its id.
-
-        Despite its name this searches complete_name ("root / Projects / Parts"), not parent_path.
-
-        Args:
-            value (str): The folder's complete_name, names joined by " / " starting at "root".
-
-        Returns:
-            int: The hp.directory id.
-
-        Raises:
-            IndexError: No folder has that complete_name.
-        """
-        record = self._get_record_for_filepath(value, True)
-        return record.id
-
-    @api.model
-    def get_directories(self, value=None):
-        """Placeholder kept for older clients; does nothing.
-
-        Args:
-            value (Any, optional): Ignored. Defaults to None.
-
-        Returns:
-            None: always.
-        """
-        pass
-
-    #logging.basicConfig(level=logging.DEBUG)
 
     @api.model
     def _get_entry_dict(self, directory, withDetails, showInactive=False):
@@ -237,34 +150,7 @@ class hp_directory(models.Model):
         if withEntries:
             directory_dict["entries"] = self._get_entry_dict(directory, False)
 
-        #logging.info(f'\n{dict_ids}\n')
         return directory_dict
-
-    @api.model
-    def get_children_directories(self, value):
-        """Returns a folder's whole sub-tree, with entries, found by its path.
-
-        Not usable as written: it calls ``_get_record_for_filepath(value)`` without the required
-        ``is_parent_path`` argument, so every call raises TypeError. The client uses
-        :meth:`get_children_directories_by_id` instead.
-
-        Args:
-            value (str): The folder's path.
-
-        Returns:
-            dict | None: The tree as built by ``_recurse_directories``, or None when no folder matches.
-
-        Raises:
-            TypeError: Always (see above).
-        """
-        # import pdb
-        # pdb.set_trace()
-        record = self._get_record_for_filepath(value)
-        if record:
-            dict_ids = self._recurse_directories(record, True)
-            return dict_ids
-        else:
-            return None
 
     @api.model
     def get_children_directories_by_id(self, value, withEntries):
@@ -290,24 +176,6 @@ class hp_directory(models.Model):
             directory_dict = self._recurse_directories(record, withEntries)
 
         return directory_dict
-
-    @api.model
-    def get_dir_ids_for_filepaths(self, values):
-        """Resolves several parent_path strings to folder ids, one :meth:`get_dir_id_for_filepath` each.
-
-        Args:
-            values (list[str]): parent_path strings ("1/5/10/").
-
-        Returns:
-            list[int]: The hp.directory ids, in the same order.
-
-        Raises:
-            IndexError: One of the paths matches no folder.
-        """
-        list_ids = []
-        for value in values:
-            list_ids.append(self.get_dir_id_for_filepath(value))
-        return list_ids
 
     @api.model
     def get_entries(self, value):
@@ -492,44 +360,3 @@ class hp_directory(models.Model):
         root = records[0]
         last_dir = self._recurse_directories_finding(root, paths, 0, True, [])
         return last_dir
-
-    @api.model
-    def create_new_details(self, paths):
-        """Unfinished: walks the path like :meth:`last_available_directory` but returns nothing.
-
-        Args:
-            paths (list[str] | list[list[str]]): Folder names from the vault root down.
-
-        Returns:
-            None: always (the walk result is discarded).
-
-        Raises:
-            UserError: ``paths`` is empty.
-        """
-        details = {}
-        
-        if paths and type(paths[0]) == list:
-            paths = paths[0]
-        if not paths:
-            raise UserError("Expected a path of folder names, got an empty one.")
-        paths[0] = "root"
-
-        records = self.env["hp.directory"].search([("id", "=", 1)])
-        root = records[0]
-        details = self._recurse_directories_finding(root, paths, 0, False, [])
-
-
-    @api.model_create_multi
-    def create_new_directories(self):
-        """Placeholder; does nothing.
-
-        Args:
-            None.
-
-        Returns:
-            None: always.
-        """
-        pass
-
-# file name, file path, checksum, attachment_id (for latest version)
-# on hack loop through and download to directory

@@ -87,21 +87,12 @@ public class LayoutSyncTests
 		};
 		foreach( JsonObject extra in extraBarChildren )
 			objects[ extra[ "id" ]!.ToString() ] = extra;
-		return PenpotFile.Parse( new JsonObject
+		return Fakes.FileOf( PageId, "Screen", objects, components: new JsonObject
 		{
-			[ "id" ] = Fakes.FileId.ToString(), [ "name" ] = "test", [ "revn" ] = 1, [ "vern" ] = 0,
-			[ "data" ] = new JsonObject
+			[ "c" ] = new JsonObject
 			{
-				[ "pages" ] = new JsonArray( PageId.ToString() ),
-				[ "pages-index" ] = new JsonObject { [ PageId.ToString() ] = new JsonObject { [ "name" ] = "Screen", [ "objects" ] = objects } },
-				[ "components" ] = new JsonObject
-				{
-					[ "c" ] = new JsonObject
-					{
-						[ "id" ] = component, [ "name" ] = "Button", [ "main-instance-id" ] = main, [ "main-instance-page" ] = PageId.ToString(),
-						[ "variant-properties" ] = new JsonArray( new JsonObject { [ "name" ] = "Theme", [ "value" ] = "Light" }, new JsonObject { [ "name" ] = "Type", [ "value" ] = "Filled" } ),
-					},
-				},
+				[ "id" ] = component, [ "name" ] = "Button", [ "main-instance-id" ] = main, [ "main-instance-page" ] = PageId.ToString(),
+				[ "variant-properties" ] = new JsonArray( new JsonObject { [ "name" ] = "Theme", [ "value" ] = "Light" }, new JsonObject { [ "name" ] = "Type", [ "value" ] = "Filled" } ),
 			},
 		} );
 	}
@@ -434,7 +425,6 @@ public class LayoutSyncTests
 		const string panelId = "f1000000-0000-0000-0000-000000000002";
 		const string richId = "f1000000-0000-0000-0000-000000000003";
 
-		static JsonObject Token( string name, string value ) => new() { [ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = name, [ "type" ] = "color", [ "value" ] = value };
 		JsonObject objects = new()
 		{
 			[ frameId ] = new JsonObject { [ "id" ] = frameId, [ "type" ] = "frame", [ "name" ] = "Screen — Light", [ "parent-id" ] = Guid.Empty.ToString(), [ "shapes" ] = new JsonArray( panelId ) },
@@ -467,26 +457,17 @@ public class LayoutSyncTests
 				},
 			},
 		};
-		PenpotFile file = PenpotFile.Parse( new JsonObject
+		PenpotFile file = Fakes.FileOf( PageId, "Screen", objects, new JsonObject
 		{
-			[ "id" ] = Fakes.FileId.ToString(), [ "name" ] = "test", [ "revn" ] = 1, [ "vern" ] = 0,
-			[ "data" ] = new JsonObject
+			[ "S-Light" ] = new JsonObject
 			{
-				[ "pages" ] = new JsonArray( PageId.ToString() ),
-				[ "pages-index" ] = new JsonObject { [ PageId.ToString() ] = new JsonObject { [ "name" ] = "Screen", [ "objects" ] = objects } },
-				[ "tokens-lib" ] = new JsonObject
+				[ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = "HackPDM colors/Light",
+				[ "tokens" ] = new JsonObject
 				{
-					[ "S-Light" ] = new JsonObject
-					{
-						[ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = "HackPDM colors/Light",
-						[ "tokens" ] = new JsonObject
-						{
-							[ "Light.SurfaceContainer" ] = Token( "Light.SurfaceContainer", "#EEEDF4" ),
-							[ "Light.SurfaceContainerHigh" ] = Token( "Light.SurfaceContainerHigh", "#E8E7EF" ),
-							[ "Light.Outline" ] = Token( "Light.Outline", "#757780" ),
-							[ "Light.OutlineVariant" ] = Token( "Light.OutlineVariant", "#C5C6D0" ),
-						},
-					},
+					[ "Light.SurfaceContainer" ] = Fakes.Token( "Light.SurfaceContainer", "#EEEDF4" ),
+					[ "Light.SurfaceContainerHigh" ] = Fakes.Token( "Light.SurfaceContainerHigh", "#E8E7EF" ),
+					[ "Light.Outline" ] = Fakes.Token( "Light.Outline", "#757780" ),
+					[ "Light.OutlineVariant" ] = Fakes.Token( "Light.OutlineVariant", "#C5C6D0" ),
 				},
 			},
 		} );
@@ -608,15 +589,7 @@ public class LayoutSyncTests
 				[ "applied-tokens" ] = new JsonObject { [ "fill" ] = "Dark.SurfaceContainer" },
 			},
 		};
-		PenpotFile driftFile = PenpotFile.Parse( new JsonObject
-		{
-			[ "id" ] = Fakes.FileId.ToString(), [ "name" ] = "test", [ "revn" ] = 1, [ "vern" ] = 0,
-			[ "data" ] = new JsonObject
-			{
-				[ "pages" ] = new JsonArray( PageId.ToString() ),
-				[ "pages-index" ] = new JsonObject { [ PageId.ToString() ] = new JsonObject { [ "name" ] = "Screen", [ "objects" ] = objects } },
-			},
-		} );
+		PenpotFile driftFile = Fakes.FileOf( PageId, "Screen", objects );
 
 		const string driftView = """
 			<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:pp="urn:wyrmpdm:penpot-sync">
@@ -679,7 +652,6 @@ public class LayoutSyncTests
 	{
 		const string lightFrame = "f3000000-0000-0000-0000-000000000001", darkFrame = "f3000000-0000-0000-0000-000000000002";
 		const string lightBox = "f3000000-0000-0000-0000-000000000011", darkBox = "f3000000-0000-0000-0000-000000000021";
-		static JsonObject Token( string name, string value ) => new() { [ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = name, [ "type" ] = "color", [ "value" ] = value };
 		PenpotFile BuildFile( bool includeLightTarget, bool includeDarkTarget )
 		{
 			JsonObject objects = new()
@@ -699,25 +671,16 @@ public class LayoutSyncTests
 					[ "applied-tokens" ] = new JsonObject { [ "fill" ] = "Dark.SurfaceContainer" },
 				},
 			};
-			JsonObject lightTokens = new() { [ "Light.SurfaceContainer" ] = Token( "Light.SurfaceContainer", "#EEEDF4" ) };
+			JsonObject lightTokens = new() { [ "Light.SurfaceContainer" ] = Fakes.Token( "Light.SurfaceContainer", "#EEEDF4" ) };
 			if( includeLightTarget )
-				lightTokens[ "Light.Primary" ] = Token( "Light.Primary", "#485E92" );
-			JsonObject darkTokens = new() { [ "Dark.SurfaceContainer" ] = Token( "Dark.SurfaceContainer", "#1E1F25" ) };
+				lightTokens[ "Light.Primary" ] = Fakes.Token( "Light.Primary", "#485E92" );
+			JsonObject darkTokens = new() { [ "Dark.SurfaceContainer" ] = Fakes.Token( "Dark.SurfaceContainer", "#1E1F25" ) };
 			if( includeDarkTarget )
-				darkTokens[ "Dark.Primary" ] = Token( "Dark.Primary", "#B0C6FF" );
-			return PenpotFile.Parse( new JsonObject
+				darkTokens[ "Dark.Primary" ] = Fakes.Token( "Dark.Primary", "#B0C6FF" );
+			return Fakes.FileOf( PageId, "Screen", objects, new JsonObject
 			{
-				[ "id" ] = Fakes.FileId.ToString(), [ "name" ] = "test", [ "revn" ] = 1, [ "vern" ] = 0,
-				[ "data" ] = new JsonObject
-				{
-					[ "pages" ] = new JsonArray( PageId.ToString() ),
-					[ "pages-index" ] = new JsonObject { [ PageId.ToString() ] = new JsonObject { [ "name" ] = "Screen", [ "objects" ] = objects } },
-					[ "tokens-lib" ] = new JsonObject
-					{
-						[ "S-Light" ] = new JsonObject { [ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = "HackPDM colors/Light", [ "tokens" ] = lightTokens },
-						[ "S-Dark" ] = new JsonObject { [ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = "HackPDM colors/Dark", [ "tokens" ] = darkTokens },
-					},
-				},
+				[ "S-Light" ] = new JsonObject { [ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = "HackPDM colors/Light", [ "tokens" ] = lightTokens },
+				[ "S-Dark" ] = new JsonObject { [ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = "HackPDM colors/Dark", [ "tokens" ] = darkTokens },
 			} );
 		}
 		const string initialView = """
@@ -765,24 +728,9 @@ public class LayoutSyncTests
 		const string lightBound = "f4000000-0000-0000-0000-000000000012", darkBound = "f4000000-0000-0000-0000-000000000022";
 		const string compId = "c4000000-0000-0000-0000-000000000001";
 
-		PenpotFile missingDarkFile = PenpotFile.Parse( new JsonObject
+		PenpotFile missingDarkFile = Fakes.FileOf( PageId, "Screen", new JsonObject
 		{
-			[ "id" ] = Fakes.FileId.ToString(), [ "name" ] = "test", [ "revn" ] = 1, [ "vern" ] = 0,
-			[ "data" ] = new JsonObject
-			{
-				[ "pages" ] = new JsonArray( PageId.ToString() ),
-				[ "pages-index" ] = new JsonObject
-				{
-					[ PageId.ToString() ] = new JsonObject
-					{
-						[ "name" ] = "Screen",
-						[ "objects" ] = new JsonObject
-						{
-							[ lightFrame ] = new JsonObject { [ "id" ] = lightFrame, [ "type" ] = "frame", [ "name" ] = "Screen — Light", [ "parent-id" ] = Guid.Empty.ToString(), [ "shapes" ] = new JsonArray() },
-						},
-					},
-				},
-			},
+			[ lightFrame ] = new JsonObject { [ "id" ] = lightFrame, [ "type" ] = "frame", [ "name" ] = "Screen — Light", [ "parent-id" ] = Guid.Empty.ToString(), [ "shapes" ] = new JsonArray() },
 		} );
 		SyncManifest missingManifest = new()
 		{
@@ -831,15 +779,7 @@ public class LayoutSyncTests
 				[ "applied-tokens" ] = new JsonObject { [ "fill" ] = "Dark.Primary" },
 			},
 		};
-		PenpotFile file = PenpotFile.Parse( new JsonObject
-		{
-			[ "id" ] = Fakes.FileId.ToString(), [ "name" ] = "test", [ "revn" ] = 1, [ "vern" ] = 0,
-			[ "data" ] = new JsonObject
-			{
-				[ "pages" ] = new JsonArray( PageId.ToString() ),
-				[ "pages-index" ] = new JsonObject { [ PageId.ToString() ] = new JsonObject { [ "name" ] = "Screen", [ "objects" ] = objects } },
-			},
-		} );
+		PenpotFile file = Fakes.FileOf( PageId, "Screen", objects );
 		const string viewXaml = """
 			<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:pp="urn:wyrmpdm:penpot-sync">
 				<Grid>

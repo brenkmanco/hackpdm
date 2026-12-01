@@ -4,7 +4,6 @@
 	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-	xmlns:conv="using:HackPDM.Common"
 	xmlns:controls="using:HackPDM.Common"
 	xmlns:local="using:HackPDM.Graph"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -18,9 +17,6 @@
 	mc:Ignorable="d pp">
 
 	<Page.Resources>
-		<conv:FileSizeConverter x:Key="FileSizeFormatter" />
-		<conv:LocalDateTimeConverter x:Key="LocalDateFormatter" />
-		<local:ValueTextConverter x:Key="ValueFormatter" />
 		<!--
 			Material look for this screen, built from the Penpot frames "Dependency Graph — Light" / "— Dark".
 			Colors come from the active color preset; the graph canvas takes its colors from the same scheme
@@ -42,24 +38,6 @@
 			<Setter Property="TextTrimming" Value="CharacterEllipsis" />
 			<Setter Property="IsTextSelectionEnabled" Value="True" />
 		</Style>
-		<DataTemplate x:Key="RelatedVersionTemplate" x:DataType="rep:ParentRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind Version}" />
-		</DataTemplate>
-		<DataTemplate x:Key="RelatedNameTemplate" x:DataType="rep:ParentRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-		</DataTemplate>
-		<DataTemplate x:Key="RelatedPathTemplate" x:DataType="rep:ParentRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind BasePath}" TextTrimming="CharacterEllipsis" />
-		</DataTemplate>
-		<DataTemplate x:Key="ChildVersionTemplate" x:DataType="rep:ChildrenRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind Version}" />
-		</DataTemplate>
-		<DataTemplate x:Key="ChildNameTemplate" x:DataType="rep:ChildrenRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-		</DataTemplate>
-		<DataTemplate x:Key="ChildPathTemplate" x:DataType="rep:ChildrenRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind BasePath}" TextTrimming="CharacterEllipsis" />
-		</DataTemplate>
 	</Page.Resources>
 
 	<Grid Margin="12" RowSpacing="12">
@@ -709,41 +687,11 @@
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.HistoryRows}">
 										<tv:TableView.Columns>
-											<tv:TableViewTemplateColumn Width="80" Header="Version">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:HistoryRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Version}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="96" Header="Mod User">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:HistoryRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind ModUser}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="156" Header="Mod Date">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:HistoryRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind ModDate, Converter={StaticResource LocalDateFormatter}}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="80" Header="Size">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:HistoryRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn MinWidth="88" Width="*" Header="Rel Date">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:HistoryRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind RelDate, Converter={StaticResource LocalDateFormatter}}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
+											<tv:TableViewTemplateColumn Width="80" CellTemplate="{StaticResource HistoryVersionCellTemplate}" Header="Version" />
+											<tv:TableViewTemplateColumn Width="96" CellTemplate="{StaticResource HistoryModUserCellTemplate}" Header="Mod User" />
+											<tv:TableViewTemplateColumn Width="156" CellTemplate="{StaticResource HistoryModDateCellTemplate}" Header="Mod Date" />
+											<tv:TableViewTemplateColumn Width="80" CellTemplate="{StaticResource HistorySizeCellTemplate}" Header="Size" />
+											<tv:TableViewTemplateColumn MinWidth="88" Width="*" CellTemplate="{StaticResource HistoryRelDateCellTemplate}" Header="Rel Date" />
 										</tv:TableView.Columns>
 									</tv:TableView>
 								</TabViewItem>
@@ -753,9 +701,9 @@
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.ParentRows}">
 										<tv:TableView.Columns>
-											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource RelatedVersionTemplate}" Header="Version" />
-											<tv:TableViewTemplateColumn Width="200" CellTemplate="{StaticResource RelatedNameTemplate}" Header="Name" />
-											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource RelatedPathTemplate}" Header="Folder Path" />
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource ParentVersionCellTemplate}" Header="Version" />
+											<tv:TableViewTemplateColumn Width="200" CellTemplate="{StaticResource ParentNameCellTemplate}" Header="Name" />
+											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ParentPathCellTemplate}" Header="Folder Path" />
 										</tv:TableView.Columns>
 									</tv:TableView>
 								</TabViewItem>
@@ -765,9 +713,9 @@
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.ChildRows}">
 										<tv:TableView.Columns>
-											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource ChildVersionTemplate}" Header="Version" />
-											<tv:TableViewTemplateColumn Width="200" CellTemplate="{StaticResource ChildNameTemplate}" Header="Name" />
-											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ChildPathTemplate}" Header="Folder Path" />
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource ChildVersionCellTemplate}" Header="Version" />
+											<tv:TableViewTemplateColumn Width="200" CellTemplate="{StaticResource ChildNameCellTemplate}" Header="Name" />
+											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ChildPathCellTemplate}" Header="Folder Path" />
 										</tv:TableView.Columns>
 									</tv:TableView>
 								</TabViewItem>
@@ -777,41 +725,11 @@
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.PropertyRows}">
 										<tv:TableView.Columns>
-											<tv:TableViewTemplateColumn Width="95" Header="Version">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:PropertiesRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Version}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="150" Header="Property">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:PropertiesRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="140" Header="Configuration">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:PropertiesRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Configuration}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="95" Header="Type">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:PropertiesRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Type}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="*" Header="Value">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:PropertiesRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind ValueData, Converter={StaticResource ValueFormatter}}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyVersionCellTemplate}" Header="Version" />
+											<tv:TableViewTemplateColumn Width="150" CellTemplate="{StaticResource PropertyNameCellTemplate}" Header="Property" />
+											<tv:TableViewTemplateColumn Width="140" CellTemplate="{StaticResource PropertyConfigurationCellTemplate}" Header="Configuration" />
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyTypeCellTemplate}" Header="Type" />
+											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource PropertyValueCellTemplate}" Header="Value" />
 										</tv:TableView.Columns>
 									</tv:TableView>
 								</TabViewItem>
@@ -821,69 +739,15 @@
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.VersionRows}">
 										<tv:TableView.Columns>
-											<tv:TableViewTemplateColumn Width="105" Header="Version Id">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Id}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="105" Header="File Size">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind FileSize, Converter={StaticResource FileSizeFormatter}}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="115" Header="Directory Id">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind DirectoryId}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="95" Header="Node Id">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind NodeId}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="95" Header="Entry Id">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind EntryId}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="125" Header="Attachment Id">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind AttachmentId}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="155" Header="Modify Date">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind ModifyDate, Converter={StaticResource LocalDateFormatter}}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="180" Header="Checksum">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Checksum}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="260" Header="Odoo Complete Path">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind OdooCompletePath}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
+											<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource VersionIdCellTemplate}" Header="Version Id" />
+											<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource VersionFileSizeCellTemplate}" Header="File Size" />
+											<tv:TableViewTemplateColumn Width="115" CellTemplate="{StaticResource VersionDirectoryIdCellTemplate}" Header="Directory Id" />
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource VersionNodeIdCellTemplate}" Header="Node Id" />
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource VersionEntryIdCellTemplate}" Header="Entry Id" />
+											<tv:TableViewTemplateColumn Width="125" CellTemplate="{StaticResource VersionAttachmentIdCellTemplate}" Header="Attachment Id" />
+											<tv:TableViewTemplateColumn Width="155" CellTemplate="{StaticResource VersionModifyDateCellTemplate}" Header="Modify Date" />
+											<tv:TableViewTemplateColumn Width="180" CellTemplate="{StaticResource VersionChecksumCellTemplate}" Header="Checksum" />
+											<tv:TableViewTemplateColumn Width="260" CellTemplate="{StaticResource VersionOdooPathCellTemplate}" Header="Odoo Complete Path" />
 										</tv:TableView.Columns>
 									</tv:TableView>
 								</TabViewItem>

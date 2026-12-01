@@ -21,6 +21,56 @@ public static class FileOps
 		}
 	}
 
+	/// <summary>Writes <paramref name="bytes"/> to a unique temp file beside <paramref name="path"/>, then moves it over
+	/// <paramref name="path"/>; the temp file is deleted if any step fails. <paramref name="unixMode"/> is applied to the
+	/// temp file before the move.</summary>
+	public static void WriteAtomic( string path, ReadOnlySpan<byte> bytes, bool flushToDisk = false, UnixFileMode? unixMode = null )
+	{
+		string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+		try
+		{
+			using( FileStream stream = new( tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096 ) )
+			{
+				stream.Write( bytes );
+				stream.Flush( flushToDisk );
+			}
+			MoveOver( tempPath, path, unixMode );
+		}
+		catch
+		{
+			TryDelete( tempPath );
+			throw;
+		}
+	}
+
+	/// <inheritdoc cref="WriteAtomic"/>
+	public static async Task WriteAtomicAsync( string path, byte[] bytes, UnixFileMode? unixMode = null, CancellationToken token = default )
+	{
+		string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+		try
+		{
+			FileStream stream = new( tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true );
+			await using( stream.ConfigureAwait( false ) )
+			{
+				await stream.WriteAsync( bytes, token ).ConfigureAwait( false );
+				await stream.FlushAsync( token ).ConfigureAwait( false );
+			}
+			MoveOver( tempPath, path, unixMode );
+		}
+		catch
+		{
+			TryDelete( tempPath );
+			throw;
+		}
+	}
+
+	private static void MoveOver( string tempPath, string path, UnixFileMode? unixMode )
+	{
+		if( unixMode is { } mode && !OperatingSystem.IsWindows() )
+			File.SetUnixFileMode( tempPath, mode );
+		File.Move( tempPath, path, overwrite: true );
+	}
+
 	public static void ClearReadOnlyIfPresent( string path )
 	{
 		if( string.IsNullOrEmpty( path ) || !Path.Exists( path ) )
@@ -87,17 +137,7 @@ public static class LocalFileWriter
 			}
 			Directory.CreateDirectory( Path.GetDirectoryName( target )! );
 			FileOps.ClearReadOnlyIfPresent( target );
-			string tempPath = $"{target}.{Guid.NewGuid():N}.tmp";
-			try
-			{
-				File.WriteAllBytes( tempPath, file.FileContents );
-				File.Move( tempPath, target, overwrite: true );
-			}
-			catch
-			{
-				FileOps.TryDelete( tempPath );
-				throw;
-			}
+			FileOps.WriteAtomic( target, file.FileContents );
 
 			file.FullPath = target;
 			file.Info = null;
@@ -246,20 +286,13 @@ public static class LocalFileWriter
 			throw new ArgumentException( "Empty path", nameof( path ) );
 		ArgumentNullException.ThrowIfNull( bytes );
 
-		string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
 		try
 		{
-			FileStream stream = new( tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true );
-			await using( stream.ConfigureAwait( false ) )
-			{
-				await stream.WriteAsync( bytes, token ).ConfigureAwait( false );
-			}
-			File.Move( tempPath, path, overwrite: true );
+			await FileOps.WriteAtomicAsync( path, bytes, token: token ).ConfigureAwait( false );
 			return true;
 		}
 		catch( Exception e ) when( e is UnauthorizedAccessException or IOException )
 		{
-			FileOps.TryDelete( tempPath );
 			HackLogger.Error( nameof( LocalFileWriter ), $"Failed writing '{path}': {e.Message}", e );
 			return false;
 		}

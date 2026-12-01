@@ -137,7 +137,7 @@ public sealed partial class TreeBranchGuides : Canvas
 
 		Loaded += ( _, _ ) =>
 		{
-			_cachedItem = FindAncestor<TreeViewItem>( this );
+			_cachedItem = this.FindAncestor<TreeViewItem>();
 			SubscribeData();
 			RegisterInTreeState();
 			QueueRedraw();
@@ -164,6 +164,22 @@ public sealed partial class TreeBranchGuides : Canvas
 		state.PassiveBrush = ResolvePassiveBrush();
 		state.ActiveBrush = ResolveActiveBrush();
 		state.QueueTreeRedraw( tree.DispatcherQueue );
+	}
+
+	/// <summary>Persists the branch-line preference and redraws <paramref name="tree"/> with it.</summary>
+	public static void SaveShowLines( TreeView tree, bool show, TreeViewNode? selectedNode )
+	{
+		AppComposition.Theme.SetShowTreeBranchLines( show );
+		UIStorage.SaveSafe();
+		RefreshTree( tree, showLines: show, selectedNode: selectedNode, updateSelection: true );
+	}
+
+	/// <summary>Expands or collapses every node of <paramref name="tree"/>, then redraws its guides.</summary>
+	public static void SetAllExpanded( TreeView tree, bool expanded, TreeViewNode? selectedNode, Action? afterChange = null )
+	{
+		tree.SetAllExpanded( expanded );
+		afterChange?.Invoke();
+		RefreshTree( tree, selectedNode: selectedNode, updateSelection: true );
 	}
 
 	private static void OnNodeDataChanged( DependencyObject d, DependencyPropertyChangedEventArgs e )
@@ -209,7 +225,7 @@ public sealed partial class TreeBranchGuides : Canvas
 
 	private void RegisterInTreeState()
 	{
-		TreeView? tree = NodeData?.ParentTree ?? FindAncestor<TreeView>( this );
+		TreeView? tree = NodeData?.ParentTree ?? this.FindAncestor<TreeView>();
 		if( ReferenceEquals( tree, _registeredTree ) )
 			return;
 		UnregisterFromTreeState();
@@ -276,8 +292,8 @@ public sealed partial class TreeBranchGuides : Canvas
 			return;
 		}
 
-		TreeViewItem? item = _cachedItem ??= FindAncestor<TreeViewItem>( this );
-		TreeView? tree = data.ParentTree ?? _registeredTree ?? FindAncestor<TreeView>( item ?? (DependencyObject)this );
+		TreeViewItem? item = _cachedItem ??= this.FindAncestor<TreeViewItem>();
+		TreeView? tree = data.ParentTree ?? _registeredTree ?? ( item ?? (DependencyObject)this ).FindAncestor<TreeView>();
 		if( item is null || tree is null )
 		{
 			HideUnusedRects( 0 );
@@ -521,16 +537,6 @@ public sealed partial class TreeBranchGuides : Canvas
 
 	private static Brush ResolveActiveBrush()
 		=> ResolveBrush( "AccentTextFillColorPrimaryBrush", "AccentFillColorDefaultBrush", ActiveFallbackBrush );
-
-	private static T? FindAncestor<T>( DependencyObject? start ) where T : class
-	{
-		for( DependencyObject? cur = start; cur is not null; cur = VisualTreeHelper.GetParent( cur ) )
-		{
-			if( cur is T match && !ReferenceEquals( cur, start ) )
-				return match;
-		}
-		return null;
-	}
 
 	private static FrameworkElement? FindDescendantByName( DependencyObject root, string name )
 	{

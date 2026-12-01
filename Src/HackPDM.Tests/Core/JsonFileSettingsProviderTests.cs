@@ -162,7 +162,7 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 	}
 
 	[Fact]
-	public async Task SetManyAndAsyncSetters_BatchAndPersistValuesCleanly()
+	public void SetMany_BatchesAndPersistsValuesCleanly()
 	{
 		JsonFileSettingsProvider settings = new( FilePath );
 		settings.SetMany(
@@ -172,12 +172,12 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 			new( "KeyC", true ),
 		] );
 
-		await settings.SetManyAsync(
+		settings.SetMany(
 		[
 			new( "KeyD", "delta" ),
 			new( "KeyB", null ),
 		] );
-		await settings.SetAsync( "KeyE", 99L );
+		settings.Set( "KeyE", 99L );
 
 		JsonFileSettingsProvider reloaded = new( FilePath );
 		Assert.Equal( "alpha", reloaded.Get<string>( "KeyA" ) );

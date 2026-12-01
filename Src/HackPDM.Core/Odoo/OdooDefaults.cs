@@ -71,31 +71,6 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 	public bool SaveCredentials()
 		=> SaveCredentials( OdooUser, OdooPass, OdooCredentialTarget );
 
-	public Task<(string? UserName, string? Password)?> ReadCredentialsAsync( CancellationToken token = default )
-	{
-		string target = OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials;
-		return Task.Run( () =>
-		{
-			var cm = CrossPlatformCredentialManager.ReadCredential( target );
-			if( cm is { } creds )
-			{
-				if( string.IsNullOrEmpty( _user ) )
-					_user = creds.UserName;
-				if( _pass is null )
-					_pass = creds.Password;
-			}
-			return cm;
-		}, token );
-	}
-
-	public Task<bool> SaveCredentialsAsync( CancellationToken token = default )
-	{
-		string? user = OdooUser;
-		string? pass = OdooPass;
-		string? target = OdooCredentialTarget;
-		return Task.Run( () => SaveCredentials( user, pass, target ), token );
-	}
-
 	public static bool SaveCredentials( string? username, string? password, string? credentialName = null )
 	{
 		if( string.IsNullOrEmpty( password ) || string.IsNullOrEmpty( username ) )
@@ -258,7 +233,6 @@ public sealed record OdooLookupCache
 	public Dictionary<string, HpType> ExtToType { get; init; } = [];
 	public Dictionary<string, HpCategory> ExtToCat { get; init; } = [];
 	public Dictionary<string, HpProperty> ExtToProp { get; init; } = new( StringComparer.OrdinalIgnoreCase );
-	public Dictionary<string, HpEntryNameFilter> ExtToFilter { get; init; } = [];
 	public Dictionary<int, HpProperty> IdToProp { get; init; } = [];
 	public Dictionary<int, HpUser> IdToUser { get; init; } = [];
 	public FrozenDictionary<string, HpCategory> NameToCategory { get; init; } = FrozenDictionary<string, HpCategory>.Empty;
@@ -284,18 +258,10 @@ public sealed record OdooLookupCache
 
 		progress?.Report( "Loading workspace metadata (nodes, users, types, settings)…" );
 		await Task.WhenAll(
-			TryAsync( async () =>
+			Load<HpNode>( value =>
 			{
-				Result<HpNode[]> res = await Repository<HpNode>.SearchReadAsync().ConfigureAwait( false );
-				if( res.Ok )
-				{
-					nodes = res.Value;
-					nodesRead = true;
-				}
-				else
-				{
-					HackLogger.Warn( "OdooLookup", $"Failed loading {HpNode.ModelName}: {res.Error}" );
-				}
+				nodes = value;
+				nodesRead = true;
 			} ),
 			TryAsync( async () =>
 			{
@@ -305,46 +271,11 @@ public sealed record OdooLookupCache
 				else
 					HackLogger.Warn( "OdooLookup", $"Failed loading {HpDirectory.ModelName}(1): {res.Error}" );
 			} ),
-			TryAsync( async () =>
-			{
-				Result<HpUser[]> res = await Repository<HpUser>.SearchReadAsync().ConfigureAwait( false );
-				if( res.Ok )
-					users = res.Value;
-				else
-					HackLogger.Warn( "OdooLookup", $"Failed loading {HpUser.ModelName}: {res.Error}" );
-			} ),
-			TryAsync( async () =>
-			{
-				Result<HpProperty[]> res = await Repository<HpProperty>.SearchReadAsync().ConfigureAwait( false );
-				if( res.Ok )
-					properties = res.Value;
-				else
-					HackLogger.Warn( "OdooLookup", $"Failed loading {HpProperty.ModelName}: {res.Error}" );
-			} ),
-			TryAsync( async () =>
-			{
-				Result<HpType[]> res = await Repository<HpType>.SearchReadAsync().ConfigureAwait( false );
-				if( res.Ok )
-					types = res.Value;
-				else
-					HackLogger.Warn( "OdooLookup", $"Failed loading {HpType.ModelName}: {res.Error}" );
-			} ),
-			TryAsync( async () =>
-			{
-				Result<HpCategory[]> res = await Repository<HpCategory>.SearchReadAsync().ConfigureAwait( false );
-				if( res.Ok )
-					categories = res.Value;
-				else
-					HackLogger.Warn( "OdooLookup", $"Failed loading {HpCategory.ModelName}: {res.Error}" );
-			} ),
-			TryAsync( async () =>
-			{
-				Result<HpEntryNameFilter[]> res = await Repository<HpEntryNameFilter>.SearchReadAsync().ConfigureAwait( false );
-				if( res.Ok )
-					filters = res.Value;
-				else
-					HackLogger.Warn( "OdooLookup", $"Failed loading {HpEntryNameFilter.ModelName}: {res.Error}" );
-			} ),
+			Load<HpUser>( value => users = value ),
+			Load<HpProperty>( value => properties = value ),
+			Load<HpType>( value => types = value ),
+			Load<HpCategory>( value => categories = value ),
+			Load<HpEntryNameFilter>( value => filters = value ),
 			TryAsync(
 				async () =>
 				{
@@ -415,7 +346,6 @@ public sealed record OdooLookupCache
 			MaxConcurrency = Setting( "max_concurrency" )?.int_value,
 			EntryFilterPatterns = patterns,
 			EntryFilterRegex = compiledFilter,
-			ExtToFilter = MapBy( filters, f => $"{f.name_proto}", StringComparer.OrdinalIgnoreCase ),
 			IdToUser = MapBy( users, u => u.id ?? 0 ),
 			ExtToProp = MapBy( properties, p => p.name ?? "", StringComparer.OrdinalIgnoreCase ),
 			IdToProp = MapBy( properties, p => p.id ?? 0 ),
@@ -424,6 +354,17 @@ public sealed record OdooLookupCache
 			NameToCategory = nameToCategory.ToFrozenDictionary( StringComparer.Ordinal ),
 		};
 	}
+
+	/// <summary>Reads every <typeparamref name="T"/> record and hands it to <paramref name="assign"/>; a failure is logged as a warning.</summary>
+	private static Task Load<T>( Action<T[]?> assign ) where T : HpRecord<T>, IOdooModel<T>, new()
+		=> TryAsync( async () =>
+		{
+			Result<T[]> res = await Repository<T>.SearchReadAsync().ConfigureAwait( false );
+			if( res.Ok )
+				assign( res.Value );
+			else
+				HackLogger.Warn( "OdooLookup", $"Failed loading {T.ModelName}: {res.Error}" );
+		} );
 
 	internal static Regex? BuildFilterRegex( string[]? patterns )
 	{
@@ -572,8 +513,6 @@ public sealed class OdooDefaults
 
 	public HpNode? MyNode => Lookups.MyNode;
 	public HpDirectory? HpDirectoryRoot => Lookups.HpDirectoryRoot;
-	public string[] EntryFilterPatterns => Lookups.EntryFilterPatterns;
-	public Regex? EntryFilterRegex => Lookups.EntryFilterRegex;
 	public FrozenDictionary<string, HpCategory> NameToCategory => Lookups.NameToCategory;
 	public int DownloadBatchSize => Lookups.DownloadBatchSize;
 	public int ConcurrencySize => Lookups.ConcurrencySize;
@@ -590,7 +529,6 @@ public sealed class OdooDefaults
 	public Dictionary<string, HpType> ExtToType => Lookups.ExtToType;
 	public Dictionary<string, HpCategory> ExtToCat => Lookups.ExtToCat;
 	public Dictionary<string, HpProperty> ExtToProp => Lookups.ExtToProp;
-	public Dictionary<string, HpEntryNameFilter> ExtToFilter => Lookups.ExtToFilter;
 	public Dictionary<int, HpProperty> IdToProp => Lookups.IdToProp;
 	public Dictionary<int, HpUser> IdToUser => Lookups.IdToUser;
 }

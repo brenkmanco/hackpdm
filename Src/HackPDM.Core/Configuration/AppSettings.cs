@@ -3,6 +3,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
+using HackPDM.Core.Pdm;
+
 namespace HackPDM.Core.Configuration;
 
 [JsonSerializable( typeof( string ) )]
@@ -50,9 +52,6 @@ public interface ISettingsProvider
 				Set( key, value );
 		}
 	}
-
-	Task SetManyAsync( IEnumerable<KeyValuePair<string, object?>> values, CancellationToken token = default )
-		=> Task.Run( () => SetMany( values ), token );
 }
 
 /// <summary>Thread-safe JSON file settings store written atomically via a temp file.</summary>
@@ -112,85 +111,18 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 				string? s = value.GetString();
 				return Unsafe.As<string?, T?>( ref s );
 			}
-			if( typeof( T ) == typeof( bool ) )
-			{
-				if( value.ValueKind is not ( JsonValueKind.True or JsonValueKind.False ) )
-					return defaultValue;
-				bool b = value.ValueKind == JsonValueKind.True;
-				return Unsafe.As<bool, T>( ref b );
-			}
-			if( typeof( T ) == typeof( bool? ) )
-			{
-				if( value.ValueKind is not ( JsonValueKind.True or JsonValueKind.False ) )
-					return defaultValue;
-				bool? nb = value.ValueKind == JsonValueKind.True;
-				return Unsafe.As<bool?, T?>( ref nb );
-			}
-			if( typeof( T ) == typeof( int ) )
-			{
-				if( value.ValueKind != JsonValueKind.Number || !value.TryGetInt32( out int i ) )
-					return defaultValue;
-				return Unsafe.As<int, T>( ref i );
-			}
-			if( typeof( T ) == typeof( int? ) )
-			{
-				if( value.ValueKind != JsonValueKind.Number || !value.TryGetInt32( out int i ) )
-					return defaultValue;
-				int? ni = i;
-				return Unsafe.As<int?, T?>( ref ni );
-			}
-			if( typeof( T ) == typeof( long ) )
-			{
-				if( value.ValueKind != JsonValueKind.Number || !value.TryGetInt64( out long l ) )
-					return defaultValue;
-				return Unsafe.As<long, T>( ref l );
-			}
-			if( typeof( T ) == typeof( long? ) )
-			{
-				if( value.ValueKind != JsonValueKind.Number || !value.TryGetInt64( out long l ) )
-					return defaultValue;
-				long? nl = l;
-				return Unsafe.As<long?, T?>( ref nl );
-			}
-			if( typeof( T ) == typeof( float ) )
-			{
-				if( value.ValueKind != JsonValueKind.Number || !value.TryGetSingle( out float f ) )
-					return defaultValue;
-				return Unsafe.As<float, T>( ref f );
-			}
-			if( typeof( T ) == typeof( float? ) )
-			{
-				if( value.ValueKind != JsonValueKind.Number || !value.TryGetSingle( out float f ) )
-					return defaultValue;
-				float? nf = f;
-				return Unsafe.As<float?, T?>( ref nf );
-			}
-			if( typeof( T ) == typeof( double ) )
-			{
-				if( value.ValueKind != JsonValueKind.Number || !value.TryGetDouble( out double d ) )
-					return defaultValue;
-				return Unsafe.As<double, T>( ref d );
-			}
-			if( typeof( T ) == typeof( double? ) )
-			{
-				if( value.ValueKind != JsonValueKind.Number || !value.TryGetDouble( out double d ) )
-					return defaultValue;
-				double? nd = d;
-				return Unsafe.As<double?, T?>( ref nd );
-			}
-			if( typeof( T ) == typeof( decimal ) )
-			{
-				if( value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal( out decimal m ) )
-					return defaultValue;
-				return Unsafe.As<decimal, T>( ref m );
-			}
-			if( typeof( T ) == typeof( decimal? ) )
-			{
-				if( value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal( out decimal m ) )
-					return defaultValue;
-				decimal? nm = m;
-				return Unsafe.As<decimal?, T?>( ref nm );
-			}
+			if( typeof( T ) == typeof( bool ) || typeof( T ) == typeof( bool? ) )
+				return value.ValueKind is JsonValueKind.True or JsonValueKind.False ? FromValue<T, bool>( value.ValueKind == JsonValueKind.True ) : defaultValue;
+			if( typeof( T ) == typeof( int ) || typeof( T ) == typeof( int? ) )
+				return value.ValueKind == JsonValueKind.Number && value.TryGetInt32( out int i ) ? FromValue<T, int>( i ) : defaultValue;
+			if( typeof( T ) == typeof( long ) || typeof( T ) == typeof( long? ) )
+				return value.ValueKind == JsonValueKind.Number && value.TryGetInt64( out long l ) ? FromValue<T, long>( l ) : defaultValue;
+			if( typeof( T ) == typeof( float ) || typeof( T ) == typeof( float? ) )
+				return value.ValueKind == JsonValueKind.Number && value.TryGetSingle( out float f ) ? FromValue<T, float>( f ) : defaultValue;
+			if( typeof( T ) == typeof( double ) || typeof( T ) == typeof( double? ) )
+				return value.ValueKind == JsonValueKind.Number && value.TryGetDouble( out double d ) ? FromValue<T, double>( d ) : defaultValue;
+			if( typeof( T ) == typeof( decimal ) || typeof( T ) == typeof( decimal? ) )
+				return value.ValueKind == JsonValueKind.Number && value.TryGetDecimal( out decimal m ) ? FromValue<T, decimal>( m ) : defaultValue;
 
 			try
 			{
@@ -230,21 +162,6 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			ErrorOccurred?.Invoke( error );
 	}
 
-	public Task SetAsync<T>( string key, T value, CancellationToken token = default )
-	{
-		if( value is null || ( value is JsonElement je && je.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ) )
-			return RemoveAsync( key, token );
-		JsonElement element = SerializeToJsonElement( value );
-		long version;
-		byte[] payload;
-		lock( _gate )
-		{
-			_values[ key ] = element;
-			(version, payload) = SnapshotLocked();
-		}
-		return WriteSnapshotAndNotifyAsync( version, payload, token );
-	}
-
 	public void SetMany( IEnumerable<KeyValuePair<string, object?>> values )
 	{
 		ArgumentNullException.ThrowIfNull( values );
@@ -263,22 +180,6 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		string? error = WriteSnapshot( version, payload );
 		if( error is not null )
 			ErrorOccurred?.Invoke( error );
-	}
-
-	public Task SetManyAsync( IEnumerable<KeyValuePair<string, object?>> values, CancellationToken token = default )
-	{
-		ArgumentNullException.ThrowIfNull( values );
-		List<(string Key, JsonElement? Element)> updates = PrepareBatchUpdates( values );
-		if( updates.Count == 0 )
-			return Task.CompletedTask;
-		long version = 0;
-		byte[]? payload = null;
-		lock( _gate )
-		{
-			if( ApplyBatchUpdatesLocked( updates ) )
-				(version, payload) = SnapshotLocked();
-		}
-		return payload is null ? Task.CompletedTask : WriteSnapshotAndNotifyAsync( version, payload, token );
 	}
 
 	public bool Contains( string key )
@@ -301,18 +202,6 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		string? error = WriteSnapshot( version, payload );
 		if( error is not null )
 			ErrorOccurred?.Invoke( error );
-	}
-
-	public Task RemoveAsync( string key, CancellationToken token = default )
-	{
-		long version = 0;
-		byte[]? payload = null;
-		lock( _gate )
-		{
-			if( _values.Remove( key ) )
-				(version, payload) = SnapshotLocked();
-		}
-		return payload is null ? Task.CompletedTask : WriteSnapshotAndNotifyAsync( version, payload, token );
 	}
 
 	public int ImportMissing( IEnumerable<KeyValuePair<string, object?>> values )
@@ -338,6 +227,15 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		if( payload is not null && WriteSnapshot( version, payload ) is { } error )
 			ErrorOccurred?.Invoke( error );
 		return added;
+	}
+
+	/// <summary>Returns <paramref name="value"/> as <typeparamref name="T"/>, which is either <typeparamref name="TValue"/> or its nullable form.</summary>
+	private static T? FromValue<T, TValue>( TValue value ) where TValue : struct
+	{
+		if( typeof( T ) == typeof( TValue ) )
+			return Unsafe.As<TValue, T>( ref value );
+		TValue? nullable = value;
+		return Unsafe.As<TValue?, T?>( ref nullable );
 	}
 
 	private static JsonElement SerializeToJsonElement<T>( T value )
@@ -397,67 +295,22 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 				}
 				element = je.Clone();
 				return true;
-			case string s:
-				element = JsonSerializer.SerializeToElement( s, AppSettingsJsonContext.Default.String );
-				return true;
-			case bool b:
-				element = JsonSerializer.SerializeToElement( b, AppSettingsJsonContext.Default.Boolean );
-				return true;
-			case byte u8:
-				element = JsonSerializer.SerializeToElement( u8, AppSettingsJsonContext.Default.Byte );
-				return true;
-			case sbyte i8:
-				element = JsonSerializer.SerializeToElement( i8, AppSettingsJsonContext.Default.SByte );
-				return true;
-			case short i16:
-				element = JsonSerializer.SerializeToElement( i16, AppSettingsJsonContext.Default.Int16 );
-				return true;
-			case ushort u16:
-				element = JsonSerializer.SerializeToElement( u16, AppSettingsJsonContext.Default.UInt16 );
-				return true;
-			case int i32:
-				element = JsonSerializer.SerializeToElement( i32, AppSettingsJsonContext.Default.Int32 );
-				return true;
-			case uint u32:
-				element = JsonSerializer.SerializeToElement( u32, AppSettingsJsonContext.Default.UInt32 );
-				return true;
-			case long i64:
-				element = JsonSerializer.SerializeToElement( i64, AppSettingsJsonContext.Default.Int64 );
-				return true;
-			case ulong u64:
-				element = JsonSerializer.SerializeToElement( u64, AppSettingsJsonContext.Default.UInt64 );
-				return true;
-			case float f when float.IsFinite( f ):
-				element = JsonSerializer.SerializeToElement( f, AppSettingsJsonContext.Default.Single );
-				return true;
-			case double d when double.IsFinite( d ):
-				element = JsonSerializer.SerializeToElement( d, AppSettingsJsonContext.Default.Double );
-				return true;
-			case decimal m:
-				element = JsonSerializer.SerializeToElement( m, AppSettingsJsonContext.Default.Decimal );
-				return true;
-			case DateTime dt:
-				element = JsonSerializer.SerializeToElement( dt, AppSettingsJsonContext.Default.DateTime );
-				return true;
-			case DateTimeOffset dto:
-				element = JsonSerializer.SerializeToElement( dto, AppSettingsJsonContext.Default.DateTimeOffset );
-				return true;
-			case Guid g:
-				element = JsonSerializer.SerializeToElement( g, AppSettingsJsonContext.Default.Guid );
-				return true;
-			case string[] arr:
-				element = JsonSerializer.SerializeToElement( arr, AppSettingsJsonContext.Default.StringArray );
-				return true;
-			case Dictionary<string, string> dict:
-				element = JsonSerializer.SerializeToElement( dict, AppSettingsJsonContext.Default.DictionaryStringString );
-				return true;
+			case float f when !float.IsFinite( f ):
+			case double d when !double.IsFinite( d ):
+				element = default;
+				return false;
 			case AppUiConfig ui:
 				element = JsonSerializer.SerializeToElement( ui, AppUiConfigJsonContext.Default.AppUiConfig );
 				return true;
-			default:
-				element = default;
-				return false;
 		}
+		// Every other supported value (primitives, DateTime/Offset, Guid, string[], Dictionary<string, string>) is in the source-generated context.
+		if( AppSettingsJsonContext.Default.GetTypeInfo( value.GetType() ) is { } typeInfo )
+		{
+			element = JsonSerializer.SerializeToElement( value, typeInfo );
+			return true;
+		}
+		element = default;
+		return false;
 	}
 
 	private static Dictionary<string, JsonElement> Load( string filePath, List<string> errors )
@@ -540,74 +393,18 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		}
 	}
 
-	private async Task WriteSnapshotAndNotifyAsync( long version, byte[] payload, CancellationToken token )
-	{
-		string? error;
-		await _writeGate.WaitAsync( token ).ConfigureAwait( false );
-		try
-		{
-			if( _writtenVersion >= version )
-				return;
-			error = await WritePayloadAsync( payload, token ).ConfigureAwait( false );
-			if( error is null )
-				_writtenVersion = version;
-		}
-		finally
-		{
-			_writeGate.Release();
-		}
-		if( error is not null )
-			ErrorOccurred?.Invoke( error );
-	}
-
 	private string? WritePayloadSync( byte[] payload )
 	{
-		string temp = $"{FilePath}.{Guid.NewGuid():N}.tmp";
 		try
 		{
 			if( Path.GetDirectoryName( FilePath ) is { Length: > 0 } dir )
 				Directory.CreateDirectory( dir );
-			using( FileStream stream = new( temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096 ) )
-			{
-				stream.Write( payload );
-				stream.Flush( flushToDisk: true );
-			}
-			File.Move( temp, FilePath, overwrite: true );
+			FileOps.WriteAtomic( FilePath, payload, flushToDisk: true );
 			return null;
 		}
 		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
 		{
 			return RecordWriteError( e );
-		}
-		finally
-		{
-			CleanupTemp( temp );
-		}
-	}
-
-	private async Task<string?> WritePayloadAsync( byte[] payload, CancellationToken token )
-	{
-		string temp = $"{FilePath}.{Guid.NewGuid():N}.tmp";
-		try
-		{
-			if( Path.GetDirectoryName( FilePath ) is { Length: > 0 } dir )
-				Directory.CreateDirectory( dir );
-			FileStream stream = new( temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true );
-			await using( stream.ConfigureAwait( false ) )
-			{
-				await stream.WriteAsync( payload, token ).ConfigureAwait( false );
-				await stream.FlushAsync( token ).ConfigureAwait( false );
-			}
-			File.Move( temp, FilePath, overwrite: true );
-			return null;
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
-			return RecordWriteError( e );
-		}
-		finally
-		{
-			CleanupTemp( temp );
 		}
 	}
 
@@ -618,17 +415,5 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			_errors.Add( msg );
 		HackLogger.Error( "Settings", msg, e );
 		return msg;
-	}
-
-	private static void CleanupTemp( string temp )
-	{
-		try
-		{
-			if( File.Exists( temp ) )
-				File.Delete( temp );
-		}
-		catch
-		{
-		}
 	}
 }

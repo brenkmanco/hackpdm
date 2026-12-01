@@ -5,6 +5,7 @@ using System.Text.Json;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo.Models;
+using HackPDM.Core.Services;
 
 namespace HackPDM.Core.Odoo;
 
@@ -202,6 +203,66 @@ public static class OdooRpc
 		for( int i = 0; i < count; i++ )
 			chunk[ i ] = source[ offset + i ];
 		return chunk;
+	}
+
+	/// <summary>How many chunked lookups run at once: the server's concurrency setting, kept between 2 and 4.</summary>
+	public static int ChunkParallelism => Math.Clamp( OdooDefaults.Instance?.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 2, 4 );
+
+	/// <summary>
+	/// Fetches <paramref name="items"/> in chunks of at most <paramref name="chunkSize"/> and returns one page per chunk, in order.
+	/// Each call first waits while <paramref name="pause"/> is paused and counts as active work while it runs.
+	/// When everything fits in one chunk it is fetched inline with <paramref name="items"/> itself; otherwise
+	/// <paramref name="parallelism"/> (default <see cref="ChunkParallelism"/>) chunks run at a time.
+	/// </summary>
+	public static async Task<TPage[]> FetchChunksAsync<TItem, TPage>(
+		IReadOnlyList<TItem> items,
+		int chunkSize,
+		OperationPauseController? pause,
+		Func<IReadOnlyList<TItem>, CancellationToken, Task<TPage>> fetch,
+		CancellationToken token,
+		int? parallelism = null )
+	{
+		if( items.Count <= chunkSize )
+		{
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
+			token.ThrowIfCancellationRequested();
+			using( OperationPauseController.EnterScope( pause ) )
+				return [ await fetch( items, token ).ConfigureAwait( false ) ];
+		}
+
+		TPage[] pages = new TPage[ ( items.Count + chunkSize - 1 ) / chunkSize ];
+		await Parallel.ForEachAsync(
+			Enumerable.Range( 0, pages.Length ),
+			new ParallelOptions { MaxDegreeOfParallelism = parallelism ?? ChunkParallelism, CancellationToken = token },
+			async ( chunkIndex, ct ) =>
+			{
+				await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
+				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
+				pages[ chunkIndex ] = await fetch( SliceChunk( items, chunkIndex * chunkSize, chunkSize ), ct ).ConfigureAwait( false );
+			} ).ConfigureAwait( false );
+		return pages;
+	}
+
+	/// <summary>Joins the non-null <paramref name="pages"/> into one array, in order.</summary>
+	public static T[] Flatten<T>( T[]?[] pages )
+	{
+		int total = 0;
+		for( int i = 0; i < pages.Length; i++ )
+			total += pages[ i ]?.Length ?? 0;
+		if( total == 0 )
+			return [];
+
+		T[] all = new T[ total ];
+		int pos = 0;
+		for( int i = 0; i < pages.Length; i++ )
+		{
+			if( pages[ i ] is { Length: > 0 } page )
+			{
+				Array.Copy( page, 0, all, pos, page.Length );
+				pos += page.Length;
+			}
+		}
+		return all;
 	}
 
 	public static ValueTask<Result<IReadOnlyList<OdooRow>>> ReadAsync(

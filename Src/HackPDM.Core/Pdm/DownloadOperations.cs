@@ -94,9 +94,6 @@ public static class DownloadOperations
 	public static Task<Result<IReadOnlyList<int>>> GetAllEntriesAndDependenciesByEntriesAsync( IReadOnlyList<int> entryIds, CancellationToken token = default )
 		=> OdooRpc.ExecuteAsync<IReadOnlyList<int>>( HpVersion.ModelName, "get_recursive_dependency_entries_by_entries", [ entryIds ], DependencyTimeoutMs, token );
 
-	public static Task<Result<IReadOnlyList<int>>> GetVersionListAsync( params int[] versionIds )
-		=> GetVersionListAsync( versionIds, CancellationToken.None );
-
 	public static Task<Result<IReadOnlyList<int>>> GetVersionListAsync( IReadOnlyList<int> versionIds, CancellationToken token = default )
 		=> OdooRpc.ExecuteAsync<IReadOnlyList<int>>( HpVersion.ModelName, "get_recursive_dependency_versions", [ versionIds ], DependencyTimeoutMs, token );
 
@@ -109,63 +106,31 @@ public static class DownloadOperations
 		OperationPauseController? pause = null )
 	{
 		excludedFields ??= HpVersion.UsualExcludedFields;
-		if( entryIDs.Count <= MetadataChunkSize )
-		{
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
-			token.ThrowIfCancellationRequested();
-			using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-			return await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
-				entryIDs,
-				nameof( HpEntry.latest_version_id ),
-				includedFields is null ? excludedFields : null,
-				includedFields: includedFields,
-				token: token ).ConfigureAwait( false );
-		}
-
-		int chunkCount = ( entryIDs.Count + MetadataChunkSize - 1 ) / MetadataChunkSize;
-		HpVersion[]?[] pages = new HpVersion[]?[ chunkCount ];
 		int fetchedEntries = 0;
-		int parallelism = Math.Clamp( OdooDefaults.Instance?.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 2, 4 );
-
-		await Parallel.ForEachAsync(
-			Enumerable.Range( 0, chunkCount ),
-			new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
-			async ( chunkIndex, ct ) =>
+		HpVersion[]?[] pages = await OdooRpc.FetchChunksAsync(
+			entryIDs,
+			MetadataChunkSize,
+			pause,
+			async ( chunk, ct ) =>
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
-				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-				int offset = chunkIndex * MetadataChunkSize;
-				int[] chunk = OdooRpc.SliceChunk( entryIDs, offset, MetadataChunkSize );
 				HpVersion[]? page = await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
 					chunk,
 					nameof( HpEntry.latest_version_id ),
 					includedFields is null ? excludedFields : null,
 					includedFields: includedFields,
 					token: ct ).ConfigureAwait( false );
-				pages[ chunkIndex ] = page;
-				int done = Interlocked.Add( ref fetchedEntries, chunk.Length );
-				log?.Invoke( StatusMessage.PROCESSING, $"Retrieved version metadata for {done}/{entryIDs.Count} entries..." );
-			} ).ConfigureAwait( false );
-
-		int total = 0;
-		for( int i = 0; i < pages.Length; i++ )
-			total += pages[ i ]?.Length ?? 0;
-		if( total == 0 )
-			return null;
-
-		HpVersion[] all = new HpVersion[ total ];
-		int pos = 0;
-		for( int i = 0; i < pages.Length; i++ )
-		{
-			if( pages[ i ] is { Length: > 0 } page )
-			{
-				Array.Copy( page, 0, all, pos, page.Length );
-				pos += page.Length;
-			}
-		}
-		return all;
+				if( entryIDs.Count > MetadataChunkSize )
+				{
+					int done = Interlocked.Add( ref fetchedEntries, chunk.Count );
+					log?.Invoke( StatusMessage.PROCESSING, $"Retrieved version metadata for {done}/{entryIDs.Count} entries..." );
+				}
+				return page;
+			},
+			token ).ConfigureAwait( false );
+		if( pages.Length == 1 )
+			return pages[ 0 ];
+		HpVersion[] all = OdooRpc.Flatten( pages );
+		return all.Length == 0 ? null : all;
 	}
 
 	private static bool TryReadMemoryPressure( out double loadRatio, out long freeBytes )
@@ -275,8 +240,7 @@ public static class DownloadOperations
 			{
 				while( true )
 				{
-					if( pause is not null )
-						await pause.WaitIfPausedAsync( cToken ).ConfigureAwait( false );
+					await OperationPauseController.WaitIfPausedAsync( pause, cToken ).ConfigureAwait( false );
 					if( !queue.TryDequeue( controller, out List<HpVersion> batch, out _ ) )
 						break;
 
@@ -471,40 +435,26 @@ public static class DownloadOperations
 		if( paths.Length == 0 )
 			return known;
 
-		int chunkCount = ( paths.Length + VaultChecksumLookupChunkSize - 1 ) / VaultChecksumLookupChunkSize;
-		HpVersion[][] pages = new HpVersion[ chunkCount ][];
-
-		async Task FetchChunkAsync( int chunkIndex, CancellationToken ct )
-		{
-			int offset = chunkIndex * VaultChecksumLookupChunkSize;
-			string[] chunk = OdooRpc.SliceChunk( paths, offset, VaultChecksumLookupChunkSize );
-			Result<HpVersion[]> versions = await Repository<HpVersion>.SearchReadAsync(
-				OdooDomain.Where( $"{nameof( HpVersion.entry_id )}.{nameof( HpEntry.windows_complete_name )}", Operators.In, chunk ),
-				FieldSelection.Only( nameof( HpVersion.checksum ), nameof( HpVersion.windows_complete_name ), nameof( HpVersion.file_size ) ),
-				timeoutMs: VaultChecksumLookupTimeoutMs,
-				token: ct ).ConfigureAwait( false );
-			if( !versions.Ok || versions.Value is null )
+		HpVersion[][] pages = await OdooRpc.FetchChunksAsync(
+			paths,
+			VaultChecksumLookupChunkSize,
+			pause: null,
+			async ( chunk, ct ) =>
 			{
-				string reason = versions.Error ?? "no data returned";
-				log?.Invoke( StatusMessage.ERROR, $"Could not verify vault version history for {chunk.Length} local file(s): {reason}" );
-				throw new OdooException( $"Could not verify vault version history: {reason}" );
-			}
-			pages[ chunkIndex ] = versions.Value;
-		}
-
-		if( chunkCount == 1 )
-		{
-			cToken.ThrowIfCancellationRequested();
-			await FetchChunkAsync( 0, cToken ).ConfigureAwait( false );
-		}
-		else
-		{
-			int parallelism = Math.Clamp( OdooDefaults.Instance?.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 2, 4 );
-			await Parallel.ForEachAsync(
-				Enumerable.Range( 0, chunkCount ),
-				new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = cToken },
-				async ( idx, ct ) => await FetchChunkAsync( idx, ct ).ConfigureAwait( false ) ).ConfigureAwait( false );
-		}
+				Result<HpVersion[]> versions = await Repository<HpVersion>.SearchReadAsync(
+					OdooDomain.Where( $"{nameof( HpVersion.entry_id )}.{nameof( HpEntry.windows_complete_name )}", Operators.In, chunk ),
+					FieldSelection.Only( nameof( HpVersion.checksum ), nameof( HpVersion.windows_complete_name ), nameof( HpVersion.file_size ) ),
+					timeoutMs: VaultChecksumLookupTimeoutMs,
+					token: ct ).ConfigureAwait( false );
+				if( !versions.Ok || versions.Value is null )
+				{
+					string reason = versions.Error ?? "no data returned";
+					log?.Invoke( StatusMessage.ERROR, $"Could not verify vault version history for {chunk.Count} local file(s): {reason}" );
+					throw new OdooException( $"Could not verify vault version history: {reason}" );
+				}
+				return versions.Value;
+			},
+			cToken ).ConfigureAwait( false );
 
 		for( int p = 0; p < pages.Length; p++ )
 		{
@@ -551,8 +501,7 @@ public static class DownloadOperations
 		{
 			foreach( HpVersion large in largeVersions )
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( cToken ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, cToken ).ConfigureAwait( false );
 				cToken.ThrowIfCancellationRequested();
 				pending.Remove( large.id!.Value );
 				if( await DownloadLargeAsync( large, cToken, onBytesDownloaded, controller, pause ).ConfigureAwait( false ) is { } error )
@@ -578,8 +527,7 @@ public static class DownloadOperations
 
 			foreach( List<HpVersion> group in groups )
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( cToken ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, cToken ).ConfigureAwait( false );
 				cToken.ThrowIfCancellationRequested();
 
 				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );

@@ -16,25 +16,15 @@ namespace HackPDM.Tests.Integration;
 /// <para>Needs the (gitignored) KitBot samples, so it is skipped where they are missing (CI).</para>
 /// </summary>
 [Collection( OdooCollection.Name )]
-public sealed class SolidWorksLifecycleTests : IAsyncLifetime
+public sealed class SolidWorksLifecycleTests : LiveVaultTests, IAsyncLifetime
 {
-	// a small sub-assembly of the KitBot: one screw and two nuts
-	private const string Assembly = "am-1002 and am-1042 10-32 x 0500 and Nylock Nut Assembly_Square Configuration (19) _1__1.SLDASM";
-	private static readonly string[] Parts =
-	[
-		"10-32x0500_shcs_HX-SHCS 0.19-32x1.375x1-C-15_1.SLDPRT",
-		"10-32 Nylock Nut 1_90631A411_1.SLDPRT",
-		"10-32 Nylock Nut 1_90631A411-16_1.SLDPRT",
-	];
+	private const string Assembly = SwSamples.ScrewAndNutsAssembly;
+	private static readonly string[] Parts = SwSamples.ScrewAndNutsParts;
 	private static string[] AllFiles => [ Assembly, .. Parts ];
 
 	private readonly ITestOutputHelper _output;
 	private readonly string _root = Path.Combine( Path.GetTempPath(), $"hackpdm-sw-{Guid.NewGuid():N}" );
 	private readonly string _folder = $"SW{Guid.NewGuid():N}"[ ..14 ];
-	private readonly HackPDM.Core.Configuration.ISettingsProvider? _previousSettings = HackDefaults.Instance.SettingsProvider;
-	private readonly string _previousPwa = HackDefaults.Instance.PwaPathAbsolute;
-	private readonly RecordingReporter _reporter = new();
-	private readonly PdmWorkflowService _service;
 	private readonly EntryListService _list = new();
 	private readonly StringBuilder _steps = new();
 	private int _me;
@@ -42,7 +32,6 @@ public sealed class SolidWorksLifecycleTests : IAsyncLifetime
 	public SolidWorksLifecycleTests( ITestOutputHelper output )
 	{
 		_output = output;
-		_service = new PdmWorkflowService( _reporter );
 	}
 
 	private string Vault => Path.Combine( _root, "pwa" );
@@ -57,15 +46,10 @@ public sealed class SolidWorksLifecycleTests : IAsyncLifetime
 	{
 		if( !OdooTestServer.IsConfigured || !SwSamples.HasKitBot )
 			return;
-		OdooTestServer.ConfigureClient();
 		foreach( string dir in new[] { Folder, OriginalsOutside, DownloadsOutside } )
 			Directory.CreateDirectory( dir );
-		HackDefaults.Instance.SettingsProvider = new InMemorySettingsProvider();
-		HackDefaults.Instance.PwaPathAbsolute = Vault;
-
-		_me = await OdooTestServer.LoginAsync();
-		OdooDefaults.Instance.OdooId = _me;
-		await OdooDefaults.Instance.InitializeAsync();
+		UseTestServer( Vault );
+		_me = await LoginAndInitializeAsync();
 	}
 
 	public async Task DisposeAsync()
@@ -81,9 +65,7 @@ public sealed class SolidWorksLifecycleTests : IAsyncLifetime
 			if( leftovers.Count > 0 )
 				await _service.PermanentDeleteAsync( leftovers );
 		}
-		HackDefaults.Instance.SettingsProvider = _previousSettings;
-		HackDefaults.Instance.PwaPathAbsolute = _previousPwa;
-		try { Directory.Delete( _root, true ); } catch { }
+		RestoreDefaults( _root );
 	}
 
 	#region helpers
@@ -247,7 +229,7 @@ public sealed class SolidWorksLifecycleTests : IAsyncLifetime
 
 		// ---------------------------------------------------------------- 4. get latest
 		Step( "4. get latest of the assembly (downloads its parts too)" );
-		_reporter.Lines.Clear();
+		_reporter.Logs.Clear();
 		await _service.GetLatestAsync( [ asmId ] );
 		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
 		foreach( string name in AllFiles )
@@ -293,7 +275,7 @@ public sealed class SolidWorksLifecycleTests : IAsyncLifetime
 
 		// ---------------------------------------------------------------- 8. checkout
 		Step( "8. check out the remote-only assembly (get latest, then check out)" );
-		_reporter.Lines.Clear();
+		_reporter.Logs.Clear();
 		await _service.CheckoutLatestAsync( [ asmId ] );
 		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
 		Assert.True( File.Exists( asm ), "checkout did not get the latest first" );
@@ -319,7 +301,7 @@ public sealed class SolidWorksLifecycleTests : IAsyncLifetime
 		File.Delete( asm );
 		File.Copy( Path.Combine( DownloadsOutside, Assembly ), asm );
 		string changed = Sha1( asm );
-		_reporter.Lines.Clear();
+		_reporter.Logs.Clear();
 		await CommitAssemblyAsync();
 		entry = await EntryAsync( Assembly ) ?? throw new Xunit.Sdk.XunitException( "entry gone" );
 		int v2 = Id( entry[ "latest_version_id" ] );
@@ -354,7 +336,7 @@ public sealed class SolidWorksLifecycleTests : IAsyncLifetime
 
 		// ---------------------------------------------------------------- 11. logical delete
 		Step( "11. logically delete the assembly" );
-		_reporter.Lines.Clear();
+		_reporter.Logs.Clear();
 		await _service.LogicalDeleteAsync( [ asmId ] );
 		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
 		entry = await EntryAsync( Assembly ) ?? throw new Xunit.Sdk.XunitException( "the entry must be kept" );
@@ -367,7 +349,7 @@ public sealed class SolidWorksLifecycleTests : IAsyncLifetime
 
 		// ---------------------------------------------------------------- 12. permanent delete
 		Step( "12. permanently delete the assembly" );
-		_reporter.Lines.Clear();
+		_reporter.Logs.Clear();
 		Assert.True( await _service.PermanentDeleteAsync( [ asmId ] ), _reporter.Dump() );
 		Assert.Null( await EntryAsync( Assembly ) );
 		Assert.Empty( ( await OdooRpc.SearchAsync( "hp.version", OdooDomain.Where( "id", "in", new[] { v1, v2 } ) ) ).Unwrap() );

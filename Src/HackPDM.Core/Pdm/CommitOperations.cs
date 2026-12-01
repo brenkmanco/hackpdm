@@ -85,41 +85,26 @@ public static class CommitOperations
 		}
 
 		int parallelism = Math.Clamp( defaults.ConcurrencySize, 2, 4 );
-		int entryChunkCount = ( distinctServerNames.Count + LookupChunkSize - 1 ) / LookupChunkSize;
-		HpEntry[]?[] entryPages = new HpEntry[]?[ entryChunkCount ];
+		HpEntry[]?[] entryPages = await OdooRpc.FetchChunksAsync(
+			distinctServerNames,
+			LookupChunkSize,
+			pause,
+			async ( chunk, ct ) =>
+			{
+				OdooDomain filter = OdooDomain.Where( nameof( HpEntry.windows_complete_name ), Operators.ILikeEqual, EscapeLikeLiteral( chunk[ 0 ] ) );
+				for( int i = 1; i < chunk.Count; i++ )
+					filter |= OdooDomain.Where( nameof( HpEntry.windows_complete_name ), Operators.ILikeEqual, EscapeLikeLiteral( chunk[ i ] ) );
 
-		async Task FetchEntryChunkAsync( int chunkIndex, CancellationToken ct )
-		{
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
-			using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-			int offset = chunkIndex * LookupChunkSize;
-			string[] chunk = OdooRpc.SliceChunk( distinctServerNames, offset, LookupChunkSize );
-			OdooDomain filter = OdooDomain.Where( nameof( HpEntry.windows_complete_name ), Operators.ILikeEqual, EscapeLikeLiteral( chunk[ 0 ] ) );
-			for( int i = 1; i < chunk.Length; i++ )
-				filter |= OdooDomain.Where( nameof( HpEntry.windows_complete_name ), Operators.ILikeEqual, EscapeLikeLiteral( chunk[ i ] ) );
-
-			Result<HpEntry[]> batchResult = await Repository<HpEntry>.SearchReadAsync(
-				filter,
-				FieldSelection.Only( EntryLookupFields ),
-				token: ct ).ConfigureAwait( false );
-			if( !batchResult.Ok )
-				throw new OdooException( $"Could not look up existing remote entries: {batchResult.Error}" );
-			entryPages[ chunkIndex ] = batchResult.Value;
-		}
-
-		if( entryChunkCount == 1 )
-		{
-			token.ThrowIfCancellationRequested();
-			await FetchEntryChunkAsync( 0, token ).ConfigureAwait( false );
-		}
-		else
-		{
-			await Parallel.ForEachAsync(
-				Enumerable.Range( 0, entryChunkCount ),
-				new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
-				async ( idx, ct ) => await FetchEntryChunkAsync( idx, ct ).ConfigureAwait( false ) ).ConfigureAwait( false );
-		}
+				Result<HpEntry[]> batchResult = await Repository<HpEntry>.SearchReadAsync(
+					filter,
+					FieldSelection.Only( EntryLookupFields ),
+					token: ct ).ConfigureAwait( false );
+				if( !batchResult.Ok )
+					throw new OdooException( $"Could not look up existing remote entries: {batchResult.Error}" );
+				return batchResult.Value;
+			},
+			token,
+			parallelism ).ConfigureAwait( false );
 
 		for( int p = 0; p < entryPages.Length; p++ )
 		{
@@ -151,37 +136,22 @@ public static class CommitOperations
 			if( versionIds.Count > 0 )
 			{
 				int[] allVids = [ .. versionIds ];
-				int versionChunkCount = ( allVids.Length + VersionChunkSize - 1 ) / VersionChunkSize;
-				HpVersion[]?[] versionPages = new HpVersion[]?[ versionChunkCount ];
-
-				async Task FetchVersionChunkAsync( int chunkIndex, CancellationToken ct )
-				{
-					if( pause is not null )
-						await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
-					using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-					int offset = chunkIndex * VersionChunkSize;
-					int[] chunk = OdooRpc.SliceChunk( allVids, offset, VersionChunkSize );
-					Result<HpVersion[]> versionsResult = await Repository<HpVersion>.ReadAsync(
-						chunk,
-						FieldSelection.Only( ChecksumOnlyFields ),
-						token: ct ).ConfigureAwait( false );
-					if( !versionsResult.Ok )
-						throw new OdooException( $"Could not look up latest version checksums: {versionsResult.Error}" );
-					versionPages[ chunkIndex ] = versionsResult.Value;
-				}
-
-				if( versionChunkCount == 1 )
-				{
-					token.ThrowIfCancellationRequested();
-					await FetchVersionChunkAsync( 0, token ).ConfigureAwait( false );
-				}
-				else
-				{
-					await Parallel.ForEachAsync(
-						Enumerable.Range( 0, versionChunkCount ),
-						new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
-						async ( idx, ct ) => await FetchVersionChunkAsync( idx, ct ).ConfigureAwait( false ) ).ConfigureAwait( false );
-				}
+				HpVersion[]?[] versionPages = await OdooRpc.FetchChunksAsync(
+					allVids,
+					VersionChunkSize,
+					pause,
+					async ( chunk, ct ) =>
+					{
+						Result<HpVersion[]> versionsResult = await Repository<HpVersion>.ReadAsync(
+							chunk,
+							FieldSelection.Only( ChecksumOnlyFields ),
+							token: ct ).ConfigureAwait( false );
+						if( !versionsResult.Ok )
+							throw new OdooException( $"Could not look up latest version checksums: {versionsResult.Error}" );
+						return versionsResult.Value;
+					},
+					token,
+					parallelism ).ConfigureAwait( false );
 
 				for( int p = 0; p < versionPages.Length; p++ )
 				{
@@ -243,21 +213,6 @@ public static class CommitOperations
 		return ( [ .. localOnly ], [ .. remoteExisting ], [ .. unchanged ], entryByServerName );
 	}
 
-	public static Task<bool> CommitRecordAsync(
-		HackFile? hack,
-		HpPDMCommit commit,
-		bool inOdoo = false,
-		Action<StatusMessage, string>? log = null,
-		Action? onRecordStaged = null,
-		Action<long>? onBytesUploaded = null,
-		Dictionary<string, HpDirectory>? directoryCache = null,
-		IReadOnlyDictionary<string, HpEntry>? remoteEntryCache = null,
-		CancellationToken token = default,
-		OperationPauseController? pause = null )
-		=> CommitRecordInternalAsync(
-			hack, commit, inOdoo, log, onRecordStaged, onBytesUploaded,
-			directoryCache, remoteEntryCache, clearOnFailure: true, token, pause );
-
 	internal static async Task<bool> CommitRecordInternalAsync(
 		HackFile? hack,
 		HpPDMCommit commit,
@@ -281,8 +236,7 @@ public static class CommitOperations
 			return false;
 		}
 
-		if( pause is not null )
-			await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 		// Extract preview, references, and properties up front so SwStreamStore (full file byte[]) can be GC'd before upload RPCs.
 		ReadSwCommitMetadata(
@@ -371,8 +325,7 @@ public static class CommitOperations
 				return true;
 			}
 
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 			using( OperationPauseController.EnterScope( pause ) )
 			{
@@ -478,8 +431,7 @@ public static class CommitOperations
 
 		for( int i = 0; i < missing.Count; i++ )
 		{
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 			token.ThrowIfCancellationRequested();
 			using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 			await ResolveDirectoryCachedAsync( missing[ i ].Representative, directoryCache, token ).ConfigureAwait( false );

@@ -41,12 +41,6 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 		NotifyReset();
 	}
 
-	public void ReplaceSorted( IEnumerable<T> items, Func<T, IComparable?> keySelector, bool descending )
-	{
-		List<T> sorted = SortToList( items, keySelector, descending );
-		ReplaceAll( sorted );
-	}
-
 	public void Sort( Func<T, IComparable?> keySelector, bool descending )
 		=> ReplaceAll( SortToList( Items, keySelector, descending ) );
 

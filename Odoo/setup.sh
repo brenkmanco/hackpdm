@@ -53,8 +53,7 @@ if [[ ! -d "$OdooVenv" ]]; then
 fi
 
 sudo -u "$OdooServiceUser" "${OdooVenv}/bin/pip" install --upgrade pip "setuptools<80" wheel
-sudo -u "$OdooServiceUser" "${OdooVenv}/bin/pip" install \
-    "numpy<2.1" "sqlalchemy>=2,<3" python-magic webdavclient3
+sudo -u "$OdooServiceUser" "${OdooVenv}/bin/pip" install python-magic
 sudo -u "$OdooServiceUser" "${OdooVenv}/bin/pip" install -r "${OdooHome}/src/requirements.txt"
 
 # 5. Directories & production odoo.conf (loopback-only, multi-worker, no demo, list_db=False)

@@ -48,8 +48,7 @@ public static class ContentTransfer
 		string? precomputedSha1 = null,
 		OperationPauseController? pause = null )
 	{
-		if( pause is not null )
-			await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 		long size = stream.Length;
 		stream.Position = 0;
@@ -73,8 +72,7 @@ public static class ContentTransfer
 		{
 			if( await SendChunksAsync( id, stream, size, chunk, token, onBytes, pause ).ConfigureAwait( false ) is { Ok: false } sent )
 				return Result<int>.Fail( sent.Error );
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 			Result<bool> finished;
 			using( OperationPauseController.EnterScope( pause ) )
 				finished = await OdooRpc.ExecuteAsync<bool>( UploadModel, "upload_finish", [ id ], TimeoutMs( size ), token ).ConfigureAwait( false );
@@ -120,8 +118,7 @@ public static class ContentTransfer
 
 			while( offset < size )
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 				token.ThrowIfCancellationRequested();
 				if( failures >= MaxAttempts )
 					return Result<bool>.Fail( $"upload failed at byte {offset} of {size}: {lastError}" );
@@ -183,8 +180,7 @@ public static class ContentTransfer
 
 			while( offset < size )
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 				token.ThrowIfCancellationRequested();
 
 				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
