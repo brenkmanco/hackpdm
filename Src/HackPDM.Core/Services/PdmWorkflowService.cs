@@ -67,8 +67,6 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 
 	private void Log( StatusMessage status, string message ) => reporter.Log( status, message );
 
-	private static int RpcParallelism => Math.Clamp( OdooDefaults.Instance?.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 2, 4 );
-
 	public async Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted = false )
 	{
 		Result<IReadOnlyList<int>> ids = await HpDirectory.GetDirectoryEntryIDsAsync( directoryId, withSubdirectories, withDeleted ).ConfigureAwait( false );
@@ -93,15 +91,12 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 		HashSet<int> allIds = [ .. entryIds ];
 		string serverKey = OdooDefaults.Instance?.OdooUrl ?? "";
 		bool useDirectEntryRpc = string.IsNullOrEmpty( serverKey ) || !NoDirectDependencyServerUrls.ContainsKey( serverKey );
-		List<int> fallbackEntryIds = [];
-		int totalChunks = ( entryIds.Count + RpcIdChunkSize - 1 ) / RpcIdChunkSize;
-		int parallelism = RpcParallelism;
 
-		if( useDirectEntryRpc && totalChunks > 0 )
+		if( useDirectEntryRpc && entryIds.Count > 0 )
 		{
 			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 			token.ThrowIfCancellationRequested();
-			IReadOnlyList<int> firstChunk = totalChunks == 1 ? entryIds : OdooRpc.SliceChunk( entryIds, 0, RpcIdChunkSize );
+			IReadOnlyList<int> firstChunk = entryIds.Count <= RpcIdChunkSize ? entryIds : OdooRpc.SliceChunk( entryIds, 0, RpcIdChunkSize );
 			Result<IReadOnlyList<int>> firstDirect;
 			using( OperationPauseController.EnterScope( pause ) )
 				firstDirect = await DownloadOperations.GetAllEntriesAndDependenciesByEntriesAsync( firstChunk, token ).ConfigureAwait( false );
@@ -109,30 +104,22 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			{
 				if( firstDirect.Value is { Count: > 0 } depIds )
 					allIds.UnionWith( depIds );
-				if( totalChunks > 1 )
+				if( entryIds.Count > RpcIdChunkSize )
 				{
-					IReadOnlyList<int>?[] remainingDeps = new IReadOnlyList<int>?[ totalChunks - 1 ];
 					int checkedEntries = firstChunk.Count;
-					await Parallel.ForEachAsync(
-						Enumerable.Range( 1, totalChunks - 1 ),
-						new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
-						async ( chunkIndex, ct ) =>
+					IReadOnlyList<int>?[] remainingDeps = await OdooRpc.FetchChunksAsync(
+						OdooRpc.SliceChunk( entryIds, RpcIdChunkSize, entryIds.Count - RpcIdChunkSize ),
+						RpcIdChunkSize,
+						pause,
+						async ( chunk, ct ) =>
 						{
-							await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
-							using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-							IReadOnlyList<int> chunk = OdooRpc.SliceChunk( entryIds, chunkIndex * RpcIdChunkSize, RpcIdChunkSize );
 							Result<IReadOnlyList<int>> direct = await DownloadOperations.GetAllEntriesAndDependenciesByEntriesAsync( chunk, ct ).ConfigureAwait( false );
-							if( direct.Ok )
-								remainingDeps[ chunkIndex - 1 ] = direct.Value;
 							int done = Interlocked.Add( ref checkedEntries, chunk.Count );
 							Log( StatusMessage.PROCESSING, $"Checked dependencies for {done}/{entryIds.Count} entries..." );
-						} ).ConfigureAwait( false );
-
-					for( int i = 0; i < remainingDeps.Length; i++ )
-					{
-						if( remainingDeps[ i ] is { Count: > 0 } deps )
-							allIds.UnionWith( deps );
-					}
+							return direct.Ok ? direct.Value : null;
+						},
+						token ).ConfigureAwait( false );
+					UnionPages( allIds, remainingDeps );
 				}
 				return [ .. allIds ];
 			}
@@ -140,85 +127,72 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 				NoDirectDependencyServerUrls.TryAdd( serverKey, 0 );
 		}
 
-		fallbackEntryIds.AddRange( entryIds );
-		if( fallbackEntryIds.Count == 0 )
+		if( entryIds.Count == 0 )
 			return [ .. allIds ];
 
-		int fallbackChunkCount = ( fallbackEntryIds.Count + RpcIdChunkSize - 1 ) / RpcIdChunkSize;
-		List<int>[] versionIdPages = new List<int>[ fallbackChunkCount ];
-		await Parallel.ForEachAsync(
-			Enumerable.Range( 0, fallbackChunkCount ),
-			new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
-			async ( chunkIndex, ct ) =>
-			{
-				await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
-				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-				int offset = chunkIndex * RpcIdChunkSize;
-				IReadOnlyList<int> chunk = fallbackChunkCount == 1
-					? fallbackEntryIds
-					: OdooRpc.SliceChunk( fallbackEntryIds, offset, RpcIdChunkSize );
-				Result<JsonElement> rows = await OdooRpc.ExecuteAsync<JsonElement>(
-					HpEntry.ModelName,
-					"read",
-					[ chunk, LatestVersionIdFields ],
-					90_000,
-					ct ).ConfigureAwait( false );
-				if( !rows.Ok || rows.Value.ValueKind != JsonValueKind.Array )
-					return;
-				List<int> pageIds = new( chunk.Count );
-				foreach( JsonElement row in rows.Value.EnumerateArray() )
-				{
-					if( row.ValueKind != JsonValueKind.Object || !row.TryGetProperty( nameof( HpEntry.latest_version_id ), out JsonElement lv ) )
-						continue;
-					int vid = lv.ValueKind switch
-					{
-						JsonValueKind.Array when lv.GetArrayLength() > 0 && lv[ 0 ].ValueKind == JsonValueKind.Number && lv[ 0 ].TryGetInt32( out int a ) => a,
-						JsonValueKind.Number when lv.TryGetInt32( out int n ) => n,
-						_ => 0,
-					};
-					if( vid > 0 )
-						pageIds.Add( vid );
-				}
-				versionIdPages[ chunkIndex ] = pageIds;
-			} ).ConfigureAwait( false );
-
-		List<int> versionIds = new( fallbackEntryIds.Count );
+		List<int>?[] versionIdPages = await OdooRpc.FetchChunksAsync( entryIds, RpcIdChunkSize, pause, ReadLatestVersionIdsAsync, token ).ConfigureAwait( false );
+		List<int> versionIds = new( entryIds.Count );
 		for( int i = 0; i < versionIdPages.Length; i++ )
 		{
 			if( versionIdPages[ i ] is { Count: > 0 } page )
 				versionIds.AddRange( page );
 		}
 
-		int verChunkCount = ( versionIds.Count + RpcIdChunkSize - 1 ) / RpcIdChunkSize;
-		if( verChunkCount > 0 )
+		if( versionIds.Count > 0 )
 		{
-			IReadOnlyList<int>?[] depPages = new IReadOnlyList<int>?[ verChunkCount ];
-			await Parallel.ForEachAsync(
-				Enumerable.Range( 0, verChunkCount ),
-				new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
-				async ( chunkIndex, ct ) =>
+			IReadOnlyList<int>?[] depPages = await OdooRpc.FetchChunksAsync(
+				versionIds,
+				RpcIdChunkSize,
+				pause,
+				async ( chunk, ct ) =>
 				{
-					await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
-					using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-					int offset = chunkIndex * RpcIdChunkSize;
-					IReadOnlyList<int> chunk = verChunkCount == 1
-						? versionIds
-						: OdooRpc.SliceChunk( versionIds, offset, RpcIdChunkSize );
 					Result<IReadOnlyList<int>> dependencies = await DownloadOperations.GetAllEntriesAndDependenciesListAsync( chunk, ct ).ConfigureAwait( false );
-					if( !dependencies.Ok )
-						Log( StatusMessage.WARNING, $"Dependencies could not be listed: {dependencies.Error}" );
-					else
-						depPages[ chunkIndex ] = dependencies.Value;
-				} ).ConfigureAwait( false );
-
-			for( int i = 0; i < depPages.Length; i++ )
-			{
-				if( depPages[ i ] is { Count: > 0 } depIds )
-					allIds.UnionWith( depIds );
-			}
+					if( dependencies.Ok )
+						return dependencies.Value;
+					Log( StatusMessage.WARNING, $"Dependencies could not be listed: {dependencies.Error}" );
+					return null;
+				},
+				token ).ConfigureAwait( false );
+			UnionPages( allIds, depPages );
 		}
 
 		return [ .. allIds ];
+	}
+
+	private static void UnionPages( HashSet<int> ids, IReadOnlyList<int>?[] pages )
+	{
+		for( int i = 0; i < pages.Length; i++ )
+		{
+			if( pages[ i ] is { Count: > 0 } page )
+				ids.UnionWith( page );
+		}
+	}
+
+	private static async Task<List<int>?> ReadLatestVersionIdsAsync( IReadOnlyList<int> entryIds, CancellationToken token )
+	{
+		Result<JsonElement> rows = await OdooRpc.ExecuteAsync<JsonElement>(
+			HpEntry.ModelName,
+			"read",
+			[ entryIds, LatestVersionIdFields ],
+			90_000,
+			token ).ConfigureAwait( false );
+		if( !rows.Ok || rows.Value.ValueKind != JsonValueKind.Array )
+			return null;
+		List<int> pageIds = new( entryIds.Count );
+		foreach( JsonElement row in rows.Value.EnumerateArray() )
+		{
+			if( row.ValueKind != JsonValueKind.Object || !row.TryGetProperty( nameof( HpEntry.latest_version_id ), out JsonElement lv ) )
+				continue;
+			int vid = lv.ValueKind switch
+			{
+				JsonValueKind.Array when lv.GetArrayLength() > 0 && lv[ 0 ].ValueKind == JsonValueKind.Number && lv[ 0 ].TryGetInt32( out int a ) => a,
+				JsonValueKind.Number when lv.TryGetInt32( out int n ) => n,
+				_ => 0,
+			};
+			if( vid > 0 )
+				pageIds.Add( vid );
+		}
+		return pageIds;
 	}
 
 	private static string CurrentAccountKey()
@@ -296,50 +270,71 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 		if( entryIds is null or { Count: < 1 } )
 			return null;
 
+		IReadOnlyList<int>? ids = preExpandedIds;
+		bool downloadSucceeded = false;
+		bool completed = await RunDownloadSessionAsync(
+			"Get Latest",
+			() =>
+			{
+				DownloadCheckpointTracker checkpoint = new(
+					_resumeStore,
+					enabled: true,
+					accountKey: CurrentAccountKey(),
+					vaultPath: HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty,
+					operationKind: resumeKind,
+					label: resumeKind == DownloadResumeKind.CheckoutLatest ? "Checkout & Get Latest" : "Get Latest",
+					pendingEntryIds: entryIds,
+					checkoutEntryIds: checkoutEntryIds );
+				checkpoint.InitializePendingEntries( flushNow: true );
+				return checkpoint;
+			},
+			async ( pause, checkpoint, token ) =>
+			{
+				if( ids is null )
+				{
+					Log( StatusMessage.INFO, $"Finding Entry Dependencies for {entryIds.Count} entries..." );
+					ids = await ExpandWithDependenciesAsync( entryIds, token, pause ).ConfigureAwait( false );
+				}
+				downloadSucceeded = await DownloadLatestAsync( ids, token, pause, checkpoint ).ConfigureAwait( false );
+			} ).ConfigureAwait( false );
+		return completed && downloadSucceeded ? ids : null;
+	}
+
+	/// <summary>
+	/// Runs one pausable download operation: suspends the file watcher, creates the resume checkpoint (when resume is
+	/// enabled) with <paramref name="createCheckpoint"/>, logs pause changes, then runs <paramref name="beforeRun"/> and
+	/// <paramref name="run"/> under <paramref name="caption"/>. Returns false when the download was cancelled.
+	/// </summary>
+	private async Task<bool> RunDownloadSessionAsync(
+		string caption,
+		Func<DownloadCheckpointTracker> createCheckpoint,
+		Func<OperationPauseController?, DownloadCheckpointTracker?, CancellationToken, Task> run,
+		Action? beforeRun = null )
+	{
 		CancellationTokenSource cancellation = reporter.BeginOperation( canPause: true );
 		OperationPauseController? pause = reporter.PauseController;
 		using IDisposable? watcherPause = localFiles?.Suspend();
 		bool persistEnabled = HackDefaults.Instance?.PersistDownloadResume ?? true;
-		DownloadCheckpointTracker? checkpoint = persistEnabled
-			? new DownloadCheckpointTracker(
-				_resumeStore,
-				enabled: true,
-				accountKey: CurrentAccountKey(),
-				vaultPath: HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty,
-				operationKind: resumeKind,
-				label: resumeKind == DownloadResumeKind.CheckoutLatest ? "Checkout & Get Latest" : "Get Latest",
-				pendingEntryIds: entryIds,
-				checkoutEntryIds: checkoutEntryIds )
-			: null;
-		checkpoint?.InitializePendingEntries( flushNow: true );
+		DownloadCheckpointTracker? checkpoint = persistEnabled ? createCheckpoint() : null;
 
 		Action<OperationPauseState>? pauseHandler = BeginDownloadSession( pause, checkpoint, persistEnabled );
 
 		try
 		{
-			IReadOnlyList<int>? ids = preExpandedIds;
-			bool downloadSucceeded = false;
+			beforeRun?.Invoke();
 			bool completed = await AsyncHelper.AsyncRunner( async () =>
 			{
 				await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
-				if( ids is null )
-				{
-					Log( StatusMessage.INFO, $"Finding Entry Dependencies for {entryIds.Count} entries..." );
-					ids = await ExpandWithDependenciesAsync( entryIds, cancellation.Token, pause ).ConfigureAwait( false );
-				}
-				downloadSucceeded = await DownloadLatestAsync( ids, cancellation.Token, pause, checkpoint ).ConfigureAwait( false );
-			}, "Get Latest", cancellation ).ConfigureAwait( false );
+				await run( pause, checkpoint, cancellation.Token ).ConfigureAwait( false );
+			}, caption, cancellation ).ConfigureAwait( false );
 			if( !completed )
-			{
 				await HandleDownloadCancellationAsync( checkpoint ).ConfigureAwait( false );
-				return null;
-			}
-			return downloadSucceeded ? ids : null;
+			return completed;
 		}
 		catch( OperationCanceledException )
 		{
 			await HandleDownloadCancellationAsync( checkpoint ).ConfigureAwait( false );
-			return null;
+			return false;
 		}
 		finally
 		{
@@ -439,56 +434,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 		DownloadOperations.DownloadSummary summary = new();
 		try
 		{
-			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
-
-			List<HpVersion> toDownload = await DownloadOperations.FilterVersionsToDownloadAsync(
-				versions,
-				token,
-				summary,
-				log: Log,
-				onProgress: ( processed, skipped ) => reporter.Advance( processed, skipped ) ).ConfigureAwait( false );
-
-			if( toDownload.Count > 0 )
-			{
-				checkpoint?.SetResolvedVersions( toDownload, versions.Length, summary.Skipped );
-
-				await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
-
-				long totalBytes = 0;
-				for( int i = 0; i < toDownload.Count; i++ )
-					totalBytes += Math.Max( 0, (long)( toDownload[ i ].file_size ?? 0 ) );
-
-				int maxBatchCount = Math.Clamp(
-					OdooDefaults.Instance.DownloadBatchSize,
-					1,
-					AdaptiveTransferController.MaxAdaptiveBatchCount );
-				AdaptiveTransferController controller = new( maxBatchCount );
-
-				Log(
-					StatusMessage.INFO,
-					$"Downloading {toDownload.Count} file(s) ({ByteSize.Format( totalBytes )}, {summary.Skipped} skipped; adaptive ≤{maxBatchCount} files / {ByteSize.Format( controller.CurrentBatchBytes )} targeting {AdaptiveTransferController.TargetRpcSeconds:F0}s/RPC)..." );
-
-				reporter.BeginDownloadTransfer();
-				try
-				{
-					await DownloadOperations.DownloadAdaptiveAsync(
-						toDownload,
-						token,
-						summary,
-						maxBatchCount: maxBatchCount,
-						maxConcurrency: OdooDefaults.Instance.ConcurrencySize,
-						log: Log,
-						onProgress: ( processed, skipped ) => reporter.Advance( processed, skipped ),
-						onBytesDownloaded: bytes => reporter.AddDownloadedBytes( bytes ),
-						controller: controller,
-						pause: pause,
-						onVersionCompleted: ( vid, bytes ) => checkpoint?.MarkVersionCompleted( vid, bytes ) ).ConfigureAwait( false );
-				}
-				finally
-				{
-					reporter.EndDownloadTransfer();
-				}
-			}
+			await TransferAsync( versions, versions.Length, summary, logStart: true, pause, checkpoint, token ).ConfigureAwait( false );
 		}
 		catch( Exception e ) when( e is not OperationCanceledException )
 		{
@@ -496,7 +442,85 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			await reporter.NotifyAsync( $"Download failed: {e.Message}", "Get Latest" ).ConfigureAwait( false );
 			return false;
 		}
+		return await ReportDownloadAsync( summary, checkpoint, "Get Latest", listKeptOnFailure: true ).ConfigureAwait( false );
+	}
 
+	/// <summary>
+	/// Skips <paramref name="versions"/> that are already up to date locally and downloads the rest in adaptive batches,
+	/// recording each finished file in <paramref name="checkpoint"/>.
+	/// </summary>
+	private async Task TransferAsync(
+		HpVersion[] versions,
+		int totalCount,
+		DownloadOperations.DownloadSummary summary,
+		bool logStart,
+		OperationPauseController? pause,
+		DownloadCheckpointTracker? checkpoint,
+		CancellationToken token )
+	{
+		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
+
+		List<HpVersion> toDownload = await DownloadOperations.FilterVersionsToDownloadAsync(
+			versions,
+			token,
+			summary,
+			log: Log,
+			onProgress: ( processed, skipped ) => reporter.Advance( processed, skipped ) ).ConfigureAwait( false );
+		if( toDownload.Count == 0 )
+			return;
+
+		checkpoint?.SetResolvedVersions( toDownload, totalCount, summary.Skipped );
+
+		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
+
+		int maxBatchCount = Math.Clamp(
+			OdooDefaults.Instance.DownloadBatchSize,
+			1,
+			AdaptiveTransferController.MaxAdaptiveBatchCount );
+		AdaptiveTransferController controller = new( maxBatchCount );
+
+		if( logStart )
+		{
+			long totalBytes = 0;
+			for( int i = 0; i < toDownload.Count; i++ )
+				totalBytes += Math.Max( 0, (long)( toDownload[ i ].file_size ?? 0 ) );
+			Log(
+				StatusMessage.INFO,
+				$"Downloading {toDownload.Count} file(s) ({ByteSize.Format( totalBytes )}, {summary.Skipped} skipped; adaptive ≤{maxBatchCount} files / {ByteSize.Format( controller.CurrentBatchBytes )} targeting {AdaptiveTransferController.TargetRpcSeconds:F0}s/RPC)..." );
+		}
+
+		reporter.BeginDownloadTransfer();
+		try
+		{
+			await DownloadOperations.DownloadAdaptiveAsync(
+				toDownload,
+				token,
+				summary,
+				maxBatchCount: maxBatchCount,
+				maxConcurrency: OdooDefaults.Instance.ConcurrencySize,
+				log: Log,
+				onProgress: ( processed, skipped ) => reporter.Advance( processed, skipped ),
+				onBytesDownloaded: bytes => reporter.AddDownloadedBytes( bytes ),
+				controller: controller,
+				pause: pause,
+				onVersionCompleted: ( vid, bytes ) => checkpoint?.MarkVersionCompleted( vid, bytes ) ).ConfigureAwait( false );
+		}
+		finally
+		{
+			reporter.EndDownloadTransfer();
+		}
+	}
+
+	/// <summary>
+	/// Saves the unfinished files for resume (or clears the checkpoint), completes the operation and tells the user how it went.
+	/// Returns true when every file was downloaded.
+	/// </summary>
+	private async Task<bool> ReportDownloadAsync(
+		DownloadOperations.DownloadSummary summary,
+		DownloadCheckpointTracker? checkpoint,
+		string caption,
+		bool listKeptOnFailure )
+	{
 		if( summary.Failed.IsEmpty )
 			checkpoint?.Clear();
 		else if( checkpoint is { Enabled: true } && !summary.FailedIds.IsEmpty )
@@ -523,8 +547,8 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 		await reporter.NotifyAsync(
 			$"Completed with {failed.Length} file(s) NOT downloaded ({summary.Downloaded} downloaded, {summary.Skipped} up to date):\n"
 				+ string.Join( "\n", failed.Take( 15 ) )
-				+ ( failed.Length > 15 ? $"\n...and {failed.Length - 15} more (see the status log)" : "" ) + kept,
-			"Get Latest" ).ConfigureAwait( false );
+				+ ( failed.Length > 15 ? $"\n...and {failed.Length - 15} more (see the status log)" : "" ) + ( listKeptOnFailure ? kept : "" ),
+			caption ).ConfigureAwait( false );
 		return false;
 	}
 
@@ -549,12 +573,10 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			return GetResumableDownload() is null;
 		}
 
-		CancellationTokenSource cancellation = reporter.BeginOperation( canPause: true );
-		OperationPauseController? pause = reporter.PauseController;
-		using IDisposable? watcherPause = localFiles?.Suspend();
-		bool persistEnabled = HackDefaults.Instance?.PersistDownloadResume ?? true;
-		DownloadCheckpointTracker? checkpoint = persistEnabled
-			? new DownloadCheckpointTracker(
+		bool succeeded = false;
+		bool completed = await RunDownloadSessionAsync(
+			"Resume Download",
+			() => new DownloadCheckpointTracker(
 				_resumeStore,
 				enabled: true,
 				accountKey: state.AccountKey,
@@ -563,179 +585,51 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 				label: state.Label,
 				pendingEntryIds: null,
 				checkoutEntryIds: state.CheckoutEntryIds,
-				existingState: state )
-			: null;
-
-		Action<OperationPauseState>? pauseHandler = BeginDownloadSession( pause, checkpoint, persistEnabled );
-
-		bool succeeded = false;
-		bool runCheckout = false;
-		try
-		{
-			int initialProcessed = Math.Max( 0, state.CompletedCount - state.SkippedCount );
-			reporter.RestoreProgress( Math.Max( state.TotalCount, state.RemainingVersionIds.Length ), initialProcessed, state.SkippedCount, state.DownloadedBytes );
-			Log( StatusMessage.INFO, $"Resuming saved download ({state.RemainingVersionIds.Length} remaining version(s))..." );
-
-			bool completed = await AsyncHelper.AsyncRunner( async () =>
+				existingState: state ),
+			async ( pause, checkpoint, token ) =>
 			{
-				await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
-
-				HpVersion[] versions = await FetchVersionsByIdsChunkedAsync(
-					state.RemainingVersionIds,
-					pause,
-					cancellation.Token ).ConfigureAwait( false );
-
+				HpVersion[] versions = await FetchVersionsByIdsChunkedAsync( state.RemainingVersionIds, pause, token ).ConfigureAwait( false );
 				if( versions.Length == 0 )
 				{
 					checkpoint?.Clear();
 					succeeded = true;
-					runCheckout = string.Equals( state.OperationKind, DownloadResumeKind.CheckoutLatest, StringComparison.Ordinal )
-						&& state.CheckoutEntryIds.Length > 0;
 					reporter.Complete();
 					await reporter.NotifyAsync( "Completed! All remaining files were already up to date." ).ConfigureAwait( false );
 					return;
 				}
 
 				DownloadOperations.DownloadSummary summary = new();
-				await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
-
-				List<HpVersion> toDownload = await DownloadOperations.FilterVersionsToDownloadAsync(
-					versions,
-					cancellation.Token,
-					summary,
-					log: Log,
-					onProgress: ( processed, skipped ) => reporter.Advance( processed, skipped ) ).ConfigureAwait( false );
-
-				if( toDownload.Count > 0 )
-				{
-					checkpoint?.SetResolvedVersions( toDownload, Math.Max( state.TotalCount, versions.Length ), summary.Skipped );
-					await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
-
-					int maxBatchCount = Math.Clamp( OdooDefaults.Instance.DownloadBatchSize, 1, AdaptiveTransferController.MaxAdaptiveBatchCount );
-					AdaptiveTransferController controller = new( maxBatchCount );
-
-					reporter.BeginDownloadTransfer();
-					try
-					{
-						await DownloadOperations.DownloadAdaptiveAsync(
-							toDownload,
-							cancellation.Token,
-							summary,
-							maxBatchCount: maxBatchCount,
-							maxConcurrency: OdooDefaults.Instance.ConcurrencySize,
-							log: Log,
-							onProgress: ( processed, skipped ) => reporter.Advance( processed, skipped ),
-							onBytesDownloaded: bytes => reporter.AddDownloadedBytes( bytes ),
-							controller: controller,
-							pause: pause,
-							onVersionCompleted: ( vid, bytes ) => checkpoint?.MarkVersionCompleted( vid, bytes ) ).ConfigureAwait( false );
-					}
-					finally
-					{
-						reporter.EndDownloadTransfer();
-					}
-				}
-
-				if( summary.Failed.IsEmpty )
-				{
-					checkpoint?.Clear();
-					succeeded = true;
-					runCheckout = string.Equals( state.OperationKind, DownloadResumeKind.CheckoutLatest, StringComparison.Ordinal )
-						&& state.CheckoutEntryIds.Length > 0;
-					reporter.Complete();
-					string kept = summary.KeptLocalChanges.IsEmpty
-						? ""
-						: $"\n{summary.KeptLocalChanges.Count} file(s) with local changes were kept, not overwritten:\n"
-							+ string.Join( "\n", summary.KeptLocalChanges.Take( 15 ) );
-					await reporter.NotifyAsync( $"Completed! {summary.Downloaded} downloaded, {summary.Skipped - summary.KeptLocalChanges.Count} already up to date.{kept}" ).ConfigureAwait( false );
-				}
-				else
-				{
-					if( checkpoint is { Enabled: true } && !summary.FailedIds.IsEmpty )
-					{
-						checkpoint.SaveFailedOnly( summary.FailedIds );
-						Log( StatusMessage.INFO, $"{summary.FailedIds.Count} unfinished file(s) saved for resume." );
-					}
-					else
-					{
-						checkpoint?.Clear();
-					}
-					reporter.Complete();
-					string[] failed = [ .. summary.Failed ];
-					await reporter.NotifyAsync(
-						$"Completed with {failed.Length} file(s) NOT downloaded ({summary.Downloaded} downloaded, {summary.Skipped} up to date):\n"
-							+ string.Join( "\n", failed.Take( 15 ) )
-							+ ( failed.Length > 15 ? $"\n...and {failed.Length - 15} more (see the status log)" : "" ),
-						"Resume Download" ).ConfigureAwait( false );
-				}
-			}, "Resume Download", cancellation ).ConfigureAwait( false );
-
-			if( !completed )
+				await TransferAsync( versions, Math.Max( state.TotalCount, versions.Length ), summary, logStart: false, pause, checkpoint, token ).ConfigureAwait( false );
+				succeeded = await ReportDownloadAsync( summary, checkpoint, "Resume Download", listKeptOnFailure: false ).ConfigureAwait( false );
+			},
+			beforeRun: () =>
 			{
-				await HandleDownloadCancellationAsync( checkpoint ).ConfigureAwait( false );
-				return false;
-			}
-		}
-		catch( OperationCanceledException )
-		{
-			await HandleDownloadCancellationAsync( checkpoint ).ConfigureAwait( false );
+				int initialProcessed = Math.Max( 0, state.CompletedCount - state.SkippedCount );
+				reporter.RestoreProgress( Math.Max( state.TotalCount, state.RemainingVersionIds.Length ), initialProcessed, state.SkippedCount, state.DownloadedBytes );
+				Log( StatusMessage.INFO, $"Resuming saved download ({state.RemainingVersionIds.Length} remaining version(s))..." );
+			} ).ConfigureAwait( false );
+		if( !completed || !succeeded )
 			return false;
-		}
-		finally
-		{
-			EndDownloadSession( pause, pauseHandler, checkpoint );
-		}
 
-		if( runCheckout )
+		if( string.Equals( state.OperationKind, DownloadResumeKind.CheckoutLatest, StringComparison.Ordinal ) && state.CheckoutEntryIds.Length > 0 )
 			await ChangeCheckoutAsync( state.CheckoutEntryIds, checkout: true, preExpandedIds: null ).ConfigureAwait( false );
-
-		return succeeded;
+		return true;
 	}
 
-	private async Task<HpVersion[]> FetchVersionsByIdsChunkedAsync(
+	private static async Task<HpVersion[]> FetchVersionsByIdsChunkedAsync(
 		IReadOnlyList<int> versionIds,
 		OperationPauseController? pause,
 		CancellationToken token )
 	{
 		if( versionIds.Count == 0 )
 			return [];
-		if( versionIds.Count <= VersionReadChunkSize )
-		{
-			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
-			using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-			return await HpVersion.GetRecordsByIdsAsync( versionIds, includedFields: LatestVersionIncludedFields, token: token ).ConfigureAwait( false ) ?? [];
-		}
-
-		int chunkCount = ( versionIds.Count + VersionReadChunkSize - 1 ) / VersionReadChunkSize;
-		HpVersion[]?[] pages = new HpVersion[]?[ chunkCount ];
-		await Parallel.ForEachAsync(
-			Enumerable.Range( 0, chunkCount ),
-			new ParallelOptions { MaxDegreeOfParallelism = RpcParallelism, CancellationToken = token },
-			async ( chunkIndex, ct ) =>
-			{
-				await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
-				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-				int[] chunk = OdooRpc.SliceChunk( versionIds, chunkIndex * VersionReadChunkSize, VersionReadChunkSize );
-				pages[ chunkIndex ] = await HpVersion.GetRecordsByIdsAsync( chunk, includedFields: LatestVersionIncludedFields, token: ct ).ConfigureAwait( false );
-			} ).ConfigureAwait( false );
-
-		int total = 0;
-		for( int i = 0; i < pages.Length; i++ )
-			total += pages[ i ]?.Length ?? 0;
-		if( total == 0 )
-			return [];
-
-		HpVersion[] all = new HpVersion[ total ];
-		int pos = 0;
-		for( int i = 0; i < pages.Length; i++ )
-		{
-			if( pages[ i ] is { Length: > 0 } page )
-			{
-				Array.Copy( page, 0, all, pos, page.Length );
-				pos += page.Length;
-			}
-		}
-		return all;
+		HpVersion[]?[] pages = await OdooRpc.FetchChunksAsync(
+			versionIds,
+			VersionReadChunkSize,
+			pause,
+			async ( chunk, ct ) => await HpVersion.GetRecordsByIdsAsync( chunk, includedFields: LatestVersionIncludedFields, token: ct ).ConfigureAwait( false ),
+			token ).ConfigureAwait( false );
+		return OdooRpc.Flatten( pages );
 	}
 
 	public Task CheckoutAsync( IReadOnlyList<int> entryIds ) => ChangeCheckoutAsync( entryIds, checkout: true, preExpandedIds: null );
@@ -761,33 +655,15 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 		if( entryIds.Count == 0 )
 			return Result<List<HpEntry>>.Success( [] );
 
-		int chunkCount = ( entryIds.Count + RpcIdChunkSize - 1 ) / RpcIdChunkSize;
-		Result<HpEntry[]>[] pages = new Result<HpEntry[]>[ chunkCount ];
-
-		async Task FetchPageAsync( int chunkIndex, CancellationToken ct )
-		{
-			int offset = chunkIndex * RpcIdChunkSize;
-			IReadOnlyList<int> chunk = chunkCount == 1
-				? entryIds
-				: OdooRpc.SliceChunk( entryIds, offset, RpcIdChunkSize );
-			OdooDomain domain = extraFilter is null
-				? OdooDomain.IdIn( chunk )
-				: extraFilter.And( nameof( HpEntry.id ), Operators.In, chunk );
-			pages[ chunkIndex ] = await Repository<HpEntry>.SearchReadAsync( domain, fields, token: ct ).ConfigureAwait( false );
-		}
-
-		if( chunkCount == 1 )
-		{
-			token.ThrowIfCancellationRequested();
-			await FetchPageAsync( 0, token ).ConfigureAwait( false );
-		}
-		else
-		{
-			await Parallel.ForEachAsync(
-				Enumerable.Range( 0, chunkCount ),
-				new ParallelOptions { MaxDegreeOfParallelism = RpcParallelism, CancellationToken = token },
-				async ( idx, ct ) => await FetchPageAsync( idx, ct ).ConfigureAwait( false ) ).ConfigureAwait( false );
-		}
+		Result<HpEntry[]>[] pages = await OdooRpc.FetchChunksAsync(
+			entryIds,
+			RpcIdChunkSize,
+			pause: null,
+			( chunk, ct ) => Repository<HpEntry>.SearchReadAsync(
+				extraFilter is null ? OdooDomain.IdIn( chunk ) : extraFilter.And( nameof( HpEntry.id ), Operators.In, chunk ),
+				fields,
+				token: ct ),
+			token ).ConfigureAwait( false );
 
 		List<HpEntry> entries = new( entryIds.Count );
 		for( int i = 0; i < pages.Length; i++ )
@@ -1008,7 +884,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 					{
 						await Parallel.ForEachAsync(
 							staged,
-							new ParallelOptions { MaxDegreeOfParallelism = RpcParallelism, CancellationToken = batchCts.Token },
+							new ParallelOptions { MaxDegreeOfParallelism = OdooRpc.ChunkParallelism, CancellationToken = batchCts.Token },
 							async ( item, ct ) =>
 							{
 								await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
@@ -1277,36 +1153,29 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 		if( requestedIds.Length == 0 )
 			return [];
 
-		CancellationTokenSource cancellation = reporter.BeginOperation( canPause: true );
-		OperationPauseController? pause = reporter.PauseController;
-		using IDisposable? watcherPause = localFiles?.Suspend();
-		bool persistEnabled = HackDefaults.Instance?.PersistDownloadResume ?? true;
-		DownloadCheckpointTracker? checkpoint = persistEnabled
-			? new DownloadCheckpointTracker(
-				_resumeStore,
-				enabled: true,
-				accountKey: CurrentAccountKey(),
-				vaultPath: HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty,
-				operationKind: DownloadResumeKind.DownloadVersions,
-				label: "Download Versions",
-				existingState: new DownloadResumeState
-				{
-					TotalCount = requestedIds.Length,
-					RemainingVersionIds = requestedIds,
-				} )
-			: null;
-		checkpoint?.FlushSync();
-
-		Action<OperationPauseState>? pauseHandler = BeginDownloadSession( pause, checkpoint, persistEnabled );
-
-		try
-		{
-			List<HpVersion> failed = [];
-			bool completed = await AsyncHelper.AsyncRunner( async () =>
+		List<HpVersion> failed = [];
+		bool completed = await RunDownloadSessionAsync(
+			"Download Versions",
+			() =>
 			{
-				await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
-
-				HpVersion[] versions = await FetchVersionsByIdsChunkedAsync( requestedIds, pause, cancellation.Token ).ConfigureAwait( false );
+				DownloadCheckpointTracker checkpoint = new(
+					_resumeStore,
+					enabled: true,
+					accountKey: CurrentAccountKey(),
+					vaultPath: HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty,
+					operationKind: DownloadResumeKind.DownloadVersions,
+					label: "Download Versions",
+					existingState: new DownloadResumeState
+					{
+						TotalCount = requestedIds.Length,
+						RemainingVersionIds = requestedIds,
+					} );
+				checkpoint.FlushSync();
+				return checkpoint;
+			},
+			async ( pause, checkpoint, token ) =>
+			{
+				HpVersion[] versions = await FetchVersionsByIdsChunkedAsync( requestedIds, pause, token ).ConfigureAwait( false );
 				reporter.SetTotal( versions.Length );
 				if( versions.Length == 0 )
 				{
@@ -1319,7 +1188,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 				try
 				{
 					failed = await versions.DownloadAllAsync(
-						cancellation.Token,
+						token,
 						pause: pause,
 						onVersionCompleted: ( vid, bytes ) => checkpoint?.MarkVersionCompleted( vid, bytes ),
 						onProgress: ( processed, skipped ) => reporter.Advance( processed, skipped ),
@@ -1338,24 +1207,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 					checkpoint.SaveFailedOnly( failedIds );
 				else
 					checkpoint?.Clear();
-			}, "Download Versions", cancellation ).ConfigureAwait( false );
-
-			if( !completed )
-			{
-				await HandleDownloadCancellationAsync( checkpoint ).ConfigureAwait( false );
-				return [];
-			}
-
-			return failed.Ids();
-		}
-		catch( OperationCanceledException )
-		{
-			await HandleDownloadCancellationAsync( checkpoint ).ConfigureAwait( false );
-			return [];
-		}
-		finally
-		{
-			EndDownloadSession( pause, pauseHandler, checkpoint );
-		}
+			} ).ConfigureAwait( false );
+		return completed ? failed.Ids() : [];
 	}
 }
