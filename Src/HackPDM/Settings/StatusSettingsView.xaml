@@ -1,146 +1,153 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <Page
-    x:Class="HackPDM.Settings.StatusSettingsView"
-    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    mc:Ignorable="d">
-    <ScrollViewer Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
-        <StackPanel
-            MaxWidth="720"
-            Margin="24,20"
-            HorizontalAlignment="Stretch"
-            Spacing="16">
-            <StackPanel Spacing="4">
-                <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Status Window" />
-                <TextBlock
-                    FontSize="12"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="Configure how operation logs, transfer metrics, and completion behavior work across background tasks." />
-            </StackPanel>
+	x:Class="HackPDM.Settings.StatusSettingsView"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	xmlns:pp="urn:wyrmpdm:penpot-sync"
+	Background="{ThemeResource BackgroundBrush}"
+	mc:Ignorable="d pp">
+	<!--
+		Settings → Status tab, on the shared Material styles (same card pattern as Configuration): a section title,
+		then outlined cards with a pane title and caption each. The column sits on the left, lined up with the
+		Settings hub's header. Its Penpot frames ("Settings / Status — Light" / "— Dark") are owed; the pp:Id markers
+		are ready for the link (see design/README.md).
+	-->
+	<Page.Resources>
+		<!--  Explains the checkbox above it; indented to line up with the checkbox's label.  -->
+		<Style x:Key="CheckBoxNoteStyle" BasedOn="{StaticResource HackCaptionStyle}" TargetType="TextBlock">
+			<Setter Property="Margin" Value="48,-10,0,0" />
+			<Setter Property="TextWrapping" Value="Wrap" />
+		</Style>
+	</Page.Resources>
 
-            <!--  Log Retention Card  -->
-            <Border
-                Padding="16"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="6">
-                <Grid ColumnDefinitions="*,220" ColumnSpacing="16">
-                    <StackPanel VerticalAlignment="Center" Spacing="4">
-                        <TextBlock FontSize="14" FontWeight="SemiBold" Text="Log Buffer History Limit" />
-                        <TextBlock
-                            FontSize="12"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="Maximum number of entries kept per log category (Operations, Info, Warnings &amp; Errors)."
-                            TextWrapping="Wrap" />
-                    </StackPanel>
-                    <TextBox
-                        Grid.Column="1"
-                        VerticalAlignment="Center"
-                        Header="Entries per list"
-                        Text="{x:Bind ViewModel.HistoryLengthText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                </Grid>
-            </Border>
+	<ScrollViewer>
+		<StackPanel
+			MaxWidth="820"
+			Margin="24,20"
+			HorizontalAlignment="Left"
+			Spacing="16">
+			<StackPanel Spacing="4">
+				<TextBlock
+					pp:Id="statusSettings.title"
+					Style="{StaticResource TitleLarge}"
+					Text="Status Window" />
+				<TextBlock
+					pp:Id="statusSettings.subtitle"
+					Foreground="{ThemeResource OnSurfaceVariantBrush}"
+					Style="{StaticResource BodyMedium}"
+					Text="How operation logs, transfer metrics, and completion behave across background tasks."
+					TextWrapping="Wrap" />
+			</StackPanel>
 
-            <!--  Completion Behavior Card  -->
-            <Border
-                Padding="16"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="6">
-                <StackPanel Spacing="6">
-                    <TextBlock FontSize="14" FontWeight="SemiBold" Text="Window Automation" />
-                    <CheckBox
-                        Content="Close status window automatically when an operation completes"
-                        IsChecked="{x:Bind ViewModel.AutoClose, Mode=TwoWay}" />
-                    <TextBlock
-                        Margin="28,0,0,0"
-                        FontSize="12"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="If errors or warnings occur during a batch upload or download, the window stays open for review."
-                        TextWrapping="Wrap" />
-                </StackPanel>
-            </Border>
+			<!--  Log retention  -->
+			<Border
+				pp:Id="statusSettings.history"
+				Padding="20"
+				BorderThickness="{StaticResource HackPanelBorderThickness}"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Style="{StaticResource HackPaneOutlinedStyle}">
+				<Grid ColumnDefinitions="*,220" ColumnSpacing="16">
+					<StackPanel VerticalAlignment="Center" Spacing="2">
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Log History Limit" />
+						<TextBlock
+							Style="{StaticResource HackCaptionStyle}"
+							Text="Most entries kept per log list (Operations, Info, Warnings &amp; Errors)."
+							TextWrapping="Wrap" />
+					</StackPanel>
+					<TextBox
+						Grid.Column="1"
+						VerticalAlignment="Center"
+						Header="Entries per list"
+						Style="{StaticResource OutlinedTextBoxStyle}"
+						Text="{x:Bind ViewModel.HistoryLengthText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+				</Grid>
+			</Border>
 
-            <!--  Download Persistence & Resume Card  -->
-            <Border
-                Padding="16"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="6">
-                <StackPanel Spacing="10">
-                    <StackPanel Spacing="6">
-                        <TextBlock FontSize="14" FontWeight="SemiBold" Text="Download Persistence &amp; Resume" />
-                        <CheckBox
-                            Content="Save unfinished download progress across app restarts (recommended)"
-                            IsChecked="{x:Bind ViewModel.PersistDownloadResume, Mode=TwoWay}" />
-                        <TextBlock
-                            Margin="28,0,0,0"
-                            FontSize="12"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="Allows Get Latest, Checkout Latest, and Dependency Downloads to resume from remaining files if the app closes. Commits are never persisted across restarts."
-                            TextWrapping="Wrap" />
-                    </StackPanel>
-                    <Border
-                        Padding="12,8"
-                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1"
-                        CornerRadius="4">
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                            <StackPanel VerticalAlignment="Center" Spacing="2">
-                                <TextBlock FontSize="12" FontWeight="SemiBold" Text="Saved Download State" />
-                                <TextBlock
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="{x:Bind ViewModel.SavedDownloadStatusText, Mode=OneWay}"
-                                    TextWrapping="Wrap" />
-                            </StackPanel>
-                            <Button
-                                Grid.Column="1"
-                                VerticalAlignment="Center"
-                                Command="{x:Bind ViewModel.ClearSavedDownloadCommand}"
-                                Content="Clear Saved Download State" />
-                        </Grid>
-                    </Border>
-                </StackPanel>
-            </Border>
+			<!--  Completion behavior  -->
+			<Border
+				pp:Id="statusSettings.automation"
+				Padding="20"
+				BorderThickness="{StaticResource HackPanelBorderThickness}"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Style="{StaticResource HackPaneOutlinedStyle}">
+				<StackPanel Spacing="8">
+					<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Window Automation" />
+					<CheckBox Content="Close the status window when an operation completes" IsChecked="{x:Bind ViewModel.AutoClose, Mode=TwoWay}" />
+					<TextBlock Style="{StaticResource CheckBoxNoteStyle}" Text="If a batch upload or download has errors or warnings, the window stays open for review." />
+				</StackPanel>
+			</Border>
 
-            <!--  Actions Card  -->
-            <Border
-                Padding="16"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="6">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                    <StackPanel VerticalAlignment="Center" Spacing="2">
-                        <TextBlock FontSize="14" FontWeight="SemiBold" Text="Maintenance" />
-                        <TextBlock
-                            FontSize="12"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="Save updated log settings or clear current session log entries." />
-                    </StackPanel>
-                    <StackPanel
-                        Grid.Column="1"
-                        VerticalAlignment="Center"
-                        Orientation="Horizontal"
-                        Spacing="8">
-                        <Button
-                            Command="{x:Bind ViewModel.ClearLogsCommand}"
-                            Content="Clear Status Logs" />
-                        <Button
-                            MinWidth="96"
-                            Command="{x:Bind ViewModel.SubmitCommand}"
-                            Content="Save"
-                            Style="{StaticResource AccentButtonStyle}" />
-                    </StackPanel>
-                </Grid>
-            </Border>
-        </StackPanel>
-    </ScrollViewer>
+			<!--  Download persistence and resume  -->
+			<Border
+				pp:Id="statusSettings.resume"
+				Padding="20"
+				BorderThickness="{StaticResource HackPanelBorderThickness}"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Style="{StaticResource HackPaneOutlinedStyle}">
+				<StackPanel Spacing="12">
+					<StackPanel Spacing="8">
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Download Persistence &amp; Resume" />
+						<CheckBox Content="Keep unfinished download progress across app restarts (recommended)" IsChecked="{x:Bind ViewModel.PersistDownloadResume, Mode=TwoWay}" />
+						<TextBlock Style="{StaticResource CheckBoxNoteStyle}" Text="Get Latest, Checkout Latest, and dependency downloads resume with the remaining files if the app closes. Commits are never kept across restarts." />
+					</StackPanel>
+					<Border
+						pp:Id="statusSettings.savedState"
+						Padding="16,12"
+						CornerRadius="12"
+						Style="{StaticResource HackPaneTintedStyle}">
+						<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+							<StackPanel VerticalAlignment="Center" Spacing="2">
+								<TextBlock Style="{StaticResource LabelLarge}" Text="Saved Download State" />
+								<TextBlock
+									Style="{StaticResource HackCaptionStyle}"
+									Text="{x:Bind ViewModel.SavedDownloadStatusText, Mode=OneWay}"
+									TextWrapping="Wrap" />
+							</StackPanel>
+							<Button
+								Grid.Column="1"
+								VerticalAlignment="Center"
+								Command="{x:Bind ViewModel.ClearSavedDownloadCommand}"
+								Content="Clear Saved State"
+								Style="{StaticResource OutlinedButtonStyle}" />
+						</Grid>
+					</Border>
+				</StackPanel>
+			</Border>
+
+			<!--  Maintenance and save  -->
+			<Border
+				pp:Id="statusSettings.maintenance"
+				Padding="20"
+				BorderThickness="{StaticResource HackPanelBorderThickness}"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Style="{StaticResource HackPaneOutlinedStyle}">
+				<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+					<StackPanel VerticalAlignment="Center" Spacing="2">
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Maintenance" />
+						<TextBlock
+							Style="{StaticResource HackCaptionStyle}"
+							Text="Save these settings, or clear this session's log entries."
+							TextWrapping="Wrap" />
+					</StackPanel>
+					<StackPanel
+						Grid.Column="1"
+						VerticalAlignment="Center"
+						Orientation="Horizontal"
+						Spacing="8">
+						<Button
+							Command="{x:Bind ViewModel.ClearLogsCommand}"
+							Content="Clear Status Logs"
+							Style="{StaticResource OutlinedButtonStyle}" />
+						<Button
+							MinWidth="96"
+							Command="{x:Bind ViewModel.SubmitCommand}"
+							Content="Save"
+							Style="{StaticResource FilledButtonStyle}" />
+					</StackPanel>
+				</Grid>
+			</Border>
+		</StackPanel>
+	</ScrollViewer>
 </Page>

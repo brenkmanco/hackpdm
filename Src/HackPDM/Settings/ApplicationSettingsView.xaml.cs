@@ -19,16 +19,20 @@ public sealed partial class ApplicationSettingsView : Page
 	public ApplicationSettingsView()
 	{
 		InitializeComponent();
-		Loaded += ( _, _ ) => ShowSection( SettingsSections.SelectedItem );
+		Loaded += ( _, _ ) =>
+		{
+			SettingsSections.SelectedItem ??= ThemeSection;
+			ShowSection( SettingsSections.SelectedItem as TabViewItem );
+		};
 	}
 
-	private void SettingsSections_SelectionChanged( SelectorBar sender, SelectorBarSelectionChangedEventArgs args )
-		=> ShowSection( sender.SelectedItem );
+	private void SettingsSections_SelectionChanged( object sender, SelectionChangedEventArgs args )
+		=> ShowSection( SettingsSections.SelectedItem as TabViewItem );
 
 	/// <summary>Switches the active tab (for example <see cref="StatusSectionKey"/>, <see cref="ThemeSectionKey"/>, or <see cref="AboutSectionKey"/>).</summary>
 	public void SelectSection( string sectionName )
 	{
-		SelectorBarItem target = sectionName switch
+		TabViewItem target = sectionName switch
 		{
 			StatusSectionKey => StatusSection,
 			AboutSectionKey => AboutSection,
@@ -38,7 +42,7 @@ public sealed partial class ApplicationSettingsView : Page
 		ShowSection( target );
 	}
 
-	private void ShowSection( SelectorBarItem? item )
+	private void ShowSection( TabViewItem? item )
 	{
 		Type? page = item?.Name switch
 		{
@@ -66,7 +70,7 @@ public sealed partial class ApplicationSettingsView : Page
 		catch( Exception e )
 		{
 			HackLogger.Error( "Settings", $"Settings page {page.Name} failed to open: {e.Message}", e );
-			SectionFrame.Content = new TextBlock { Text = $"Could not open {item?.Text}: {e.Message}", Margin = new( 12 ) };
+			SectionFrame.Content = new TextBlock { Text = $"Could not open {item?.Header}: {e.Message}", Margin = new( 12 ) };
 		}
 	}
 

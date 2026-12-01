@@ -1,7 +1,7 @@
 # Roadmap: every HackPDM page designed in Figma and matched in the app
 
 **Goal:** Every HackPDM page and shared control has a Figma design (light and dark) and the app matches it, with all color coming from one Material color system that the theme presets and Theme Editor control.
-**Status:** M5 in progress: 5.1 Login done; 5.2–5.4 (Configuration with its Odoo and Local Folders forms) restyled, Penpot frames "Configuration — Light/Dark" built and linked (all in sync), checked on screen. Next: 5.5 Settings/ApplicationSettingsView. Updated 2026-12-01.
+**Status:** M5 in progress: 5.1 Login done; 5.2–5.4 (Configuration with its Odoo and Local Folders forms) restyled, Penpot frames "Configuration — Light/Dark" built and linked (all in sync), checked on screen. 5.5–5.9 (Settings hub, File Types & Filters, Status settings, About & Updates, Theme Editor) restyled and checked on screen; their Penpot frames are owed (the Penpot connector couldn't reach the file). Next: 5.10, the milestone commit (the Windows target must be built on Windows first). Updated 2026-12-01.
 
 ## Plan
 - **Design file:** Penpot (local, http://localhost:9001) from here on; colors as a "HackPDM colors" token set per preset, components on a Components page, frames per page. The Figma file "HackPDM — Uno Material Design" (https://www.figma.com/design/qeptbte8bdjojuGv6mc6FN) keeps the Colors page and File Manager frames built so far.
@@ -66,11 +66,11 @@
 | 5.2 | simple | Settings/ConfigurationView | done |
 | 5.3 | simple | Settings/OdooSettingsView | done |
 | 5.4 | simple | Settings/HackSettingsView | done |
-| 5.5 | simple | Settings/ApplicationSettingsView | |
-| 5.6 | standard | Settings/OdooFileTypeManagerView | |
-| 5.7 | standard | Settings/StatusSettingsView | |
-| 5.8 | simple | Settings/AboutUpdatesView | |
-| 5.9 | complex | Themes/ThemeEditorView | |
+| 5.5 | simple | Settings/ApplicationSettingsView | done (app; Penpot frames in the backlog) |
+| 5.6 | standard | Settings/OdooFileTypeManagerView | done (app; Penpot frames in the backlog) |
+| 5.7 | standard | Settings/StatusSettingsView | done (app; Penpot frames in the backlog) |
+| 5.8 | simple | Settings/AboutUpdatesView | done (app; Penpot frames in the backlog) |
+| 5.9 | complex | Themes/ThemeEditorView | done (app; Penpot frames in the backlog) |
 | 5.10 | simple | git commit | |
 
 ## Phase 6: Final pass (reaches M6)
@@ -81,6 +81,10 @@
 | 6.3 | simple | git commit | |
 
 ## Decisions
+- 2026-12-01: The Theme Editor's preview shows the controls the app uses now, from the shared styles (Material text styles; filled / tonal / outlined / text buttons; assist and filter chips; the pane toolbar; outlined fields, password box and dropdown; Material tabs; the shared banners), in place of the old Windows set (AccentButtonStyle, CommandBar, SelectorBar, InfoBars). The editor's restart notice is the shared warning banner.
+- 2026-12-01: The About card's logo was the project template's placeholder (`Square150x150Logo.scale-200.png`, a grey crossed box). It is now a Material icon on a Primary Container tile; the app icon (`hackpdm-icon.ico`) wasn't used there because it carries the SolidWorks logo. A real HackPDM logo is an open question.
+- 2026-12-01: The Penpot file now has the "fdata/objects-map" feature, so `get-file` sends each page shape as its own Transit string; `wyrmpdm-sync` decodes those when it reads the file (`PenpotFile.ReadObjects`). Before that fix `status` reported every component and frame as missing in Penpot although nothing was gone.
+- 2026-12-01: Step 5.5 went ahead app-only because the Penpot MCP plugin wouldn't register with the connector (user choice); "Settings — Light/Dark" joins the design backlog. The view already carries `pp:Id` markers (settings.title, settings.subtitle, settings.tabs) for linking once the frames exist.
 - 2026-12-01: The Linux desktop build renders with Vulkan instead of OpenGL (GLX), which crashed at random with "GLXBadContext" on NVIDIA; Uno falls back to software rendering without Vulkan, and `HACKPDM_X11_OPENGL=1` brings OpenGL back (`Platforms/Desktop/Program.cs`). The theme defaults to following the system light/dark setting, and choosing a preset in the Theme Editor saves at once.
 - 2026-12-01: The main window remembers its size per page. Defaults: Configuration 1000×900, Profile Manager 1000×600, File Manager and Dependency Graph maximized (`UiSettings.DefaultPresets`). Leaving a page or closing the app saves that page's size and maximized state; a page the user hasn't sized or maximized starts at its default (`WindowHelper.Preset`, `SwitchMainWindowPage`). The window keeps its position when switching pages. Drawer-driven growth isn't saved as a page size.
 - 2026-12-01: Steps 5.2–5.4 were done together: OdooSettingsView and HackSettingsView only appear inside ConfigurationView, so one Penpot frame pair ("Configuration — Light/Dark") covers all three, with one manifest entry per view. Fields are outlined text fields with the label inside (Header); Save is a right-aligned filled button; Browse… is outlined.
@@ -115,9 +119,14 @@
 - Preview summary fields from the File Manager Figma frame (File, Version, Checked out by, Path) need new view-model properties; not in scope unless asked.
 
 ## Design backlog (Penpot)
-- Light + dark frames for every page restyled app-only: Shell (rail + Search / Status drawers), Not Logged In, Message box, PiP window.
+- Light + dark frames for every page restyled app-only: Shell (rail + Search / Status drawers), Not Logged In, Message box, PiP window, Settings → Theme ("Settings / Theme — Light/Dark"; markers theme.*), Settings → About & Updates ("Settings / About — Light/Dark"; markers about.*), Settings → Status ("Settings / Status — Light/Dark"; markers statusSettings.*), File Types & Filters ("File Types — Light/Dark"; markers fileTypes.title / .filterRow / .lists), Settings hub ("Settings — Light/Dark": header, Theme / Status / About & Updates tabs; then link `ApplicationSettingsView.xaml` under `frames`).
 
 ## Handoff notes
+- After 5.9: Theme Editor checked on screen in Dark (desktop build, `HACKPDM_X11_OPENGL=1`), not signed in: editor column (outlined dropdowns, padded color list with Primary group names, outlined hex field, filled Save) and the preview's Text, Buttons, Inputs and Navigation sections. The Trees/lists/tables and Status (banner) sections were below the visible area and weren't seen. The color picker's preview strip is clipped at the 300px column's right edge, as it was before. The NumberBox keeps its filled look (Uno Material has no outlined NumberBox). The Settings window's saved height went from 866 to 965 after a temporary resize for screenshots. App tests: 430 pass, the same 2 unrelated failures.
+- After 5.8: About & Updates checked on screen in Dark (desktop build, `HACKPDM_X11_OPENGL=1`): section title, tinted identity card, outlined Updates and Diagnostics cards; Check for Updates is a full-size filled button (the old AccentButtonStyle had no Material height), Release Notes and the diagnostics buttons are outlined. Check for Updates wasn't clicked (it queries GitHub). Penpot: the connector was replaced mid-session; the new one answers but refuses with "No userToken found in session context. Multi-user mode requires authentication."
+- After 5.7: Settings → Status checked on screen in Dark (desktop build, `HACKPDM_X11_OPENGL=1`), not signed in. Same card pattern as Configuration (outlined panes, pane title + caption, outlined text field, outlined Clear buttons, filled Save), section title TitleLarge, column left-aligned with the hub header (MaxWidth 820) instead of centered; checkbox notes indented under the checkbox label. Seen, not fixed: the main window comes back 26px wider and taller on every launch (1409×952 → 1435 → 1461 → 1487 → 1513×1232 over five launches today), likely the saved size including the window frame.
+- After 5.6: File Types & Filters (File Manager → ⋯ → Manage File Types) checked on screen signed in, in Dark on the desktop build with `HACKPDM_X11_OPENGL=1`: both tabs, the filter narrowing the lists and counts, Close. Layout: HeadlineSmall title with the policy summary, an outlined Filter field (capped at 480, left) with an outlined Refresh, the two tables as icon tabs in an outlined pane, the count caption and a filled Close. App tests: 430 pass, 2 fail in code this step didn't touch (`LocalFileWatcherTests.Watcher_CreatesAMissingFolder…` on most runs, and the known `PauseAndDownloadResumeTests`); the test project only references HackPDM.Core.
+- After 5.5: Settings hub (header, primary tabs with icons, Outline Variant divider) checked on screen in Dark on the desktop build, all three tabs switching; not signed in. Seen there, not fixed: on the default Vulkan renderer the app lost the GPU device ("Failed vulkan call. Error: -4, QueueSubmit") when the window resized to the Settings size and stopped repainting; with `HACKPDM_X11_OPENGL=1` it ran fine. The About tab's "Check for Updates" button is squashed and the Status tab's content is centered in a narrow column (5.8, 5.7). Sync tool tests 91 pass.
 - After M4: Penpot pages "Status" ("Status — Light/Dark", "Status bar — Light/Dark") and "Search" join Graph and File Manager; all four views are linked and `status` shows everything in sync (90 colors, 16 shape values, 31 component setters, 29 view properties). Status checked on screen (docked full log, minimal strip idle); an active warning/error pill and the hover card were not seen on screen. App tests 431 pass, sync tool tests 60 pass.
 - After 4.2: Penpot page "Search" has "Search — Light/Dark" (full view) and "Search bar — Light/Dark" (minimal bar); the view is linked to both (8 elements, 9 properties, in sync). Checked on screen in Dark on the desktop build: full view, docked panel, minimal bar, and an open dropdown list. The Assist chip's Penpot height is now 32 (re-laid out through the plugin).
 - After the sync tool (phases 1–5): `status` shows 106 tokens, 27 component setters and both linked views in sync, except `AssistChipButtonStyle.Height` (Penpot 34, code 32) until the Assist chip is re-laid out in the Penpot editor. The "Graph around it" labels' glyph layout was cleared by a test push and is redrawn by Penpot on the next edit. 60 tool tests pass.

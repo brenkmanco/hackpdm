@@ -90,9 +90,27 @@ internal sealed class PenpotFile
 		{
 			if( index[ id ] is not JsonObject page || !Guid.TryParse( id, out Guid pageId ) )
 				continue;
-			pages.Add( new PenpotPage( pageId, Str( page[ "name" ] ) ?? "", page[ "objects" ] as JsonObject ?? [] ) );
+			pages.Add( new PenpotPage( pageId, Str( page[ "name" ] ) ?? "", ReadObjects( page[ "objects" ] as JsonObject ) ) );
 		}
 		return pages;
+	}
+
+	/// <summary>
+	/// A page's shapes by id. With the "fdata/objects-map" feature Penpot sends each shape as its own Transit-encoded
+	/// string (with its own key cache) instead of an inline map; those are decoded here so the rest of the tool sees
+	/// plain shape objects either way.
+	/// </summary>
+	private static JsonObject ReadObjects( JsonObject? objects )
+	{
+		if( objects is null )
+			return [];
+		if( !objects.Any( kv => kv.Value is JsonValue v && v.TryGetValue( out string? _ ) ) )
+			return objects;
+		JsonObject decoded = [];
+		foreach( (string id, JsonNode? shape) in objects )
+			if( Guid.TryParse( id, out _ ) ) // skips the map's own "~tag" (penpot/objects-map/v2)
+				decoded[ id ] =shape is JsonValue v && v.TryGetValue( out string? text ) ? Transit.Decode( text ) : shape?.DeepClone();
+		return decoded;
 	}
 
 	private static List<PenpotToken> ReadTokens( JsonObject data, List<PenpotTokenSet> sets )
