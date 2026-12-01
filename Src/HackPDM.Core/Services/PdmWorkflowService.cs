@@ -99,8 +99,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 
 		if( useDirectEntryRpc && totalChunks > 0 )
 		{
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 			token.ThrowIfCancellationRequested();
 			IReadOnlyList<int> firstChunk = totalChunks == 1 ? entryIds : OdooRpc.SliceChunk( entryIds, 0, RpcIdChunkSize );
 			Result<IReadOnlyList<int>> firstDirect;
@@ -119,8 +118,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 						new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
 						async ( chunkIndex, ct ) =>
 						{
-							if( pause is not null )
-								await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
+							await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
 							using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 							IReadOnlyList<int> chunk = OdooRpc.SliceChunk( entryIds, chunkIndex * RpcIdChunkSize, RpcIdChunkSize );
 							Result<IReadOnlyList<int>> direct = await DownloadOperations.GetAllEntriesAndDependenciesByEntriesAsync( chunk, ct ).ConfigureAwait( false );
@@ -153,8 +151,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
 			async ( chunkIndex, ct ) =>
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
 				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 				int offset = chunkIndex * RpcIdChunkSize;
 				IReadOnlyList<int> chunk = fallbackChunkCount == 1
@@ -201,8 +198,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 				new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
 				async ( chunkIndex, ct ) =>
 				{
-					if( pause is not null )
-						await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
+					await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
 					using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 					int offset = chunkIndex * RpcIdChunkSize;
 					IReadOnlyList<int> chunk = verChunkCount == 1
@@ -325,8 +321,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			bool downloadSucceeded = false;
 			bool completed = await AsyncHelper.AsyncRunner( async () =>
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( cancellation.Token ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
 				if( ids is null )
 				{
 					Log( StatusMessage.INFO, $"Finding Entry Dependencies for {entryIds.Count} entries..." );
@@ -422,8 +417,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 		OperationPauseController? pause = null,
 		DownloadCheckpointTracker? checkpoint = null )
 	{
-		if( pause is not null )
-			await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 		Log( StatusMessage.FOUND, $"{entryIds.Count} entries" );
 		Log( StatusMessage.PROCESSING, "Retrieving all latest versions associated with entries..." );
@@ -445,8 +439,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 		DownloadOperations.DownloadSummary summary = new();
 		try
 		{
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 			List<HpVersion> toDownload = await DownloadOperations.FilterVersionsToDownloadAsync(
 				versions,
@@ -459,8 +452,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			{
 				checkpoint?.SetResolvedVersions( toDownload, versions.Length, summary.Skipped );
 
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 				long totalBytes = 0;
 				for( int i = 0; i < toDownload.Count; i++ )
@@ -586,8 +578,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 
 			bool completed = await AsyncHelper.AsyncRunner( async () =>
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( cancellation.Token ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
 
 				HpVersion[] versions = await FetchVersionsByIdsChunkedAsync(
 					state.RemainingVersionIds,
@@ -606,8 +597,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 				}
 
 				DownloadOperations.DownloadSummary summary = new();
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( cancellation.Token ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
 
 				List<HpVersion> toDownload = await DownloadOperations.FilterVersionsToDownloadAsync(
 					versions,
@@ -619,8 +609,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 				if( toDownload.Count > 0 )
 				{
 					checkpoint?.SetResolvedVersions( toDownload, Math.Max( state.TotalCount, versions.Length ), summary.Skipped );
-					if( pause is not null )
-						await pause.WaitIfPausedAsync( cancellation.Token ).ConfigureAwait( false );
+					await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
 
 					int maxBatchCount = Math.Clamp( OdooDefaults.Instance.DownloadBatchSize, 1, AdaptiveTransferController.MaxAdaptiveBatchCount );
 					AdaptiveTransferController controller = new( maxBatchCount );
@@ -712,8 +701,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			return [];
 		if( versionIds.Count <= VersionReadChunkSize )
 		{
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 			using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 			return await HpVersion.GetRecordsByIdsAsync( versionIds, includedFields: LatestVersionIncludedFields, token: token ).ConfigureAwait( false ) ?? [];
 		}
@@ -725,8 +713,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			new ParallelOptions { MaxDegreeOfParallelism = RpcParallelism, CancellationToken = token },
 			async ( chunkIndex, ct ) =>
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
 				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 				int[] chunk = OdooRpc.SliceChunk( versionIds, chunkIndex * VersionReadChunkSize, VersionReadChunkSize );
 				pages[ chunkIndex ] = await HpVersion.GetRecordsByIdsAsync( chunk, includedFields: LatestVersionIncludedFields, token: ct ).ConfigureAwait( false );
@@ -946,8 +933,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 	{
 		try
 		{
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 			var (localOnly, remoteExisting, unchanged, remoteByServerName) =
 				await CommitOperations.FilterAndSegmentCommitFilesAsync( files, Log, token, pause ).ConfigureAwait( false );
@@ -955,8 +941,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			{
 				if( unchanged.Length > 0 )
 				{
-					if( pause is not null )
-						await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+					await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 					await CheckInUnchangedAsync( unchanged, token ).ConfigureAwait( false );
 					reporter.Complete();
 					await reporter.NotifyAsync( "Completed!" ).ConfigureAwait( false );
@@ -967,8 +952,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 				return;
 			}
 
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 			HpPDMCommit commit = new() { node_by = OdooDefaults.Instance.MyNode?.id };
 			using( OperationPauseController.EnterScope( pause ) )
@@ -1003,8 +987,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 				{
 					if( staged.Length == 1 )
 					{
-						if( pause is not null )
-							await pause.WaitIfPausedAsync( batchCts.Token ).ConfigureAwait( false );
+						await OperationPauseController.WaitIfPausedAsync( pause, batchCts.Token ).ConfigureAwait( false );
 						if( !await CommitOperations.CommitRecordInternalAsync(
 							staged[ 0 ].File,
 							commit,
@@ -1028,8 +1011,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 							new ParallelOptions { MaxDegreeOfParallelism = RpcParallelism, CancellationToken = batchCts.Token },
 							async ( item, ct ) =>
 							{
-								if( pause is not null )
-									await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
+								await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
 								if( !await CommitOperations.CommitRecordInternalAsync(
 									item.File,
 									commit,
@@ -1072,17 +1054,14 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 				reporter.EndUploadTransfer();
 			}
 
-			if( pause is not null )
+			try
 			{
-				try
-				{
-					await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
-				}
-				catch( OperationCanceledException )
-				{
-					await commit.ServerClear().ConfigureAwait( false );
-					throw;
-				}
+				await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
+			}
+			catch( OperationCanceledException )
+			{
+				await commit.ServerClear().ConfigureAwait( false );
+				throw;
 			}
 
 			(bool committed, string? error) serverCommitResult;
@@ -1095,8 +1074,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 				return;
 			}
 
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 			await CheckInUnchangedAsync( unchanged, token ).ConfigureAwait( false );
 			reporter.Complete();
 			await reporter.NotifyAsync( "Completed!" ).ConfigureAwait( false );
@@ -1282,7 +1260,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			return null;
 
 		HpEntry? entry = version.entry_id?.id is int entryId ? await HpEntry.GetRecordByIdAsync( entryId ).ConfigureAwait( false ) : null;
-		Result<IReadOnlyList<int>> dependencies = await DownloadOperations.GetVersionListAsync( versionId ).ConfigureAwait( false );
+		Result<IReadOnlyList<int>> dependencies = await DownloadOperations.GetVersionListAsync( [ versionId ] ).ConfigureAwait( false );
 		if( !dependencies.Ok )
 			Log( StatusMessage.WARNING, $"Dependencies of version {versionId} could not be listed: {dependencies.Error}" );
 		IReadOnlyList<int> versionIds = [ .. dependencies.ValueOr( [] ).Append( versionId ).Distinct() ];
@@ -1326,8 +1304,7 @@ public sealed class PdmWorkflowService( IOperationReporter reporter, ILocalFileW
 			List<HpVersion> failed = [];
 			bool completed = await AsyncHelper.AsyncRunner( async () =>
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( cancellation.Token ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
 
 				HpVersion[] versions = await FetchVersionsByIdsChunkedAsync( requestedIds, pause, cancellation.Token ).ConfigureAwait( false );
 				reporter.SetTotal( versions.Length );

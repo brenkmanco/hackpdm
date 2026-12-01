@@ -159,9 +159,6 @@ public static class HackLogger
 		return token.CanBeCanceled ? barrier.Task.WaitAsync( token ) : barrier.Task;
 	}
 
-	public static void Trace( string category, string message, Exception? ex = null, string? correlationId = null )
-		=> Write( HackLogLevel.Trace, category, message, ex, correlationId );
-
 	public static void Debug( string category, string message, Exception? ex = null, string? correlationId = null )
 		=> Write( HackLogLevel.Debug, category, message, ex, correlationId );
 

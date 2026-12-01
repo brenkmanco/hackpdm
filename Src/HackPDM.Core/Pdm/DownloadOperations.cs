@@ -94,9 +94,6 @@ public static class DownloadOperations
 	public static Task<Result<IReadOnlyList<int>>> GetAllEntriesAndDependenciesByEntriesAsync( IReadOnlyList<int> entryIds, CancellationToken token = default )
 		=> OdooRpc.ExecuteAsync<IReadOnlyList<int>>( HpVersion.ModelName, "get_recursive_dependency_entries_by_entries", [ entryIds ], DependencyTimeoutMs, token );
 
-	public static Task<Result<IReadOnlyList<int>>> GetVersionListAsync( params int[] versionIds )
-		=> GetVersionListAsync( versionIds, CancellationToken.None );
-
 	public static Task<Result<IReadOnlyList<int>>> GetVersionListAsync( IReadOnlyList<int> versionIds, CancellationToken token = default )
 		=> OdooRpc.ExecuteAsync<IReadOnlyList<int>>( HpVersion.ModelName, "get_recursive_dependency_versions", [ versionIds ], DependencyTimeoutMs, token );
 
@@ -111,8 +108,7 @@ public static class DownloadOperations
 		excludedFields ??= HpVersion.UsualExcludedFields;
 		if( entryIDs.Count <= MetadataChunkSize )
 		{
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 			token.ThrowIfCancellationRequested();
 			using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 			return await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
@@ -133,8 +129,7 @@ public static class DownloadOperations
 			new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
 			async ( chunkIndex, ct ) =>
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
 				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 				int offset = chunkIndex * MetadataChunkSize;
 				int[] chunk = OdooRpc.SliceChunk( entryIDs, offset, MetadataChunkSize );
@@ -275,8 +270,7 @@ public static class DownloadOperations
 			{
 				while( true )
 				{
-					if( pause is not null )
-						await pause.WaitIfPausedAsync( cToken ).ConfigureAwait( false );
+					await OperationPauseController.WaitIfPausedAsync( pause, cToken ).ConfigureAwait( false );
 					if( !queue.TryDequeue( controller, out List<HpVersion> batch, out _ ) )
 						break;
 
@@ -551,8 +545,7 @@ public static class DownloadOperations
 		{
 			foreach( HpVersion large in largeVersions )
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( cToken ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, cToken ).ConfigureAwait( false );
 				cToken.ThrowIfCancellationRequested();
 				pending.Remove( large.id!.Value );
 				if( await DownloadLargeAsync( large, cToken, onBytesDownloaded, controller, pause ).ConfigureAwait( false ) is { } error )
@@ -578,8 +571,7 @@ public static class DownloadOperations
 
 			foreach( List<HpVersion> group in groups )
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( cToken ).ConfigureAwait( false );
+				await OperationPauseController.WaitIfPausedAsync( pause, cToken ).ConfigureAwait( false );
 				cToken.ThrowIfCancellationRequested();
 
 				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );

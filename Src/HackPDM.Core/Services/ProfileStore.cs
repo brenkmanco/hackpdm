@@ -123,24 +123,9 @@ public static class ProfileStore
 		if( Path.GetDirectoryName( fullPath ) is { Length: > 0 } dir )
 			Directory.CreateDirectory( dir );
 
-		string tempPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
-		try
-		{
-			FileStream stream = new( tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true );
-			await using( stream.ConfigureAwait( false ) )
-			{
-				await JsonSerializer.SerializeAsync( stream, profile, ProfileJsonContext.Default.SavedProfileData ).ConfigureAwait( false );
-				await stream.FlushAsync().ConfigureAwait( false );
-			}
-			if( !OperatingSystem.IsWindows() && !string.IsNullOrEmpty( profile.Password ) )
-				File.SetUnixFileMode( tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
-			File.Move( tempPath, fullPath, overwrite: true );
-		}
-		catch
-		{
-			FileOps.TryDelete( tempPath );
-			throw;
-		}
+		byte[] payload = JsonSerializer.SerializeToUtf8Bytes( profile, ProfileJsonContext.Default.SavedProfileData );
+		UnixFileMode? mode = string.IsNullOrEmpty( profile.Password ) ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+		await FileOps.WriteAtomicAsync( fullPath, payload, mode ).ConfigureAwait( false );
 	}
 
 	private static string? FirstNonEmpty( string? first, string? second )

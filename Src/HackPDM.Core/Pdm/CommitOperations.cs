@@ -90,8 +90,7 @@ public static class CommitOperations
 
 		async Task FetchEntryChunkAsync( int chunkIndex, CancellationToken ct )
 		{
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
 			using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 			int offset = chunkIndex * LookupChunkSize;
 			string[] chunk = OdooRpc.SliceChunk( distinctServerNames, offset, LookupChunkSize );
@@ -156,8 +155,7 @@ public static class CommitOperations
 
 				async Task FetchVersionChunkAsync( int chunkIndex, CancellationToken ct )
 				{
-					if( pause is not null )
-						await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
+					await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
 					using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 					int offset = chunkIndex * VersionChunkSize;
 					int[] chunk = OdooRpc.SliceChunk( allVids, offset, VersionChunkSize );
@@ -243,21 +241,6 @@ public static class CommitOperations
 		return ( [ .. localOnly ], [ .. remoteExisting ], [ .. unchanged ], entryByServerName );
 	}
 
-	public static Task<bool> CommitRecordAsync(
-		HackFile? hack,
-		HpPDMCommit commit,
-		bool inOdoo = false,
-		Action<StatusMessage, string>? log = null,
-		Action? onRecordStaged = null,
-		Action<long>? onBytesUploaded = null,
-		Dictionary<string, HpDirectory>? directoryCache = null,
-		IReadOnlyDictionary<string, HpEntry>? remoteEntryCache = null,
-		CancellationToken token = default,
-		OperationPauseController? pause = null )
-		=> CommitRecordInternalAsync(
-			hack, commit, inOdoo, log, onRecordStaged, onBytesUploaded,
-			directoryCache, remoteEntryCache, clearOnFailure: true, token, pause );
-
 	internal static async Task<bool> CommitRecordInternalAsync(
 		HackFile? hack,
 		HpPDMCommit commit,
@@ -281,8 +264,7 @@ public static class CommitOperations
 			return false;
 		}
 
-		if( pause is not null )
-			await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 		// Extract preview, references, and properties up front so SwStreamStore (full file byte[]) can be GC'd before upload RPCs.
 		ReadSwCommitMetadata(
@@ -371,8 +353,7 @@ public static class CommitOperations
 				return true;
 			}
 
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 			using( OperationPauseController.EnterScope( pause ) )
 			{
@@ -478,8 +459,7 @@ public static class CommitOperations
 
 		for( int i = 0; i < missing.Count; i++ )
 		{
-			if( pause is not null )
-				await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 			token.ThrowIfCancellationRequested();
 			using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 			await ResolveDirectoryCachedAsync( missing[ i ].Representative, directoryCache, token ).ConfigureAwait( false );
