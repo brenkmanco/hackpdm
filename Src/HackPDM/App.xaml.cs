@@ -121,6 +121,7 @@ public sealed partial class HackApp : Application
 		AppComposition.InitializeDefaults();
 
 		Window.SetWindowType( AppWindowPresenterKind.Overlapped );
+		X11WindowSize.KeepRenderChildInSync( Window );
 		if( Window.AppWindow is { } appWindow )
 			appWindow.Closing += MainWindow_Closing;
 		Window.Closed += Window_Closed;

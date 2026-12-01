@@ -229,23 +229,26 @@ public static partial class WindowHelper
 		X11WindowSize.TryResize( window, targetW, targetH );
 	}
 
-	public static void EnsureMinimumSize( Window window, int minWidthDip, int minHeightDip )
+	/// <returns>Whether the window was asked to grow.</returns>
+	public static bool EnsureMinimumSize( Window window, int minWidthDip, int minHeightDip )
 	{
 		if( window.AppWindow is not { } appWindow )
-			return;
+			return false;
 		if( IsWindowMaximized( appWindow ) )
-			return;
+			return false;
 		if( minWidthDip <= 0 && minHeightDip <= 0 )
-			return;
+			return false;
 
 		double scale = GetDpiScale( window );
-		var sizePx = appWindow.Size;
+		var sizePx = X11WindowSize.ClientSize( window, appWindow.Size );
 		int currentDipW = sizePx.Width > 0 ? PhysicalToDip( sizePx.Width, scale ) : 0;
 		int currentDipH = sizePx.Height > 0 ? PhysicalToDip( sizePx.Height, scale ) : 0;
 		int targetW = minWidthDip > 0 ? Math.Max( currentDipW, minWidthDip ) : currentDipW;
 		int targetH = minHeightDip > 0 ? Math.Max( currentDipH, minHeightDip ) : currentDipH;
-		if( targetW > currentDipW || targetH > currentDipH )
-			ResizeWindow( window, targetW, targetH );
+		if( targetW <= currentDipW && targetH <= currentDipH )
+			return false;
+		ResizeWindow( window, targetW, targetH );
+		return true;
 	}
 
 	public static T CreateWindow<T>( string? presetName = null, bool activated = true, bool withFrame = true, bool persistBounds = true ) where T : Window, new()
@@ -253,6 +256,7 @@ public static partial class WindowHelper
 		string resolvedKey = presetName ?? DefaultWindowPreset;
 		T window = new();
 		ApplyAppIcon( window );
+		X11WindowSize.KeepRenderChildInSync( window );
 		if( withFrame )
 			window.Content = new Frame();
 		WindowPreset preset = Preset( resolvedKey );
@@ -309,12 +313,13 @@ public static partial class WindowHelper
 		_ => DefaultWindowPreset,
 	};
 
-	public static void ApplyPreset( Window window, WindowPreset preset, bool forceRestoreIfMaximized = false )
+	/// <returns>The client size (physical pixels) the window was asked for, or null when it was left alone.</returns>
+	public static Windows.Graphics.SizeInt32? ApplyPreset( Window window, WindowPreset preset, bool forceRestoreIfMaximized = false )
 	{
 		window.Title = preset.Title;
 		window.SetWindowType( preset.Kind );
 		if( window.AppWindow is not { } appWindow )
-			return;
+			return null;
 
 		if( Trackers.TryGetValue( window, out WindowStateTracker? tracker ) )
 			tracker.BeginProgrammaticChange( ( preset.Width, preset.Height ) );
@@ -326,7 +331,7 @@ public static partial class WindowHelper
 				if( overlapped.State == OverlappedPresenterState.Maximized )
 				{
 					if( !forceRestoreIfMaximized )
-						return;
+						return null;
 					overlapped.Restore();
 				}
 			}
@@ -357,6 +362,7 @@ public static partial class WindowHelper
 			try { maxPresenter.Maximize(); }
 			catch { }
 		}
+		return new Windows.Graphics.SizeInt32 { Width = targetW, Height = targetH };
 	}
 
 	/// <summary>
@@ -416,13 +422,19 @@ public static partial class WindowHelper
 	/// The window stays where it is. Opening a drawer can still grow the window to the given minimums; that growth is
 	/// not remembered as the page's size.
 	/// </summary>
-	public static void SwitchMainWindowPage( Window window, string pagePresetKey, int minWidthDip = 0, int minHeightDip = 0 )
+	/// <returns>
+	/// Whether the window was asked for a different size (or to maximize or restore). The size arrives a moment later
+	/// (<see cref="Window.SizeChanged"/>), so a caller showing a new page waits for it: a page shown first is laid out
+	/// at the old size and then stretched.
+	/// </returns>
+	public static bool SwitchMainWindowPage( Window window, string pagePresetKey, int minWidthDip = 0, int minHeightDip = 0 )
 	{
 		WindowPreset pagePreset = Preset( pagePresetKey );
 		window.Title = pagePreset.Title;
 		if( window.AppWindow is not { } appWindow )
-			return;
+			return false;
 
+		bool sizeChanging = false;
 		bool samePage = Trackers.TryGetValue( window, out WindowStateTracker? tracker )
 			&& string.Equals( tracker.PresetKey, pagePresetKey, StringComparison.Ordinal );
 		if( !samePage )
@@ -434,17 +446,20 @@ public static partial class WindowHelper
 			bool maximizedNow = IsWindowMaximized( appWindow );
 			if( !( maximizedNow && pagePreset.IsMaximized ) )
 			{
+				var before = X11WindowSize.ClientSize( window, appWindow.Size );
 				WindowPreset target = pagePreset with { HasSavedPosition = false };
-				ApplyPreset( window, target, forceRestoreIfMaximized: true );
+				var requested = ApplyPreset( window, target, forceRestoreIfMaximized: true );
 				FinishActivation( window, target );
+				sizeChanging = maximizedNow || target.IsMaximized
+					|| requested is { } r && ( r.Width != before.Width || r.Height != before.Height );
 			}
 		}
 
 		if( IsWindowMaximized( appWindow ) )
-			return;
+			return sizeChanging;
 		int reqMinW = Math.Max( pagePreset.MinWidth, minWidthDip );
 		int reqMinH = Math.Max( pagePreset.MinHeight, minHeightDip );
-		EnsureMinimumSize( window, reqMinW, reqMinH );
+		return EnsureMinimumSize( window, reqMinW, reqMinH ) || sizeChanging;
 	}
 
 	public static void TrackWindow( Window window, string presetKey )
@@ -598,7 +613,7 @@ public static partial class WindowHelper
 
 			double scale = GetDpiScale( _window );
 			var pos = sender.Position;
-			var px = sender.Size;
+			var px = X11WindowSize.ClientSize( _window, sender.Size );
 			int dipW = px.Width > 0 ? PhysicalToDip( px.Width, scale ) : 0;
 			int dipH = px.Height > 0 ? PhysicalToDip( px.Height, scale ) : 0;
 			(int minW, int minH) = MinimumDimensionsFor( PresetKey );
@@ -674,7 +689,7 @@ public static partial class WindowHelper
 
 					double scale = GetDpiScale( _window );
 					var pos = appWindow.Position;
-					var px = appWindow.Size;
+					var px = X11WindowSize.ClientSize( _window, appWindow.Size );
 					int dipW = px.Width > 0 ? PhysicalToDip( px.Width, scale ) : 0;
 					int dipH = px.Height > 0 ? PhysicalToDip( px.Height, scale ) : 0;
 					(int minW, int minH) = MinimumDimensionsFor( PresetKey );
@@ -829,6 +844,7 @@ internal static partial class X11WindowSize
 	private static readonly object Gate = new();
 	private static IntPtr _display;
 	private static bool _unavailable;
+	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Window, object> RenderChildWatched = new();
 #endif
 
 	public static bool TryResize( Window window, int width, int height )
@@ -857,6 +873,125 @@ internal static partial class X11WindowSize
 #else
 		_ = ( window, width, height );
 		return false;
+#endif
+	}
+
+	/// <summary>
+	/// The window's client size on Linux X11, else <paramref name="fallback"/>. Uno's <c>AppWindow.Size</c> there
+	/// includes the window manager's frame (borders and title bar), while <see cref="TryResize"/> sets the client
+	/// size; saving the frame size and restoring it as the client size made windows grow by a frame on every launch.
+	/// </summary>
+	public static Windows.Graphics.SizeInt32 ClientSize( Window window, Windows.Graphics.SizeInt32 fallback )
+	{
+#if HAS_UNO
+		if( !OperatingSystem.IsLinux() )
+			return fallback;
+		if( Uno.UI.Xaml.WindowHelper.GetNativeWindow( window ) is not Uno.UI.NativeElementHosting.X11NativeWindow { WindowId: var id } || id == IntPtr.Zero )
+			return fallback;
+		lock( Gate )
+		{
+			try
+			{
+				if( !EnsureDisplayLocked() )
+					return fallback;
+				if( XGetGeometry( _display, id, out _, out _, out _, out uint w, out uint h, out _, out _ ) == 0 || w == 0 || h == 0 )
+					return fallback;
+				return new Windows.Graphics.SizeInt32 { Width = (int)w, Height = (int)h };
+			}
+			catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException )
+			{
+				_unavailable = true;
+				return fallback;
+			}
+		}
+#else
+		_ = window;
+		return fallback;
+#endif
+	}
+
+	/// <summary>
+	/// Resizes Uno's render window to match the window after a resize, if it didn't follow. Uno (6.7) draws into a
+	/// child of the top-level window and resizes that child when the top-level changes size, but about one resize in
+	/// four the child kept the old size: every frame was then stretched into the old size (the UI looked squished
+	/// and the area the window gained showed what was behind it) until the next resize. Seen with Vulkan and OpenGL,
+	/// on NVIDIA and Intel.
+	/// </summary>
+	/// <returns>Whether a child was resized.</returns>
+	public static bool SyncRenderChild( Window window )
+	{
+#if HAS_UNO
+		if( !OperatingSystem.IsLinux() )
+			return false;
+		if( Uno.UI.Xaml.WindowHelper.GetNativeWindow( window ) is not Uno.UI.NativeElementHosting.X11NativeWindow { WindowId: var id } || id == IntPtr.Zero )
+			return false;
+		lock( Gate )
+		{
+			try
+			{
+				if( !EnsureDisplayLocked() )
+					return false;
+				if( XGetGeometry( _display, id, out _, out _, out _, out uint w, out uint h, out _, out _ ) == 0 || w == 0 || h == 0 )
+					return false;
+				if( XQueryTree( _display, id, out _, out _, out IntPtr children, out uint count ) == 0 )
+					return false;
+				bool resized = false;
+				try
+				{
+					for( int i = 0; i < count; i++ )
+					{
+						IntPtr child = Marshal.ReadIntPtr( children, i * IntPtr.Size );
+						if( XGetGeometry( _display, child, out _, out int x, out int y, out uint cw, out uint ch, out _, out _ ) == 0 )
+							continue;
+						// Only Uno's render window: it sits at the origin and normally has the window's size.
+						if( x != 0 || y != 0 || ( cw == w && ch == h ) )
+							continue;
+						_ = XResizeWindow( _display, child, w, h );
+						resized = true;
+					}
+				}
+				finally
+				{
+					if( children != IntPtr.Zero )
+						_ = XFree( children );
+				}
+				if( resized )
+					_ = XFlush( _display );
+				return resized;
+			}
+			catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException )
+			{
+				_unavailable = true;
+				return false;
+			}
+		}
+#else
+		_ = window;
+		return false;
+#endif
+	}
+
+	/// <summary>Calls <see cref="SyncRenderChild"/> shortly after each size change of <paramref name="window"/>.</summary>
+	public static void KeepRenderChildInSync( Window window )
+	{
+#if HAS_UNO
+		if( !OperatingSystem.IsLinux() || !RenderChildWatched.TryAdd( window, new object() ) )
+			return;
+		int generation = 0;
+		window.SizeChanged += async ( _, _ ) =>
+		{
+			int mine = ++generation;
+			// Uno resizes its child a moment after the size change; check after that, and once more for a late one.
+			foreach( int delayMs in (int[])[ 120, 400 ] )
+			{
+				await System.Threading.Tasks.Task.Delay( delayMs );
+				if( mine != generation )
+					return;
+				SyncRenderChild( window );
+			}
+		};
+#else
+		_ = window;
 #endif
 	}
 
@@ -913,6 +1048,17 @@ internal static partial class X11WindowSize
 
 	[LibraryImport( "libX11.so.6" )]
 	private static partial int XFlush( IntPtr display );
+
+	[LibraryImport( "libX11.so.6" )]
+	private static partial int XGetGeometry( IntPtr display, IntPtr drawable, out IntPtr root, out int x, out int y,
+		out uint width, out uint height, out uint borderWidth, out uint depth );
+
+	[LibraryImport( "libX11.so.6" )]
+	private static partial int XQueryTree( IntPtr display, IntPtr window, out IntPtr root, out IntPtr parent,
+		out IntPtr children, out uint childCount );
+
+	[LibraryImport( "libX11.so.6" )]
+	private static partial int XFree( IntPtr data );
 
 	[LibraryImport( "libX11.so.6" )]
 	private static partial int XDefaultScreen( IntPtr display );

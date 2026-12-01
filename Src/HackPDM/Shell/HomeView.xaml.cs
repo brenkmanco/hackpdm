@@ -124,14 +124,22 @@ public sealed partial class HomeView : Page
 		return NavigationSlideAxis.Up;
 	}
 
-	private void Navigate( Type page, string config, NavigatePageMenu menu, NavigationSlideAxis slide )
+	private async void Navigate( Type page, string config, NavigatePageMenu menu, NavigationSlideAxis slide )
 	{
-		// Resize before navigating so the destination page lays out once at its target dimensions.
-		if( HackApp.Window is { } window )
-			ApplyWindowPreset( window, config );
+		// Resize first, then show the page once the new size has reached the app, so the page lays out once at its
+		// own size. Shown straight away, it laid out at the old size and was stretched (or left a strip unpainted)
+		// when the size arrived a few milliseconds later.
+		int request = ++_navigationRequest;
+		bool sizeChanging = HackApp.Window is { } window && ApplyWindowPreset( window, config );
 
 		if( NavFrame.CurrentSourcePageType == page )
 			return;
+		if( sizeChanging && HackApp.Window is { } resized )
+		{
+			await WhenSizeChangedAsync( resized, TimeSpan.FromMilliseconds( 250 ) );
+			if( request != _navigationRequest || NavFrame.CurrentSourcePageType == page )
+				return; // another page was picked meanwhile
+		}
 
 		bool firstPage = NavFrame.Content is null;
 		_currentMenu = menu;
@@ -142,10 +150,29 @@ public sealed partial class HomeView : Page
 		RailBackButton.IsEnabled = NavFrame.CanGoBack;
 	}
 
-	private void ApplyWindowPreset( Window window, string config )
+	private int _navigationRequest;
+
+	/// <returns>Whether the window's size is changing (see <see cref="WindowHelper.SwitchMainWindowPage"/>).</returns>
+	private bool ApplyWindowPreset( Window window, string config )
 	{
 		var (minWidth, minHeight) = ActiveDrawerMinimums();
-		WindowHelper.SwitchMainWindowPage( window, config, minWidth, minHeight );
+		return WindowHelper.SwitchMainWindowPage( window, config, minWidth, minHeight );
+	}
+
+	/// <summary>Completes on the window's next size change, or after <paramref name="timeout"/> if none comes.</summary>
+	private static async Task WhenSizeChangedAsync( Window window, TimeSpan timeout )
+	{
+		TaskCompletionSource changed = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		void OnSizeChanged( object sender, WindowSizeChangedEventArgs e ) => changed.TrySetResult();
+		window.SizeChanged += OnSizeChanged;
+		try
+		{
+			await Task.WhenAny( changed.Task, Task.Delay( timeout ) );
+		}
+		finally
+		{
+			window.SizeChanged -= OnSizeChanged;
+		}
 	}
 
 	internal void CaptureLayoutState()

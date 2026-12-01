@@ -1,7 +1,7 @@
 # Roadmap: every HackPDM page designed in Figma and matched in the app
 
 **Goal:** Every HackPDM page and shared control has a Figma design (light and dark) and the app matches it, with all color coming from one Material color system that the theme presets and Theme Editor control.
-**Status:** M5 in progress: 5.1 Login done; 5.2–5.4 (Configuration with its Odoo and Local Folders forms) restyled, Penpot frames "Configuration — Light/Dark" built and linked (all in sync), checked on screen. 5.5–5.9 (Settings hub, File Types & Filters, Status settings, About & Updates, Theme Editor) restyled and checked on screen; their Penpot frames are owed (the Penpot connector couldn't reach the file). Next: 5.10, the milestone commit (the Windows target must be built on Windows first). Updated 2026-12-01.
+**Status:** M5 done (committed by you, 16b8d43); 5.5–5.9's Penpot frames are owed. M6 in progress: 6.1 checked every page in Light, Dark and Navy blue in the app (findings below); the comparison against Penpot frames is owed because the Penpot connector couldn't reach the file. 6.1's findings 1 and 3 are fixed, with the resize glitches found along the way (uncommitted; see handoff notes). Next: 6.2 scorecard. Updated 2026-12-01.
 
 ## Plan
 - **Design file:** Penpot (local, http://localhost:9001) from here on; colors as a "HackPDM colors" token set per preset, components on a Components page, frames per page. The Figma file "HackPDM — Uno Material Design" (https://www.figma.com/design/qeptbte8bdjojuGv6mc6FN) keeps the Colors page and File Manager frames built so far.
@@ -17,7 +17,7 @@
 - [x] M2: Component library — Penpot Components page plus matching shared app styles; File Manager frames rebuilt in Penpot
 - [x] M3: Shell and shared pieces restyled (app; Figma frames in the backlog)
 - [x] M4: Main work pages restyled
-- [ ] M5: Settings and account pages restyled
+- [x] M5: Settings and account pages restyled
 - [ ] M6: Final pass in every preset, light and dark; scorecard
 
 ## Phase 1: Foundations (reaches M1)
@@ -71,16 +71,21 @@
 | 5.7 | standard | Settings/StatusSettingsView | done (app; Penpot frames in the backlog) |
 | 5.8 | simple | Settings/AboutUpdatesView | done (app; Penpot frames in the backlog) |
 | 5.9 | complex | Themes/ThemeEditorView | done (app; Penpot frames in the backlog) |
-| 5.10 | simple | git commit | |
+| 5.10 | simple | git commit | done (16b8d43, by you) |
 
 ## Phase 6: Final pass (reaches M6)
 | Step | Size | Action | Status |
 |---|---|---|---|
-| 6.1 | standard | every page in Light, Dark and Navy blue, compared with Figma | |
+| 6.1 | standard | every page in Light, Dark and Navy blue, compared with Figma | done in the app; Penpot comparison owed |
 | 6.2 | simple | scorecard against the plan | |
 | 6.3 | simple | git commit | |
 
 ## Decisions
+- 2026-12-01: Uno.Sdk goes from 6.6.42 to 6.7.30 (`global.json`; runtime 6.7.135). On 6.6 the default Vulkan renderer lost the NVIDIA GPU ("Failed vulkan call. Error: -4, QueueSubmit") on a page switch or resize and the app exited; on 6.7 the same steps and a longer stress run (15 page switches, 12 resizes, on the NVIDIA GPU) ran clean. Intel's Mesa Vulkan driver didn't crash on 6.6 either, so it was 6.6 with the NVIDIA driver. The Windows target hasn't been built on 6.7 yet.
+- 2026-12-01: On Linux the app keeps Uno's render window the size of the window (`X11WindowSize.SyncRenderChild`, run 120 ms and 400 ms after each size change; `KeepRenderChildInSync` is attached to the main window and every `CreateWindow` window). Uno 6.7 draws into a child of the top-level X11 window and resizes it on ConfigureNotify, but about one resize in four the child kept the old size, so every frame was stretched into it (the UI looked squished, and the area the window gained showed what was behind it) until the next resize, with Vulkan and OpenGL, on NVIDIA and Intel. The Vulkan swapchain and the GL drawable follow the child, which is why rebuilding the swapchain didn't help. Worth reporting to Uno; drop the workaround once Uno fixes it.
+- 2026-12-01: A page switch waits for the new window size to reach the app (Window.SizeChanged, at most 250 ms) before showing the page (`HomeView.Navigate`, `WindowHelper.SwitchMainWindowPage` now says whether the size changes). Shown at once, the page laid out at the old size and was stretched or left a strip unpainted when the size arrived 5–15 ms later.
+- 2026-12-01: Saved window sizes are client sizes read from X11 (`X11WindowSize.ClientSize`, XGetGeometry). `AppWindow.Size` on X11 includes the window manager's frame, so every save added the frame and the window grew 26px per launch.
+- 2026-12-01: The Search property rule goes to two rows (Property across, then Comparer | Value | Add Rule) whenever its section is under 600px wide, judged by the section's own width: it is about 450px both in the docked drawer and in the right half of a mid-size window.
 - 2026-12-01: The Theme Editor's preview shows the controls the app uses now, from the shared styles (Material text styles; filled / tonal / outlined / text buttons; assist and filter chips; the pane toolbar; outlined fields, password box and dropdown; Material tabs; the shared banners), in place of the old Windows set (AccentButtonStyle, CommandBar, SelectorBar, InfoBars). The editor's restart notice is the shared warning banner.
 - 2026-12-01: The About card's logo was the project template's placeholder (`Square150x150Logo.scale-200.png`, a grey crossed box). It is now a Material icon on a Primary Container tile; the app icon (`hackpdm-icon.ico`) wasn't used there because it carries the SolidWorks logo. A real HackPDM logo is an open question.
 - 2026-12-01: The Penpot file now has the "fdata/objects-map" feature, so `get-file` sends each page shape as its own Transit string; `wyrmpdm-sync` decodes those when it reads the file (`PenpotFile.ReadObjects`). Before that fix `status` reported every component and frame as missing in Penpot although nothing was gone.
@@ -122,6 +127,12 @@
 - Light + dark frames for every page restyled app-only: Shell (rail + Search / Status drawers), Not Logged In, Message box, PiP window, Settings → Theme ("Settings / Theme — Light/Dark"; markers theme.*), Settings → About & Updates ("Settings / About — Light/Dark"; markers about.*), Settings → Status ("Settings / Status — Light/Dark"; markers statusSettings.*), File Types & Filters ("File Types — Light/Dark"; markers fileTypes.title / .filterRow / .lists), Settings hub ("Settings — Light/Dark": header, Theme / Status / About & Updates tabs; then link `ApplicationSettingsView.xaml` under `frames`).
 
 ## Handoff notes
+- After fixing 6.1's findings (uncommitted): Search's property rule checked on screen in the docked drawer (Property on its own row, "Comparer" fits). Window size steady at 1617×1006 across launches and page switches. Vulkan: no crash on Uno 6.7 (see Decisions). Resizing on page switches: pages no longer show squished or with an unpainted strip; 0 stalls in 104 Configuration ↔ Profile Manager switches on Vulkan and OpenGL (it was about 1 in 4 before), the grown area painted within 20 ms. Also seen, not changed: while a page builds (Configuration about 300 ms) the old page shows re-laid at the new size, and Settings shows an empty page for about 0.6 s before it fades in. Finding 2 (heavier text in dark presets) is untouched; Search's property rule wasn't checked at a mid-size window width. App tests: 431 pass, 1 fails (`PauseAndDownloadResumeTests`, known flaky); sync tool 91 pass. The Windows target hasn't been built on Uno 6.7. Your window sizes were restored from the backup after the test runs.
+- After 6.1: every page captured in Light, Dark and Navy blue (desktop build, `HACKPDM_X11_OPENGL=1`, signed in with the saved profile): Not Logged In, Profile Manager, File Manager, Dependency Graph, Configuration, Search drawer, Status log, Settings (Theme, Status, About). Colors follow each preset everywhere; nothing kept a hard-coded color. Findings, not fixed:
+  1. Search drawer → Property Filter Builder: the property, compare and value boxes are too narrow, so their text breaks mid-word ("Choo / se a / pro…"), in every preset.
+  2. Body text renders noticeably heavier in Dark and Navy blue than the same text in Light (the earlier "Material text heavier" note; it looks dark-only).
+  3. The Vulkan freeze on resize and the window growing 26px per launch (see 5.5 and 5.7).
+  Not covered by the tour: File Types & Filters in Light and Navy blue (Dark checked in 5.6), the message box, the PiP window, the Status pills while active, and the Theme preview's lists and banners. The tour script lives in the session scratchpad, not the repo. Your theme setting is back to following the system (Palette empty).
 - After 5.9: Theme Editor checked on screen in Dark (desktop build, `HACKPDM_X11_OPENGL=1`), not signed in: editor column (outlined dropdowns, padded color list with Primary group names, outlined hex field, filled Save) and the preview's Text, Buttons, Inputs and Navigation sections. The Trees/lists/tables and Status (banner) sections were below the visible area and weren't seen. The color picker's preview strip is clipped at the 300px column's right edge, as it was before. The NumberBox keeps its filled look (Uno Material has no outlined NumberBox). The Settings window's saved height went from 866 to 965 after a temporary resize for screenshots. App tests: 430 pass, the same 2 unrelated failures.
 - After 5.8: About & Updates checked on screen in Dark (desktop build, `HACKPDM_X11_OPENGL=1`): section title, tinted identity card, outlined Updates and Diagnostics cards; Check for Updates is a full-size filled button (the old AccentButtonStyle had no Material height), Release Notes and the diagnostics buttons are outlined. Check for Updates wasn't clicked (it queries GitHub). Penpot: the connector was replaced mid-session; the new one answers but refuses with "No userToken found in session context. Multi-user mode requires authentication."
 - After 5.7: Settings → Status checked on screen in Dark (desktop build, `HACKPDM_X11_OPENGL=1`), not signed in. Same card pattern as Configuration (outlined panes, pane title + caption, outlined text field, outlined Clear buttons, filled Save), section title TitleLarge, column left-aligned with the hub header (MaxWidth 820) instead of centered; checkbox notes indented under the checkbox label. Seen, not fixed: the main window comes back 26px wider and taller on every launch (1409×952 → 1435 → 1461 → 1487 → 1513×1232 over five launches today), likely the saved size including the window frame.

@@ -112,12 +112,13 @@
                         Width="1"
                         Background="{ThemeResource OutlineVariantBrush}" />
 
-                    <StackPanel x:Name="PropertySection" Grid.Column="2" Spacing="10">
+                    <StackPanel x:Name="PropertySection" Grid.Column="2" SizeChanged="PropertySection_SizeChanged" Spacing="10">
                         <TextBlock
                             pp:Id="search.propertyTitle"
                             Style="{StaticResource TitleSmall}"
                             Text="Property Filter Builder" />
-                        <Grid ColumnSpacing="8">
+                        <!--  One row when wide; two rows (Property, then the rest) in the narrow drawer: see UpdateResponsiveLayout  -->
+                        <Grid x:Name="PropertyRuleGrid" ColumnSpacing="8" RowSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="124" />
@@ -126,6 +127,7 @@
                             </Grid.ColumnDefinitions>
 
                             <ComboBox
+                                x:Name="PropertyCombo"
                                 Header="Property"
                                 Grid.Column="0"
                                 Style="{StaticResource HackOutlinedComboBoxStyle}"
@@ -142,6 +144,7 @@
                             </ComboBox>
 
                             <ComboBox
+                                x:Name="ComparerCombo"
                                 Header="Comparer"
                                 Grid.Column="1"
                                 Style="{StaticResource HackOutlinedComboBoxStyle}"
@@ -157,6 +160,7 @@
                             </ComboBox>
 
                             <TextBox
+                                x:Name="PropertyValueBox"
                                 Grid.Column="2"
                                 Header="Value"
                                 PlaceholderText="Property value…"
@@ -167,6 +171,7 @@
                                 Text="{x:Bind ViewModel.PropertyValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
                             <Button
+                                x:Name="AddRuleButton"
                                 pp:Id="search.addRule"
                                 Grid.Column="3"
                                 MinWidth="84"
