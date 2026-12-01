@@ -103,7 +103,7 @@ public static class CheckoutOperations
 			if( ids.Count > 0 )
 			{
 				log?.Invoke( StatusMessage.PROCESSING, $"Unchecking out {ids.Count} entry(ies)..." );
-				Result<bool> written = await OdooRpc.WriteAsync( HpEntry.ModelName, ids, ClearCheckoutValues, token: token ).ConfigureAwait( false );
+				Result<bool> written = await OdooRpc.WriteAsync( HpEntry.ModelName, ids, ClearCheckoutValues, OdooRpc.BulkTimeout, token ).ConfigureAwait( false );
 				bool ok = written.ValueOr( false );
 				foreach( HpEntry entry in valid )
 				{
@@ -155,7 +155,7 @@ public static class CheckoutOperations
 			return false;
 		}
 
-		Result<bool> checkedOut = await OdooRpc.ExecuteAsync<bool>( HpVersion.ModelName, "checkout_entry", [ versionId, nodeId ], token: token ).ConfigureAwait( false );
+		Result<bool> checkedOut = await OdooRpc.ExecuteAsync<bool>( HpVersion.ModelName, "checkout_entry", [ versionId, nodeId ], OdooRpc.LongTimeout, token ).ConfigureAwait( false );
 		entry.LastError = checkedOut.Error;
 		if( !checkedOut.ValueOr( false ) )
 			return false;

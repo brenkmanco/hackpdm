@@ -36,33 +36,85 @@ public sealed class EntrySearchService : IEntrySearchService
 
 	public async Task<List<SearchRow>> SearchAsync( EntrySearchQuery query, CancellationToken token = default )
 	{
+		int maxResults = query.MaxResults > 0 ? query.MaxResults : int.MaxValue;
+		List<SearchRow> rows = query.LocalOnly || query.DeletedRemotely
+			? await SearchLocalAgainstServerAsync( query, maxResults, token ).ConfigureAwait( false )
+			: await SearchServerAsync( query, maxResults, token ).ConfigureAwait( false );
+		rows.Sort( static ( a, b ) => string.CompareOrdinal( a.Name, b.Name ) );
+		return rows;
+	}
+
+	private static async Task<List<SearchRow>> SearchServerAsync( EntrySearchQuery query, int maxResults, CancellationToken token )
+	{
 		var (domain, impossible) = await BuildDomainWithStatusAsync( query, token ).ConfigureAwait( false );
 		if( impossible )
 			return [];
-
-		bool needsLocalScan = query.LocalOnly || query.DeletedRemotely;
-		int maxResults = query.MaxResults > 0 ? query.MaxResults : int.MaxValue;
-		int? rpcLimit = !needsLocalScan && query.MaxResults > 0 ? query.MaxResults : null;
+		int? rpcLimit = query.MaxResults > 0 ? query.MaxResults : null;
 		Result<IReadOnlyList<OdooRow>> found = await OdooRpc.SearchReadAsync(
 			HpEntry.ModelName, domain, ResultFields, limit: rpcLimit, timeoutMs: OdooRpc.LongTimeout, token: token ).ConfigureAwait( false );
 		if( !found.Ok )
 			HackLogger.Error( "EntrySearch", $"Entry search failed: {found.Error}" );
 		IReadOnlyList<OdooRow> results = found.ValueOr( [] );
+		int count = Math.Min( results.Count, maxResults );
+		List<SearchRow> rows = new( count );
+		for( int i = 0; i < count; i++ )
+			rows.Add( ToRow( results[ i ] ) );
+		return rows;
+	}
 
-		List<SearchRow> rows;
-		if( needsLocalScan )
+	/// <summary>Names per server lookup when matching local files against the vault.</summary>
+	internal const int LocalNameChunk = 100;
+
+	/// <summary>
+	/// "Local only" and "Deleted remotely" (audit S4-01): scan the working folder first, then ask the server
+	/// about exactly those file names, case-insensitively. The server lookup then covers every local match
+	/// whatever name comparer is selected, and an empty name no longer reads every entry in the vault. A
+	/// failed server read is reported, since it would otherwise mark every local file as local-only.
+	/// </summary>
+	private static async Task<List<SearchRow>> SearchLocalAgainstServerAsync( EntrySearchQuery query, int maxResults, CancellationToken token )
+	{
+		List<(FileInfo File, string ServerDirectory)> local = await Task.Run( () => ScanLocalFiles( query.FileName, token ), token ).ConfigureAwait( false );
+		if( local.Count == 0 )
+			return [];
+
+		var (baseDomain, impossible) = await BuildDomainWithStatusAsync( query with { FileName = string.Empty }, token ).ConfigureAwait( false );
+		Dictionary<string, HashSet<string>> remotePathsByName = new( StringComparer.OrdinalIgnoreCase );
+		if( !impossible )
 		{
-			rows = await Task.Run( () => FindLocalFiles( results, query.FileName, maxResults, matchRemote: !query.LocalOnly, token ), token ).ConfigureAwait( false );
-		}
-		else
-		{
-			int count = Math.Min( results.Count, maxResults );
-			rows = new List<SearchRow>( count );
-			for( int i = 0; i < count; i++ )
-				rows.Add( ToRow( results[ i ] ) );
+			string[] names = [ .. local.Select( l => l.File.Name ).Distinct( StringComparer.OrdinalIgnoreCase ) ];
+			for( int start = 0; start < names.Length; start += LocalNameChunk )
+			{
+				OdooDomain nameFilter = OdooDomain.All;
+				foreach( string name in names.Skip( start ).Take( LocalNameChunk ) )
+				{
+					OdooDomain term = OdooDomain.Where( nameof( HpEntry.name ), Operators.ILikeEqual, CommitOperations.EscapeLikeLiteral( name ) );
+					nameFilter = nameFilter.IsEmpty ? term : nameFilter | term;
+				}
+				Result<IReadOnlyList<OdooRow>> found = await OdooRpc.SearchReadAsync(
+					HpEntry.ModelName, baseDomain & nameFilter, ResultFields, timeoutMs: OdooRpc.LongTimeout, token: token ).ConfigureAwait( false );
+				if( !found.Ok )
+					throw new InvalidOperationException( $"the server lookup failed: {found.Error}" );
+				foreach( OdooRow entry in found.ValueOr( [] ) )
+				{
+					if( entry.Text( nameof( HpEntry.name ) ) is not string name || entry.Text( "directory_complete_name" ) is not string path )
+						continue;
+					if( !remotePathsByName.TryGetValue( name, out HashSet<string>? paths ) )
+						remotePathsByName[ name ] = paths = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+					paths.Add( path );
+				}
+			}
 		}
 
-		rows.Sort( static ( a, b ) => string.CompareOrdinal( a.Name, b.Name ) );
+		bool wantRemote = !query.LocalOnly;
+		List<SearchRow> rows = [];
+		foreach( (FileInfo file, string serverDirectory) in local )
+		{
+			if( rows.Count >= maxResults )
+				break;
+			bool isRemote = remotePathsByName.TryGetValue( file.Name, out HashSet<string>? paths ) && paths.Contains( serverDirectory );
+			if( isRemote == wantRemote )
+				rows.Add( new SearchRow { Id = null, Name = file.Name, Directory = file.DirectoryName } );
+		}
 		return rows;
 	}
 
@@ -174,7 +226,7 @@ public sealed class EntrySearchService : IEntrySearchService
 		Directory = entry.Text( "directory_complete_name" ),
 	};
 
-	private static List<SearchRow> FindLocalFiles( IReadOnlyList<OdooRow> remoteResults, string fileName, int limit, bool matchRemote, CancellationToken token )
+	private static List<(FileInfo File, string ServerDirectory)> ScanLocalFiles( string fileName, CancellationToken token )
 	{
 		token.ThrowIfCancellationRequested();
 		string pwaPath = HackDefaults.Instance.PwaPathAbsolute;
@@ -184,29 +236,12 @@ public sealed class EntrySearchService : IEntrySearchService
 		if( !pwa.Exists )
 			return [];
 
-		Dictionary<string, HashSet<string>> remotePathsByName = new( StringComparer.OrdinalIgnoreCase );
-		for( int i = 0; i < remoteResults.Count; i++ )
-		{
-			OdooRow entry = remoteResults[ i ];
-			if( entry.Text( nameof( HpEntry.name ) ) is not string name || entry.Text( "directory_complete_name" ) is not string path )
-				continue;
-			if( !remotePathsByName.TryGetValue( name, out HashSet<string>? paths ) )
-				remotePathsByName[ name ] = paths = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
-			paths.Add( path );
-		}
-
-		List<SearchRow> rows = [];
+		List<(FileInfo, string)> files = [];
 		foreach( FileInfo file in pwa.EnumerateFiles( $"*{fileName}*", LocalSearchOptions ) )
 		{
 			token.ThrowIfCancellationRequested();
-			if( rows.Count >= limit )
-				break;
-
-			string odooPath = PwaPaths.ToServerDirectory( file.DirectoryName ) ?? "";
-			bool isRemote = remotePathsByName.TryGetValue( file.Name, out HashSet<string>? paths ) && paths.Contains( odooPath );
-			if( isRemote == matchRemote )
-				rows.Add( new SearchRow { Id = null, Name = file.Name, Directory = file.DirectoryName } );
+			files.Add( ( file, PwaPaths.ToServerDirectory( file.DirectoryName ) ?? "" ) );
 		}
-		return rows;
+		return files;
 	}
 }

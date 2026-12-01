@@ -421,6 +421,14 @@ class TestServerFunctions(TransactionCase):
         self.assertEqual(review.release_id.release_user_id, self.alice)
         self.assertEqual(review.release_id.reviewer_user_id, self.env.user)
 
+        # Audit S7-01: a released file must still list in its folder and report its latest release.
+        entry = self.bracket_v1.entry_id
+        entry.invalidate_recordset()
+        self.assertEqual(entry.latest_release_id, review.release_id)
+        listing = self.env["hp.directory"].get_entries([entry.dir_id.id, False])
+        self.assertIn(entry.name, listing)
+        self.assertEqual(listing[entry.name]["release"], review.release_id.id)
+
     def test_release_review_admin_reject_persists_without_release(self):
         review = self._create_release_review()
         self._next_rpc()
@@ -526,3 +534,42 @@ class TestServerFunctions(TransactionCase):
         with self.assertRaises(ValidationError):
             oversized = b"\x89PNG\r\n\x1a\n" + (b"\x00" * (4 * 1024 * 1024))
             version.with_user(self.alice).write({"preview_image": b64(oversized)})
+
+    # ------------------------------------------------------------ permanent delete (audit S1-04)
+
+    def _entry_with_property(self, name):
+        entry = self.env["hp.entry"].create({"name": name, "dir_id": self.folder.id})
+        version = self.env["hp.version"].create({"entry_id": entry.id, "file_contents": b64(name.encode())})
+        self.env["hp.version.property"].create(
+            {"version_id": version.id, "prop_id": self.prop.id, "text_value": "steel"})
+        version.write({"child_ids": [(4, self.bracket_v1.id)]})
+        self._next_rpc()
+        return entry, version
+
+    def test_permanent_delete_by_pdm_admin_without_system_rights_removes_everything(self):
+        pdm_admin = self.env["res.users"].with_context(no_reset_password=True).create({
+            "name": "PDM Admin Only", "login": "hp_fn_pdm_admin",
+            "groups_id": [(6, 0, [self.env.ref("base.group_user").id, self.env.ref("hackpdm.group_pdm_admin").id])]})
+        self.assertFalse(pdm_admin.has_group("base.group_system"))
+        entry, version = self._entry_with_property("doomed.sldprt")
+        attachments = self.env["ir.attachment"].sudo().search(
+            [("res_model", "=", "hp.version"), ("res_id", "=", version.id), ("res_field", "=", "file_contents")])
+        self.assertTrue(attachments)
+
+        self.assertTrue(self.env["hp.entry"].with_user(pdm_admin).permanent_delete([entry.id]))
+        self._next_rpc()
+
+        self.assertFalse(entry.exists())
+        self.assertFalse(version.exists())
+        self.assertFalse(attachments.exists())
+        self.assertFalse(self.env["hp.version.property"].sudo().search([("version_id", "=", version.id)]))
+        self.assertTrue(self.bracket_v1.exists())
+
+    def test_permanent_delete_by_engineer_is_refused_and_changes_nothing(self):
+        entry, version = self._entry_with_property("kept.sldprt")
+        with self.assertRaises(AccessError):
+            self.env["hp.entry"].with_user(self.alice).permanent_delete([entry.id])
+        self._next_rpc()
+        self.assertTrue(entry.exists())
+        self.assertTrue(version.exists())
+        self.assertEqual(version.child_ids, self.bracket_v1)

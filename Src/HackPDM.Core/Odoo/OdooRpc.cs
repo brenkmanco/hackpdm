@@ -16,6 +16,8 @@ public static class OdooRpc
 	public static int CommonTimeout { get; set; } = 3000;
 	public static int ObjectTimeout { get; set; } = 5000;
 	public const int LongTimeout = 10000;
+	/// <summary>Timeout for calls whose cost grows with the payload (bulk create/write, inline file reads, commit bookkeeping).</summary>
+	public const int BulkTimeout = 120_000;
 
 	private static OdooDefaults Settings => OdooDefaults.Instance;
 

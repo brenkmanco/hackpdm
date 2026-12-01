@@ -271,7 +271,7 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 	}
 
 	[RelayCommand]
-	private async Task LogoutAsync()
+	private Task LogoutAsync() => GuardProfileAsync( "Sign out", ProfileStatusCategory.Login, async () =>
 	{
 		string target = await Task.Run( FormatConnectionTarget );
 		IsLoggedIn = false;
@@ -282,7 +282,7 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		_onAuthStateChanged?.Invoke();
 		_search.ResetForSessionChange();
 		LogSession( StatusMessage.INFO, ProfileStatusCategory.Login, $"Signed out of Odoo session ({target}).", updateBanner: true );
-	}
+	} );
 
 	[RelayCommand]
 	private async Task LoginAsync()
@@ -350,7 +350,7 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 	private void OpenSettings() => _navigation.NavigateTo( NavigatePageMenu.Configuration );
 
 	[RelayCommand]
-	private async Task LoadProfileAsync()
+	private Task LoadProfileAsync() => GuardProfileAsync( "Load profile", ProfileStatusCategory.Configuration, async () =>
 	{
 		if( await _pickers.PickOpenFileAsync( ProfileExtension ) is not { } path )
 			return;
@@ -425,13 +425,13 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		if( string.IsNullOrEmpty( profile.Password ) )
 			LogSession( StatusMessage.WARNING, ProfileStatusCategory.Configuration, $"Profile '{fileName}' has no password; existing keyring or Configurations credentials will be used." );
 		await RefreshConnectionSummaryAsync();
-	}
+	} );
 
 	[RelayCommand] private Task SaveProfileAsync() => SaveAsync( () => ProfileStore.Current( includePassword: true ), "profile (with password)" );
 	[RelayCommand] private Task SaveProfileWithoutPasswordAsync() => SaveAsync( () => ProfileStore.Current( includePassword: false ), "profile (without password)" );
 	[RelayCommand] private Task CreateTemplateAsync() => SaveAsync( static () => ProfileStore.Template, "template profile" );
 
-	private async Task SaveAsync( Func<SavedProfileData> buildProfile, string label )
+	private Task SaveAsync( Func<SavedProfileData> buildProfile, string label ) => GuardProfileAsync( $"Save {label}", ProfileStatusCategory.Configuration, async () =>
 	{
 		if( await _pickers.PickSaveFileAsync( "JSON file", ProfileExtension, "hack-odoo" ) is not { } path )
 			return;
@@ -446,6 +446,26 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		{
 			LogSession( StatusMessage.ERROR, ProfileStatusCategory.Configuration, $"Failed saving {label} '{fileName}': {ex.Message}", updateBanner: true );
 			await _dialogs.ShowMessageAsync( $"Unable to save {label}: {ex.Message}", "Save Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
+		}
+	} );
+
+	/// <summary>
+	/// Reports a failure in a profile command to the status list and banner instead of letting it reach the
+	/// fatal crash handler through the async relay command (audit S2-09).
+	/// </summary>
+	private async Task GuardProfileAsync( string what, string category, Func<Task> body )
+	{
+		try
+		{
+			await body();
+		}
+		catch( OperationCanceledException )
+		{
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Error( "Profile", $"{what} failed: {ex.Message}", ex );
+			LogSession( StatusMessage.ERROR, category, $"{what} failed: {ex.Message}", updateBanner: true );
 		}
 	}
 

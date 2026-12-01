@@ -151,6 +151,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	public event Action<IReadOnlyDictionary<EntryRow, EntryRow?>>? RowsReplaced;
 
 	public bool IsDisposed { get; private set; }
+
+	protected override bool IsShuttingDown => IsDisposed;
 	public bool HasKeptTree => _state.Tree is not null && ( _state.Stale & FileManagerRefresh.Tree ) == 0;
 	public bool IsEntriesStale => ( _state.Stale & FileManagerRefresh.Entries ) != 0;
 
@@ -1559,11 +1561,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private Task OpenDirectoryAsync()
 	{
 		string directory = SelectedLocalDirectory;
-		return Task.Run( () => _files.OpenFolder( directory ) );
+		return GuardAsync( "Open folder", () => Task.Run( () => _files.OpenFolder( directory ) ) );
 	}
 
 	[RelayCommand]
-	private async Task LocalDeleteDirectoryAsync()
+	private Task LocalDeleteDirectoryAsync() => GuardAsync( "Delete local folder", async () =>
 	{
 		if( SelectedDirectory is null || SelectedDirectory.IsRemoteOnly )
 			return;
@@ -1576,7 +1578,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 				await Task.Run( () => _files.DeleteDirectory( directory ) );
 			await ApplyLocalChangesAsync( new LocalFileChange[] { new( directory, LocalChangeKind.Deleted, IsDirectory: true ) } );
 		}
-	}
+	} );
 
 	private Task RunOnSelectedIdsAsync(
 		IReadOnlyList<int> ids,
@@ -1631,12 +1633,12 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private bool CanClearSavedDownload() => HasResumableDownload;
 
 	[RelayCommand( CanExecute = nameof( CanClearSavedDownload ) )]
-	private async Task ClearSavedDownloadAsync()
+	private Task ClearSavedDownloadAsync() => GuardAsync( "Clear saved download", async () =>
 	{
 		await Task.Run( _workflow.ClearResumableDownload );
 		if( !IsDisposed )
 			RefreshResumableDownload();
-	}
+	} );
 
 	[RelayCommand] private Task OpenSelectedAsync() => OpenSelectedAsync( EntryOpenMode.Open );
 	[RelayCommand] private Task OpenSelectedLatestRemoteAsync() => OpenSelectedAsync( EntryOpenMode.LatestRemote );
@@ -1646,19 +1648,19 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private Task OpenSelectedFoldersAsync()
 	{
 		IReadOnlyList<EntryRow> selection = SelectedEntries;
-		return Task.Run( () => _files.OpenContainingFolders( selection ) );
+		return GuardAsync( "Open containing folder", () => Task.Run( () => _files.OpenContainingFolders( selection ) ) );
 	}
 
-	private async Task OpenSelectedAsync( EntryOpenMode mode )
+	private Task OpenSelectedAsync( EntryOpenMode mode ) => GuardAsync( "Open", async () =>
 	{
 		IReadOnlyList<EntryRow> selection = SelectedEntries;
 		IReadOnlyList<string> errors = await Task.Run( () => _files.OpenEntriesAsync( selection, mode ), _pageCancellation.Token );
 		if( errors.Count > 0 )
 			await Dialogs.ShowMessageAsync( string.Join( Environment.NewLine, errors ) );
-	}
+	} );
 
 	[RelayCommand]
-	private async Task LocalDeleteSelectedAsync()
+	private Task LocalDeleteSelectedAsync() => GuardAsync( "Delete local files", async () =>
 	{
 		string directory = SelectedLocalDirectory;
 		IReadOnlyList<EntryRow> selection = SelectedEntries;
@@ -1674,10 +1676,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			await Task.Run( () => _files.DeleteFiles( files ) );
 		if( !IsDisposed )
 			Refresh( FileManagerRefresh.Entries );
-	}
+	} );
 
 	[RelayCommand]
-	private async Task PermanentDeleteSelectedAsync()
+	private Task PermanentDeleteSelectedAsync() => GuardAsync( "Permanent delete", async () =>
 	{
 		if( !await _workflow.IsCurrentUserPdmAdminAsync() )
 		{
@@ -1704,10 +1706,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		}
 		await Dialogs.ShowMessageAsync( "Completed!" );
 		Refresh( FileManagerRefresh.All );
-	}
+	} );
 
 	[RelayCommand]
-	private async Task UploadPreviewImageAsync()
+	private Task UploadPreviewImageAsync() => GuardAsync( "Upload preview image", async () =>
 	{
 		if( _pickers is null )
 			return;
@@ -1759,14 +1761,14 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 
 		Preview = new EntryPreview( bytes, null );
 		Reporter.Log( StatusMessage.SUCCESS, $"Updated preview image for {entry?.Name ?? $"version {versionId}"} (v{versionId})." );
-	}
+	} );
 
-	private async Task WithHistoryVersionAsync( Func<HpVersion, Task> act )
+	private Task WithHistoryVersionAsync( Func<HpVersion, Task> act ) => GuardAsync( "Version history", async () =>
 	{
 		int versionId = SelectedHistory?.Version ?? 0;
 		if( await Task.Run( () => _files.GetVersionAsync( versionId ), _pageCancellation.Token ) is { } version )
 			await act( version );
-	}
+	} );
 
 	[RelayCommand]
 	private Task DownloadHistoryAsync() => WithHistoryVersionAsync( async version =>
@@ -1823,7 +1825,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	}
 
 	[RelayCommand]
-	private async Task DownloadHistoryWithDependenciesAsync()
+	private Task DownloadHistoryWithDependenciesAsync() => GuardAsync( "Download version with dependencies", async () =>
 	{
 		if( SelectedHistory is not { Version: not 0 } row || await _workflow.PlanVersionDownloadAsync( row.Version ) is not { } plan )
 			return;
@@ -1855,5 +1857,5 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		} );
 		if( failed.Count > 0 )
 			await Dialogs.ShowMessageAsync( $"Failed to download version IDs: {string.Join( ", ", failed )}" );
-	}
+	} );
 }

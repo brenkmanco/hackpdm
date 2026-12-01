@@ -1056,7 +1056,62 @@ public sealed class RpcAndWorkflowProductionTests
 
 		bool perm = await DeleteOperations.PermanentDeleteEntry( [ 1 ], log );
 		Assert.True( perm );
-		Assert.Contains( server.Calls, c => c.Model == HpEntry.ModelName && c.ModelMethod == "unlink" );
+		// audit S1-04: one atomic server call, no client-side chain of unlinks
+		Assert.Contains( server.Calls, c => c.Model == HpEntry.ModelName && c.ModelMethod == "permanent_delete" );
+		Assert.DoesNotContain( server.Calls, c => c.ModelMethod == "unlink" );
+	}
+
+	// audit S6-02: a start_commit that fails in transit is not reported as failed while the server finishes it
+	[Fact]
+	public async Task ServerCommit_FailedStartCall_RetriesUntilTheServerReportsTheOutcome()
+	{
+		int starts = 0;
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "start_commit" )
+			{
+				return Interlocked.Increment( ref starts ) == 1
+					? new MockHttpResponse( 502, "Bad Gateway", "upstream timed out" )
+					: new object[] { new Dictionary<string, object?> { [ "id" ] = 900, [ "committed" ] = true, [ "errored" ] = false } };
+			}
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "read" )
+				return new object[] { new Dictionary<string, object?> { [ "id" ] = 900, [ "committed" ] = false, [ "errored" ] = false } };
+			return true;
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		int[] savedDelays = HpPDMCommit.OutcomeRetryDelaysMs;
+		HpPDMCommit.OutcomeRetryDelaysMs = [ 1, 1 ];
+		try
+		{
+			HpPDMCommit commit = new() { id = 900 };
+			(bool committed, string? error) = await commit.ServerCommit();
+			Assert.True( committed, error );
+			Assert.True( commit.committed );
+			Assert.Equal( 2, starts );
+		}
+		finally
+		{
+			HpPDMCommit.OutcomeRetryDelaysMs = savedDelays;
+		}
+	}
+
+	[Fact]
+	public async Task ServerCommit_FailedStartCall_ReportsTheServersErrorOnceDecided()
+	{
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "start_commit" )
+				return new MockHttpResponse( 502, "Bad Gateway", "upstream timed out" );
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "read" )
+				return new object[] { new Dictionary<string, object?> { [ "id" ] = 901, [ "committed" ] = false, [ "errored" ] = true, [ "message_exception" ] = "duplicate entry" } };
+			return true;
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		HpPDMCommit commit = new() { id = 901 };
+		(bool committed, string? error) = await commit.ServerCommit();
+		Assert.False( committed );
+		Assert.Equal( "duplicate entry", error );
+		Assert.Single( server.Calls, c => c.ModelMethod == "start_commit" );
 	}
 
 	[Fact]
@@ -1244,6 +1299,54 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.Equal( 55, row.Id );
 		RpcCall propCall = Assert.Single( server.Calls, c => c.Model == HpVersionProperty.ModelName );
 		Assert.Contains( nameof( HpVersionProperty.entry_id ), propCall.Args[ 6 ].GetRawText() );
+	}
+
+	// audit S4-01: "Local only" must ask the server about the local names themselves, not the typed text with
+	// the selected comparer, or files that are on the server are listed as local-only
+	[Fact]
+	public async Task EntrySearchService_LocalOnly_MatchesServerByLocalNames_WhateverTheComparer()
+	{
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpEntry.ModelName && call.ModelMethod == "search_read" )
+			{
+				return new object[]
+				{
+					new Dictionary<string, object?> { [ "id" ] = 5, [ "name" ] = "bracket-a.sldprt", [ "directory_complete_name" ] = "root / Parts" },
+				};
+			}
+			return Array.Empty<object>();
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		string parts = Path.Combine( env.Vault, "Parts" );
+		Directory.CreateDirectory( parts );
+		File.WriteAllText( Path.Combine( parts, "Bracket-A.sldprt" ), "on the server" );
+		File.WriteAllText( Path.Combine( parts, "Local-B.txt" ), "only here" );
+
+		List<SearchRow> rows = await new EntrySearchService().SearchAsync( new EntrySearchQuery(
+			"-", "=", false, false, LocalOnly: true, 50, [] ) );
+
+		SearchRow row = Assert.Single( rows );
+		Assert.Equal( "Local-B.txt", row.Name );
+		RpcCall lookup = Assert.Single( server.Calls, c => c.Model == HpEntry.ModelName && c.ModelMethod == "search_read" );
+		string domain = lookup.Args[ 5 ].GetRawText();
+		Assert.Contains( "=ilike", domain );
+		Assert.Contains( "Bracket-A.sldprt", domain );
+		Assert.DoesNotContain( "\"-\"", domain );
+	}
+
+	[Fact]
+	public async Task EntrySearchService_LocalOnly_ServerFailure_IsReportedNotTreatedAsNoMatches()
+	{
+		await using MockOdooServer server = new( call =>
+			call.Model == HpEntry.ModelName && call.ModelMethod == "search_read"
+				? new MockHttpResponse( 200, "OK", JsonRpcErrorBody( "AccessError", "denied" ) )
+				: Array.Empty<object>() );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		File.WriteAllText( Path.Combine( env.Vault, "anything.txt" ), "x" );
+
+		await Assert.ThrowsAsync<InvalidOperationException>( () => new EntrySearchService().SearchAsync(
+			new EntrySearchQuery( "", "=", false, false, LocalOnly: true, 50, [] ) ) );
 	}
 
 	[Fact]
