@@ -64,6 +64,31 @@ internal static class Fakes
 		} );
 	}
 
+	/// <summary>
+	/// A minimal one-page Penpot file around <paramref name="objects"/>, with optional <paramref name="components"/>
+	/// and <paramref name="tokensLib"/> sections (a hand-built fixture, unlike <see cref="File"/>).
+	/// </summary>
+	public static PenpotFile FileOf( Guid pageId, string pageName, JsonObject objects, JsonObject? tokensLib = null, JsonObject? components = null )
+	{
+		JsonObject data = new()
+		{
+			[ "pages" ] = new JsonArray( pageId.ToString() ),
+			[ "pages-index" ] = new JsonObject { [ pageId.ToString() ] = new JsonObject { [ "name" ] = pageName, [ "objects" ] = objects } },
+		};
+		if( components is not null )
+			data[ "components" ] = components;
+		if( tokensLib is not null )
+			data[ "tokens-lib" ] = tokensLib;
+		return PenpotFile.Parse( new JsonObject
+		{
+			[ "id" ] = FileId.ToString(), [ "name" ] = "test", [ "revn" ] = 1, [ "vern" ] = 0, [ "data" ] = data,
+		} );
+	}
+
+	/// <summary>A color token as the design file stores it.</summary>
+	public static JsonObject Token( string name, string value )
+		=> new() { [ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = name, [ "type" ] = "color", [ "value" ] = value };
+
 	/// <summary>A stable id for a name, so tests can refer to the same token across files.</summary>
 	public static Guid Id( string name )
 	{

@@ -63,30 +63,21 @@ public class ComponentSyncTests
 			[ "main-instance-page" ] = Page.ToString(),
 			[ "variant-properties" ] = new JsonArray( new JsonObject { [ "name" ] = "Theme", [ "value" ] = theme } ),
 		};
-		JsonObject Token( string name, string value ) => new() { [ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = name, [ "type" ] = "color", [ "value" ] = value };
-		return PenpotFile.Parse( new JsonObject
-		{
-			[ "id" ] = Fakes.FileId.ToString(), [ "name" ] = "test", [ "revn" ] = 1, [ "vern" ] = 0,
-			[ "data" ] = new JsonObject
+		return Fakes.FileOf( Page, "Components", objects,
+			tokensLib: new JsonObject
 			{
-				[ "pages" ] = new JsonArray( Page.ToString() ),
-				[ "pages-index" ] = new JsonObject { [ Page.ToString() ] = new JsonObject { [ "name" ] = "Components", [ "objects" ] = objects } },
-				[ "components" ] = new JsonObject { [ "c1" ] = Component( LightMain, "Light" ), [ "c2" ] = Component( DarkMain, "Dark" ) },
-				[ "tokens-lib" ] = new JsonObject
+				[ "S-Light" ] = new JsonObject
 				{
-					[ "S-Light" ] = new JsonObject
-					{
-						[ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = "HackPDM colors/Light",
-						[ "tokens" ] = new JsonObject { [ "Light.SurfaceContainer" ] = Token( "Light.SurfaceContainer", "#EEEDF4" ), [ "Light.SurfaceContainerHigh" ] = Token( "Light.SurfaceContainerHigh", "#E8E7EF" ) },
-					},
-					[ "S-Dark" ] = new JsonObject
-					{
-						[ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = "HackPDM colors/Dark",
-						[ "tokens" ] = new JsonObject { [ "Dark.SurfaceContainer" ] = Token( "Dark.SurfaceContainer", "#1E1F25" ), [ "Dark.SurfaceContainerHigh" ] = Token( "Dark.SurfaceContainerHigh", "#282A2F" ) },
-					},
+					[ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = "HackPDM colors/Light",
+					[ "tokens" ] = new JsonObject { [ "Light.SurfaceContainer" ] = Fakes.Token( "Light.SurfaceContainer", "#EEEDF4" ), [ "Light.SurfaceContainerHigh" ] = Fakes.Token( "Light.SurfaceContainerHigh", "#E8E7EF" ) },
+				},
+				[ "S-Dark" ] = new JsonObject
+				{
+					[ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = "HackPDM colors/Dark",
+					[ "tokens" ] = new JsonObject { [ "Dark.SurfaceContainer" ] = Fakes.Token( "Dark.SurfaceContainer", "#1E1F25" ), [ "Dark.SurfaceContainerHigh" ] = Fakes.Token( "Dark.SurfaceContainerHigh", "#282A2F" ) },
 				},
 			},
-		} );
+			components: new JsonObject { [ "c1" ] = Component( LightMain, "Light" ), [ "c2" ] = Component( DarkMain, "Dark" ) } );
 	}
 
 	private static (SyncManifest, XamlStyles) Linked( PenpotFile file, string xaml = Xaml )
@@ -236,16 +227,15 @@ public class ComponentSyncTests
 			objects[ copyId.ToString() ] = copy;
 		}
 
-		static JsonObject Token( string name, string value ) => new() { [ "id" ] = Guid.NewGuid().ToString(), [ "name" ] = name, [ "type" ] = "color", [ "value" ] = value };
 		JsonObject lightTokens = raw[ "data" ]![ "tokens-lib" ]![ "S-Light" ]![ "tokens" ]!.AsObject();
-		lightTokens[ "Light.Outline" ] = Token( "Light.Outline", "#757780" );
-		lightTokens[ "Light.OutlineVariant" ] = Token( "Light.OutlineVariant", "#C5C6D0" );
-		lightTokens[ "Light.Primary" ] = Token( "Light.Primary", "#485E92" );
+		lightTokens[ "Light.Outline" ] = Fakes.Token( "Light.Outline", "#757780" );
+		lightTokens[ "Light.OutlineVariant" ] = Fakes.Token( "Light.OutlineVariant", "#C5C6D0" );
+		lightTokens[ "Light.Primary" ] = Fakes.Token( "Light.Primary", "#485E92" );
 
 		JsonObject darkTokens = raw[ "data" ]![ "tokens-lib" ]![ "S-Dark" ]![ "tokens" ]!.AsObject();
-		darkTokens[ "Dark.Outline" ] = Token( "Dark.Outline", "#8F909A" );
-		darkTokens[ "Dark.OutlineVariant" ] = Token( "Dark.OutlineVariant", "#44464F" );
-		darkTokens[ "Dark.Primary" ] = Token( "Dark.Primary", "#B0C6FF" );
+		darkTokens[ "Dark.Outline" ] = Fakes.Token( "Dark.Outline", "#8F909A" );
+		darkTokens[ "Dark.OutlineVariant" ] = Fakes.Token( "Dark.OutlineVariant", "#44464F" );
+		darkTokens[ "Dark.Primary" ] = Fakes.Token( "Dark.Primary", "#B0C6FF" );
 
 		return PenpotFile.Parse( raw );
 	}
