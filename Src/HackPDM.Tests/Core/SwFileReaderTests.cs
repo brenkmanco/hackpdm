@@ -10,6 +10,15 @@ internal static class SwSamples
 {
 	public const string KitBotFolder = "KitBot FRC 2026_SW2026";
 
+	/// <summary>A small sub-assembly of the KitBot: one screw and two nuts.</summary>
+	public const string ScrewAndNutsAssembly = "am-1002 and am-1042 10-32 x 0500 and Nylock Nut Assembly_Square Configuration (19) _1__1.SLDASM";
+	public static readonly string[] ScrewAndNutsParts =
+	[
+		"10-32x0500_shcs_HX-SHCS 0.19-32x1.375x1-C-15_1.SLDPRT",
+		"10-32 Nylock Nut 1_90631A411_1.SLDPRT",
+		"10-32 Nylock Nut 1_90631A411-16_1.SLDPRT",
+	];
+
 	private static readonly byte[] MinimalPng =
 	[
 		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,

@@ -14,15 +14,10 @@ namespace HackPDM.Tests.Integration;
 /// workflow. Statuses through <see cref="EntryListService"/>. Skipped without the KitBot samples.
 /// </summary>
 [Collection( OdooCollection.Name )]
-public sealed class FolderActionsTests : IAsyncLifetime
+public sealed class FolderActionsTests : LiveVaultTests, IAsyncLifetime
 {
-	private const string TopAssembly = "am-1002 and am-1042 10-32 x 0500 and Nylock Nut Assembly_Square Configuration (19) _1__1.SLDASM";
-	private static readonly string[] TopParts =
-	[
-		"10-32x0500_shcs_HX-SHCS 0.19-32x1.375x1-C-15_1.SLDPRT",
-		"10-32 Nylock Nut 1_90631A411_1.SLDPRT",
-		"10-32 Nylock Nut 1_90631A411-16_1.SLDPRT",
-	];
+	private const string TopAssembly = SwSamples.ScrewAndNutsAssembly;
+	private static readonly string[] TopParts = SwSamples.ScrewAndNutsParts;
 	private const string SubAssembly = "am-4722 am-4722_pin am-4722_mag ToughBox S AM14U Length Hex Output Shaft_Inboard Pin  _1__1.SLDASM";
 	private static readonly string[] SubParts =
 	[
@@ -35,17 +30,12 @@ public sealed class FolderActionsTests : IAsyncLifetime
 	private readonly ITestOutputHelper _output;
 	private readonly string _root = Path.Combine( Path.GetTempPath(), $"hackpdm-tree-{Guid.NewGuid():N}" );
 	private readonly string _folder = $"TR{Guid.NewGuid():N}"[ ..14 ];
-	private readonly HackPDM.Core.Configuration.ISettingsProvider? _previousSettings = HackDefaults.Instance.SettingsProvider;
-	private readonly string _previousPwa = HackDefaults.Instance.PwaPathAbsolute;
-	private readonly RecordingReporter _reporter = new();
-	private readonly PdmWorkflowService _service;
 	private readonly EntryListService _list = new();
 	private readonly StringBuilder _steps = new();
 
 	public FolderActionsTests( ITestOutputHelper output )
 	{
 		_output = output;
-		_service = new PdmWorkflowService( _reporter );
 	}
 
 	private string Vault => Path.Combine( _root, "pwa" );
@@ -57,13 +47,10 @@ public sealed class FolderActionsTests : IAsyncLifetime
 	{
 		if( !OdooTestServer.IsConfigured || !SwSamples.HasKitBot )
 			return;
-		OdooTestServer.ConfigureClient();
 		foreach( string dir in new[] { Sub, Path.Combine( Outside, "Sub" ) } )
 			Directory.CreateDirectory( dir );
-		HackDefaults.Instance.SettingsProvider = new InMemorySettingsProvider();
-		HackDefaults.Instance.PwaPathAbsolute = Vault;
-		OdooDefaults.Instance.OdooId = await OdooTestServer.LoginAsync();
-		await OdooDefaults.Instance.InitializeAsync();
+		UseTestServer( Vault );
+		await LoginAndInitializeAsync();
 	}
 
 	public async Task DisposeAsync()
@@ -75,9 +62,7 @@ public sealed class FolderActionsTests : IAsyncLifetime
 			if( ids.Count > 0 )
 				await _service.PermanentDeleteAsync( ids );
 		}
-		HackDefaults.Instance.SettingsProvider = _previousSettings;
-		HackDefaults.Instance.PwaPathAbsolute = _previousPwa;
-		try { Directory.Delete( _root, true ); } catch { }
+		RestoreDefaults( _root );
 	}
 
 	#region helpers
@@ -123,7 +108,7 @@ public sealed class FolderActionsTests : IAsyncLifetime
 		int top = await DirectoryIdAsync( _folder ) ?? throw new Xunit.Sdk.XunitException( "no folder on the server" );
 		var ids = await _service.GetDirectoryEntryIdsAsync( top, withSubdirectories, withDeleted );
 		Note( $"folder {_folder}{( withSubdirectories ? " and its sub-folders" : " only" )}: {ids.Count} entries" );
-		_reporter.Lines.Clear();
+		_reporter.Logs.Clear();
 		await action( ids );
 		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
 	}
@@ -190,7 +175,7 @@ public sealed class FolderActionsTests : IAsyncLifetime
 
 		Step( "5. undo check out of one selected assembly (with a local change)" );
 		int topAsm = await EntryIdAsync( TopAssembly );
-		_reporter.Lines.Clear();
+		_reporter.Logs.Clear();
 		await _service.CheckoutLatestAsync( [ topAsm ] );
 		await ExpectTopAsync( FileStatus.Cm ); // the assembly and what it depends on
 		await ExpectSubAsync( FileStatus.Ok );
