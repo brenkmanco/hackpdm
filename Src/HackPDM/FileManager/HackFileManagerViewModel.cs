@@ -156,11 +156,21 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	[ObservableProperty] public partial string TreeLoadingStatus { get; set; } = "Syncing server & local folders…";
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( ShowEmptyState ) )]
+	[NotifyPropertyChangedFor( nameof( ShowEmptyState ), nameof( IsEntriesProgressAnimating ) )]
 	public partial bool IsEntriesLoading { get; set; }
 
 	[ObservableProperty] public partial string EntriesLoadingStatus { get; set; } = "Loading folder contents…";
-	[ObservableProperty] public partial bool IsEntriesProgressIndeterminate { get; set; } = true;
+
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( IsEntriesProgressAnimating ) )]
+	public partial bool IsEntriesProgressIndeterminate { get; set; } = true;
+
+	/// <summary>
+	/// The loading bars' indeterminate animation, on only while they show: on Uno a collapsed indeterminate
+	/// <see cref="Microsoft.UI.Xaml.Controls.ProgressBar"/> keeps animating and re-renders the window every frame.
+	/// </summary>
+	public bool IsEntriesProgressAnimating => IsEntriesLoading && IsEntriesProgressIndeterminate;
+
 	[ObservableProperty] public partial double EntriesLoadingPercent { get; set; }
 
 	[ObservableProperty]

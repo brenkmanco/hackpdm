@@ -251,7 +251,7 @@
 								<ProgressBar
 									Grid.Row="0"
 									Margin="6,6,6,0"
-									IsIndeterminate="True" />
+									IsIndeterminate="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}" />
 								<StackPanel
 									Grid.Row="1"
 									Padding="16"
@@ -329,7 +329,7 @@
 							Height="3"
 							VerticalAlignment="Top"
 							IsHitTestVisible="False"
-							IsIndeterminate="True"
+							IsIndeterminate="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}"
 							Visibility="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}" />
 						<Border
 							Padding="20,16"

@@ -102,6 +102,54 @@
 			</Style>
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="tv:TableView" />
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="common:EntryTableView" />
+			<!--
+				Lean row and cell templates for EntryTableView on Uno (EntryTableView applies them; Windows keeps the
+				library's ListViewItemPresenter rows). The library's Uno row template carries list-item chrome
+				(selection/hover borders, multi-select box, drag overlays, details panel) and every cell three
+				rounded borders: ~115 elements per row, which Skia clips and repaints slowly. EntryTableView draws
+				hover and selection itself, so a row needs only its RowPresenter and a cell only its content.
+				The library code null-checks every other template part.
+			-->
+			<Style
+				x:Key="LeanTableViewRowStyle"
+				BasedOn="{StaticResource DefaultTableViewRowStyle}"
+				TargetType="tv:TableViewRow">
+				<Setter Property="Template">
+					<Setter.Value>
+						<ControlTemplate TargetType="tv:TableViewRow">
+							<Grid
+								x:Name="ContentBorder"
+								Background="{TemplateBinding Background}"
+								Control.IsTemplateFocusTarget="True">
+								<tv:TableViewRowPresenter
+									x:Name="RowPresenter"
+									Margin="{TemplateBinding Padding}"
+									HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+									VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+							</Grid>
+						</ControlTemplate>
+					</Setter.Value>
+				</Setter>
+			</Style>
+			<Style
+				x:Key="LeanTableViewCellStyle"
+				BasedOn="{StaticResource DefaultTableViewCellStyle}"
+				TargetType="tv:TableViewCell">
+				<Setter Property="Template">
+					<Setter.Value>
+						<ControlTemplate TargetType="tv:TableViewCell">
+							<!--  RootBorder: widened by the cell while a column is drag-resized  -->
+							<Border x:Name="RootBorder" Background="{TemplateBinding Background}">
+								<ContentPresenter
+									x:Name="Content"
+									Margin="{TemplateBinding Padding}"
+									HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+									VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+							</Border>
+						</ControlTemplate>
+					</Setter.Value>
+				</Setter>
+			</Style>
 		</ResourceDictionary>
 	</Application.Resources>
 </Application>

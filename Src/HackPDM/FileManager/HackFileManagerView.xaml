@@ -717,7 +717,7 @@
 								<ProgressBar
 									Grid.Row="0"
 									Margin="6,6,6,0"
-									IsIndeterminate="True" />
+									IsIndeterminate="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}" />
 								<StackPanel
 									Grid.Row="1"
 									Padding="16"
@@ -1014,7 +1014,9 @@
 											<Style BasedOn="{StaticResource DefaultListViewItemStyle}" TargetType="ListViewItem">
 												<Setter Property="HorizontalContentAlignment" Value="Stretch" />
 												<Setter Property="Padding" Value="4,0" />
-												<Setter Property="MinHeight" Value="0" />
+												<!--  not 0: on Uno a row measures 0 px tall until its template loads, so a 0 floor makes the
+												     virtualizing panel realize every item to fill the viewport (5 900 containers for 2 000 rows)  -->
+												<Setter Property="MinHeight" Value="26" />
 											</Style>
 										</ListView.ItemContainerStyle>
 									</ListView>
@@ -1025,7 +1027,7 @@
 									Height="3"
 									VerticalAlignment="Top"
 									IsHitTestVisible="False"
-									IsIndeterminate="{x:Bind ViewModel.IsEntriesProgressIndeterminate, Mode=OneWay}"
+									IsIndeterminate="{x:Bind ViewModel.IsEntriesProgressAnimating, Mode=OneWay}"
 									Maximum="100"
 									Minimum="0"
 									Visibility="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}"
@@ -1056,7 +1058,7 @@
 											TextAlignment="Center" />
 										<ProgressBar
 											Width="240"
-											IsIndeterminate="{x:Bind ViewModel.IsEntriesProgressIndeterminate, Mode=OneWay}"
+											IsIndeterminate="{x:Bind ViewModel.IsEntriesProgressAnimating, Mode=OneWay}"
 											Maximum="100"
 											Minimum="0"
 											Value="{x:Bind ViewModel.EntriesLoadingPercent, Mode=OneWay}" />
@@ -1421,7 +1423,7 @@
 								Height="3"
 								VerticalAlignment="Top"
 								IsHitTestVisible="False"
-								IsIndeterminate="True"
+								IsIndeterminate="{x:Bind ViewModel.IsDetailsLoading, Mode=OneWay}"
 								Visibility="{x:Bind ViewModel.IsDetailsLoading, Mode=OneWay}" />
 						</Grid>
 					</Grid>

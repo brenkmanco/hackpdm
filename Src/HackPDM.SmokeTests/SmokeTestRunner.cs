@@ -48,6 +48,8 @@ namespace HackPDM.SmokeTests;
 ///   HACKPDM_SMOKE_MIN_ENTRIES   minimum entries expected in that directory (default 1)
 ///   HACKPDM_SMOKE_REPORT        path of the JSON report (default smoke-report.json in the working dir)
 ///   HACKPDM_SMOKE_TIMEOUT       overall timeout in seconds (default 240)
+///   HACKPDM_SMOKE_PERF          1/true: after opening the directory, measure UI responsiveness and stop (read-only)
+///   HACKPDM_SMOKE_GROUPING      0/1: show the entries list as a table or grouped (default: the saved setting)
 /// </remarks>
 internal static class SmokeTestRunner
 {
@@ -130,7 +132,7 @@ internal static class SmokeTestRunner
 		{
 			try
 			{
-				code = await RunAsync() ? 0 : 1;
+				code = await RunAsync() || _stoppedEarly ? 0 : 1;
 			}
 			catch( Exception ex )
 			{
@@ -172,6 +174,9 @@ internal static class SmokeTestRunner
 				odoo.OdooUser = Env( "HACKPDM_ODOO_USER", "admin" );
 				odoo.OdooPass = Env( "HACKPDM_ODOO_PASSWORD", "admin" );
 				odoo.OdooId = 0;
+				// HACKPDM_SMOKE_GROUPING=0/1: the entries list as a table or grouped (default: the saved setting)
+				if( Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_GROUPING" ) is "0" or "1" )
+					UIStorage.ColumnsInfo.GroupingEnabled = Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_GROUPING" ) == "1";
 
 				string pwa = Env( "HACKPDM_SMOKE_PWA",
 					Path.Combine( Path.GetTempPath(), $"hackpdm-smoke-{Guid.NewGuid():N}" ) );
@@ -256,6 +261,7 @@ internal static class SmokeTestRunner
 				string statuses = string.Join( " ", master.GroupBy( e => $"{e.Status}/{e.ReprType}" ).OrderBy( g => g.Key ).Select( g => $"{g.Key}={g.Count()}" ) );
 				return $"{master.Count} entries [{statuses}] grid rows={( grid.ItemsSource as System.Collections.ICollection )?.Count}; first: {string.Join( ", ", master.Take( 5 ).Select( e => e.Name ) )}";
 			} )
+			&& ( !IsPerfOnly || await Step( "entries list responsiveness", () => EntriesResponsivenessStepAsync( page!, directory! ) ) && Stop() )
 			&& await Step( "select entry (history)", async () =>
 			{
 				var vm = page!.ViewModel;
@@ -344,6 +350,91 @@ internal static class SmokeTestRunner
 			&& await Step( "pdm write ops (commit, checkout, get-latest, delete)", () => PdmWriteOperationsStepAsync( page! ) )
 			&& await Step( "dependency graph (children, parents, both, zoom)", DependencyGraphStepAsync )
 			&& await Step( "capture affected visuals", CaptureAffectedVisualsAsync );
+	}
+
+	/// <summary>HACKPDM_SMOKE_PERF=1: stop after measuring the entries list (no write operations, safe on a dev database).</summary>
+	private static bool IsPerfOnly
+		=> Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_PERF" ) is "1" or "true" or "TRUE" or "True";
+
+	private static bool _stoppedEarly;
+
+	/// <summary>Ends the step chain early; the run still counts as passed.</summary>
+	private static bool Stop()
+	{
+		_stoppedEarly = true;
+		return false;
+	}
+
+	/// <summary>
+	/// How the UI thread copes with a big folder (point HACKPDM_SMOKE_DIRECTORY at one with thousands of entries):
+	/// stalls after it is listed, while rows are selected and when it is opened again, plus the rows kept realized.
+	/// The grouped list used to realize every row (thousands of containers) and freeze the window for seconds.
+	/// </summary>
+	private static async Task<string> EntriesResponsivenessStepAsync( HackFileManagerView page, TreeData directory )
+	{
+		var vm = page.ViewModel;
+
+		// the worst stall in each 100 ms slice, and when the last slice with a visible (> 50 ms) stall ended
+		static async Task<(long Max, long LastBusyMs)> Watch( int ms )
+		{
+			var sw = Stopwatch.StartNew();
+			long max = 0, lastBusy = 0;
+			while( sw.ElapsedMilliseconds < ms )
+			{
+				Interlocked.Exchange( ref _maxUiStallMs, 0 );
+				await Task.Delay( 100 );
+				long stall = Interlocked.Read( ref _maxUiStallMs );
+				max = Math.Max( max, stall );
+				if( stall > 50 )
+					lastBusy = sw.ElapsedMilliseconds;
+			}
+			return (max, lastBusy);
+		}
+
+		var settle = await Watch( 3000 );
+
+		int realized = 0;
+		var queue = new Queue<DependencyObject>();
+		queue.Enqueue( page );
+		while( queue.Count > 0 )
+		{
+			DependencyObject d = queue.Dequeue();
+			if( d is Microsoft.UI.Xaml.Controls.Primitives.SelectorItem { DataContext: EntryRow } )
+				realized++;
+			int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount( d );
+			for( int i = 0; i < count; i++ )
+				queue.Enqueue( Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild( d, i ) );
+		}
+
+		long selectMax = 0;
+		for( int i = 0; i < 5 && i < vm.Entries.Count; i++ )
+		{
+			var sw = Stopwatch.StartNew();
+			page.SelectEntriesForTest( vm.Entries[ i * 7 % vm.Entries.Count ] );
+			selectMax = Math.Max( selectMax, sw.ElapsedMilliseconds );
+			selectMax = Math.Max( selectMax, ( await Watch( 300 ) ).Max );
+		}
+
+		// a picture of the list with a few rows selected (HACKPDM_SMOKE_SCREENSHOT)
+		page.SelectEntriesForTest( vm.Entries[ 1 ], vm.Entries[ 2 ], vm.Entries[ 4 ] );
+		string shot = await SaveScreenshotAsync( page, "entries" );
+
+		// away to the parent folder and back (the rows come from the session cache)
+		string reopen = "no parent folder";
+		if( directory.Parent is { DirectoryId: > 0 } parent )
+		{
+			var tree = page.GetOdooDirectoryTree();
+			parent.EnsureVisible( tree );
+			await WaitUntil( () => page.LastSelectedNode == parent.Node, "parent folder selected" );
+			await Watch( 1500 );
+			directory.EnsureVisible( tree );
+			await WaitUntil( () => page.LastSelectedNode == directory.Node, "folder selected again" );
+			var again = await Watch( 3000 );
+			reopen = $"max stall {again.Max} ms, busy until +{again.LastBusyMs} ms";
+		}
+
+		return $"{vm.Entries.Count} rows ({( vm.IsGroupingEnabled ? "grouped" : "table" )}), {realized} realized; "
+			+ $"after open: max stall {settle.Max} ms, busy until +{settle.LastBusyMs} ms; select: max {selectMax} ms; re-open: {reopen}{shot}";
 	}
 
 	private static async Task<string> PdmWriteOperationsStepAsync( HackFileManagerView page )

@@ -119,6 +119,28 @@ public sealed partial class EntryTableView : TableView
 		ContainerContentChanging += OnRowContainerContentChanging;
 		Loaded += OnEntryTableLoaded;
 		Unloaded += OnEntryTableUnloaded;
+		ApplyLeanTemplates();
+	}
+
+	/// <summary>
+	/// On Uno, swaps the library's heavy row and cell templates for the lean ones in App.xaml (see there):
+	/// building a page of rows drops from ~115 to ~40 elements per row. The cell style is also set as an
+	/// implicit style so new cells are built lean straight away; <see cref="TableView.CellStyle"/> alone is only
+	/// assigned after a cell's default template has been built.
+	/// </summary>
+	private void ApplyLeanTemplates()
+	{
+#if !WINDOWS
+		if( Application.Current?.Resources is not { } resources )
+			return;
+		if( resources.TryGetValue( "LeanTableViewRowStyle", out object? row ) && row is Style rowStyle )
+			ItemContainerStyle = rowStyle;
+		if( resources.TryGetValue( "LeanTableViewCellStyle", out object? cell ) && cell is Style cellStyle )
+		{
+			CellStyle = cellStyle;
+			Resources[ typeof( TableViewCell ) ] = cellStyle;
+		}
+#endif
 	}
 
 	/// <summary>Clears cached row highlight brushes so they rebuild against the active theme palette on next render.</summary>
@@ -132,7 +154,59 @@ public sealed partial class EntryTableView : TableView
 			AppComposition.Theme.ThemeChanged += OnAppThemeChanged;
 		}
 		RefreshAllRowHighlights();
+		DropHeaderShadows();
 	}
+
+	/// <summary>
+	/// The header's column drop indicator carries a <see cref="ThemeShadow"/>. On Uno a shadowed element makes
+	/// the compositor walk the silhouette of the visuals around it on every frame, even while the indicator is
+	/// collapsed. The header is templated during layout, so this retries on layout passes until it has run.
+	/// </summary>
+	private void DropHeaderShadows()
+	{
+#if !WINDOWS
+		if( _headerShadowsDropped )
+			return;
+		int attempts = 0;
+		void OnLayoutUpdated( object? sender, object e )
+		{
+			if( TryDropHeaderShadows() || ++attempts > 50 )
+			{
+				_headerShadowsDropped = true;
+				LayoutUpdated -= OnLayoutUpdated;
+			}
+		}
+		LayoutUpdated += OnLayoutUpdated;
+#endif
+	}
+
+#if !WINDOWS
+	private bool _headerShadowsDropped;
+
+	private bool TryDropHeaderShadows()
+	{
+		bool foundHeader = false;
+		Queue<DependencyObject> queue = new();
+		queue.Enqueue( this );
+		while( queue.Count > 0 )
+		{
+			DependencyObject current = queue.Dequeue();
+			if( current is TableViewRow or ItemsPresenter )
+				continue;
+			if( current is TableViewHeaderRow )
+				foundHeader = true;
+			if( current is UIElement { Shadow: not null } shadowed )
+			{
+				shadowed.Shadow = null;
+				shadowed.Translation = default;
+			}
+			int count = VisualTreeHelper.GetChildrenCount( current );
+			for( int i = 0; i < count; i++ )
+				queue.Enqueue( VisualTreeHelper.GetChild( current, i ) );
+		}
+		return foundHeader;
+	}
+#endif
 
 	private void OnEntryTableUnloaded( object sender, RoutedEventArgs e )
 	{

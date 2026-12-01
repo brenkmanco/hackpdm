@@ -127,7 +127,7 @@
 							Height="16"
 							IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" />
 					</Grid>
-					<ProgressBar Height="4" IsIndeterminate="True" />
+					<ProgressBar Height="4" IsIndeterminate="{x:Bind ViewModel.IsBusy, Mode=OneWay}" />
 				</StackPanel>
 			</Border>
 		</StackPanel>
