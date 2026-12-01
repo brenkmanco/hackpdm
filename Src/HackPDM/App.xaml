@@ -19,6 +19,8 @@
 				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableViewColumnHeader.xaml" />
 				<!--  shared HackPDM styles (Figma Components page); after the theme and TableView so its keys win  -->
 				<ResourceDictionary Source="ms-appx:///Styles/HackControls.xaml" />
+				<!--  detail-table cell templates shared by the file manager and the dependency graph  -->
+				<common:DetailCellTemplates />
 			</ResourceDictionary.MergedDictionaries>
 			<ResourceDictionary.ThemeDictionaries>
 				<ResourceDictionary x:Key="Default">

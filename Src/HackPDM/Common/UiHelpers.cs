@@ -78,6 +78,27 @@ public static class CtsHelper
 		return next;
 	}
 
+	/// <summary>Links <paramref name="token"/> with <paramref name="lifetime"/>; null when <paramref name="lifetime"/> is already disposed.</summary>
+	public static CancellationTokenSource? TryLink( CancellationToken token, CancellationTokenSource lifetime )
+	{
+		try
+		{
+			return CancellationTokenSource.CreateLinkedTokenSource( token, lifetime.Token );
+		}
+		catch( ObjectDisposedException )
+		{
+			return null;
+		}
+	}
+
+	/// <summary>Replaces <paramref name="slot"/> and links the new source with <paramref name="lifetime"/>; the token is pre-cancelled when linking fails.</summary>
+	public static (CancellationTokenSource OpCts, CancellationTokenSource? LinkedCts, CancellationToken Token) BeginLinked( ref CancellationTokenSource? slot, CancellationTokenSource lifetime )
+	{
+		CancellationTokenSource opCts = Replace( ref slot );
+		CancellationTokenSource? linked = TryLink( opCts.Token, lifetime );
+		return (opCts, linked, linked?.Token ?? new CancellationToken( canceled: true ));
+	}
+
 	public static void CancelAndDispose( ref CancellationTokenSource? slot )
 		=> CancelAndDisposeInternal( Interlocked.Exchange( ref slot, null ) );
 

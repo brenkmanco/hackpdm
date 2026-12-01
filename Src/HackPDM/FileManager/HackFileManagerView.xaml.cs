@@ -228,20 +228,8 @@ public sealed partial class HackFileManagerView : Page
 		ViewModel.GraphRequested += OnGraphRequested;
 
 		OdooDirectoryTree.SelectionChanged += OdooDirectoryTree_SelectionChanged;
-		OdooDirectoryTree.Expanding += ( _, e ) =>
-		{
-			if( !_isFilteringTree )
-				ViewModel.SetExpanded( e.Node?.LinkedData.FullPath, true );
-			e.Node?.LinkedData.NotifyBranchChanged();
-			TreeBranchGuides.RefreshTree( OdooDirectoryTree, selectedNode: OdooDirectoryTree.SelectedNode, updateSelection: true );
-		};
-		OdooDirectoryTree.Collapsed += ( _, e ) =>
-		{
-			if( !_isFilteringTree )
-				ViewModel.SetExpanded( e.Node?.LinkedData.FullPath, false );
-			e.Node?.LinkedData.NotifyBranchChanged();
-			TreeBranchGuides.RefreshTree( OdooDirectoryTree, selectedNode: OdooDirectoryTree.SelectedNode, updateSelection: true );
-		};
+		OdooDirectoryTree.Expanding += ( _, e ) => OnTreeNodeExpansionChanged( e.Node, true );
+		OdooDirectoryTree.Collapsed += ( _, e ) => OnTreeNodeExpansionChanged( e.Node, false );
 		OdooDirectoryTree.RightTapped += OdooDirectoryTree_RightTapped;
 		OdooDirectoryBreadcrumb.ItemClicked += OdooDirectoryBreadcrumb_ItemClicked;
 		BranchLinesToggleButton.IsChecked = AppComposition.Theme.ShowTreeBranchLines;
@@ -253,11 +241,7 @@ public sealed partial class HackFileManagerView : Page
 		OdooEntryList.SelectionChanged += OdooEntryList_SelectionChanged;
 		OdooEntryList.SelectionBatchCompleted += ( _, _ ) => SyncEntryListSelection();
 		OdooEntryList.Sorting += OdooEntryList_Sorting;
-		OdooEntryList.DoubleTapped += ( _, e ) =>
-		{
-			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( OdooEntryList ) is not null && ViewModel.SelectedEntries.Count > 0 )
-				ViewModel.OpenSelectedCommand.Execute( null );
-		};
+		OnRowDoubleTapped( OdooEntryList, OpenSelectedEntries );
 		OdooEntryList.ContainerContentChanging += EntryTable_ContainerContentChanging;
 		HackChangesList.ContainerContentChanging += EntryTable_ContainerContentChanging;
 		OdooChangesList.ContainerContentChanging += EntryTable_ContainerContentChanging;
@@ -266,27 +250,15 @@ public sealed partial class HackFileManagerView : Page
 		GroupedEntryList.ItemClick += GroupedEntryList_ItemClick;
 		GroupedEntryList.DoubleTapped += ( _, e ) =>
 		{
-			if( FindGroupedEntryRow( e.OriginalSource as DependencyObject ) is not null && ViewModel.SelectedEntries.Count > 0 )
-				ViewModel.OpenSelectedCommand.Execute( null );
+			if( FindGroupedEntryRow( e.OriginalSource as DependencyObject ) is not null )
+				OpenSelectedEntries();
 		};
 		GroupedEntryList.RightTapped += GroupedEntryList_RightTapped;
-		HackChangesList.DoubleTapped += ( _, e ) =>
-		{
-			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( HackChangesList ) is not null )
-				FocusEntryFromChanges( HackChangesList.SelectedItem as EntryRow );
-		};
-		OdooChangesList.DoubleTapped += ( _, e ) =>
-		{
-			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( OdooChangesList ) is not null )
-				FocusEntryFromChanges( OdooChangesList.SelectedItem as EntryRow );
-		};
+		OnRowDoubleTapped( HackChangesList, () => FocusEntryFromChanges( HackChangesList.SelectedItem as EntryRow ) );
+		OnRowDoubleTapped( OdooChangesList, () => FocusEntryFromChanges( OdooChangesList.SelectedItem as EntryRow ) );
 		OdooHistory.SelectionChanged += ( _, _ ) => { if( !OdooHistory.IsUpdatingSelection ) SyncHistorySelection(); };
 		OdooHistory.SelectionBatchCompleted += ( _, _ ) => SyncHistorySelection();
-		OdooHistory.DoubleTapped += ( _, e ) =>
-		{
-			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( OdooHistory ) is not null )
-				ViewModel.DownloadHistoryWithDependenciesCommand.Execute( null );
-		};
+		OnRowDoubleTapped( OdooHistory, () => ViewModel.DownloadHistoryWithDependenciesCommand.Execute( null ) );
 		OdooParents.SelectionChanged += ( _, _ ) => { if( !OdooParents.IsUpdatingSelection ) SyncParentSelection(); };
 		OdooParents.SelectionBatchCompleted += ( _, _ ) => SyncParentSelection();
 		OdooParents.DoubleTapped += OdooParents_DoubleTapped;
@@ -487,7 +459,7 @@ public sealed partial class HackFileManagerView : Page
 		if( _left )
 			return;
 
-		(CancellationTokenSource _, CancellationTokenSource? linked, CancellationToken token) = BeginTreeRebuildOperation();
+		(CancellationTokenSource _, CancellationTokenSource? linked, CancellationToken token) = CtsHelper.BeginLinked( ref _treeRebuildCts, _leaveCts );
 		using CancellationTokenSource? linkedGuard = linked;
 		if( token.IsCancellationRequested )
 			return;
@@ -523,7 +495,7 @@ public sealed partial class HackFileManagerView : Page
 		if( _left )
 			return Task.CompletedTask;
 
-		(CancellationTokenSource _, CancellationTokenSource? linked, CancellationToken token) = BeginTreeRebuildOperation();
+		(CancellationTokenSource _, CancellationTokenSource? linked, CancellationToken token) = CtsHelper.BeginLinked( ref _treeRebuildCts, _leaveCts );
 		return RunAsync();
 
 		async Task RunAsync()
@@ -623,20 +595,6 @@ public sealed partial class HackFileManagerView : Page
 			: $"{_totalTreeFolderCount} folder{( _totalTreeFolderCount == 1 ? "" : "s" )}";
 	}
 
-	private (CancellationTokenSource OpCts, CancellationTokenSource? LinkedCts, CancellationToken Token) BeginTreeRebuildOperation()
-	{
-		CancellationTokenSource opCts = CtsHelper.Replace( ref _treeRebuildCts );
-		try
-		{
-			CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource( opCts.Token, _leaveCts.Token );
-			return (opCts, linked, linked.Token);
-		}
-		catch( ObjectDisposedException )
-		{
-			return (opCts, null, new CancellationToken( canceled: true ));
-		}
-	}
-
 	private TreeData? FindNearestAncestorNode( string? path )
 	{
 		if( string.IsNullOrEmpty( path ) || OdooDirectoryTree.RootNodes.Count == 0 )
@@ -716,15 +674,9 @@ public sealed partial class HackFileManagerView : Page
 		}
 
 		CancellationTokenSource opCts = CtsHelper.Replace( ref _groupingCts );
-		CancellationTokenSource? linked = null;
-		try
-		{
-			linked = CancellationTokenSource.CreateLinkedTokenSource( opCts.Token, _leaveCts.Token );
-		}
-		catch( ObjectDisposedException )
-		{
+		CancellationTokenSource? linked = CtsHelper.TryLink( opCts.Token, _leaveCts );
+		if( linked is null )
 			return;
-		}
 		using CancellationTokenSource linkedGuard = linked;
 		CancellationToken token = linked.Token;
 
@@ -1360,31 +1312,40 @@ public sealed partial class HackFileManagerView : Page
 	}
 
 	private void BranchLinesToggle_Click( object sender, RoutedEventArgs e )
-	{
-		bool show = BranchLinesToggleButton.IsChecked == true;
-		AppComposition.Theme.SetShowTreeBranchLines( show );
-		UIStorage.SaveSafe();
-		TreeBranchGuides.RefreshTree( OdooDirectoryTree, showLines: show, selectedNode: LastSelectedNode, updateSelection: true );
-	}
+		=> TreeBranchGuides.SaveShowLines( OdooDirectoryTree, BranchLinesToggleButton.IsChecked == true, LastSelectedNode );
 
 	private void ExpandAllFolders_Click( object sender, RoutedEventArgs e )
-	{
-		OdooDirectoryTree.SetAllExpanded( true );
-		if( !_isFilteringTree )
-			RecordExpandedState();
-		TreeBranchGuides.RefreshTree( OdooDirectoryTree, selectedNode: LastSelectedNode, updateSelection: true );
-	}
+		=> TreeBranchGuides.SetAllExpanded( OdooDirectoryTree, true, LastSelectedNode, RecordExpandedState );
 
 	private void CollapseAllFolders_Click( object sender, RoutedEventArgs e )
+		=> TreeBranchGuides.SetAllExpanded( OdooDirectoryTree, false, LastSelectedNode, RecordExpandedState );
+
+	private void OnTreeNodeExpansionChanged( TreeViewNode? node, bool expanded )
 	{
-		OdooDirectoryTree.SetAllExpanded( false );
 		if( !_isFilteringTree )
-			RecordExpandedState();
-		TreeBranchGuides.RefreshTree( OdooDirectoryTree, selectedNode: LastSelectedNode, updateSelection: true );
+			ViewModel.SetExpanded( node?.LinkedData.FullPath, expanded );
+		node?.LinkedData.NotifyBranchChanged();
+		TreeBranchGuides.RefreshTree( OdooDirectoryTree, selectedNode: OdooDirectoryTree.SelectedNode, updateSelection: true );
 	}
+
+	private void OpenSelectedEntries()
+	{
+		if( ViewModel.SelectedEntries.Count > 0 )
+			ViewModel.OpenSelectedCommand.Execute( null );
+	}
+
+	/// <summary>Runs <paramref name="action"/> when a double-tap lands on one of <paramref name="table"/>'s rows.</summary>
+	private static void OnRowDoubleTapped( TableView table, Action action )
+		=> table.DoubleTapped += ( _, e ) =>
+		{
+			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( table ) is not null )
+				action();
+		};
 
 	private void RecordExpandedState()
 	{
+		if( _isFilteringTree )
+			return;
 		foreach( TreeViewNode root in OdooDirectoryTree.RootNodes )
 			RecordExpandedRecursive( root );
 	}
@@ -1673,31 +1634,23 @@ public sealed partial class HackFileManagerView : Page
 	private void PreviewVersion( int? versionId, string? localPath = null )
 		=> _ = ViewModel.PreviewVersionAsync( versionId, localPath );
 
-	private async void OdooParents_DoubleTapped( object sender, DoubleTappedRoutedEventArgs e )
-	{
-		try
-		{
-			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( OdooParents ) is not null
-				&& OdooParents.SelectedItems is [ ParentRow row ] )
-				await FindSearchSelectionAsync( row.BasePath ?? "", row.Name ?? "" );
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "FileManager", $"Locating parent entry failed: {ex.Message}", ex );
-		}
-	}
+	private void OdooParents_DoubleTapped( object sender, DoubleTappedRoutedEventArgs e )
+		=> LocateRelatedRow( OdooParents, e, "parent", static items => items is [ ParentRow row ] ? (row.BasePath, row.Name) : null );
 
-	private async void OdooChildren_DoubleTapped( object sender, DoubleTappedRoutedEventArgs e )
+	private void OdooChildren_DoubleTapped( object sender, DoubleTappedRoutedEventArgs e )
+		=> LocateRelatedRow( OdooChildren, e, "child", static items => items is [ ChildrenRow row ] ? (row.BasePath, row.Name) : null );
+
+	private async void LocateRelatedRow( TableView table, DoubleTappedRoutedEventArgs e, string kind, Func<IList<object>, (string? BasePath, string? Name)?> pickRow )
 	{
 		try
 		{
-			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( OdooChildren ) is not null
-				&& OdooChildren.SelectedItems is [ ChildrenRow row ] )
+			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( table ) is not null
+				&& pickRow( table.SelectedItems ) is { } row )
 				await FindSearchSelectionAsync( row.BasePath ?? "", row.Name ?? "" );
 		}
 		catch( Exception ex )
 		{
-			HackLogger.Warn( "FileManager", $"Locating child entry failed: {ex.Message}", ex );
+			HackLogger.Warn( "FileManager", $"Locating {kind} entry failed: {ex.Message}", ex );
 		}
 	}
 

@@ -84,7 +84,6 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private GraphNode? _detailNode;
 	private GraphForm _currentForm = GraphTheme.Default.Form;
 	private GraphDetailTab _selectedDetailTab = GraphDetailTab.History;
-	private bool _suppressDirectionReload;
 
 	public DependencyGraphViewModel( IEntryDetailsService details, IPreviewImageLoader previews )
 	{
@@ -114,8 +113,6 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	public IReadOnlyList<int> Roots => _graph.Roots;
 	/// <summary>The graph as drawn, after the cutoffs and the path focus.</summary>
 	public DependencyGraph ShownGraph => _shown;
-	/// <summary>The files whose paths are shown alone; empty for the whole graph.</summary>
-	public IReadOnlyList<int> PathTargets => _pathTargets;
 	public GraphNode? DetailNode => _detailNode;
 
 	[ObservableProperty] public partial bool IsTreeLoading { get; set; }
@@ -232,7 +229,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	{
 		if( IsDisposed || _graph.Nodes.Count == 0 )
 			return;
-		(_, CancellationTokenSource? linkedCts, CancellationToken token) = BeginOperation( ref _filterLayoutCts );
+		(_, CancellationTokenSource? linkedCts, CancellationToken token) = CtsHelper.BeginLinked( ref _filterLayoutCts, _lifetimeCts );
 		using CancellationTokenSource? linkedGuard = linkedCts;
 		DependencyGraph snapshot = _graph;
 		GraphDirection dir = Direction;
@@ -286,7 +283,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 
 	partial void OnDirectionChanged( GraphDirection value )
 	{
-		if( !IsDisposed && !_suppressDirectionReload )
+		if( !IsDisposed )
 			PendingLoad = LoadGraphAsync();
 	}
 
@@ -328,13 +325,6 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			_ = LoadDetailTabAsync();
 	}
 
-	public void SetDirectionWithoutReload( GraphDirection direction )
-	{
-		_suppressDirectionReload = true;
-		try { Direction = direction; }
-		finally { _suppressDirectionReload = false; }
-	}
-
 	public void UpdateZoom( double zoom ) => ZoomText = $"{zoom * 100:0}%";
 
 	public void SetRoots( IReadOnlyList<int> ids, bool debounce = false )
@@ -349,7 +339,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	{
 		if( IsDisposed )
 			return null;
-		(CancellationTokenSource opCts, CancellationTokenSource? linkedCts, CancellationToken token) = BeginOperation( ref _treeLoadCts );
+		(CancellationTokenSource opCts, CancellationTokenSource? linkedCts, CancellationToken token) = CtsHelper.BeginLinked( ref _treeLoadCts, _lifetimeCts );
 		using CancellationTokenSource? linkedGuard = linkedCts;
 		if( token.IsCancellationRequested )
 			return null;
@@ -395,7 +385,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	{
 		if( IsDisposed )
 			return;
-		(CancellationTokenSource opCts, CancellationTokenSource? linkedCts, CancellationToken token) = BeginOperation( ref _entriesLoadCts );
+		(CancellationTokenSource opCts, CancellationTokenSource? linkedCts, CancellationToken token) = CtsHelper.BeginLinked( ref _entriesLoadCts, _lifetimeCts );
 		using CancellationTokenSource? linkedGuard = linkedCts;
 
 		Entries.ClearIfNonEmpty();
@@ -488,7 +478,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			return;
 		}
 
-		(CancellationTokenSource opCts, CancellationTokenSource? linkedCts, CancellationToken token) = BeginOperation( ref _graphLoadCts );
+		(CancellationTokenSource opCts, CancellationTokenSource? linkedCts, CancellationToken token) = CtsHelper.BeginLinked( ref _graphLoadCts, _lifetimeCts );
 		using CancellationTokenSource? linkedGuard = linkedCts;
 		if( token.IsCancellationRequested )
 			return;
@@ -570,7 +560,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			return currentLayout;
 		}
 
-		(_, CancellationTokenSource? linkedCts, CancellationToken token) = BeginOperation( ref _themeLayoutCts );
+		(_, CancellationTokenSource? linkedCts, CancellationToken token) = CtsHelper.BeginLinked( ref _themeLayoutCts, _lifetimeCts );
 		using CancellationTokenSource? linkedGuard = linkedCts;
 		if( token.IsCancellationRequested )
 			return null;
@@ -680,7 +670,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	{
 		if( IsDisposed )
 			return Task.CompletedTask;
-		(CancellationTokenSource opCts, CancellationTokenSource? linkedCts, CancellationToken token) = BeginOperation( ref _detailLoadCts );
+		(CancellationTokenSource opCts, CancellationTokenSource? linkedCts, CancellationToken token) = CtsHelper.BeginLinked( ref _detailLoadCts, _lifetimeCts );
 		ClearDetailTables();
 		if( _detailNode is not { } node || token.IsCancellationRequested )
 		{
@@ -693,8 +683,8 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private async Task LoadDetailsAsync( GraphNode node )
 	{
 		// Replace both CTSs upfront before any await so rapid node switches cannot cancel a newer preview.
-		(CancellationTokenSource detailOp, CancellationTokenSource? detailLinked, CancellationToken detailToken) = BeginOperation( ref _detailLoadCts );
-		(CancellationTokenSource previewOp, CancellationTokenSource? previewLinked, CancellationToken previewToken) = BeginOperation( ref _previewLoadCts );
+		(CancellationTokenSource detailOp, CancellationTokenSource? detailLinked, CancellationToken detailToken) = CtsHelper.BeginLinked( ref _detailLoadCts, _lifetimeCts );
+		(CancellationTokenSource previewOp, CancellationTokenSource? previewLinked, CancellationToken previewToken) = CtsHelper.BeginLinked( ref _previewLoadCts, _lifetimeCts );
 		long previewGen = Interlocked.Increment( ref _previewGeneration );
 
 		ClearDetailTables();
@@ -898,20 +888,6 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			parents.Add( edge.Parent );
 		}
 		return (nodesById, childrenByParent, parentsByChild);
-	}
-
-	private (CancellationTokenSource OpCts, CancellationTokenSource? LinkedCts, CancellationToken Token) BeginOperation( ref CancellationTokenSource? slot )
-	{
-		CancellationTokenSource opCts = CtsHelper.Replace( ref slot );
-		try
-		{
-			CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource( opCts.Token, _lifetimeCts.Token );
-			return (opCts, linked, linked.Token);
-		}
-		catch( ObjectDisposedException )
-		{
-			return (opCts, null, new CancellationToken( canceled: true ));
-		}
 	}
 
 	public void Dispose()
