@@ -25,7 +25,6 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 		private readonly OperationScope? _previous;
 		private int _hasErrors;
 		private int _wasCancelled;
-		private int _operationCount;
 		private int _disposed;
 
 		internal OperationScope( AsyncLocal<OperationScope?> slot )
@@ -37,10 +36,8 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 
 		public bool HasErrors => Volatile.Read( ref _hasErrors ) != 0;
 		public bool WasCancelled => Volatile.Read( ref _wasCancelled ) != 0;
-		public int OperationCount => Volatile.Read( ref _operationCount );
 		public bool CompletedWithoutErrors => !WasCancelled && !HasErrors;
 
-		internal void RecordOperationStarted() => Interlocked.Increment( ref _operationCount );
 		internal void RecordError() => Interlocked.Exchange( ref _hasErrors, 1 );
 		internal void RecordCancelled() => Interlocked.Exchange( ref _wasCancelled, 1 );
 
@@ -106,7 +103,6 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 			}, ( this, op ) );
 			_activeOps.Add( op );
 		}
-		scope?.RecordOperationStarted();
 		_currentOp.Value = op;
 		StatusDialogViewModel? vm = status();
 		vm?.SetPauseState( canPause, pause?.State ?? OperationPauseState.None, token );

@@ -171,12 +171,6 @@ public sealed partial class NodeGraphView : Grid
 	/// </summary>
 	public event Action<GraphNode?, Point>? NodeContextRequested;
 
-	/// <summary>Whether the view is drawing the overview (every box as a plain shape) rather than full boxes.</summary>
-	public bool IsOverview => _overview;
-
-	/// <summary>How many boxes are built as full elements right now.</summary>
-	public int LiveNodeCount => _liveNodes.Count;
-
 	/// <summary>
 	/// The colors and shapes. Setting it recolors the background; the boxes change on the next
 	/// <see cref="Show"/>, since a different form needs a new layout (<see cref="GraphForm.Layout"/>).
@@ -228,7 +222,7 @@ public sealed partial class NodeGraphView : Grid
 		_canvas.Height = layout.Height;
 
 		GraphPalette p = _theme.Palette;
-		CtsCancel( ref _litCts );
+		CtsHelper.CancelAndDispose( ref _litCts );
 		_litImage.Source = null;
 
 		// the background grid is drawn into the link image: as one shape of hundreds of long lines it stalled drawing
@@ -700,7 +694,7 @@ public sealed partial class NodeGraphView : Grid
 	/// </summary>
 	private void UpdateLitLinks()
 	{
-		CtsCancel( ref _litCts );
+		CtsHelper.CancelAndDispose( ref _litCts );
 		if( _litLinks.Count == 0 || _rasterArea.IsEmpty || _rasterScale <= 0 )
 		{
 			_litImage.Source = null;
@@ -734,13 +728,6 @@ public sealed partial class NodeGraphView : Grid
 		{
 			HackLogger.Warn( nameof( NodeGraphView ), $"Drawing the selected file's links failed: {ex.Message}", ex );
 		}
-	}
-
-	private static void CtsCancel( ref CancellationTokenSource? cts )
-	{
-		cts?.Cancel();
-		cts?.Dispose();
-		cts = null;
 	}
 
 	private Border Box( NodeBox box )

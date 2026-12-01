@@ -83,8 +83,6 @@ public sealed partial class TreeData : ObservableObject
 	public int SubfolderCount => Node?.Children.Count ?? 0;
 	public string SubfolderCountText => SubfolderCount > 0 ? SubfolderCount.ToString() : string.Empty;
 	public Visibility SubfolderCountVisibility => SubfolderCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-	public Visibility LocalBadgeVisibility => Origin == FolderOriginKind.LocalOnly ? Visibility.Visible : Visibility.Collapsed;
-	public Visibility RemoteBadgeVisibility => Origin == FolderOriginKind.RemoteOnly ? Visibility.Visible : Visibility.Collapsed;
 	public FontWeight NameFontWeight => IsRootNode || IsSelectedInTree ? FontWeights.SemiBold : FontWeights.Normal;
 
 	public string OriginLabel => Origin switch

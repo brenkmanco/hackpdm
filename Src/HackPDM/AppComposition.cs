@@ -84,9 +84,6 @@ public static class AppComposition
 			PdmConstants.TemporaryPath = tempPath;
 	}
 
-	public static void OnVaultPathChanged()
-		=> _ = OnVaultPathChangedAsync();
-
 	public static Task OnVaultPathChangedAsync()
 	{
 		UiDispatcher.RunOrPost( () =>

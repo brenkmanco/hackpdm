@@ -90,36 +90,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		_pickers = pickers;
 		_detailTabs = new()
 		{
-			[ PdmConstants.HistoryTab ] = async ( entry, ct ) =>
-			{
-				var rows = await _details.GetHistoryAsync( entry, ct );
-				ct.ThrowIfCancellationRequested();
-				OHistories.ReplaceAll( rows );
-			},
-			[ PdmConstants.ParentTab ] = async ( entry, ct ) =>
-			{
-				var rows = await _details.GetParentsAsync( entry, ct );
-				ct.ThrowIfCancellationRequested();
-				OParents.ReplaceAll( rows );
-			},
-			[ PdmConstants.ChildTab ] = async ( entry, ct ) =>
-			{
-				var rows = await _details.GetChildrenAsync( entry, ct );
-				ct.ThrowIfCancellationRequested();
-				OChildren.ReplaceAll( rows );
-			},
-			[ PdmConstants.PropertiesTab ] = async ( entry, ct ) =>
-			{
-				var rows = await _details.GetPropertiesAsync( entry, ct );
-				ct.ThrowIfCancellationRequested();
-				OProperties.ReplaceAll( rows );
-			},
-			[ PdmConstants.InfoTab ] = async ( entry, ct ) =>
-			{
-				var rows = await _details.GetVersionInfoAsync( entry, ct );
-				ct.ThrowIfCancellationRequested();
-				OVersions.ReplaceAll( rows );
-			},
+			[ PdmConstants.HistoryTab ] = DetailTab( _details.GetHistoryAsync, OHistories ),
+			[ PdmConstants.ParentTab ] = DetailTab( _details.GetParentsAsync, OParents ),
+			[ PdmConstants.ChildTab ] = DetailTab( _details.GetChildrenAsync, OChildren ),
+			[ PdmConstants.PropertiesTab ] = DetailTab( _details.GetPropertiesAsync, OProperties ),
+			[ PdmConstants.InfoTab ] = DetailTab( _details.GetVersionInfoAsync, OVersions ),
 		};
 
 		_restoring = true;
@@ -591,15 +566,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		CtsHelper.CancelAndDispose( ref _sortCancellation );
 		int generation = Interlocked.Increment( ref _entriesLoadGeneration );
 		_pendingChangesDuringLoad.Clear();
-		CancellationTokenSource linked;
-		try
-		{
-			linked = CancellationTokenSource.CreateLinkedTokenSource( token, _pageCancellation.Token );
-		}
-		catch( ObjectDisposedException )
-		{
+		CancellationTokenSource? linked = CtsHelper.TryLink( token, _pageCancellation );
+		if( linked is null )
 			return;
-		}
 		using CancellationTokenSource linkedGuard = linked;
 		token = linked.Token;
 
@@ -1211,6 +1180,17 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		OVersions.ClearIfNonEmpty();
 	}
 
+	/// <summary>A detail-tab loader that fetches rows with <paramref name="load"/> and shows them in <paramref name="target"/>.</summary>
+	private static Func<EntryRow, CancellationToken, Task> DetailTab<TRow>(
+		Func<EntryRow, CancellationToken, Task<List<TRow>>> load,
+		RangeObservableCollection<TRow> target )
+		=> async ( entry, ct ) =>
+		{
+			List<TRow> rows = await load( entry, ct );
+			ct.ThrowIfCancellationRequested();
+			target.ReplaceAll( rows );
+		};
+
 	public async Task ShowEntryDetailsAsync( EntryRow? entry )
 	{
 		if( IsDisposed )
@@ -1218,14 +1198,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 
 		CancellationTokenSource nextDetails = CtsHelper.Replace( ref _detailsCancellation );
 		CancellationTokenSource nextPreview = CtsHelper.Replace( ref _previewCancellation );
-		CancellationTokenSource? linkedDetails = null;
-		CancellationTokenSource? linkedPreview = null;
-		try
-		{
-			linkedDetails = CancellationTokenSource.CreateLinkedTokenSource( nextDetails.Token, _pageCancellation.Token );
-			linkedPreview = CancellationTokenSource.CreateLinkedTokenSource( nextPreview.Token, _pageCancellation.Token );
-		}
-		catch( ObjectDisposedException )
+		CancellationTokenSource? linkedDetails = CtsHelper.TryLink( nextDetails.Token, _pageCancellation );
+		CancellationTokenSource? linkedPreview = CtsHelper.TryLink( nextPreview.Token, _pageCancellation );
+		if( linkedDetails is null || linkedPreview is null )
 		{
 			linkedDetails?.Dispose();
 			linkedPreview?.Dispose();
@@ -1266,16 +1241,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			return;
 
 		CancellationTokenSource nextDetails = CtsHelper.Replace( ref _detailsCancellation );
-		CancellationTokenSource? linkedDetails = null;
-		try
-		{
-			linkedDetails = CancellationTokenSource.CreateLinkedTokenSource( nextDetails.Token, _pageCancellation.Token );
-		}
-		catch( ObjectDisposedException )
-		{
-			linkedDetails?.Dispose();
+		CancellationTokenSource? linkedDetails = CtsHelper.TryLink( nextDetails.Token, _pageCancellation );
+		if( linkedDetails is null )
 			return;
-		}
 		using CancellationTokenSource detailsGuard = linkedDetails;
 
 		ClearDetails();
@@ -1371,16 +1339,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		if( IsDisposed )
 			return;
 		CancellationTokenSource nextPreview = CtsHelper.Replace( ref _previewCancellation );
-		CancellationTokenSource? linkedPreview = null;
-		try
-		{
-			linkedPreview = CancellationTokenSource.CreateLinkedTokenSource( nextPreview.Token, _pageCancellation.Token );
-		}
-		catch( ObjectDisposedException )
-		{
-			linkedPreview?.Dispose();
+		CancellationTokenSource? linkedPreview = CtsHelper.TryLink( nextPreview.Token, _pageCancellation );
+		if( linkedPreview is null )
 			return;
-		}
 		using CancellationTokenSource previewGuard = linkedPreview;
 		CancellationToken token = linkedPreview.Token;
 		int generation = Interlocked.Increment( ref _previewVersionGeneration );
@@ -1443,16 +1404,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 
 		_state.Sort = (fieldName!, descending);
 		CancellationTokenSource nextSort = CtsHelper.Replace( ref _sortCancellation );
-		CancellationTokenSource? linked = null;
-		try
-		{
-			linked = CancellationTokenSource.CreateLinkedTokenSource( nextSort.Token, _pageCancellation.Token );
-		}
-		catch( ObjectDisposedException )
-		{
-			linked?.Dispose();
+		CancellationTokenSource? linked = CtsHelper.TryLink( nextSort.Token, _pageCancellation );
+		if( linked is null )
 			return;
-		}
 		using CancellationTokenSource linkedGuard = linked;
 		CancellationToken token = linked.Token;
 

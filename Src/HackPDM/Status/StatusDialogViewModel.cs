@@ -726,12 +726,19 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		QueueProgressRefresh();
 	}
 
-	public void BeginDownloadTransfer()
+	public void BeginDownloadTransfer() => BeginTransfer( _downloadRate );
+	public void EndDownloadTransfer() => EndTransfer( _downloadRate );
+	public void BeginUploadTransfer() => BeginTransfer( _uploadRate );
+	public void EndUploadTransfer() => EndTransfer( _uploadRate );
+	public void AddDownloadedBytes( long bytes ) => AddTransferredBytes( ref _downloadedBytes, ref _sessionDownloadedBytes, _downloadRate, bytes );
+	public void AddUploadedBytes( long bytes ) => AddTransferredBytes( ref _uploadedBytes, ref _sessionUploadedBytes, _uploadRate, bytes );
+
+	private void BeginTransfer( TransferRateTracker rate )
 	{
 		bool startTimer;
 		lock( _gate )
 		{
-			_downloadRate.BeginTransfer();
+			rate.BeginTransfer();
 			startTimer = TakeStartRateTimerLocked();
 		}
 		if( startTimer )
@@ -739,12 +746,12 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		QueueProgressRefresh();
 	}
 
-	public void EndDownloadTransfer()
+	private void EndTransfer( TransferRateTracker rate )
 	{
 		bool stopTimer;
 		lock( _gate )
 		{
-			_downloadRate.EndTransfer();
+			rate.EndTransfer();
 			stopTimer = TakeStopRateTimerLocked();
 		}
 		if( stopTimer )
@@ -752,59 +759,16 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		QueueProgressRefresh();
 	}
 
-	public void BeginUploadTransfer()
-	{
-		bool startTimer;
-		lock( _gate )
-		{
-			_uploadRate.BeginTransfer();
-			startTimer = TakeStartRateTimerLocked();
-		}
-		if( startTimer )
-			TryChangeTimer( _rateRefreshTimer, RateRefreshIntervalMs, RateRefreshIntervalMs );
-		QueueProgressRefresh();
-	}
-
-	public void EndUploadTransfer()
-	{
-		bool stopTimer;
-		lock( _gate )
-		{
-			_uploadRate.EndTransfer();
-			stopTimer = TakeStopRateTimerLocked();
-		}
-		if( stopTimer )
-			TryChangeTimer( _rateRefreshTimer, Timeout.Infinite, Timeout.Infinite );
-		QueueProgressRefresh();
-	}
-
-	public void AddDownloadedBytes( long bytes )
+	private void AddTransferredBytes( ref long total, ref long sessionTotal, TransferRateTracker rate, long bytes )
 	{
 		if( bytes <= 0 )
 			return;
 		bool startTimer;
 		lock( _gate )
 		{
-			_downloadedBytes += bytes;
-			_sessionDownloadedBytes += bytes;
-			_downloadRate.AddBytes( bytes );
-			startTimer = TakeStartRateTimerLocked();
-		}
-		if( startTimer )
-			TryChangeTimer( _rateRefreshTimer, RateRefreshIntervalMs, RateRefreshIntervalMs );
-		QueueProgressRefresh();
-	}
-
-	public void AddUploadedBytes( long bytes )
-	{
-		if( bytes <= 0 )
-			return;
-		bool startTimer;
-		lock( _gate )
-		{
-			_uploadedBytes += bytes;
-			_sessionUploadedBytes += bytes;
-			_uploadRate.AddBytes( bytes );
+			total += bytes;
+			sessionTotal += bytes;
+			rate.AddBytes( bytes );
 			startTimer = TakeStartRateTimerLocked();
 		}
 		if( startTimer )
