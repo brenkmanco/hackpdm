@@ -1061,6 +1061,59 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.DoesNotContain( server.Calls, c => c.ModelMethod == "unlink" );
 	}
 
+	// audit S6-02: a start_commit that fails in transit is not reported as failed while the server finishes it
+	[Fact]
+	public async Task ServerCommit_FailedStartCall_RetriesUntilTheServerReportsTheOutcome()
+	{
+		int starts = 0;
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "start_commit" )
+			{
+				return Interlocked.Increment( ref starts ) == 1
+					? new MockHttpResponse( 502, "Bad Gateway", "upstream timed out" )
+					: new object[] { new Dictionary<string, object?> { [ "id" ] = 900, [ "committed" ] = true, [ "errored" ] = false } };
+			}
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "read" )
+				return new object[] { new Dictionary<string, object?> { [ "id" ] = 900, [ "committed" ] = false, [ "errored" ] = false } };
+			return true;
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		int[] savedDelays = HpPDMCommit.OutcomeRetryDelaysMs;
+		HpPDMCommit.OutcomeRetryDelaysMs = [ 1, 1 ];
+		try
+		{
+			HpPDMCommit commit = new() { id = 900 };
+			(bool committed, string? error) = await commit.ServerCommit();
+			Assert.True( committed, error );
+			Assert.True( commit.committed );
+			Assert.Equal( 2, starts );
+		}
+		finally
+		{
+			HpPDMCommit.OutcomeRetryDelaysMs = savedDelays;
+		}
+	}
+
+	[Fact]
+	public async Task ServerCommit_FailedStartCall_ReportsTheServersErrorOnceDecided()
+	{
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "start_commit" )
+				return new MockHttpResponse( 502, "Bad Gateway", "upstream timed out" );
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "read" )
+				return new object[] { new Dictionary<string, object?> { [ "id" ] = 901, [ "committed" ] = false, [ "errored" ] = true, [ "message_exception" ] = "duplicate entry" } };
+			return true;
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		HpPDMCommit commit = new() { id = 901 };
+		(bool committed, string? error) = await commit.ServerCommit();
+		Assert.False( committed );
+		Assert.Equal( "duplicate entry", error );
+		Assert.Single( server.Calls, c => c.ModelMethod == "start_commit" );
+	}
+
 	[Fact]
 	public async Task ContentTransfer_UploadAndDownload_RoundTripChunked()
 	{

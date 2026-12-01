@@ -1,3 +1,5 @@
+using HackPDM.Core.Configuration;
+
 namespace HackPDM.Core.Odoo.Models;
 
 public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
@@ -60,27 +62,68 @@ public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 			[ id ],
 			CommitTimeoutMs,
 			token ).ConfigureAwait( false );
-		if( !response.Ok )
+		if( response.Ok )
+			return ApplyServerRow( response.Value );
+		return await ResolveAfterFailedStartAsync( response.Error, token ).ConfigureAwait( false );
+	}
+
+	/// <summary>Delays between checks of a commit whose <c>start_commit</c> call failed in transit.</summary>
+	internal static int[] OutcomeRetryDelaysMs { get; set; } = [ 2_000, 5_000, 10_000 ];
+
+	/// <summary>
+	/// A failed <c>start_commit</c> call does not mean a failed commit (audit S6-02): Odoo keeps running a
+	/// request after the client gives up on it, and the request may also never have arrived. Read the
+	/// commit's state, and while it is still undecided call <c>start_commit</c> again. The server skips a
+	/// commit that is already committed (or failed and cleared), and a retry racing the first request
+	/// waits for its row lock, so the retry is safe and returns the real outcome.
+	/// </summary>
+	private async Task<(bool Committed, string? Error)> ResolveAfterFailedStartAsync( string? firstError, CancellationToken token )
+	{
+		HackLogger.Warn( nameof( HpPDMCommit ), $"start_commit for commit {id} failed ({firstError}); checking its outcome on the server" );
+		string? lastError = firstError;
+		foreach( int delayMs in OutcomeRetryDelaysMs )
 		{
-			Result<IReadOnlyList<OdooRow>> state = await OdooRpc.ReadAsync( ModelName, [ id ?? 0 ], [ nameof( committed ) ], token: token ).ConfigureAwait( false );
-			if( state.Value is [ var saved, .. ] && saved.Bool( nameof( committed ) ) )
-			{
-				committed = true;
-				return ( true, null );
-			}
-			return ( false, response.Error );
+			if( await ReadOutcomeAsync( token ).ConfigureAwait( false ) is { } decided )
+				return decided;
+			await Task.Delay( delayMs, token ).ConfigureAwait( false );
+			Result<IReadOnlyList<OdooRow>> retry = await OdooRpc.ExecuteAsync<IReadOnlyList<OdooRow>>(
+				ModelName, "start_commit", [ id ], CommitTimeoutMs, token ).ConfigureAwait( false );
+			if( retry.Ok )
+				return ApplyServerRow( retry.Value );
+			lastError = retry.Error;
 		}
-		if( response.Value is [ var row, .. ] )
-		{
-			bool done = row.Bool( nameof( committed ) );
-			committed = done;
-			errored = row.Bool( nameof( errored ) );
-			message_exception = row.Text( nameof( message_exception ) );
-			return done ? ( true, null ) : ( false, message_exception ?? "the server did not complete the commit" );
-		}
-		return ( false, "the server did not complete the commit" );
+		if( await ReadOutcomeAsync( token ).ConfigureAwait( false ) is { } final )
+			return final;
+		return ( false, $"{lastError ?? "no response from the server"}. The server may still finish this commit; refresh before committing again." );
+	}
+
+	/// <summary>The commit's outcome when the server has decided it (committed or errored), otherwise null.</summary>
+	private async Task<(bool Committed, string? Error)?> ReadOutcomeAsync( CancellationToken token )
+	{
+		Result<IReadOnlyList<OdooRow>> state = await OdooRpc.ReadAsync(
+			ModelName,
+			[ id ?? 0 ],
+			[ nameof( committed ), nameof( errored ), nameof( message_exception ) ],
+			OdooRpc.LongTimeout,
+			token ).ConfigureAwait( false );
+		if( state.Value is not [ var row, .. ] )
+			return null;
+		if( row.Bool( nameof( committed ) ) || row.Bool( nameof( errored ) ) )
+			return ApplyServerRow( state.Value );
+		return null;
+	}
+
+	private (bool Committed, string? Error) ApplyServerRow( IReadOnlyList<OdooRow>? rows )
+	{
+		if( rows is not [ var row, .. ] )
+			return ( false, "the server did not complete the commit" );
+		bool done = row.Bool( nameof( committed ) );
+		committed = done;
+		errored = row.Bool( nameof( errored ) );
+		message_exception = row.Text( nameof( message_exception ) );
+		return done ? ( true, null ) : ( false, message_exception ?? "the server did not complete the commit" );
 	}
 
 	public async Task<bool> ServerClear( CancellationToken token = default )
-		=> ( await OdooRpc.ExecuteAsync<bool>( ModelName, "clear_commit", [ id ], token: token ).ConfigureAwait( false ) ).ValueOr( false );
+		=> ( await OdooRpc.ExecuteAsync<bool>( ModelName, "clear_commit", [ id ], OdooRpc.BulkTimeout, token ).ConfigureAwait( false ) ).ValueOr( false );
 }

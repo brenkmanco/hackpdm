@@ -26,7 +26,8 @@ public static class VersionFileService
 			HpVersion.ModelName,
 			"read",
 			[ new[] { id }, new[] { FileContents } ],
-			token: token ).ConfigureAwait( false );
+			OdooRpc.BulkTimeout,
+			token ).ConfigureAwait( false );
 		if( !raw.Ok || raw.Value.ValueKind != JsonValueKind.Array || raw.Value.GetArrayLength() == 0 )
 			return null;
 		JsonElement first = raw.Value[ 0 ];
