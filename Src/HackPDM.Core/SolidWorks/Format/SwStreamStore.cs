@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.IO.Hashing;
 using System.Text;
 
 using HackPDM.Core.Pdm;
@@ -210,7 +211,7 @@ public sealed class SwStreamStore
 			}
 			if( inflater.ReadByte() >= 0 )
 				return null; // longer than the header says
-			return Crc32.Compute( output ) == expectedCrc ? output : null;
+			return Crc32.HashToUInt32( output ) == expectedCrc ? output : null;
 		}
 		using var ms = new MemoryStream( Math.Min( expected, Math.Max( length * 4, 65536 ) ) );
 		byte[] buf = new byte[ 65536 ];
@@ -226,7 +227,7 @@ public sealed class SwStreamStore
 		if( total != expected )
 			return null;
 		byte[] result = ms.ToByteArrayZeroCopy();
-		return Crc32.Compute( result ) == expectedCrc ? result : null;
+		return Crc32.HashToUInt32( result ) == expectedCrc ? result : null;
 	}
 
 	#endregion
@@ -445,31 +446,4 @@ public sealed class SwStreamStore
 	private readonly record struct DirEntry( string Name, byte Type, uint Left, uint Right, uint Child, uint Start, uint Size );
 
 	#endregion
-}
-
-/// <summary>CRC-32 (IEEE 802.3, as used by zlib).</summary>
-internal static class Crc32
-{
-	private static readonly uint[] Table = BuildTable();
-
-	private static uint[] BuildTable()
-	{
-		var table = new uint[ 256 ];
-		for( uint i = 0; i < 256; i++ )
-		{
-			uint c = i;
-			for( int k = 0; k < 8; k++ )
-				c = ( c & 1 ) != 0 ? 0xEDB88320u ^ ( c >> 1 ) : c >> 1;
-			table[ i ] = c;
-		}
-		return table;
-	}
-
-	public static uint Compute( ReadOnlySpan<byte> data )
-	{
-		uint crc = 0xFFFFFFFFu;
-		foreach( byte b in data )
-			crc = Table[ ( crc ^ b ) & 0xFF ] ^ ( crc >> 8 );
-		return crc ^ 0xFFFFFFFFu;
-	}
 }

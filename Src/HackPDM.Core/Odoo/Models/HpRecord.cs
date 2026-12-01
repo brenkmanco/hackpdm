@@ -101,7 +101,6 @@ public abstract class HpRecordBase
 	public int? id { get; set; }
 	public Many2One? commit_id { get; set; }
 	public bool IsRecord { get; set; }
-	public string[]? ExcludedFields { get; set; }
 	public Dictionary<string, object?> HashedValues { get; set; } = [];
 	public string? LastError { get; protected internal set; }
 	internal int? CreateTimeoutMs { get; set; }
@@ -257,14 +256,6 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 	private static T[]? NullIfEmpty( Result<T[]> result )
 		=> result.Value is { Length: > 0 } records ? records : null;
 
-	public static async Task<T[]?> GetRecordsBySearchAsync(
-		OdooDomain? searchFilter = null,
-		string[]? includedFields = null,
-		string[]? excludedFields = null,
-		string[]? insertFields = null,
-		CancellationToken token = default )
-		=> NullIfEmpty( await Repository<T>.SearchReadAsync( searchFilter, new( excludedFields, includedFields, insertFields ), token: token ).ConfigureAwait( false ) );
-
 	public static ValueTask<T?> GetRecordByIdAsync(
 		int recordId,
 		string[]? excludedFields = null,
@@ -375,7 +366,7 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 		CancellationToken token = default )
 		=> ids.Count == 0
 			? ValueTask.FromResult( Result<T[]>.Success( [] ) )
-			: new ValueTask<Result<T[]>>( FetchAsync( OdooRpc.ExecuteAsync<JsonElement>( Model, "read", [ ids, fields.For<T>() ], timeoutMs, token ), fields ) );
+			: new ValueTask<Result<T[]>>( FetchAsync( OdooRpc.ExecuteAsync<JsonElement>( Model, "read", [ ids, fields.For<T>() ], timeoutMs, token ) ) );
 
 	public static Task<Result<T[]>> SearchReadAsync(
 		OdooDomain? domain = null,
@@ -391,8 +382,7 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 					? [ domain ?? OdooDomain.All, fields.For<T>() ]
 					: [ domain ?? OdooDomain.All, fields.For<T>(), 0, limit ],
 				timeoutMs,
-				token ),
-			fields );
+				token ) );
 
 	public static Task<Result<TOther[]>> RelatedAsync<TOther>(
 		IReadOnlyList<int> ids,
@@ -402,18 +392,17 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 		CancellationToken token = default )
 		where TOther : HpRecord<TOther>, IOdooModel<TOther>, new()
 		=> Repository<TOther>.FetchAsync(
-			OdooRpc.ExecuteAsync<JsonElement>( Model, "related_browse", [ ids, relatedField, fields.For<TOther>() ], timeoutMs, token ),
-			fields );
+			OdooRpc.ExecuteAsync<JsonElement>( Model, "related_browse", [ ids, relatedField, fields.For<TOther>() ], timeoutMs, token ) );
 
-	internal static async Task<Result<T[]>> FetchAsync( Task<Result<JsonElement>> fetch, FieldSelection fields )
+	internal static async Task<Result<T[]>> FetchAsync( Task<Result<JsonElement>> fetch )
 	{
 		Result<JsonElement> raw = await fetch.ConfigureAwait( false );
 		return raw.Ok
-			? Result<T[]>.Success( PopulateFromJson( raw.Value, fields.Excluded ) )
+			? Result<T[]>.Success( PopulateFromJson( raw.Value ) )
 			: Result<T[]>.Fail( raw.Error );
 	}
 
-	internal static T[] PopulateFromJson( JsonElement json, string[]? excludedFields = null )
+	internal static T[] PopulateFromJson( JsonElement json )
 	{
 		if( json.ValueKind != JsonValueKind.Array )
 			return [];
@@ -429,7 +418,6 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 			T record = new();
 			AssignFromJson( record, item );
 			record.IsRecord = true;
-			record.ExcludedFields = excludedFields;
 			record.CompleteConstruction();
 			records.Add( record );
 		}
@@ -460,17 +448,16 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 		}
 	}
 
-	private static T PopulateOne( IReadOnlyDictionary<string, object?> row, string[]? excludedFields )
+	private static T PopulateOne( IReadOnlyDictionary<string, object?> row )
 	{
 		T record = new();
 		Assign( record, row );
 		record.IsRecord = true;
-		record.ExcludedFields = excludedFields;
 		record.CompleteConstruction();
 		return record;
 	}
 
-	public static T[] Populate( IEnumerable<IReadOnlyDictionary<string, object?>> rows, string[]? excludedFields = null )
+	public static T[] Populate( IEnumerable<IReadOnlyDictionary<string, object?>> rows )
 	{
 		if( rows is IReadOnlyCollection<IReadOnlyDictionary<string, object?>> col )
 		{
@@ -479,13 +466,13 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 			T[] array = new T[ col.Count ];
 			int i = 0;
 			foreach( IReadOnlyDictionary<string, object?> row in col )
-				array[ i++ ] = PopulateOne( row, excludedFields );
+				array[ i++ ] = PopulateOne( row );
 			return array;
 		}
 
 		List<T> list = [];
 		foreach( IReadOnlyDictionary<string, object?> row in rows )
-			list.Add( PopulateOne( row, excludedFields ) );
+			list.Add( PopulateOne( row ) );
 		return [ .. list ];
 	}
 

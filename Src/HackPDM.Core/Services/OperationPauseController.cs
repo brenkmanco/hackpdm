@@ -32,8 +32,6 @@ public sealed class OperationPauseController
 		}
 	}
 
-	public bool IsPauseRequested => Volatile.Read( ref _pauseFlag ) != 0;
-
 	public static WorkScope EnterScope( OperationPauseController? controller )
 	{
 		if( controller is null )
@@ -42,7 +40,9 @@ public sealed class OperationPauseController
 		return new WorkScope( controller );
 	}
 
-	public WorkScope EnterWorkScope() => EnterScope( this );
+	/// <summary>Waits while <paramref name="controller"/> is paused; a null controller completes at once without checking <paramref name="token"/>.</summary>
+	public static ValueTask WaitIfPausedAsync( OperationPauseController? controller, CancellationToken token )
+		=> controller?.WaitIfPausedAsync( token ) ?? ValueTask.CompletedTask;
 
 	public ValueTask WaitIfPausedAsync( CancellationToken token = default )
 	{

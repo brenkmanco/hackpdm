@@ -181,9 +181,6 @@ public static class GraphThemes
 	public static GraphForm Form( FormName name )
 		=> EnumPresets.Find( Forms, Enum.IsDefined( name ) ? name : FormName.Default, "form" );
 
-	/// <summary>The theme for two saved names; an unknown or missing name falls back to Dark / Default.</summary>
-	public static GraphTheme From( string? palette, string? form ) => From( ThemePresets.ParsePalette( palette ), ThemePresets.ParseForm( form ) );
-
 	/// <summary>The graph's colors and shapes for the app's palette and form.</summary>
 	public static GraphTheme From( PaletteName palette, FormName form ) => new( Palette( palette ), Form( form ) );
 
@@ -209,8 +206,4 @@ public static class GraphThemes
 			"slddrw" or "drw" or "idw" or "dwg" or "dxf" => NodeKind.Drawing,
 			"pdf" => NodeKind.Pdf,
 			_ => NodeKind.Other,
-		};
-
-	/// <summary>The WCAG contrast ratio of two colors (1 to 21).</summary>
-	public static double Contrast( uint front, uint back ) => ThemePresets.Contrast( front, back );
-}
+		};}

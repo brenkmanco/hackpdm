@@ -648,23 +648,15 @@ public static class GraphLayout
 		double clearPad = Math.Max( 16.0, o.RowGap * 0.65 );
 		double minSafeY = Math.Max( 0.0, o.Margin * 0.5 );
 
-		(double MinY, double MaxY) SpanBounds( int fromGc, int toGc, NodeBox a, NodeBox b )
+		List<(double X, double Y)> WrapAroundBends( int fromGc, int toGc, NodeBox a, NodeBox b, double exitX, double enterX, double fy, double ty )
 		{
-			int lo = Math.Min( fromGc, toGc );
-			int hi = Math.Max( fromGc, toGc );
 			double spanMin = Math.Min( a.Y, b.Y );
 			double spanMax = Math.Max( a.Y + a.Height, b.Y + b.Height );
-			for( int gc = lo; gc <= hi; gc++ )
+			for( int gc = Math.Min( fromGc, toGc ); gc <= Math.Max( fromGc, toGc ); gc++ )
 			{
 				if( colMinY[ gc ] < spanMin ) spanMin = colMinY[ gc ];
 				if( colMaxY[ gc ] > spanMax ) spanMax = colMaxY[ gc ];
 			}
-			return (spanMin, spanMax);
-		}
-
-		List<(double X, double Y)> WrapAroundBends( int fromGc, int toGc, NodeBox a, NodeBox b, double exitX, double enterX, double fy, double ty )
-		{
-			var (spanMin, spanMax) = SpanBounds( fromGc, toGc, a, b );
 			double clearY = spanMin - clearPad;
 			if( clearY < minSafeY )
 				clearY = spanMax + clearPad;
@@ -684,8 +676,9 @@ public static class GraphLayout
 			var (tx, ty) = childBox.InPort;
 
 			List<(double X, double Y)>? bends = null;
-			if( chain.SameColumn )
+			if( chain.SameColumn || ( chain.ReversedForOrdering && chain.DummyIds.Count == 0 ) )
 			{
+				// same-column links and cycle back-edges without a dummy corridor wrap around the columns they span
 				bends = WrapAroundBends( parentGc, childGc, parentBox, childBox, colExitX, colEnterX, fy, ty );
 			}
 			else if( !chain.ReversedForOrdering )
@@ -731,7 +724,7 @@ public static class GraphLayout
 					}
 				}
 			}
-			else if( chain.DummyIds.Count > 0 )
+			else
 			{
 				bends = new( chain.DummyIds.Count * 2 + 2 ) { ( colExitX, centerY[ chain.DummyIds[ ^1 ] ] ) };
 				for( int i = chain.DummyIds.Count - 1; i >= 0; i-- )
@@ -742,10 +735,6 @@ public static class GraphLayout
 					bends.Add( ( globalColLeft[ gc ], centerY[ d ] ) );
 				}
 				bends.Add( ( colEnterX, centerY[ chain.DummyIds[ 0 ] ] ) );
-			}
-			else
-			{
-				bends = WrapAroundBends( parentGc, childGc, parentBox, childBox, colExitX, colEnterX, fy, ty );
 			}
 
 			if( bends is not null )
@@ -883,12 +872,7 @@ public static class GraphLayout
 		int[] pos = new int[ vertCount ];
 		SyncPositions( columns, pos );
 
-		int maxColLen = 0;
-		for( int c = 0; c < columns.Length; c++ )
-		{
-			if( columns[ c ].Count > maxColLen )
-				maxColLen = columns[ c ].Count;
-		}
+		int maxColLen = columns.Max( c => c.Count );
 		int[] bitScratch = new int[ maxColLen + 1 ];
 		List<int> targetsScratch = [];
 
@@ -896,7 +880,7 @@ public static class GraphLayout
 		if( bestCrossings == 0 )
 			return;
 
-		List<int>[] bestOrder = CloneColumns( columns );
+		List<int>[] bestOrder = [ .. columns.Select( c => new List<int>( c ) ) ];
 		bool startRightward = direction != GraphDirection.Parents;
 		int staleSweeps = 0;
 
@@ -1075,14 +1059,6 @@ public static class GraphLayout
 			for( int i = 0; i < col.Count; i++ )
 				pos[ col[ i ] ] = i;
 		}
-	}
-
-	private static List<int>[] CloneColumns( List<int>[] columns )
-	{
-		List<int>[] copy = new List<int>[ columns.Length ];
-		for( int c = 0; c < columns.Length; c++ )
-			copy[ c ] = [ .. columns[ c ] ];
-		return copy;
 	}
 
 	private static void CopyColumnsInto( List<int>[] source, List<int>[] target )
@@ -1385,22 +1361,11 @@ public static class GraphLayout
 		}
 
 		// Step B: 2-Pass DAG block compaction using dense arrays indexed by block root (0..vertCount-1)
-		bool[] isBlock = new bool[ vertCount ];
-		int blockCount = 0;
+		// A block is named by its root, the one vertex that is its own root
+		List<int> blocks = [];
 		for( int v = 0; v < vertCount; v++ )
 		{
-			int rv = root[ v ];
-			if( !isBlock[ rv ] )
-			{
-				isBlock[ rv ] = true;
-				blockCount++;
-			}
-		}
-
-		List<int> blocks = new( blockCount );
-		for( int v = 0; v < vertCount; v++ )
-		{
-			if( isBlock[ v ] )
+			if( root[ v ] == v )
 				blocks.Add( v );
 		}
 
@@ -1422,30 +1387,19 @@ public static class GraphLayout
 				int from = topToBottom ? ba : bb;
 				int to = topToBottom ? bb : ba;
 
-				List<(int To, double Weight)>? outs = blockEdges[ from ];
-				if( outs is null )
+				// one edge per block pair, keeping the largest separation
+				List<(int To, double Weight)> outs = blockEdges[ from ] ??= [];
+				int existing = 0;
+				while( existing < outs.Count && outs[ existing ].To != to )
+					existing++;
+				if( existing == outs.Count )
 				{
-					blockEdges[ from ] = [ ( to, s ) ];
+					outs.Add( ( to, s ) );
 					inDeg[ to ]++;
 				}
-				else
+				else if( s > outs[ existing ].Weight )
 				{
-					bool found = false;
-					for( int eIdx = 0; eIdx < outs.Count; eIdx++ )
-					{
-						if( outs[ eIdx ].To == to )
-						{
-							if( s > outs[ eIdx ].Weight )
-								outs[ eIdx ] = ( to, s );
-							found = true;
-							break;
-						}
-					}
-					if( !found )
-					{
-						outs.Add( ( to, s ) );
-						inDeg[ to ]++;
-					}
+					outs[ existing ] = ( to, s );
 				}
 			}
 		}
