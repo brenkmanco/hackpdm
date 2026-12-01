@@ -39,6 +39,16 @@ public sealed class FileManagerState
 	public event Func<IReadOnlyList<string>, string?, Task>? LocateRequested;
 	public (IReadOnlyList<string> Segments, string? FileName)? PendingLocate { get; private set; }
 
+	/// <summary>Files the dependency graph should open with selected ("Show in Dependency Graph"); taken once by the graph page.</summary>
+	public IReadOnlyList<int>? PendingGraphRoots { get; set; }
+
+	public IReadOnlyList<int>? TakePendingGraphRoots()
+	{
+		IReadOnlyList<int>? pending = PendingGraphRoots;
+		PendingGraphRoots = null;
+		return pending;
+	}
+
 	public void RememberEntries( string? treePath, bool includeDeleted, EntryListResult result )
 	{
 		bool small = result.Rows.Count <= MaxCachedEntries;
@@ -126,6 +136,7 @@ public sealed class FileManagerState
 		_entriesPath = null;
 		SelectedEntryNames = [];
 		PendingLocate = null;
+		PendingGraphRoots = null;
 		Stale = FileManagerRefresh.None;
 	}
 

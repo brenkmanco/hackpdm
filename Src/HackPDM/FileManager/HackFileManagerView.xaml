@@ -914,6 +914,7 @@
 												<MenuFlyoutItem Text="Latest Local" Command="{x:Bind ViewModel.OpenSelectedLatestLocalCommand}" />
 												<MenuFlyoutItem Text="File Directory" Command="{x:Bind ViewModel.OpenSelectedFoldersCommand}" />
 											</MenuFlyoutSubItem>
+											<MenuFlyoutItem Text="Show in Dependency Graph" Command="{x:Bind ViewModel.ShowSelectedInGraphCommand}" />
 											<MenuFlyoutItem Text="Download" Command="{x:Bind ViewModel.GetLatestSelectedCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Checkout" Command="{x:Bind ViewModel.CheckoutSelectedCommand}" />

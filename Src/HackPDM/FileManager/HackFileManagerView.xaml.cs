@@ -197,6 +197,7 @@ public sealed partial class HackFileManagerView : Page
 		ViewModel.FolderChanged -= OnFolderChanged;
 		ViewModel.LiveBatchApplying -= OnLiveBatchApplying;
 		ViewModel.RowsReplaced -= OnRowsReplaced;
+		ViewModel.GraphRequested -= OnGraphRequested;
 		AppComposition.Theme.ThemeChanged -= OnThemeChanged;
 		ViewModel.Dispose();
 		ReturnPreviewToPage();
@@ -224,6 +225,7 @@ public sealed partial class HackFileManagerView : Page
 		ViewModel.FolderChanged += OnFolderChanged;
 		ViewModel.LiveBatchApplying += OnLiveBatchApplying;
 		ViewModel.RowsReplaced += OnRowsReplaced;
+		ViewModel.GraphRequested += OnGraphRequested;
 
 		OdooDirectoryTree.SelectionChanged += OdooDirectoryTree_SelectionChanged;
 		OdooDirectoryTree.Expanding += ( _, e ) =>
@@ -1704,6 +1706,8 @@ public sealed partial class HackFileManagerView : Page
 		=> OnLocateRequestedAsync( PwaPaths.Segments( pwaPath ), fileName );
 
 	/// <summary>Selects the directory at <paramref name="segmentsBelowRoot"/>, then the entry named <paramref name="fileName"/>.</summary>
+	private static void OnGraphRequested() => AppComposition.Navigation.NavigateTo( NavigatePageMenu.DependencyGraph );
+
 	private async Task OnLocateRequestedAsync( IReadOnlyList<string> segmentsBelowRoot, string? fileName )
 	{
 		try

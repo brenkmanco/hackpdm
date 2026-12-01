@@ -76,6 +76,10 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private long _previewGeneration;
 
 	private DependencyGraph _graph = DependencyGraph.Empty;
+	private DependencyGraph _shown = DependencyGraph.Empty;
+	private int _hiddenNodes;
+	private IReadOnlyList<int> _pathTargets = [];
+	private CancellationTokenSource? _filterLayoutCts;
 	private IReadOnlyList<int> _roots = [];
 	private GraphNode? _detailNode;
 	private GraphForm _currentForm = GraphTheme.Default.Form;
@@ -108,6 +112,10 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	public Task? PendingLoad { get; set; }
 	public Task? DetailsLoad { get; private set; }
 	public IReadOnlyList<int> Roots => _graph.Roots;
+	/// <summary>The graph as drawn, after the cutoffs and the path focus.</summary>
+	public DependencyGraph ShownGraph => _shown;
+	/// <summary>The files whose paths are shown alone; empty for the whole graph.</summary>
+	public IReadOnlyList<int> PathTargets => _pathTargets;
 	public GraphNode? DetailNode => _detailNode;
 
 	[ObservableProperty] public partial bool IsTreeLoading { get; set; }
@@ -125,6 +133,132 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	[ObservableProperty] public partial string EntryCountText { get; set; } = string.Empty;
 	[ObservableProperty] public partial string StatusText { get; set; } = string.Empty;
 	[ObservableProperty] public partial string ZoomText { get; set; } = "100%";
+
+	/// <summary>Steps from the selected files (0 = no limit).</summary>
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( LimitsSummary ) )]
+	public partial double MaxDepth { get; set; } = UIStorage.WorkspaceLayout.GraphMaxDepth;
+
+	/// <summary>Files shown under each file (0 = no limit).</summary>
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( LimitsSummary ) )]
+	public partial double MaxBreadth { get; set; } = UIStorage.WorkspaceLayout.GraphMaxBreadth;
+
+	/// <summary>How far side branches grow off the main trunk (0 = no limit, 1 = nubs only).</summary>
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( LimitsSummary ) )]
+	public partial double MaxBranchDepth { get; set; } = UIStorage.WorkspaceLayout.GraphMaxBranchDepth;
+
+	/// <summary>Whether only the paths to some files are shown.</summary>
+	[ObservableProperty] public partial bool IsPathFocused { get; set; }
+	[ObservableProperty] public partial string PathFocusText { get; set; } = string.Empty;
+
+	public GraphLimits Limits => new()
+	{
+		MaxDepth = ToLimit( MaxDepth ),
+		MaxBreadth = ToLimit( MaxBreadth ),
+		MaxBranchDepth = ToLimit( MaxBranchDepth ),
+	};
+
+	/// <summary>The toolbar button's label: "Limits" or the cutoffs in effect.</summary>
+	public string LimitsSummary
+	{
+		get
+		{
+			GraphLimits l = Limits;
+			if( !l.Any )
+				return "Limits";
+			List<string> parts = new( 3 );
+			if( l.MaxDepth > 0 ) parts.Add( $"depth {l.MaxDepth}" );
+			if( l.MaxBreadth > 0 ) parts.Add( $"breadth {l.MaxBreadth}" );
+			if( l.MaxBranchDepth > 0 ) parts.Add( $"branches {l.MaxBranchDepth}" );
+			return string.Join( " · ", parts );
+		}
+	}
+
+	private static int ToLimit( double value ) => double.IsFinite( value ) ? Math.Max( 0, (int)Math.Round( value ) ) : 0;
+
+	partial void OnMaxDepthChanged( double value ) => OnLimitChanged();
+	partial void OnMaxBreadthChanged( double value ) => OnLimitChanged();
+	partial void OnMaxBranchDepthChanged( double value ) => OnLimitChanged();
+
+	private void OnLimitChanged()
+	{
+		if( IsDisposed )
+			return;
+		GraphLimits l = Limits;
+		var layout = UIStorage.WorkspaceLayout;
+		layout.GraphMaxDepth = l.MaxDepth;
+		layout.GraphMaxBreadth = l.MaxBreadth;
+		layout.GraphMaxBranchDepth = l.MaxBranchDepth;
+		UIStorage.SaveSafe();
+		PendingLoad = RefilterAsync();
+	}
+
+	[RelayCommand]
+	private void ClearLimits()
+	{
+		MaxDepth = 0;
+		MaxBreadth = 0;
+		MaxBranchDepth = 0;
+	}
+
+	/// <summary>Shows only the paths from the selected files to <paramref name="targets"/>; empty shows the whole graph again.</summary>
+	public Task ShowPathsTo( IReadOnlyCollection<int> targets )
+	{
+		_pathTargets = [ .. targets.Distinct() ];
+		UpdatePathFocusText();
+		return PendingLoad = RefilterAsync();
+	}
+
+	[RelayCommand]
+	private void ShowFullGraph() => _ = ShowPathsTo( [] );
+
+	private void UpdatePathFocusText()
+	{
+		IsPathFocused = _pathTargets.Count > 0;
+		if( !IsPathFocused )
+		{
+			PathFocusText = string.Empty;
+			return;
+		}
+		PathFocusText = _pathTargets.Count == 1 && _nodesById.TryGetValue( _pathTargets[ 0 ], out GraphNode? one )
+			? $"Paths to {one.Name}"
+			: $"Paths to {_pathTargets.Count} files";
+	}
+
+	/// <summary>Cuts the loaded graph down again and redraws it, no server call.</summary>
+	private async Task RefilterAsync()
+	{
+		if( IsDisposed || _graph.Nodes.Count == 0 )
+			return;
+		(_, CancellationTokenSource? linkedCts, CancellationToken token) = BeginOperation( ref _filterLayoutCts );
+		using CancellationTokenSource? linkedGuard = linkedCts;
+		DependencyGraph snapshot = _graph;
+		GraphDirection dir = Direction;
+		GraphLimits limits = Limits;
+		IReadOnlyList<int> targets = _pathTargets;
+		LayoutOptions formLayout = _currentForm.Layout;
+		try
+		{
+			var (filtered, arranged) = await Task.Run( () =>
+			{
+				FilteredGraph f = GraphFilter.Apply( snapshot, dir, limits, targets );
+				return (f, GraphLayout.Arrange( f.Graph, dir, formLayout ));
+			}, token );
+			if( IsDisposed || token.IsCancellationRequested || !ReferenceEquals( _graph, snapshot ) )
+				return;
+			_shown = filtered.Graph;
+			_hiddenNodes = filtered.HiddenNodes;
+			GraphArranged?.Invoke( arranged );
+		}
+		catch( OperationCanceledException ) { }
+		catch( ObjectDisposedException ) { }
+		catch( Exception ex )
+		{
+			HackLogger.Warn( nameof( NavigatePageMenu.DependencyGraph ), $"Filtering dependency graph failed: {ex.Message}", ex );
+		}
+	}
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( IsChildrenDirection ) )]
@@ -206,6 +340,8 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	public void SetRoots( IReadOnlyList<int> ids, bool debounce = false )
 	{
 		_roots = ids;
+		_pathTargets = [];
+		UpdatePathFocusText();
 		PendingLoad = LoadGraphAsync( debounce );
 	}
 
@@ -359,6 +495,8 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 
 		GraphDirection direction = Direction;
 		LayoutOptions formLayout = _currentForm.Layout;
+		GraphLimits limits = Limits;
+		IReadOnlyList<int> targets = _pathTargets;
 		try
 		{
 			if( debounce )
@@ -381,17 +519,21 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			DependencyGraph loaded = graphResult.Value!;
 			var prepared = await Task.Run( () =>
 			{
-				GraphLayoutResult arranged = GraphLayout.Arrange( loaded, direction, formLayout );
+				FilteredGraph filtered = GraphFilter.Apply( loaded, direction, limits, targets );
+				GraphLayoutResult arranged = GraphLayout.Arrange( filtered.Graph, direction, formLayout );
 				var (nodesById, childrenByParent, parentsByChild) = IndexGraph( loaded );
-				return (arranged, nodesById, childrenByParent, parentsByChild);
+				return (arranged, filtered, nodesById, childrenByParent, parentsByChild);
 			}, token );
 
 			if( IsDisposed || token.IsCancellationRequested )
 				return;
 
 			_graph = loaded;
+			_shown = prepared.filtered.Graph;
+			_hiddenNodes = prepared.filtered.HiddenNodes;
 			ReplaceIndices( prepared.nodesById, prepared.childrenByParent, prepared.parentsByChild );
 			ShowHint = _graph.Nodes.Count == 0;
+			UpdatePathFocusText();
 			GraphArranged?.Invoke( prepared.arranged );
 		}
 		catch( OperationCanceledException ) { }
@@ -434,11 +576,12 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			return null;
 
 		DependencyGraph snapshot = _graph;
+		DependencyGraph shown = _shown;
 		GraphDirection dir = Direction;
 		try
 		{
-			GraphLayoutResult arranged = await Task.Run( () => GraphLayout.Arrange( snapshot, dir, next.Form.Layout ), token );
-			if( IsDisposed || token.IsCancellationRequested || !ReferenceEquals( _graph, snapshot ) )
+			GraphLayoutResult arranged = await Task.Run( () => GraphLayout.Arrange( shown, dir, next.Form.Layout ), token );
+			if( IsDisposed || token.IsCancellationRequested || !ReferenceEquals( _graph, snapshot ) || !ReferenceEquals( _shown, shown ) )
 				return null;
 			return arranged;
 		}
@@ -467,6 +610,8 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			_ => others == 1 ? "1 related file" : $"{others} related files",
 		};
 		string text = $"{_graph.Roots.Count} selected · {what} · {_graph.Edges.Count} links";
+		if( _hiddenNodes > 0 )
+			text += _hiddenNodes == 1 ? " · 1 hidden" : $" · {_hiddenNodes} hidden";
 		if( _graph.Truncated )
 			text += " · stopped early (too many files), not everything is shown";
 		if( selectedNode is { } node )
@@ -708,6 +853,8 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private void ClearGraphState()
 	{
 		_graph = DependencyGraph.Empty;
+		_shown = DependencyGraph.Empty;
+		_hiddenNodes = 0;
 		_nodesById.Clear();
 		_childrenByParent.Clear();
 		_parentsByChild.Clear();
@@ -780,6 +927,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		CtsHelper.CancelAndDispose( ref _detailLoadCts );
 		CtsHelper.CancelAndDispose( ref _previewLoadCts );
 		CtsHelper.CancelAndDispose( ref _themeLayoutCts );
+		CtsHelper.CancelAndDispose( ref _filterLayoutCts );
 		GC.SuppressFinalize( this );
 	}
 }

@@ -85,6 +85,7 @@ public sealed partial class DependencyGraphView : Page
 			_ = ShowDetailsSafeAsync( node );
 		};
 		Graph.NodeInvoked += ViewModel.FocusNode;
+		Graph.NodeContextRequested += OnGraphContextRequested;
 
 		DetailTabs.SelectedIndex = 0;
 		ViewModel.SetSelectedDetailTab( ResolveDetailTab( DetailTabs.SelectedItem as TabViewItem ), reloadIfOpen: false );
@@ -269,6 +270,30 @@ public sealed partial class DependencyGraphView : Page
 		FolderTree.SelectedNode = target;
 		target.LinkedData.EnsureVisible( FolderTree );
 		await ViewModel.LoadEntriesAsync( target.LinkedData.DirectoryId );
+		if( !_left && AppComposition.FileManagerState.TakePendingGraphRoots() is { Count: > 0 } roots )
+			ShowRoots( roots );
+	}
+
+	/// <summary>Selects <paramref name="ids"/> in the file list and draws the graph around them ("Show in Dependency Graph" in the file manager).</summary>
+	private void ShowRoots( IReadOnlyList<int> ids )
+	{
+		HashSet<int> wanted = [ .. ids ];
+		_quietSelection = true;
+		EntryList.SelectedItems.Clear();
+		GraphEntryItem? first = null;
+		foreach( GraphEntryItem item in ViewModel.Entries )
+		{
+			if( !wanted.Contains( item.Id ) )
+				continue;
+			EntryList.SelectedItems.Add( item );
+			first ??= item;
+		}
+		SelectAll.IsChecked = ViewModel.Entries.Count > 0 && EntryList.SelectedItems.Count == ViewModel.Entries.Count;
+		_quietSelection = false;
+		if( first is not null )
+			EntryList.ScrollIntoView( first );
+		// files from search results in other folders are drawn too, though the list shows only this folder
+		ViewModel.SetRoots( ids );
 	}
 
 	private void SetAllSelected( bool selected )
@@ -388,6 +413,52 @@ public sealed partial class DependencyGraphView : Page
 		{
 			HackLogger.Warn( nameof( NavigatePageMenu.DependencyGraph ), $"Refreshing graph theme failed: {ex.Message}", ex );
 		}
+	}
+
+	/// <summary>
+	/// Right-click on the graph: show only the paths from the selected files to the right-clicked file or to
+	/// every selected file in the graph (Ctrl+click selects several), or the whole graph again.
+	/// </summary>
+	private void OnGraphContextRequested( GraphNode? node, Windows.Foundation.Point at )
+	{
+		if( _left || ViewModel.ShownGraph.Nodes.Count == 0 )
+			return;
+		List<int> selected = [ .. Graph.SelectedIds ];
+		MenuFlyout menu = new();
+
+		if( node is not null )
+		{
+			MenuFlyoutItem toThis = new() { Text = $"Show only paths to {node.Name}", Icon = new FontIcon { Glyph = "" } };
+			toThis.Click += ( _, _ ) => _ = ViewModel.ShowPathsTo( [ node.Id ] );
+			menu.Items.Add( toThis );
+		}
+		if( selected.Count > 1 || ( selected.Count == 1 && selected[ 0 ] != node?.Id ) )
+		{
+			MenuFlyoutItem toSelected = new()
+			{
+				Text = selected.Count == 1 ? "Show only paths to the selected file" : $"Show only paths to the {selected.Count} selected files",
+				Icon = new FontIcon { Glyph = "" },
+			};
+			toSelected.Click += ( _, _ ) => _ = ViewModel.ShowPathsTo( selected );
+			menu.Items.Add( toSelected );
+		}
+		if( ViewModel.IsPathFocused )
+		{
+			MenuFlyoutItem full = new() { Text = "Show the whole graph", Icon = new FontIcon { Glyph = "" } };
+			full.Click += ( _, _ ) => ViewModel.ShowFullGraphCommand.Execute( null );
+			menu.Items.Add( full );
+		}
+		if( node is not null )
+		{
+			if( menu.Items.Count > 0 )
+				menu.Items.Add( new MenuFlyoutSeparator() );
+			MenuFlyoutItem center = new() { Text = "Show the graph around this file", Icon = new FontIcon { Glyph = "" } };
+			center.Click += ( _, _ ) => ViewModel.FocusNode( node );
+			menu.Items.Add( center );
+		}
+		if( menu.Items.Count == 0 )
+			return;
+		menu.ShowAt( Graph, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = at } );
 	}
 
 	private GraphDetailTab ResolveDetailTab( TabViewItem? tab ) => tab?.Name switch

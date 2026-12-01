@@ -148,6 +148,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	public event Func<IReadOnlyList<string>, string?, Task>? LocateRequested;
 	public event Action<string, LocalChangeKind>? FolderChanged;
 	public event Action<bool>? LiveBatchApplying;
+
+	/// <summary>"Show in Dependency Graph": the files are in <see cref="FileManagerState.PendingGraphRoots"/>; the view opens the graph page.</summary>
+	public event Action? GraphRequested;
 	public event Action<IReadOnlyDictionary<EntryRow, EntryRow?>>? RowsReplaced;
 
 	public bool IsDisposed { get; private set; }
@@ -1643,6 +1646,19 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	[RelayCommand] private Task OpenSelectedAsync() => OpenSelectedAsync( EntryOpenMode.Open );
 	[RelayCommand] private Task OpenSelectedLatestRemoteAsync() => OpenSelectedAsync( EntryOpenMode.LatestRemote );
 	[RelayCommand] private Task OpenSelectedLatestLocalAsync() => OpenSelectedAsync( EntryOpenMode.LatestLocal );
+
+	[RelayCommand]
+	private Task ShowSelectedInGraphAsync() => GuardAsync( "Show in Dependency Graph", async () =>
+	{
+		int[] ids = RemoteIds( SelectedEntries );
+		if( ids.Length == 0 )
+		{
+			await Dialogs.ShowMessageAsync( "Only files on the server have a dependency graph. Commit the selected files first." );
+			return;
+		}
+		_state.PendingGraphRoots = ids;
+		GraphRequested?.Invoke();
+	} );
 
 	[RelayCommand]
 	private Task OpenSelectedFoldersAsync()

@@ -415,6 +415,10 @@ public sealed class WorkspaceLayoutSettings
 	public bool ShowGraphFilesPane { get; set; } = true;
 	public double GraphFoldersWidth { get; set; } = 264;
 	public double GraphFilesWidth { get; set; } = 260;
+	/// <summary>Dependency graph cutoffs (0 = no limit): steps from the selected files, files under each file, and side-branch length off the main trunk.</summary>
+	public int GraphMaxDepth { get; set => field = Math.Clamp( value, 0, 99 ); }
+	public int GraphMaxBreadth { get; set => field = Math.Clamp( value, 0, 999 ); }
+	public int GraphMaxBranchDepth { get; set => field = Math.Clamp( value, 0, 99 ); }
 
 	public FolderDockSide SearchDock
 	{
