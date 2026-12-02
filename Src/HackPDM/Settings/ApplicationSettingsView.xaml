@@ -29,7 +29,7 @@
 				pp:Id="settings.subtitle"
 				Foreground="{ThemeResource OnSurfaceVariantBrush}"
 				Style="{StaticResource BodyMedium}"
-				Text="Appearance, status messages, and application updates." />
+				Text="Appearance, accessibility, status messages, and application updates." />
 		</StackPanel>
 
 		<!--  One tab per settings page; the page itself is shown in SectionFrame. Add more TabViewItems here.  -->
@@ -49,6 +49,11 @@
 			<TabViewItem x:Name="StatusSection" Header="Status" IsClosable="False">
 				<TabViewItem.IconSource>
 					<FontIconSource Glyph="&#xE8FD;" />
+				</TabViewItem.IconSource>
+			</TabViewItem>
+			<TabViewItem x:Name="AccessibilitySection" Header="Accessibility" IsClosable="False">
+				<TabViewItem.IconSource>
+					<FontIconSource Glyph="&#xE776;" />
 				</TabViewItem.IconSource>
 			</TabViewItem>
 			<TabViewItem x:Name="AboutSection" Header="About &amp; Updates" IsClosable="False">

@@ -341,9 +341,9 @@ public sealed partial class HackFileManagerView : Page
 		var info = UIStorage.ColumnsInfo;
 		double fontSize = Math.Clamp( info.FontSize, 10, 14 );
 		double rowHeight = Math.Clamp( info.RowHeight, 24, 48 );
-		OdooEntryList.FontSize = fontSize;
-		OdooEntryList.RowMinHeight = rowHeight;
-		OdooEntryList.RowHeight = rowHeight;
+		// the saved row size, resized by Settings → Accessibility (Text size, row spacing)
+		RowSizing.SetBaseFontSize( OdooEntryList, fontSize );
+		RowSizing.SetBaseHeight( OdooEntryList, rowHeight );
 		// the header keeps the app-wide table style's height (App.xaml, from the Penpot table component)
 		OdooEntryList.RowDetailsVisibilityMode = info.GroupCollapsed
 			? TableViewRowDetailsVisibilityMode.VisibleWhenSelected
@@ -377,7 +377,8 @@ public sealed partial class HackFileManagerView : Page
 					double width = saved is { Width: >= 48 } ? saved.Width : 100;
 					if( property is nameof( EntryRow.LocalDate ) or nameof( EntryRow.RemoteDate ) && width <= 100 )
 						width = 155;
-					column.Width = new GridLength( width );
+					// scaled to Settings → Accessibility → Text size; saved back at the normal size
+					RowSizing.SetColumnWidth( column, width );
 				}
 				long token = column.RegisterPropertyChangedCallback( TableViewColumn.WidthProperty, OnEntryColumnWidthChanged );
 				_columnWidthCallbacks.Add( ( column, token ) );
@@ -452,7 +453,7 @@ public sealed partial class HackFileManagerView : Page
 			if( !isStar && measuredWidth >= 40 )
 			{
 				colCfg.AutoSize = false;
-				colCfg.Width = Math.Round( measuredWidth );
+				colCfg.Width = Math.Round( column.Width.IsAbsolute ? RowSizing.NormalWidth( measuredWidth ) : measuredWidth );
 			}
 			else if( isStar )
 			{
@@ -1562,7 +1563,7 @@ public sealed partial class HackFileManagerView : Page
 	{
 		if( sender is TreeViewItem item )
 		{
-			item.FontSize = Math.Clamp( UIStorage.ColumnsInfo.FontSize, 10, 14 );
+			RowSizing.SetBaseFontSize( item, Math.Clamp( UIStorage.ColumnsInfo.FontSize, 10, 14 ) );
 			// a recycled container must not carry another folder's badge
 			if( item.Content is Panel panel )
 				RemoveBadges( panel );

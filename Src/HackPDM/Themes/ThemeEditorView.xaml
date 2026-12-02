@@ -43,7 +43,9 @@
 		</Grid.ColumnDefinitions>
 
 		<!--  Editor: color list | picker and actions  -->
+		<!--  ScalesColumns: the two 300px columns widen with Settings → Accessibility → Text size  -->
 		<Grid
+			conv:RowSizing.ScalesColumns="True"
 			Margin="0,0,0,20"
 			ColumnSpacing="16"
 			RowSpacing="12">

@@ -197,7 +197,8 @@
 							<TreeView.ItemTemplate>
 								<DataTemplate x:DataType="types:TreeData">
 									<TreeViewItem
-										MinHeight="30"
+										controls:RowSizing.BaseHeight="30"
+										controls:RowSizing.BaseFontSize="14"
 										Margin="0"
 										Padding="0"
 										HorizontalContentAlignment="Stretch"
@@ -222,7 +223,6 @@
 											<TextBlock
 												Margin="0,0,6,0"
 												VerticalAlignment="Center"
-												FontSize="14"
 												FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
 												Text="{x:Bind Name}" />
 											<Border
@@ -314,6 +314,13 @@
 							Padding="4,0"
 							ItemsSource="{x:Bind ViewModel.Entries}"
 							SelectionMode="Extended">
+							<ListView.ItemContainerStyle>
+								<Style BasedOn="{StaticResource DefaultListViewItemStyle}" TargetType="ListViewItem">
+									<!--  32 and 14px text, resized by Settings → Accessibility (Text size, row spacing)  -->
+									<Setter Property="controls:RowSizing.BaseHeight" Value="32" />
+									<Setter Property="controls:RowSizing.BaseFontSize" Value="14" />
+								</Style>
+							</ListView.ItemContainerStyle>
 							<ListView.ItemTemplate>
 								<DataTemplate x:DataType="local:GraphEntryItem">
 									<TextBlock

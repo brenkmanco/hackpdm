@@ -153,4 +153,26 @@ public class ThemePresetsTests
 		Assert.Equal( PaletteName.Dark, ThemePresets.Palette( (PaletteName)99 ).Name );
 		Assert.Equal( FormName.Default, ThemePresets.Form( (FormName)99 ).Name );
 	}
+
+	[Fact]
+	public void HighContrastText_RaisesTextAndOutlineContrastInEveryPalette_AndKeepsOtherRoles()
+	{
+		foreach( AppPalette palette in ThemePresets.Palettes )
+		{
+			var normal = palette.Scheme;
+			var strong = ThemePresets.HighContrastText( normal, palette.IsDark );
+			uint surface = normal[ MaterialRoles.Surface ];
+
+			Assert.Equal( palette.IsDark ? 0xFFFFFFFFu : 0xFF000000u, strong[ MaterialRoles.OnSurface ] );
+			foreach( string role in new[] { MaterialRoles.OnSurfaceVariant, MaterialRoles.Outline, MaterialRoles.OutlineVariant } )
+				Assert.True( ThemePresets.Contrast( strong[ role ], surface ) >= ThemePresets.Contrast( normal[ role ], surface ),
+					$"{palette.Name}.{role} lost contrast" );
+			// secondary text reads at body-text contrast (WCAG AAA 7:1)
+			Assert.True( ThemePresets.Contrast( strong[ MaterialRoles.OnSurfaceVariant ], surface ) >= 7, $"{palette.Name} secondary text" );
+
+			string[] changed = [ MaterialRoles.OnSurface, MaterialRoles.OnBackground, MaterialRoles.OnSurfaceVariant, MaterialRoles.Outline, MaterialRoles.OutlineVariant ];
+			foreach( string role in MaterialRoles.Names.Except( changed ) )
+				Assert.Equal( normal[ role ], strong[ role ] );
+		}
+	}
 }

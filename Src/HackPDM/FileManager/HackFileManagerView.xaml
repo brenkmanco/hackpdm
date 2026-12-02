@@ -165,6 +165,7 @@
 		</DataTemplate>
 		<DataTemplate x:Key="GroupedEntryRowTemplate" x:DataType="rep:EntryRow">
 			<Grid
+				controls:RowSizing.ScalesColumns="True"
 				MinHeight="26"
 				Padding="14,1,6,1"
 				Background="{x:Bind Status, Converter={StaticResource StatusRowBackground}}"
@@ -640,7 +641,7 @@
 							<TreeView.ItemTemplate>
 								<DataTemplate x:DataType="types:TreeData">
 									<TreeViewItem
-										MinHeight="32"
+										controls:RowSizing.BaseHeight="32"
 										Margin="0"
 										Padding="0"
 										HorizontalContentAlignment="Stretch"
@@ -667,7 +668,6 @@
 											<TextBlock
 												Margin="0,0,8,0"
 												VerticalAlignment="Center"
-												FontSize="14"
 												FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
 												Text="{x:Bind Name}" />
 											<TextBlock
@@ -983,7 +983,7 @@
 										Padding="14,3,6,3"
 										BorderBrush="{ThemeResource OutlineVariantBrush}"
 										BorderThickness="0,0,0,1">
-										<Grid ColumnSpacing="8">
+										<Grid controls:RowSizing.ScalesColumns="True" ColumnSpacing="8">
 											<Grid.ColumnDefinitions>
 												<ColumnDefinition Width="36" />
 												<ColumnDefinition Width="*" MinWidth="160" />
@@ -1017,6 +1017,9 @@
 												<!--  not 0: on Uno a row measures 0 px tall until its template loads, so a 0 floor makes the
 												     virtualizing panel realize every item to fill the viewport (5 900 containers for 2 000 rows)  -->
 												<Setter Property="MinHeight" Value="26" />
+												<!--  26 and 14px text, resized by Settings → Accessibility (Text size, row spacing)  -->
+												<Setter Property="controls:RowSizing.BaseHeight" Value="26" />
+												<Setter Property="controls:RowSizing.BaseFontSize" Value="14" />
 											</Style>
 										</ListView.ItemContainerStyle>
 									</ListView>

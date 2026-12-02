@@ -468,6 +468,67 @@ public sealed class WorkspaceLayoutSettings
 	}
 }
 
+/// <summary>Settings → Accessibility → Text size. <see cref="Medium"/> is the app's normal size.</summary>
+[JsonConverter( typeof( TextSizeJsonConverter ) )]
+public enum TextSize { Small, Medium, Large, ExtraLarge }
+
+internal sealed class TextSizeJsonConverter() : SafeEnumJsonConverter<TextSize>( TextSize.Medium );
+
+/// <summary>Reading aids from Settings → Accessibility; all apply at once, without a restart.</summary>
+public sealed class AccessibilitySettings
+{
+	/// <summary>Secondary text, icons and outlines drawn in stronger colors (sizes and layout unchanged).</summary>
+	public bool HighContrastText { get; set; }
+
+	/// <summary>Taller rows in the folder tree, entry lists and tables (<see cref="ComfortableRowExtra"/> more each).</summary>
+	public bool ComfortableRowSpacing { get; set; }
+
+	public TextSize TextSize
+	{
+		get;
+		set => field = Enum.IsDefined( value ) ? value : TextSize.Medium;
+	} = TextSize.Medium;
+
+	/// <summary>Pixels a row grows by with <see cref="ComfortableRowSpacing"/> on.</summary>
+	public const double ComfortableRowExtra = 8;
+
+	/// <summary>
+	/// How much all text grows (1 = normal). Applied to every text element by the UI framework's text scaling, which
+	/// grows small text a little more than large text and cannot shrink it, so <see cref="TextSize.Small"/> is 1 here.
+	/// </summary>
+	public static double TextScaleFor( TextSize size ) => size switch
+	{
+		TextSize.Large => 1.25,
+		TextSize.ExtraLarge => 1.5,
+		_ => 1.0,
+	};
+
+	/// <summary>
+	/// Font size change for file lists, trees and tables: <see cref="TextSize.Small"/> makes these dense views smaller
+	/// (other text stays at its normal size); larger sizes come from <see cref="TextScaleFor"/> instead.
+	/// </summary>
+	public static double ListFontDeltaFor( TextSize size ) => size == TextSize.Small ? -2 : 0;
+
+	/// <summary>Row height factor for lists, trees and tables, so rows fit their text at every size.</summary>
+	public static double RowScaleFor( TextSize size ) => size switch
+	{
+		TextSize.Small => 0.9,
+		TextSize.Large => 1.2,
+		TextSize.ExtraLarge => 1.4,
+		_ => 1.0,
+	};
+
+	[JsonIgnore]
+	public double TextScale => TextScaleFor( TextSize );
+
+	[JsonIgnore]
+	public double ListFontDelta => ListFontDeltaFor( TextSize );
+
+	/// <summary>A row's height for its normal (Medium, not comfortable) height under the current settings.</summary>
+	public double RowHeight( double baseHeight )
+		=> Math.Round( baseHeight * RowScaleFor( TextSize ) ) + ( ComfortableRowSpacing ? ComfortableRowExtra : 0 );
+}
+
 [JsonSourceGenerationOptions(
 	PropertyNameCaseInsensitive = true,
 	Converters = [ typeof( ArgbColorJsonConverter ), typeof( Vector4IntJsonConverter ) ] )]
@@ -481,6 +542,7 @@ public sealed class WorkspaceLayoutSettings
 [JsonSerializable( typeof( GroupByField ) )]
 [JsonSerializable( typeof( ThemeSettings ) )]
 [JsonSerializable( typeof( WorkspaceLayoutSettings ) )]
+[JsonSerializable( typeof( AccessibilitySettings ) )]
 internal sealed partial class AppUiConfigJsonContext : JsonSerializerContext;
 
 /// <summary>Unified UI settings section persisted inside <c>settings.json</c> under <c>UiConfig</c>.</summary>
@@ -505,4 +567,7 @@ public sealed class AppUiConfig
 
 	[JsonPropertyName( nameof( WorkspaceLayout ) )]
 	public WorkspaceLayoutSettings WorkspaceLayout { get; set => field = value ?? new(); } = new();
+
+	[JsonPropertyName( nameof( Accessibility ) )]
+	public AccessibilitySettings Accessibility { get; set => field = value ?? new(); } = new();
 }

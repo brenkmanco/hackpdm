@@ -77,6 +77,8 @@ public sealed class ThemeService
 	public bool StyleNeedsRestart => _settings.Form != _startupForm;
 	public GraphTheme GraphTheme => GraphThemes.From( Palette, Form, _applied );
 	public bool ShowTreeBranchLines => _settings.ShowTreeBranchLines;
+	/// <summary>Settings → Accessibility → High-contrast text (stored with the accessibility settings, not the theme).</summary>
+	public bool HighContrastText => UIStorage.GlobalData.Accessibility.HighContrastText;
 	public bool IsDarkActive => _runningDark;
 	/// <summary>The chosen theme is light while the app runs dark, or the other way round: a restart finishes the switch.</summary>
 	public bool NeedsRestart => ThemePresets.Palette( Palette ).IsDark != _runningDark;
@@ -101,6 +103,20 @@ public sealed class ThemeService
 
 	public static (PaletteName Palette, FormName Form) ReadSavedTheme() => StartupTheme( ReadSavedSettings() );
 
+	/// <summary>The saved Settings → Accessibility choices, or defaults when they can't be read.</summary>
+	public static AccessibilitySettings ReadSavedAccessibility()
+	{
+		try
+		{
+			return AppSettingsStore.LoadUiConfig().Accessibility ?? new AccessibilitySettings();
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( nameof( ThemeService ), $"Could not read accessibility settings: {ex.Message}", ex );
+			return new AccessibilitySettings();
+		}
+	}
+
 	/// <summary>The palette and form to start with (the smoke tests can ask for others).</summary>
 	public static (PaletteName Palette, FormName Form) StartupTheme( ThemeSettings saved )
 	{
@@ -117,10 +133,11 @@ public sealed class ThemeService
 	/// <param name="palette">The color preset.</param>
 	/// <param name="form">The shape preset.</param>
 	/// <param name="overrides">Saved per-role color overrides for the base theme in use, if any.</param>
+	/// <param name="highContrastText">Settings → Accessibility → High-contrast text.</param>
 	public static void ApplyStartupResources( ResourceDictionary resources, PaletteName palette, FormName form,
-		IReadOnlyDictionary<string, string>? overrides = null )
+		IReadOnlyDictionary<string, string>? overrides = null, bool highContrastText = false )
 	{
-		ApplySchemeResources( resources, EffectiveScheme( ThemePresets.Palette( palette ), overrides ) );
+		ApplySchemeResources( resources, DisplayScheme( ThemePresets.Palette( palette ), overrides, highContrastText ) );
 		AppForm f = ThemePresets.Form( form );
 		resources[ "ControlCornerRadius" ] = new CornerRadius( f.ControlCornerRadius );
 		resources[ "OverlayCornerRadius" ] = new CornerRadius( f.OverlayCornerRadius );
@@ -145,6 +162,13 @@ public sealed class ThemeService
 				scheme[ role ] = (uint)color.A << 24 | (uint)color.R << 16 | (uint)color.G << 8 | color.B;
 		}
 		return scheme;
+	}
+
+	/// <summary>The scheme as drawn: <see cref="EffectiveScheme"/>, with stronger text when High-contrast text is on.</summary>
+	private static IReadOnlyDictionary<string, uint> DisplayScheme( AppPalette palette, IReadOnlyDictionary<string, string>? overrides, bool highContrastText )
+	{
+		IReadOnlyDictionary<string, uint> scheme = EffectiveScheme( palette, overrides );
+		return highContrastText ? ThemePresets.HighContrastText( scheme, palette.IsDark ) : scheme;
 	}
 
 	/// <summary>
@@ -248,6 +272,21 @@ public sealed class ThemeService
 		_settings.Form = form;
 		PersistPresetChoice();
 		UpdatePanelBrush();
+		UpdateTableRowHighlightBrushes();
+		RefreshOwnedBackgrounds();
+		ThemeChanged?.Invoke();
+	}
+
+	/// <summary>Turns High-contrast text on or off for every open window; saved at once.</summary>
+	public void SetHighContrastText( bool on )
+	{
+		AccessibilitySettings accessibility = UIStorage.GlobalData.Accessibility;
+		if( accessibility.HighContrastText == on )
+			return;
+		accessibility.HighContrastText = on;
+		UIStorage.SaveSafe();
+		CancelDeferredThemeChanged();
+		ApplyScheme();
 		UpdateTableRowHighlightBrushes();
 		RefreshOwnedBackgrounds();
 		ThemeChanged?.Invoke();
@@ -477,7 +516,7 @@ public sealed class ThemeService
 	{
 		if( !PresetApplies )
 			return;
-		IReadOnlyDictionary<string, uint> scheme = EffectiveScheme( ThemePresets.Palette( Palette ), _settings.OverridesFor( _runningDark ) );
+		IReadOnlyDictionary<string, uint> scheme = DisplayScheme( ThemePresets.Palette( Palette ), _settings.OverridesFor( _runningDark ), HighContrastText );
 		foreach( string role in MaterialRoles.Names )
 			Recolor( MaterialRoles.BrushKey( role ), scheme[ role ] );
 		foreach( var (key, argb) in MaterialRoles.FluentBrushes( scheme ) )

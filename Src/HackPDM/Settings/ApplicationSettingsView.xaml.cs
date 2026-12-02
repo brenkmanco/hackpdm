@@ -14,6 +14,7 @@ public sealed partial class ApplicationSettingsView : Page
 {
 	public const string ThemeSectionKey = "Theme";
 	public const string StatusSectionKey = "Status";
+	public const string AccessibilitySectionKey = "Accessibility";
 	public const string AboutSectionKey = "About";
 
 	public ApplicationSettingsView()
@@ -29,12 +30,13 @@ public sealed partial class ApplicationSettingsView : Page
 	private void SettingsSections_SelectionChanged( object sender, SelectionChangedEventArgs args )
 		=> ShowSection( SettingsSections.SelectedItem as TabViewItem );
 
-	/// <summary>Switches the active tab (for example <see cref="StatusSectionKey"/>, <see cref="ThemeSectionKey"/>, or <see cref="AboutSectionKey"/>).</summary>
+	/// <summary>Switches the active tab (for example <see cref="StatusSectionKey"/>, <see cref="AccessibilitySectionKey"/>, or <see cref="AboutSectionKey"/>).</summary>
 	public void SelectSection( string sectionName )
 	{
 		TabViewItem target = sectionName switch
 		{
 			StatusSectionKey => StatusSection,
+			AccessibilitySectionKey => AccessibilitySection,
 			AboutSectionKey => AboutSection,
 			_ => ThemeSection,
 		};
@@ -48,6 +50,7 @@ public sealed partial class ApplicationSettingsView : Page
 		{
 			nameof( ThemeSection ) => typeof( ThemeEditorView ),
 			nameof( StatusSection ) => typeof( StatusSettingsView ),
+			nameof( AccessibilitySection ) => typeof( AccessibilitySettingsView ),
 			nameof( AboutSection ) => typeof( AboutUpdatesView ),
 			_ => null,
 		};
@@ -74,5 +77,9 @@ public sealed partial class ApplicationSettingsView : Page
 		}
 	}
 
-	private static int SectionOrder( Type? page ) => page == typeof( ThemeEditorView ) ? 0 : page == typeof( StatusSettingsView ) ? 1 : 2;
+	private static int SectionOrder( Type? page )
+		=> page == typeof( ThemeEditorView ) ? 0
+			: page == typeof( StatusSettingsView ) ? 1
+			: page == typeof( AccessibilitySettingsView ) ? 2
+			: 3;
 }

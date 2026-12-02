@@ -93,8 +93,9 @@
 				<Setter Property="FontSize" Value="14" />
 				<Setter Property="HeaderRowMinHeight" Value="32" />
 				<Setter Property="HeaderRowHeight" Value="36" />
-				<Setter Property="RowMinHeight" Value="32" />
-				<Setter Property="RowHeight" Value="36" />
+				<!--  rows 36 (min 32) and 14px text, resized by Settings → Accessibility (Text size, row spacing)  -->
+				<Setter Property="common:RowSizing.BaseHeight" Value="36" />
+				<Setter Property="common:RowSizing.BaseFontSize" Value="14" />
 				<!--  Penpot tables have no grid lines: rows are separated by space, the header by its tint  -->
 				<Setter Property="GridLinesVisibility" Value="None" />
 				<Setter Property="HeaderGridLinesVisibility" Value="None" />

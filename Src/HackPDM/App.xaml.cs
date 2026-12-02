@@ -46,7 +46,9 @@ public sealed partial class HackApp : Application
 		var (palette, form) = ThemeService.StartupTheme( savedTheme );
 		bool dark = ThemePresets.Palette( palette ).IsDark;
 		RequestedTheme = dark ? ApplicationTheme.Dark : ApplicationTheme.Light;
-		ThemeService.ApplyStartupResources( Resources, palette, form, savedTheme.OverridesFor( dark ) );
+		AccessibilitySettings accessibility = ThemeService.ReadSavedAccessibility();
+		ThemeService.ApplyStartupResources( Resources, palette, form, savedTheme.OverridesFor( dark ), accessibility.HighContrastText );
+		AccessibilityService.ApplyStartupTextScale( accessibility );
 	}
 
 	private void RegisterCrashHandlers()

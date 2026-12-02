@@ -120,6 +120,10 @@ public sealed partial class EntryTableView : TableView
 		Loaded += OnEntryTableLoaded;
 		Unloaded += OnEntryTableUnloaded;
 		ApplyLeanTemplates();
+#if !WINDOWS
+		Columns.CollectionChanged += ( _, _ ) => RepairAllRowCellsSoon();
+		Loaded += ( _, _ ) => RepairAllRowCellsSoon();
+#endif
 	}
 
 	/// <summary>
@@ -397,8 +401,75 @@ public sealed partial class EntryTableView : TableView
 		{
 			_realizedRows.Add( row );
 			UpdateRowHighlight( row, item );
+#if !WINDOWS
+			EnsureRowCellsSoon( row );
+#endif
 		}
 	}
+
+#if !WINDOWS
+	/// <summary>
+	/// A row builds its cells (once) when its content changes or when its row presenter applies its template, and
+	/// only once it knows that presenter; it adds cells for columns added later only while it has the presenter.
+	/// With the lean row template, rows prepared before the table's columns arrive (or before the row picked up its
+	/// presenter) can end up with no cells, showing just the item's type name until they are recycled. So rows are
+	/// checked after they are prepared, when they load, and when the columns change, and rebuilt if short of cells.
+	/// </summary>
+	private void EnsureRowCellsSoon( TableViewRow row )
+	{
+		DispatcherQueue.TryEnqueue( () =>
+		{
+			if( !RepairRowCells( row ) && row.RowPresenter is null )
+			{
+				void OnRowLoaded( object sender, RoutedEventArgs e )
+				{
+					row.Loaded -= OnRowLoaded;
+					RepairRowCells( row );
+				}
+				row.Loaded += OnRowLoaded;
+			}
+		} );
+	}
+
+	private void RepairAllRowCellsSoon()
+		=> DispatcherQueue.TryEnqueue( () =>
+		{
+			foreach( TableViewRow row in _realizedRows )
+				RepairRowCells( row );
+		} );
+
+	/// <summary>Rebuilds a row's cells when it has fewer than the visible columns; false if it can't yet (no presenter).</summary>
+	private bool RepairRowCells( TableViewRow row )
+	{
+		if( row.RowPresenter is null || row.TableView is null )
+			return false;
+		int visibleColumns = 0;
+		foreach( TableViewColumn column in Columns )
+		{
+			if( column.Visibility == Visibility.Visible )
+				visibleColumns++;
+		}
+		if( visibleColumns == 0 || row.Cells.Count >= visibleColumns )
+			return true;
+		try
+		{
+			EnsureCellsFlag( row ) = true;
+			CallEnsureCells( row );
+		}
+		catch( Exception ex ) when( ex is MissingMethodException or MissingFieldException )
+		{
+			// a WinUI.TableView without these members: nothing to repair with
+		}
+		return true;
+	}
+
+	/// <summary>TableViewRow.EnsureCells and its _ensureCells flag are internal/private in WinUI.TableView 1.5.</summary>
+	[UnsafeAccessor( UnsafeAccessorKind.Method, Name = "EnsureCells" )]
+	private static extern void CallEnsureCells( TableViewRow row );
+
+	[UnsafeAccessor( UnsafeAccessorKind.Field, Name = "_ensureCells" )]
+	private static extern ref bool EnsureCellsFlag( TableViewRow row );
+#endif
 
 	protected override void ClearContainerForItemOverride( DependencyObject element, object item )
 	{

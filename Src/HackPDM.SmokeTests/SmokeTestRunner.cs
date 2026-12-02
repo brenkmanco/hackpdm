@@ -50,6 +50,9 @@ namespace HackPDM.SmokeTests;
 ///   HACKPDM_SMOKE_TIMEOUT       overall timeout in seconds (default 240)
 ///   HACKPDM_SMOKE_PERF          1/true: after opening the directory, measure UI responsiveness and stop (read-only)
 ///   HACKPDM_SMOKE_GROUPING      0/1: show the entries list as a table or grouped (default: the saved setting)
+///   HACKPDM_SMOKE_A11Y          1 (with HACKPDM_SMOKE_PERF): screenshot the main pages with accessibility settings changed
+///   HACKPDM_SMOKE_TEXT_SIZE     Small | Medium | Large | ExtraLarge for HACKPDM_SMOKE_A11Y (default ExtraLarge)
+///   HACKPDM_SMOKE_A11Y_EXTRAS   0: leave High-contrast text and Comfortable row spacing off for HACKPDM_SMOKE_A11Y
 /// </remarks>
 internal static class SmokeTestRunner
 {
@@ -419,6 +422,39 @@ internal static class SmokeTestRunner
 		page.SelectEntriesForTest( vm.Entries[ 1 ], vm.Entries[ 2 ], vm.Entries[ 4 ] );
 		string shot = await SaveScreenshotAsync( page, "entries" );
 
+		// HACKPDM_SMOKE_A11Y=1: the main pages with accessibility settings changed live (HACKPDM_SMOKE_TEXT_SIZE picks the
+		// text size, default Extra large; HACKPDM_SMOKE_A11Y_EXTRAS=0 leaves contrast and row spacing off)
+		if( Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_A11Y" ) == "1" )
+		{
+			TextSize size = Enum.TryParse( Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_TEXT_SIZE" ), out TextSize parsed ) ? parsed : TextSize.ExtraLarge;
+			bool extras = Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_A11Y_EXTRAS" ) != "0";
+			AccessibilityService.SetTextSize( size );
+			AccessibilityService.SetHighContrastText( extras );
+			AccessibilityService.SetComfortableRowSpacing( extras );
+			await Task.Delay( 600 );
+			shot += await SaveScreenshotAsync( page, $"{size}-entries" );
+			var frame = HackApp.HomePage!.ContentFrame;
+			async Task Page<T>( NavigatePageMenu menu, string name, Action<T>? prepare = null ) where T : UIElement
+			{
+				AppComposition.Navigation.NavigateTo( menu );
+				await WaitUntil( () => frame.Content is T and FrameworkElement { IsLoaded: true }, $"{typeof( T ).Name} shown" );
+				prepare?.Invoke( (T)frame.Content );
+				await Task.Delay( 600 );
+				shot += await SaveScreenshotAsync( (UIElement)frame.Content, $"{size}-{name}" );
+			}
+			await Page<ApplicationSettingsView>( NavigatePageMenu.Settings, "accessibility-settings",
+				p => p.SelectSection( ApplicationSettingsView.AccessibilitySectionKey ) );
+			await Page<ApplicationSettingsView>( NavigatePageMenu.Settings, "theme-settings",
+				p => p.SelectSection( ApplicationSettingsView.ThemeSectionKey ) );
+			await Page<DependencyGraphView>( NavigatePageMenu.DependencyGraph, "graph" );
+			await Page<ProfileManagerView>( NavigatePageMenu.ProfileManager, "profile-manager" );
+			await Page<HackFileManagerView>( NavigatePageMenu.HackFileManager, "entries-again" );
+			AccessibilityService.SetTextSize( TextSize.Medium );
+			AccessibilityService.SetHighContrastText( false );
+			AccessibilityService.SetComfortableRowSpacing( false );
+			return shot;
+		}
+
 		// away to the parent folder and back (the rows come from the session cache)
 		string reopen = "no parent folder";
 		if( directory.Parent is { DirectoryId: > 0 } parent )
@@ -607,6 +643,9 @@ internal static class SmokeTestRunner
 		settingsPage.SelectSection( "Status" );
 		await Task.Delay( 250 );
 		saved.Add( await SaveScreenshotAsync( settingsPage, "status-settings" ) );
+		settingsPage.SelectSection( ApplicationSettingsView.AccessibilitySectionKey );
+		await Task.Delay( 250 );
+		saved.Add( await SaveScreenshotAsync( settingsPage, "accessibility-settings" ) );
 
 		// Exercise Graph -> FileManager locate navigation
 		AppComposition.Navigation.NavigateTo( NavigatePageMenu.DependencyGraph );
