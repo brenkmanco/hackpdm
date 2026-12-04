@@ -414,9 +414,11 @@ public static class HackLogger
 
 				if( _cachedFileBytes >= _maxFileBytes )
 				{
-					RotateLogFile( dir, _cachedBasePath );
-					_cachedFileBytes = 0;
-					needsPrune = true;
+					if( TryRotateLogFile( dir, _cachedBasePath ) )
+					{
+						_cachedFileBytes = 0;
+						needsPrune = true;
+					}
 				}
 
 				File.AppendAllText( _cachedBasePath, payload, Encoding.UTF8 );
@@ -435,17 +437,34 @@ public static class HackLogger
 		}
 	}
 
-	private static void RotateLogFile( string dir, string basePath )
+	private static bool TryRotateLogFile( string dir, string basePath )
 	{
 		string stem = Path.GetFileNameWithoutExtension( basePath );
 		int suffix = 1;
-		string rotated;
-		do
+		for( int attempt = 0; attempt < 16; attempt++ )
 		{
-			rotated = Path.Combine( dir, $"{stem}.{suffix++}.log" );
+			string rotated;
+			do
+			{
+				rotated = Path.Combine( dir, $"{stem}.{suffix++}.log" );
+			}
+			while( File.Exists( rotated ) );
+
+			try
+			{
+				File.Move( basePath, rotated );
+				return true;
+			}
+			catch( IOException ) when( File.Exists( rotated ) )
+			{
+				// Another writer/process claimed that suffix; try the next one.
+			}
+			catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
+			{
+				return false;
+			}
 		}
-		while( File.Exists( rotated ) );
-		File.Move( basePath, rotated );
+		return false;
 	}
 
 	private static void PruneOldLogs( string dir )

@@ -95,6 +95,7 @@ public sealed partial class ThemeEditorViewModel : ObservableObject
 	}
 
 	public ObservableCollection<ThemeColorItem> Colors { get; } = [];
+	public ObservableCollection<ThemeColorItem> DisplayedColors { get; } = [];
 
 	public string SavePath => _theme.SavePath;
 
@@ -138,6 +139,18 @@ public sealed partial class ThemeEditorViewModel : ObservableObject
 	[ObservableProperty]
 	[NotifyCanExecuteChangedFor( nameof( SaveCommand ), nameof( RevertCommand ) )]
 	public partial bool IsSaving { get; set; }
+
+	[ObservableProperty] public partial bool IsColorListLoaded { get; set; }
+	[ObservableProperty] public partial bool IsPickerLoaded { get; set; }
+	[ObservableProperty] public partial bool IsPreviewTopLoaded { get; set; }
+	[ObservableProperty] public partial bool IsPreviewButtonsLoaded { get; set; }
+	[ObservableProperty] public partial bool IsPreviewMiddleLoaded { get; set; }
+	[ObservableProperty] public partial bool IsPreviewInputs2Loaded { get; set; }
+	[ObservableProperty] public partial bool IsPreviewNavLoaded { get; set; }
+	[ObservableProperty] public partial bool IsPreviewListsLoaded { get; set; }
+	[ObservableProperty] public partial bool IsPreviewTreeLoaded { get; set; }
+	[ObservableProperty] public partial bool IsPreviewTableLoaded { get; set; }
+	[ObservableProperty] public partial bool IsPreviewStatusLoaded { get; set; }
 
 	partial void OnSelectedPaletteIndexChanged( int value )
 	{

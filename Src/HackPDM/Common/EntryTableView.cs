@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 using HackPDM.Themes;
@@ -102,6 +103,14 @@ public sealed partial class EntryTableView : TableView
 	private bool _clearJustAddedScheduled;
 	private readonly HashSet<object> _justAddedByTableView = [];
 	private List<object>? _expectedSelectionAfterRelease;
+#if !WINDOWS
+	private const long CellRepairFrameBudgetMs = 4;
+	private readonly Queue<TableViewRow> _pendingCellRepairs = new();
+	private readonly HashSet<TableViewRow> _pendingCellRepairSet = [];
+	private readonly HashSet<TableViewRow> _repairLoadedHooked = [];
+	private bool _cellRepairScheduled;
+	private long _visibilityCallbackToken;
+#endif
 
 	/// <summary>True while a batched programmatic or pointer selection change is mutating <see cref="ListViewBase.SelectedItems"/>.</summary>
 	public bool IsUpdatingSelection => _isUpdatingSelection;
@@ -157,30 +166,77 @@ public sealed partial class EntryTableView : TableView
 			_themeSubscribed = true;
 			AppComposition.Theme.ThemeChanged += OnAppThemeChanged;
 		}
+#if !WINDOWS
+		if( _visibilityCallbackToken == 0 )
+			_visibilityCallbackToken = RegisterPropertyChangedCallback( VisibilityProperty, OnVisibilityPropertyChanged );
+#endif
 		RefreshAllRowHighlights();
 		DropHeaderShadows();
 	}
 
+#if !WINDOWS
+	private EventHandler<object>? _headerShadowLayoutHandler;
+
+	private void OnVisibilityPropertyChanged( DependencyObject sender, DependencyProperty dp )
+	{
+		if( Visibility == Visibility.Visible )
+		{
+			RepairAllRowCellsSoon();
+			DropHeaderShadows();
+		}
+	}
+#endif
+
 	/// <summary>
 	/// The header's column drop indicator carries a <see cref="ThemeShadow"/>. On Uno a shadowed element makes
 	/// the compositor walk the silhouette of the visuals around it on every frame, even while the indicator is
-	/// collapsed. The header is templated during layout, so this retries on layout passes until it has run.
+	/// collapsed. The header is templated during layout, so this checks on a Low-priority turn first and only
+	/// retries on layout passes if needed.
 	/// </summary>
 	private void DropHeaderShadows()
 	{
 #if !WINDOWS
-		if( _headerShadowsDropped )
+		if( _headerShadowsDropped || _headerShadowLayoutHandler is not null )
 			return;
-		int attempts = 0;
-		void OnLayoutUpdated( object? sender, object e )
+
+		void AttachLayoutFallback()
 		{
-			if( TryDropHeaderShadows() || ++attempts > 50 )
+			if( _headerShadowsDropped || _headerShadowLayoutHandler is not null )
+				return;
+			int attempts = 0;
+			void OnLayoutUpdated( object? sender, object e )
 			{
-				_headerShadowsDropped = true;
-				LayoutUpdated -= OnLayoutUpdated;
+				if( Visibility != Visibility.Visible )
+					return;
+				if( TryDropHeaderShadows() || ++attempts >= 10 )
+				{
+					_headerShadowsDropped = true;
+					LayoutUpdated -= OnLayoutUpdated;
+					_headerShadowLayoutHandler = null;
+				}
 			}
+			_headerShadowLayoutHandler = OnLayoutUpdated;
+			LayoutUpdated += OnLayoutUpdated;
 		}
-		LayoutUpdated += OnLayoutUpdated;
+
+		if( DispatcherQueue is { } dq )
+		{
+			dq.TryEnqueue( Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+			{
+				if( _headerShadowsDropped )
+					return;
+				if( Visibility == Visibility.Visible && TryDropHeaderShadows() )
+				{
+					_headerShadowsDropped = true;
+					return;
+				}
+				AttachLayoutFallback();
+			} );
+		}
+		else
+		{
+			AttachLayoutFallback();
+		}
 #endif
 	}
 
@@ -220,6 +276,22 @@ public sealed partial class EntryTableView : TableView
 			AppComposition.Theme.ThemeChanged -= OnAppThemeChanged;
 		}
 		SetHoveredRow( null );
+#if !WINDOWS
+		if( _visibilityCallbackToken != 0 )
+		{
+			UnregisterPropertyChangedCallback( VisibilityProperty, _visibilityCallbackToken );
+			_visibilityCallbackToken = 0;
+		}
+		if( _headerShadowLayoutHandler is { } handler )
+		{
+			LayoutUpdated -= handler;
+			_headerShadowLayoutHandler = null;
+		}
+		_pendingCellRepairs.Clear();
+		_pendingCellRepairSet.Clear();
+		_repairLoadedHooked.Clear();
+		_cellRepairScheduled = false;
+#endif
 	}
 
 	private void OnAppThemeChanged()
@@ -412,31 +484,86 @@ public sealed partial class EntryTableView : TableView
 	/// A row builds its cells (once) when its content changes or when its row presenter applies its template, and
 	/// only once it knows that presenter; it adds cells for columns added later only while it has the presenter.
 	/// With the lean row template, rows prepared before the table's columns arrive (or before the row picked up its
-	/// presenter) can end up with no cells, showing just the item's type name until they are recycled. So rows are
-	/// checked after they are prepared, when they load, and when the columns change, and rebuilt if short of cells.
+	/// presenter) can end up with no cells, showing just the item's type name until they are recycled.
+	/// Repairs are coalesced into a single frame-budgeted (&lt;= 8ms) queue so bulk loads yield cleanly to UI probes.
 	/// </summary>
 	private void EnsureRowCellsSoon( TableViewRow row )
 	{
-		DispatcherQueue.TryEnqueue( () =>
+		if( _pendingCellRepairSet.Add( row ) )
 		{
-			if( !RepairRowCells( row ) && row.RowPresenter is null )
-			{
-				void OnRowLoaded( object sender, RoutedEventArgs e )
-				{
-					row.Loaded -= OnRowLoaded;
-					RepairRowCells( row );
-				}
-				row.Loaded += OnRowLoaded;
-			}
-		} );
+			_pendingCellRepairs.Enqueue( row );
+			ScheduleCellRepairDrain();
+		}
 	}
 
 	private void RepairAllRowCellsSoon()
-		=> DispatcherQueue.TryEnqueue( () =>
+	{
+		bool added = false;
+		foreach( TableViewRow row in _realizedRows )
 		{
-			foreach( TableViewRow row in _realizedRows )
-				RepairRowCells( row );
-		} );
+			if( _pendingCellRepairSet.Add( row ) )
+			{
+				_pendingCellRepairs.Enqueue( row );
+				added = true;
+			}
+		}
+		if( added )
+			ScheduleCellRepairDrain();
+	}
+
+	private void ScheduleCellRepairDrain()
+	{
+		if( _cellRepairScheduled )
+			return;
+		if( DispatcherQueue is not { } dq )
+			return;
+		_cellRepairScheduled = true;
+		if( !dq.TryEnqueue( Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, DrainCellRepairs ) )
+			_cellRepairScheduled = false;
+	}
+
+	private void DrainCellRepairs()
+	{
+		_cellRepairScheduled = false;
+		if( _pendingCellRepairs.Count == 0 || Visibility != Visibility.Visible )
+			return;
+
+		Stopwatch sw = Stopwatch.StartNew();
+		int processedInSlice = 0;
+
+		while( _pendingCellRepairs.Count > 0 )
+		{
+			if( processedInSlice > 0 && sw.ElapsedMilliseconds >= CellRepairFrameBudgetMs )
+			{
+				ScheduleCellRepairDrain();
+				return;
+			}
+
+			TableViewRow row = _pendingCellRepairs.Dequeue();
+			_pendingCellRepairSet.Remove( row );
+			if( !_realizedRows.Contains( row ) )
+				continue;
+
+			if( !row.IsLoaded || row.RowPresenter is null )
+			{
+				if( _repairLoadedHooked.Add( row ) )
+				{
+					void OnRowLoaded( object sender, RoutedEventArgs e )
+					{
+						row.Loaded -= OnRowLoaded;
+						_repairLoadedHooked.Remove( row );
+						if( _realizedRows.Contains( row ) )
+							EnsureRowCellsSoon( row );
+					}
+					row.Loaded += OnRowLoaded;
+				}
+				continue;
+			}
+
+			RepairRowCells( row );
+			processedInSlice++;
+		}
+	}
 
 	/// <summary>Rebuilds a row's cells when it has fewer than the visible columns; false if it can't yet (no presenter).</summary>
 	private bool RepairRowCells( TableViewRow row )
@@ -503,39 +630,17 @@ public sealed partial class EntryTableView : TableView
 
 	private bool ApplyExtendedSelection( object item, int index, bool ctrl, bool shift )
 	{
-		if( shift )
-		{
-			int anchor = _anchorIndex >= 0 && _anchorIndex < Items.Count ? _anchorIndex : index;
-			int start = Math.Min( anchor, index );
-			int end = Math.Max( anchor, index );
-
-			List<object> target = [];
-			HashSet<object> seen = [];
-			if( ctrl )
-			{
-				foreach( object existing in SelectedItems )
-				{
-					if( seen.Add( existing ) )
-						target.Add( existing );
-				}
-			}
-			for( int i = start; i <= end && i < Items.Count; i++ )
-			{
-				if( Items[ i ] is { } rowItem && seen.Add( rowItem ) )
-					target.Add( rowItem );
-			}
-			return ApplySelection( target, anchorIndex: anchor, reconcileOnRelease: true, refreshIfUnchanged: false );
-		}
-
-		if( ctrl )
+		var (target, nextAnchor) = EntrySelectionLogic.ComputeExtendedSelection(
+			Items, SelectedItems, _anchorIndex, index, item, ctrl, shift, _justAddedByTableView );
+		if( !shift && ctrl )
 			return ToggleItemSelection( item, index );
-
-		return ApplySelection( [ item ], anchorIndex: index, reconcileOnRelease: true, refreshIfUnchanged: false );
+		return ApplySelection( target, anchorIndex: nextAnchor, reconcileOnRelease: true, refreshIfUnchanged: false );
 	}
 
 	private bool ToggleItemSelection( object item, int index )
 	{
-		bool wasSelectedBeforePress = SelectedItems.Contains( item ) && !_justAddedByTableView.Contains( item );
+		var (_, _, wasSelectedBeforePress) = EntrySelectionLogic.ComputeToggleSelection(
+			SelectedItems, item, _justAddedByTableView.Contains( item ) );
 		_anchorIndex = index;
 
 		if( SelectionMode == ListViewSelectionMode.Single )
@@ -571,7 +676,7 @@ public sealed partial class EntryTableView : TableView
 	public void SetSelectionBatch( IReadOnlyList<object> items )
 	{
 		List<object> target = items is List<object> list ? list : [ .. items ];
-		ApplySelection( target, anchorIndex: _anchorIndex, reconcileOnRelease: false );
+		ApplySelection( target, anchorIndex: _anchorIndex, reconcileOnRelease: false, refreshIfUnchanged: false );
 	}
 
 	private bool ApplySelection( List<object> target, int anchorIndex, bool reconcileOnRelease, bool refreshIfUnchanged = true )
@@ -664,6 +769,12 @@ public sealed partial class EntryTableView : TableView
 	{
 		RowHighlightHost host = _rowHosts.GetOrCreateValue( row );
 		host.PendingItem = item;
+
+		if( !host.IsAttached && !row.IsLoaded && VisualTreeHelper.GetChildrenCount( row ) == 0 )
+		{
+			ScheduleDeferredHighlightAttach( row, host );
+			return;
+		}
 
 		if( !TryEnsureHostAttached( row, host ) )
 		{
@@ -775,7 +886,7 @@ public sealed partial class EntryTableView : TableView
 				if( DispatcherQueue is { } loadedQueue )
 				{
 					host.DeferredHooked = true;
-					if( !loadedQueue.TryEnqueue( Reapply ) )
+					if( !loadedQueue.TryEnqueue( Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Reapply ) )
 						host.DeferredHooked = false;
 				}
 			};
@@ -784,7 +895,7 @@ public sealed partial class EntryTableView : TableView
 		}
 		else if( DispatcherQueue is { } queue )
 		{
-			if( !queue.TryEnqueue( Reapply ) )
+			if( !queue.TryEnqueue( Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Reapply ) )
 				host.DeferredHooked = false;
 		}
 		else
@@ -809,34 +920,45 @@ public sealed partial class EntryTableView : TableView
 			row.ApplyTemplate();
 
 		TableViewRowPresenter? rowPresenter = null;
-		Queue<DependencyObject> queue = new();
-		queue.Enqueue( row );
-		while( queue.Count > 0 )
+		// O(1) fast path for LeanTableViewRowStyle (TableViewRow -> Grid -> TableViewRowPresenter)
+		if( VisualTreeHelper.GetChildrenCount( row ) == 1
+			&& VisualTreeHelper.GetChild( row, 0 ) is Grid leanGrid
+			&& VisualTreeHelper.GetChildrenCount( leanGrid ) == 1
+			&& VisualTreeHelper.GetChild( leanGrid, 0 ) is TableViewRowPresenter leanPresenter )
 		{
-			DependencyObject current = queue.Dequeue();
-			if( current is TableViewRowPresenter presenter )
+			rowPresenter = leanPresenter;
+		}
+		else
+		{
+			Queue<DependencyObject> queue = new();
+			queue.Enqueue( row );
+			while( queue.Count > 0 )
 			{
-				rowPresenter ??= presenter;
-				continue;
-			}
+				DependencyObject current = queue.Dequeue();
+				if( current is TableViewRowPresenter presenter )
+				{
+					rowPresenter ??= presenter;
+					continue;
+				}
 #if WINDOWS
-			if( current is ListViewItemPresenter chrome )
-			{
-				Brush transparent = EnsureTransparentBrush();
-				chrome.PointerOverBackground = transparent;
-				chrome.SelectedBackground = transparent;
-				chrome.SelectedPointerOverBackground = transparent;
-				chrome.PressedBackground = transparent;
-				chrome.SelectedPressedBackground = transparent;
-				chrome.SelectionIndicatorVisualEnabled = false;
-			}
+				if( current is ListViewItemPresenter chrome )
+				{
+					Brush transparent = EnsureTransparentBrush();
+					chrome.PointerOverBackground = transparent;
+					chrome.SelectedBackground = transparent;
+					chrome.SelectedPointerOverBackground = transparent;
+					chrome.PressedBackground = transparent;
+					chrome.SelectedPressedBackground = transparent;
+					chrome.SelectionIndicatorVisualEnabled = false;
+				}
 #else
-			if( current is Border border && border.Name is "SelectionBackground" or "SelectionIndicator" )
-				border.Visibility = Visibility.Collapsed;
+				if( current is Border border && border.Name is "SelectionBackground" or "SelectionIndicator" )
+					border.Visibility = Visibility.Collapsed;
 #endif
-			int count = VisualTreeHelper.GetChildrenCount( current );
-			for( int i = 0; i < count; i++ )
-				queue.Enqueue( VisualTreeHelper.GetChild( current, i ) );
+				int count = VisualTreeHelper.GetChildrenCount( current );
+				for( int i = 0; i < count; i++ )
+					queue.Enqueue( VisualTreeHelper.GetChild( current, i ) );
+			}
 		}
 
 		if( rowPresenter is null )
@@ -923,22 +1045,7 @@ public sealed partial class EntryTableView : TableView
 	}
 
 	private bool SelectionMatches( List<object> expected )
-	{
-		if( SelectedItems.Count != expected.Count )
-			return false;
-		if( expected.Count == 0 )
-			return true;
-		if( expected.Count == 1 )
-			return ReferenceEquals( SelectedItems[ 0 ], expected[ 0 ] );
-
-		HashSet<object> set = [ .. SelectedItems ];
-		foreach( object item in expected )
-		{
-			if( !set.Contains( item ) )
-				return false;
-		}
-		return true;
-	}
+		=> EntrySelectionLogic.SelectionMatches( SelectedItems, expected );
 
 	private static bool IsKeyDown( PointerRoutedEventArgs e, VirtualKeyModifiers modifierFlag, VirtualKey key )
 	{

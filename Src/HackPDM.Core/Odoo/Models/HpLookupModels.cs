@@ -221,7 +221,7 @@ public sealed class HpType : HpRecord<HpType>, IOdooModel<HpType>
 public sealed class HpUser : HpRecord<HpUser>, IOdooModel<HpUser>
 {
 	public static string ModelName => "res.users";
-	public static string[] AllFields { get; } = [ nameof( name ), nameof( login ), nameof( email ), nameof( signature ), nameof( login_date ), nameof( active ), nameof( company_id ) ];
+	public static string[] AllFields { get; } = [ nameof( name ), nameof( active ) ];
 
 	public string? name { get; set; }
 	public string? login { get; set; }

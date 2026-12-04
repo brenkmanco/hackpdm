@@ -2,21 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Input;
 
 using HackPDM.Common;
 using HackPDM.Core.Automation;
-using HackPDM.Core.Configuration;
-using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
-using HackPDM.FileManager;
-using HackPDM.Login;
 using HackPDM.Shell;
 
 using Microsoft.UI.Xaml;
@@ -24,7 +18,7 @@ using Microsoft.UI.Xaml;
 namespace HackPDM.Automation;
 
 /// <summary>Registers the commands that drive the desktop UI: navigation, panels, the visual tree, dialogs, view models and the file manager.</summary>
-internal static class UiAutomationCommands
+internal static partial class UiAutomationCommands
 {
 	private const AutomationHints UiRead = AutomationHints.ReadOnly | AutomationHints.RequiresUi;
 	private const AutomationHints UiChange = AutomationHints.ChangesUi | AutomationHints.RequiresUi;
@@ -97,10 +91,10 @@ internal static class UiAutomationCommands
 			"Goes back to the previously shown page (the rail's back button).",
 			null,
 			UiChange,
-			( _, _, token ) => UiThread.RunAsync<object?>( () =>
+			( _, _, token ) => UiThread.RunAsync<object?>( async () =>
 			{
 				HomeView home = HackApp.HomePage ?? throw new AutomationException( AutomationErrorCodes.UiUnavailable, "the home page is not loaded" );
-				home.GoBack();
+				await home.GoBackAsync();
 				return CurrentNav();
 			}, token ) );
 
@@ -116,22 +110,22 @@ internal static class UiAutomationCommands
 				{
 					IDialogService d = AppComposition.Dialogs;
 					string action = a.RequiredString( "action" ).ToLowerInvariant();
-					Action run = ( panel, action ) switch
+					Func<Task> run = ( panel, action ) switch
 					{
-						( "status", "show" ) => d.ShowStatusWindow,
-						( "status", "close" ) => d.CloseStatusWindow,
-						( "status", "toggle" ) => d.ToggleStatusWindow,
-						( "status", "detach" ) => d.DetachStatusWindow,
-						( "status", "dock" ) => d.DockStatusWindow,
-						( "status", "minimal" ) => () => d.SetStatusMinimalMode( true ),
-						( "status", "full" ) => d.ShowFullStatusWindow,
-						( "search", "show" ) => d.ShowSearchWindow,
-						( "search", "close" ) => d.CloseSearchWindow,
-						( "search", "toggle" ) => d.ToggleSearchWindow,
-						( "search", "detach" ) => d.DetachSearchWindow,
-						( "search", "dock" ) => d.DockSearchWindow,
-						( "search", "minimal" ) => () => d.SetSearchMinimalMode( true ),
-						( "search", "full" ) => d.ShowFullSearchWindow,
+						( "status", "show" ) => () => { d.ShowStatusWindow(); return Task.CompletedTask; },
+						( "status", "close" ) => () => { d.CloseStatusWindow(); return Task.CompletedTask; },
+						( "status", "toggle" ) => () => { d.ToggleStatusWindow(); return Task.CompletedTask; },
+						( "status", "detach" ) => () => d.DetachStatusWindowAsync( token ),
+						( "status", "dock" ) => () => { d.DockStatusWindow(); return Task.CompletedTask; },
+						( "status", "minimal" ) => () => { d.SetStatusMinimalMode( true ); return Task.CompletedTask; },
+						( "status", "full" ) => () => { d.ShowFullStatusWindow(); return Task.CompletedTask; },
+						( "search", "show" ) => () => { d.ShowSearchWindow(); return Task.CompletedTask; },
+						( "search", "close" ) => () => { d.CloseSearchWindow(); return Task.CompletedTask; },
+						( "search", "toggle" ) => () => { d.ToggleSearchWindow(); return Task.CompletedTask; },
+						( "search", "detach" ) => () => d.DetachSearchWindowAsync( token ),
+						( "search", "dock" ) => () => { d.DockSearchWindow(); return Task.CompletedTask; },
+						( "search", "minimal" ) => () => { d.SetSearchMinimalMode( true ); return Task.CompletedTask; },
+						( "search", "full" ) => () => { d.ShowFullSearchWindow(); return Task.CompletedTask; },
 						_ => throw AutomationArgs.Invalid( "action", "show, close, toggle, detach, dock, minimal or full" ),
 					};
 					await UiThread.RunAsync( run, token );
@@ -297,14 +291,15 @@ internal static class UiAutomationCommands
 			UiRead,
 			async ( a, _, token ) =>
 			{
-				(byte[] png, int w, int h) = await UiThread.RunAsync( async () =>
+				(byte[] bgra, int w, int h) = await UiThread.RunAsync( async () =>
 				{
 					UIElement target = a.String( "element_id" ) is { Length: > 0 } eid
 						? UiInspector.Resolve( eid )
 						: ( a.Int( "window_id" ) is int wid ? AutomationWindows.Find( wid ) : HackApp.Window )?.Content
 							?? throw new AutomationException( AutomationErrorCodes.NotFound, "no such window" );
-					return await UiInspector.CaptureAsync( target );
+					return await UiInspector.CapturePixelsAsync( target );
 				}, token );
+				byte[] png = await Task.Run( () => Core.Automation.PngEncoder.FromBgra( bgra, w, h ), token );
 				string? saved = null;
 				if( a.String( "save_path" ) is { Length: > 0 } path )
 				{
@@ -360,7 +355,7 @@ internal static class UiAutomationCommands
 			s => s.Integer( "id", "Dialog id from dialogs.list (default: newest)" )
 				.String( "result", "Button to press", required: true, @enum: [ "OK", "Cancel", "Yes", "No", "Retry", "Abort", "Ignore", "TryAgain", "Continue" ] ),
 			UiAct,
-			( a, ctx, token ) => UiThread.RunAsync( () =>
+			( a, _, token ) => UiThread.RunAsync( () =>
 			{
 				IReadOnlyList<MessageBox.OpenDialog> open = MessageBox.OpenDialogs;
 				if( open.Count == 0 )
@@ -440,7 +435,7 @@ internal static class UiAutomationCommands
 				.String( "property", "Property name", required: true )
 				.Any( "value", "New value", required: true ),
 			UiChange,
-			( a, ctx, token ) => UiThread.RunAsync( () => ViewModelAutomation.SetProperty( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "property" ), a.Required( "value" ) ), token ) );
+			( a, _, token ) => UiThread.RunAsync( () => ViewModelAutomation.SetProperty( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "property" ), a.Required( "value" ) ), token ) );
 
 		r.Register(
 			"vm.invoke",
@@ -501,240 +496,6 @@ internal static class UiAutomationCommands
 		};
 	}
 
-	// ------------------------------------------------------------------ file manager
-
-	private static HackFileManagerView RequireFileManager()
-		=> HackApp.HomePage?.ContentFrame.Content as HackFileManagerView
-			?? throw new AutomationException( AutomationErrorCodes.NotFound, "the file manager is not open; call nav.go {page: HackFileManager} (requires login)" );
-
-	private static readonly string[] FileManagerActions = typeof( HackFileManagerViewModel )
-		.GetProperties( BindingFlags.Public | BindingFlags.Instance )
-		.Where( p => typeof( ICommand ).IsAssignableFrom( p.PropertyType ) )
-		.Select( p => p.Name.EndsWith( "Command", StringComparison.Ordinal ) ? p.Name[ ..^"Command".Length ] : p.Name )
-		.OrderBy( n => n, StringComparer.Ordinal )
-		.ToArray();
-
-	private static void RegisterFileManager( AutomationRegistry r )
-	{
-		r.Register(
-			"file_manager.state",
-			"File manager state",
-			"What the file manager shows: selected folder, loading flags, counts, the selected entries, the open detail tab, grouping/sort, and the first rows of the entry list.",
-			s => s.Integer( "rows", "How many entry rows to include", @default: 50, minimum: 0, maximum: 5000 ),
-			UiRead,
-			( a, _, token ) => UiThread.RunAsync<object?>( () =>
-			{
-				HackFileManagerViewModel vm = RequireFileManager().ViewModel;
-				int rows = a.Int( "rows", 50 );
-				return (object)new
-				{
-					selectedDirectory = vm.SelectedDirectory,
-					vm.IsTreeLoaded,
-					vm.IsTreeLoading,
-					vm.IsListLoaded,
-					vm.IsEntriesLoading,
-					vm.EntriesLoadingStatus,
-					vm.IsEmptyDirectory,
-					labels = new[] { vm.EntriesLabel, vm.EntriesLabelLocal, vm.EntriesLabelRemote, vm.EntriesLabelModified },
-					vm.SelectionLabel,
-					vm.ShowInactive,
-					vm.IsGroupingEnabled,
-					vm.GroupField,
-					sort = vm.EntrySort is { } sort ? new { sort.Field, sort.Descending } : null,
-					vm.SelectedDetailTab,
-					vm.HasResumableDownload,
-					selectedEntries = vm.SelectedEntries.Select( CoreAutomationCommands.EntryToJson ).ToList(),
-					entryCount = vm.Entries.Count,
-					entries = vm.Entries.Take( rows ).Select( CoreAutomationCommands.EntryToJson ).ToList(),
-					localChanges = vm.LocalChanges.Count,
-					remoteChanges = vm.RemoteChanges.Count,
-				};
-			}, token ) );
-
-		r.Register(
-			"file_manager.open_folder",
-			"Open a folder in the file manager",
-			"Navigates to the file manager and selects a folder (and optionally a file in it), like Locate in File Manager. "
-				+ "Give 'path' relative to the vault root ('/'-separated, without the root folder name), or 'directory_id'. Waits until the list has loaded.",
-			s => s.String( "path", "Folder path below the vault root, e.g. 'Projects/Bracket'" )
-				.Integer( "directory_id", "hp.directory id (alternative to path)" )
-				.String( "file_name", "Also select this file in the folder" )
-				.Integer( "timeout_ms", "Maximum wait for the list", @default: 60_000, minimum: 0, maximum: 600_000 ),
-			UiChange | AutomationHints.RequiresLogin,
-			async ( a, _, token ) =>
-			{
-				IReadOnlyList<string> segments = a.Int( "directory_id" ) is int dirId
-					? await SegmentsOfDirectoryAsync( dirId, token )
-					: ( a.String( "path" ) ?? "" ).Split( [ '/', '\\' ], StringSplitOptions.RemoveEmptyEntries );
-				Task located = await UiThread.RunAsync( () => AppComposition.LocateInFileManagerAsync( segments, a.String( "file_name" ) ), token );
-				TimeSpan timeout = TimeSpan.FromMilliseconds( a.Int( "timeout_ms", 60_000 ) );
-				await located.WaitAsync( timeout, token );
-				bool loaded = await UiThread.WaitUntilAsync( () => HackApp.HomePage?.ContentFrame.Content is HackFileManagerView v && v.ViewModel.IsListLoaded && !v.ViewModel.IsEntriesLoading, timeout, token );
-				return await UiThread.RunAsync( () =>
-				{
-					HackFileManagerViewModel vm = RequireFileManager().ViewModel;
-					return (object)new
-					{
-						loaded,
-						selectedDirectory = vm.SelectedDirectory,
-						entryCount = vm.Entries.Count,
-						selectedEntries = vm.SelectedEntries.Select( CoreAutomationCommands.EntryToJson ).ToList(),
-					};
-				}, token );
-			} );
-
-		r.Register(
-			"file_manager.select_entries",
-			"Select files",
-			"Selects rows of the current folder's entry list by entry id and/or file name (replacing the selection), as if clicked, so file_manager.action and "
-				+ "the selection-based commands act on them. Pass empty lists to clear the selection.",
-			s => s.IntegerArray( "ids", "hp.entry ids" ).StringArray( "names", "File names (case-insensitive)" ),
-			UiChange,
-			async ( a, _, token ) =>
-			{
-				IReadOnlyList<int> ids = a.IntList( "ids" );
-				HashSet<string> names = new( a.StringList( "names" ), StringComparer.OrdinalIgnoreCase );
-				return await UiThread.RunAsync( async () =>
-				{
-					HackFileManagerView view = RequireFileManager();
-					List<EntryRow> rows = view.ViewModel.Entries.Where( e => ( e.Id is int id && ids.Contains( id ) ) || ( e.Name is { } n && names.Contains( n ) ) ).ToList();
-					List<string> missing = [ .. names.Where( n => !rows.Any( e => string.Equals( e.Name, n, StringComparison.OrdinalIgnoreCase ) ) ),
-						.. ids.Where( i => !rows.Any( e => e.Id == i ) ).Select( i => $"#{i}" ) ];
-					await view.SelectEntriesForAutomationAsync( rows );
-					return (object)new { selected = rows.Select( CoreAutomationCommands.EntryToJson ).ToList(), missing };
-				}, token );
-			} );
-
-		r.Register(
-			"file_manager.action",
-			"Run a file manager action",
-			"Runs one of the file manager's commands (toolbar, folder and file context menus) on the current folder/selection, through the same code path as the UI. "
-				+ "Actions ending in 'Selected' act on the selected rows (see file_manager.select_entries); 'Directory' ones on the selected folder; 'History' ones on the selected history row. "
-				+ "Returns the outcome with status log lines and dialogs.",
-			s => s.String( "action", "Command name", required: true, @enum: FileManagerActions )
-				.Any( "parameter", "Command parameter, if it takes one" )
-				.String( "dialogs", DialogsArgDescription, @default: "auto_ok", @enum: [ "auto_ok", "auto_accept", "auto_decline", "show" ] ),
-			UiAct | AutomationHints.RequiresLogin | AutomationHints.OpenWorld,
-			( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
-			{
-				RequireFileManager();
-				JsonElement parameter = a.TryGet( "parameter", out JsonElement p ) ? p : default;
-				return ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( nameof( HackFileManagerViewModel ) ), a.RequiredString( "action" ), parameter, wait: true );
-			} ) );
-
-		r.Register(
-			"file_manager.refresh",
-			"Refresh the file manager",
-			"Reloads the folder tree and the current folder's list from the server (the Refresh button).",
-			null,
-			UiChange | AutomationHints.OpenWorld,
-			( _, _, token ) => UiThread.RunAsync( () =>
-			{
-				RequireFileManager().ViewModel.RefreshFromServer();
-				return new { refreshing = true };
-			}, token ) );
-	}
-
-	private static async Task<IReadOnlyList<string>> SegmentsOfDirectoryAsync( int directoryId, CancellationToken token )
-	{
-		Result<IReadOnlyList<OdooRow>> rows = await OdooRpc.ReadAsync( Core.Odoo.Models.HpDirectory.ModelName, [ directoryId ], [ "complete_name" ], token: token );
-		string? complete = rows.Ok && rows.Value is [ var row, .. ] ? OdooValues.ReadString( row.GetValueOrDefault( "complete_name" ) ) : null;
-		if( complete is null )
-			throw new AutomationException( AutomationErrorCodes.NotFound, $"hp.directory {directoryId} not found{( rows.Ok ? "" : $": {rows.Error}" )}" );
-		string[] parts = complete.Split( [ '\\', '/' ], StringSplitOptions.RemoveEmptyEntries );
-		return parts.Length <= 1 ? [] : parts[ 1.. ];
-	}
-
-	// ------------------------------------------------------------------ session (UI flows)
-
-	private static void RegisterSession( AutomationRegistry r )
-	{
-		r.Register(
-			"session.login",
-			"Sign in to Odoo",
-			"Signs in like the Profile Manager's 'Odoo Login' button (server check, metadata sync, client compatibility check). "
-				+ "Connection fields that are passed replace the current ones for this run; omitted ones keep the saved profile values. "
-				+ "Returns whether it succeeded and the login status messages.",
-			s => s.String( "address", "Server host name or IP" )
-				.String( "port", "Server port" )
-				.Boolean( "https", "Use HTTPS" )
-				.String( "database", "Odoo database" )
-				.String( "user", "Odoo login" )
-				.String( "password", "Odoo password or API key" )
-				.String( "vault_path", "Absolute local working folder" )
-				.Integer( "timeout_ms", "Maximum wait", @default: 120_000, minimum: 1000, maximum: 600_000 )
-				.String( "dialogs", DialogsArgDescription, @default: "auto_ok" ),
-			AutomationHints.RequiresUi | AutomationHints.OpenWorld,
-			async ( a, ctx, token ) =>
-			{
-				bool vaultChanged = false;
-				OdooDefaults odoo = OdooDefaults.Instance;
-				if( a.String( "address" ) is { } address ) odoo.OdooAddress = address;
-				if( a.String( "port" ) is { } port ) odoo.OdooPort = port;
-				if( a.Bool( "https" ) is bool https ) odoo.OdooUseHttps = https;
-				if( a.String( "database" ) is { } db ) odoo.OdooDb = db;
-				if( a.String( "user" ) is { } user ) odoo.OdooUser = user;
-				if( a.String( "password" ) is { } pass ) odoo.OdooPass = pass;
-				if( a.Has( "address" ) || a.Has( "port" ) || a.Has( "https" ) )
-					odoo.OdooUrl = OdooEndpoint.BuildUrl( odoo.OdooAddress?.Trim() ?? "", odoo.OdooPort?.Trim() ?? "", odoo.OdooUseHttps );
-				if( a.String( "vault_path" ) is { Length: > 0 } vault )
-				{
-					Directory.CreateDirectory( vault );
-					HackDefaults.Instance.PwaPathAbsolute = vault;
-					vaultChanged = true;
-				}
-				if( vaultChanged )
-					await AppComposition.OnVaultPathChangedAsync();
-
-				await UiThread.RunAsync( () => AppComposition.Navigation.NavigateTo( NavigatePageMenu.ProfileManager ), token );
-				await UiThread.WaitUntilAsync( () => HackApp.HomePage?.ContentFrame.Content is ProfileManagerView, TimeSpan.FromSeconds( 10 ), token );
-				object? outcome = await RunInUiScopeAsync( a, ctx, token, () =>
-					ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( nameof( ProfileManagerViewModel ) ), "Login", default, wait: true ) ).WaitAsync( TimeSpan.FromMilliseconds( a.Int( "timeout_ms", 120_000 ) ), token );
-				bool loggedIn = AppComposition.Session.IsLoggedIn && OdooDefaults.Instance.OdooId > 0;
-				ctx.Emit( "session.changed", new { loggedIn } );
-				return new
-				{
-					loggedIn,
-					loginError = OdooDefaults.Instance.LoginError,
-					versionMismatch = AppComposition.Session.VersionMismatchMessage,
-					messages = AppComposition.Session.LastErrors.TakeLast( 15 ).Select( m => new { status = m.Status.ToString(), m.Category, m.Message } ).ToList(),
-					outcome,
-				};
-			} );
-
-		r.Register(
-			"session.logout",
-			"Sign out",
-			"Signs out of the Odoo session (Profile Manager's Sign out).",
-			null,
-			AutomationHints.RequiresUi | AutomationHints.ChangesUi,
-			async ( a, ctx, token ) =>
-			{
-				await UiThread.RunAsync( () => AppComposition.Navigation.NavigateTo( NavigatePageMenu.ProfileManager ), token );
-				await UiThread.WaitUntilAsync( () => HackApp.HomePage?.ContentFrame.Content is ProfileManagerView, TimeSpan.FromSeconds( 10 ), token );
-				object? outcome = await RunInUiScopeAsync( a, ctx, token, () =>
-					ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( nameof( ProfileManagerViewModel ) ), "Logout", default, wait: true ) );
-				ctx.Emit( "session.changed", new { loggedIn = AppComposition.Session.IsLoggedIn } );
-				return new { loggedIn = AppComposition.Session.IsLoggedIn, outcome };
-			} );
-
-		r.Register(
-			"session.apply_profile",
-			"Load a connection profile",
-			"Applies a saved HackPDM profile JSON file (server, database, user, vault path, optionally password) like Profile Manager's Load. Call session.login afterwards.",
-			s => s.String( "path", "Absolute path of the profile .json", required: true ),
-			AutomationHints.RequiresUi,
-			async ( a, _, token ) =>
-			{
-				SavedProfileData profile = await ProfileStore.ReadAsync( a.RequiredString( "path" ) )
-					?? throw new AutomationException( AutomationErrorCodes.InvalidArguments, "the file is not a HackPDM profile" );
-				await ProfileStore.ApplyAsync( profile, token );
-				await AppComposition.OnVaultPathChangedAsync();
-				OdooDefaults odoo = OdooDefaults.Instance;
-				return new { applied = true, odoo.OdooUrl, odoo.OdooDb, odoo.OdooUser, vault = PwaPaths.Vault, hasPassword = !string.IsNullOrEmpty( odoo.OdooPass ) };
-			} );
-	}
-
 	// ------------------------------------------------------------------ operations
 
 	private static void RegisterOperations( AutomationRegistry r )
@@ -745,14 +506,14 @@ internal static class UiAutomationCommands
 			"Cancels the PDM operation in progress (download, commit, checkout …), like the status panel's Cancel button.",
 			s => s.Boolean( "silent", "Cancel without the confirmation notice", @default: true ),
 			AutomationHints.RequiresUi,
-			( a, _ ) =>
+			( a, _, token ) => UiThread.RunAsync<object?>( () =>
 			{
 				if( a.Bool( "silent", true ) )
 					AppComposition.Reporter.CancelSilent();
 				else
 					AppComposition.Reporter.Cancel();
 				return new { cancelRequested = true };
-			} );
+			}, token ) );
 
 		r.Register(
 			"operations.toggle_pause",
@@ -760,11 +521,11 @@ internal static class UiAutomationCommands
 			"Pauses the running PDM operation, or resumes it if paused.",
 			null,
 			AutomationHints.RequiresUi,
-			( _, _ ) =>
+			( _, _, token ) => UiThread.RunAsync<object?>( () =>
 			{
 				AppComposition.Reporter.TogglePause();
 				return new { toggled = true };
-			} );
+			}, token ) );
 
 		r.Register(
 			"operations.status",

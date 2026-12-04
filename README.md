@@ -20,7 +20,7 @@
 ## Key Features
 
 - **Vault File Manager:** Tree navigation, grouped/flat views, dockable panes, customizable themes, real-time local file watcher, and status color coding.
-- **SolidWorks & CAD Dependency Tracking:** Scans SolidWorks references via `SWDocumentMgr`, stages atomic commits, and resolves recursive dependencies on **Get Latest** and **Check Out**.
+- **SolidWorks & CAD Dependency Tracking:** Scans SolidWorks references via cross-platform `SwFileReader` (with `SWDocMgr` COM support on Windows), stages atomic commits, and resolves recursive dependencies on **Get Latest** and **Check Out**.
 - **Interactive Dependency Graph:** Inspect **Where Used** (parents) and **Dependents** (children) visually before modifying shared parts.
 - **Previews & Custom Thumbnails:** Inline image previews, detachable Picture-in-Picture (PiP) preview window, and custom preview uploads (PNG/JPEG/BMP/GIF/WebP).
 - **Verified Automatic Updates:** Server-enforced compatibility ranges (`client_version`), soft/recommended update prompts (`client_latest_version`), SHA-256 verification before launching any installer, and on-demand checks in **Settings -> About & Updates**.
@@ -64,8 +64,14 @@ dotnet build Src/HackPDM/HackPDM.csproj -f net10.0-desktop
 # Native Windows WinUI 3 (Windows only)
 dotnet build Src/HackPDM/HackPDM.csproj -f net10.0-windows10.0.26100.0 -p:Platform=x64
 
-# Run unit tests
-dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj
+# Run offline unit tests (excludes live-Odoo integration tests)
+dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj --filter "FullyQualifiedName!~Integration"
+
+# Run sync-tooling tests
+dotnet test tools/WyrmpdmSync.Tests/WyrmpdmSync.Tests.csproj
+
+# Run Odoo addon tests & Python E2E automation tests (see tests/e2e/README.md)
+pytest tests/e2e/
 ```
 
 ---
@@ -103,8 +109,9 @@ See the [Release & Update Rollout Guide](docs/RELEASING.md) for full details.
 | [docs/ADMIN_RUNBOOK.md](docs/ADMIN_RUNBOOK.md) | Administrators | Production architecture, RBAC, file types/properties, backups, rollback |
 | [docs/RELEASING.md](docs/RELEASING.md) | Maintainers & Admins | Tagging, code signing, automatic Odoo rollout, manual rollout/rollback |
 | [Odoo/deploy/README.md](Odoo/deploy/README.md) | DevOps / Admins | Docker Compose & bare-metal Odoo deployment, TLS, security hardening |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Developers | Layer map, commit/download/checkout flows, where to change things |
-| [API.md](API.md) | Developers | Core C# types, Odoo models, and extension points |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Developers | Layer map, SRP controllers, threading/UI rules, automation bridge, and core flows |
+| [API.md](API.md) | Developers | `HackPDM.Core` APIs, Odoo `hackpdm` models, and RPC contracts |
+| [docs/analysis/PRODUCTION_AUDIT_REPORT.md](docs/analysis/PRODUCTION_AUDIT_REPORT.md) | Maintainers & Auditors | Production audit, SRP/async UI remediation, Odoo 16.0 ORM security hardening, and verification summary |
 
 ## License
 

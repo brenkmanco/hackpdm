@@ -120,4 +120,21 @@ public class GraphFilterTests
 		DependencyGraph r = GraphFilter.Limit( g, GraphDirection.Both, new GraphLimits { MaxDepth = 1 } );
 		Assert.Equal( [ 0, 1, 2 ], Ids( r ) );
 	}
+
+	[Fact]
+	public void Both_SharedDescendantAndAncestorWithCycles_AppliesBothSidesIndependently()
+	{
+		// S7-18: 10 (root) has parent 1, child 20 -> 30, plus cycle 30 -> 10, and parent-side 1 <- 0
+		DependencyGraph g = new(
+			[ 10 ],
+			[ Node( 0 ), Node( 1 ), Node( 10 ), Node( 20 ), Node( 30 ) ],
+			[ new( 0, 1 ), new( 1, 10 ), new( 10, 20 ), new( 20, 30 ), new( 30, 10 ) ],
+			false );
+		FilteredGraph limited = GraphFilter.Apply( g, GraphDirection.Both, new GraphLimits { MaxDepth = 1 } );
+		Assert.Equal( [ 1, 10, 20, 30 ], Ids( limited.Graph ) );
+		Assert.Equal( 1, limited.HiddenNodes );
+
+		DependencyGraph toLeaf = GraphFilter.PathsTo( g, GraphDirection.Both, [ 30 ] );
+		Assert.Equal( [ 10, 20, 30 ], Ids( toLeaf ) );
+	}
 }

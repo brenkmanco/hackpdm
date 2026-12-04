@@ -176,6 +176,152 @@ class TestSafeguards(HackpdmCase):
 
     def test_maintenance_jobs_are_admin_only(self):
         Version = self.env["hp.version"].with_user(self.bob)
-        for job in ("display_all_fnames", "cleanup_filestore"):
-            with self.assertRaises(AccessError, msg=job):
-                getattr(Version, job)()
+        with self.assertRaises(AccessError, msg="cleanup_filestore"):
+            Version.cleanup_filestore()
+
+    def test_restore_entry_inside_deleted_directory_rejected(self):
+        if not self.env["hp.type"].search([("file_ext", "=ilike", "txt")]):
+            self.env["hp.type"].create({"file_ext": "txt", "description": "Text"})
+        parent_dir = self.env["hp.directory"].create({"name": "hp_sg_del_parent", "parent_id": self.folder.id})
+        child_dir = self.env["hp.directory"].create({"name": "hp_sg_del_child", "parent_id": parent_dir.id})
+        ent = self.env["hp.entry"].with_user(self.alice).create({"name": "orphan_restore.txt", "dir_id": child_dir.id})
+        ent.with_user(self.alice).write({"deleted": True})
+        parent_dir.write({"deleted": True})
+        self._next_rpc()
+
+        # Cascading directory soft-delete marks child_dir deleted without forcing ent.deleted on active entries
+        self.assertTrue(child_dir.deleted)
+        with self.assertRaises(UserError):
+            ent.with_user(self.alice).write({"deleted": False})
+        with self.assertRaises(UserError):
+            child_dir.write({"deleted": False})
+
+        # Non-admin cannot move or restore an entry inside a deleted directory
+        with self.assertRaises(UserError):
+            ent.with_user(self.alice).write({"deleted": False, "dir_id": self.folder.id})
+        self.assertTrue(ent.deleted)
+        self.assertEqual(ent.dir_id, child_dir)
+
+        # Administrator restoring while moving to an active directory succeeds
+        ent.with_user(self.env.user).write({"deleted": False, "dir_id": self.folder.id})
+        self.assertFalse(ent.deleted)
+        self.assertEqual(ent.dir_id, self.folder)
+
+    def test_checkout_and_version_create_rejected_inside_deleted_directory(self):
+        from .common import b64
+
+        if not self.env["hp.type"].search([("file_ext", "=ilike", "txt")]):
+            self.env["hp.type"].create({"file_ext": "txt", "description": "Text"})
+        parent_dir = self.env["hp.directory"].create({"name": "hp_sg_del_co_p", "parent_id": self.folder.id})
+        child_dir = self.env["hp.directory"].create({"name": "hp_sg_del_co_c", "parent_id": parent_dir.id})
+        ent_free = self.env["hp.entry"].with_user(self.alice).create({"name": "del_free.txt", "dir_id": child_dir.id})
+        ver_free = self.env["hp.version"].with_user(self.alice).create(
+            {"entry_id": ent_free.id, "file_contents": b64(b"v1"), "node_id": self.node.id}
+        )
+        # Also test an entry that has no versions yet AND an entry already checked out before deletion
+        ent_no_ver = self.env["hp.entry"].with_user(self.alice).create({"name": "del_nover.txt", "dir_id": child_dir.id})
+        ent_held = self.env["hp.entry"].with_user(self.alice).create({"name": "del_held.txt", "dir_id": child_dir.id})
+        ver_held = self.env["hp.version"].with_user(self.alice).create(
+            {"entry_id": ent_held.id, "file_contents": b64(b"v1"), "node_id": self.node.id}
+        )
+        self._checkout(self.alice, ver_held)
+
+        # Soft-delete ancestor directory
+        parent_dir.write({"deleted": True})
+        self._next_rpc()
+        self.assertTrue(child_dir.deleted)
+        self.assertFalse(ent_free.deleted)
+        self.assertTrue(ent_free._has_deleted_directory())
+
+        # checkout_entry and direct checkout writes rejected
+        with self.assertRaises(UserError):
+            self.env["hp.version"].with_user(self.alice).checkout_entry(ver_free.id, self.node.id)
+        with self.assertRaises(UserError):
+            ver_free.with_user(self.alice).write({"checkout_user": self.alice.id, "checkout_node": self.node.id})
+        with self.assertRaises(UserError):
+            ent_free.with_user(self.alice).write({"checkout_user": self.alice.id, "checkout_node": self.node.id})
+
+        # Direct hp.version.create rejected on both no-version entry and held entry
+        with self.assertRaises(UserError):
+            self.env["hp.version"].with_user(self.alice).create(
+                {"entry_id": ent_no_ver.id, "file_contents": b64(b"v1"), "node_id": self.node.id}
+            )
+        with self.assertRaises(UserError):
+            self.env["hp.version"].with_user(self.alice).create(
+                {"entry_id": ent_held.id, "file_contents": b64(b"v2"), "node_id": self.node.id}
+            )
+
+        # Staged commit into entry inside deleted directory rejected cleanly
+        commit = self._commit(self.alice)
+        self._stage(
+            self.alice,
+            commit,
+            "hp.version",
+            {
+                "__internal__existing": True,
+                "name": ent_held.name,
+                "entry_id": ent_held.id,
+                "node_id": self.node.id,
+                "file_contents": b64(b"v2"),
+            },
+        )
+        self._next_rpc()
+        res = self.env["hp.pdm.commit"].with_user(self.alice).start_commit([commit.id])[0]
+        self.assertTrue(res["errored"])
+        self.assertFalse(res["committed"])
+        self.assertEqual(len(ent_held.version_ids), 1)
+
+    def test_deleted_directory_blocks_release_and_entry_move(self):
+        from .common import b64
+
+        if not self.env["hp.type"].search([("file_ext", "=ilike", "txt")]):
+            self.env["hp.type"].create({"file_ext": "txt", "description": "Text"})
+        parent_dir = self.env["hp.directory"].create({"name": "hp_sg_rel_mv_p", "parent_id": self.folder.id})
+        child_dir = self.env["hp.directory"].create({"name": "hp_sg_rel_mv_c", "parent_id": parent_dir.id})
+
+        ent = self.env["hp.entry"].with_user(self.alice).create({"name": "del_rel_mv.txt", "dir_id": child_dir.id})
+        ver = self.env["hp.version"].with_user(self.alice).create(
+            {"entry_id": ent.id, "file_contents": b64(b"v1"), "node_id": self.node.id}
+        )
+        ent_held = self.env["hp.entry"].with_user(self.alice).create({"name": "del_held_rel.txt", "dir_id": child_dir.id})
+        ver_held = self.env["hp.version"].with_user(self.alice).create(
+            {"entry_id": ent_held.id, "file_contents": b64(b"v1"), "node_id": self.node.id}
+        )
+        self._checkout(self.alice, ver_held)
+        review = self.env["hp.release.review"].create({"review_release_version_id": ver.id})
+
+        # Soft-delete ancestor directory
+        parent_dir.write({"deleted": True})
+        self._next_rpc()
+        self.assertTrue(child_dir.deleted)
+        self.assertTrue(ent._has_deleted_directory())
+
+        # Release approval inside deleted directory must be rejected even for admin
+        with self.assertRaises(UserError):
+            self.env["hp.release.review"].reviewer_decision(review.id, True, "approved in deleted dir")
+        self.assertFalse(review.reviewed)
+        self.assertFalse(review.release_id)
+        self.assertFalse(ver.release_id)
+
+        # Non-admin moves/renames/deletes/mutations on entries inside deleted directory must be rejected
+        as_alice = ent.with_user(self.alice)
+        for vals in (
+            {"dir_id": self.folder.id},
+            {"name": "escaped.txt"},
+            {"deleted": True},
+            {"deleted": False},
+            {"deleted": False, "dir_id": self.folder.id},
+        ):
+            with self.assertRaises(UserError, msg=f"entry write {vals!r}"):
+                as_alice.write(vals)
+        self.assertEqual(ent.dir_id, child_dir)
+
+        # Combining checkout release with dir_id move is also blocked
+        with self.assertRaises(UserError):
+            ent_held.with_user(self.alice).write({"is_checked_out": False, "dir_id": self.folder.id})
+        self.assertEqual(ent_held.dir_id, child_dir)
+
+        # Releasing an existing checkout by the holder remains allowed
+        ent_held.with_user(self.alice).write({"is_checked_out": False})
+        self._next_rpc()
+        self.assertFalse(ent_held.checkout_user)

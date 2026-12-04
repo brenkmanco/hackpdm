@@ -27,6 +27,23 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 			Clear();
 	}
 
+	public void AddRange( IEnumerable<T> items )
+	{
+		CheckReentrancy();
+		if( items is ICollection<T> col )
+		{
+			if( col.Count == 0 )
+				return;
+			if( Items is List<T> list )
+				list.EnsureCapacity( Items.Count + col.Count );
+		}
+		int before = Items.Count;
+		foreach( T item in items )
+			Items.Add( item );
+		if( Items.Count != before )
+			NotifyReset();
+	}
+
 	public void ReplaceAll( IEnumerable<T> items )
 	{
 		CheckReentrancy();

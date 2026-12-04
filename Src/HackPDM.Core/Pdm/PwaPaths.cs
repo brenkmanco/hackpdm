@@ -21,6 +21,17 @@ public static class PwaPaths
 		: StringComparison.Ordinal;
 
 	private static readonly char[] AnySeparator = [ '\\', '/' ];
+	private static readonly string[] MixedSeparators = [ DirectorySeparator, "\\", "/" ];
+	private static readonly char[] OsSeparators = Path.DirectorySeparatorChar == Path.AltDirectorySeparatorChar
+		? [ Path.DirectorySeparatorChar ]
+		: [ Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar ];
+	private static readonly EnumerationOptions CaseInsensitiveSegmentOptions = new()
+	{
+		RecurseSubdirectories = false,
+		IgnoreInaccessible = true,
+		ReturnSpecialDirectories = false,
+		AttributesToSkip = FileAttributes.ReparsePoint,
+	};
 	private static VaultFullCache? _vaultFullCache;
 
 	private sealed record VaultFullCache( string Raw, string Full );
@@ -31,10 +42,17 @@ public static class PwaPaths
 	{
 		if( string.IsNullOrEmpty( serverPath ) )
 			return [];
-		string[] segments = serverPath.Contains( DirectorySeparator, StringComparison.Ordinal )
-			? serverPath.Split( DirectorySeparator, StringSplitOptions.RemoveEmptyEntries )
-			: serverPath.Split( AnySeparator, StringSplitOptions.RemoveEmptyEntries );
+		string[] segments = serverPath.Split( MixedSeparators, StringSplitOptions.RemoveEmptyEntries );
 		return segments is [ var first, .. ] && IsRootName( first.AsSpan() ) ? segments[ 1.. ] : segments;
+	}
+
+	/// <summary>Splits an Odoo <c>hp.directory.complete_name</c> (<c>"root / Sub / Leaf"</c>) into segments below the root folder.</summary>
+	public static string[] SegmentsBelowRoot( string? completeName )
+	{
+		if( string.IsNullOrWhiteSpace( completeName ) )
+			return [];
+		string[] parts = completeName.Split( MixedSeparators, StringSplitOptions.RemoveEmptyEntries );
+		return parts.Length <= 1 ? [] : parts[ 1.. ];
 	}
 
 	private static bool IsRootName( ReadOnlySpan<char> segment )
@@ -45,7 +63,6 @@ public static class PwaPaths
 	private ref struct SegmentEnumerator
 	{
 		private ReadOnlySpan<char> _remaining;
-		private readonly bool _useDirectorySeparator;
 		private bool _firstChecked;
 
 		public ReadOnlySpan<char> Current { get; private set; }
@@ -53,7 +70,6 @@ public static class PwaPaths
 		public SegmentEnumerator( ReadOnlySpan<char> path )
 		{
 			_remaining = path;
-			_useDirectorySeparator = path.Contains( DirectorySeparator, StringComparison.Ordinal );
 			_firstChecked = false;
 			Current = default;
 		}
@@ -62,34 +78,23 @@ public static class PwaPaths
 		{
 			while( !_remaining.IsEmpty )
 			{
+				int idxDir = _remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
+				int idxSlash = _remaining.IndexOfAny( '\\', '/' );
 				ReadOnlySpan<char> seg;
-				if( _useDirectorySeparator )
+				if( idxDir >= 0 && ( idxSlash < 0 || idxDir <= idxSlash ) )
 				{
-					int idx = _remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
-					if( idx < 0 )
-					{
-						seg = _remaining;
-						_remaining = default;
-					}
-					else
-					{
-						seg = _remaining[ ..idx ];
-						_remaining = _remaining[ ( idx + DirectorySeparator.Length ).. ];
-					}
+					seg = _remaining[ ..idxDir ];
+					_remaining = _remaining[ ( idxDir + DirectorySeparator.Length ).. ];
+				}
+				else if( idxSlash >= 0 )
+				{
+					seg = _remaining[ ..idxSlash ];
+					_remaining = _remaining[ ( idxSlash + 1 ).. ];
 				}
 				else
 				{
-					int idx = _remaining.IndexOfAny( '\\', '/' );
-					if( idx < 0 )
-					{
-						seg = _remaining;
-						_remaining = default;
-					}
-					else
-					{
-						seg = _remaining[ ..idx ];
-						_remaining = _remaining[ ( idx + 1 ).. ];
-					}
+					seg = _remaining;
+					_remaining = default;
 				}
 
 				if( seg.IsEmpty )
@@ -174,13 +179,92 @@ public static class PwaPaths
 	}
 
 	public static string? ToAbsolute( string? serverPath )
+		=> ResolveVaultPath( serverPath, matchExistingCase: true );
+
+	internal static string? ResolveVaultPath( string? serverPath, bool matchExistingCase = true )
 	{
 		if( serverPath is null )
 			return null;
 		string vault = Vault;
 		if( string.IsNullOrWhiteSpace( vault ) || ContainsTraversalSegment( serverPath ) )
 			return null;
-		return ResolveInsideRoot( vault, ToRelative( serverPath ), allowRoot: true );
+		string relative = ToRelative( serverPath );
+		return ResolveRelativeInRoot( vault, relative, matchExistingCase, allowRoot: true );
+	}
+
+	internal static string? ResolveRelativeInRoot( string rootDirectory, string relativePath, bool matchExistingCase = true, bool allowRoot = false )
+	{
+		string? resolved = ResolveInsideRoot( rootDirectory, relativePath, allowRoot );
+		if( resolved is null || !matchExistingCase || OperatingSystem.IsWindows() || string.IsNullOrEmpty( relativePath ) )
+			return resolved;
+		return ResolveExistingSegmentsCaseInsensitive( rootDirectory, relativePath, resolved, allowRoot );
+	}
+
+	private static string? ResolveExistingSegmentsCaseInsensitive( string rootDirectory, string relativePath, string exactTarget, bool allowRoot )
+	{
+		if( Path.Exists( exactTarget ) )
+			return exactTarget;
+
+		try
+		{
+			string current = Path.TrimEndingDirectorySeparator( Path.GetFullPath( rootDirectory ) );
+			if( !Directory.Exists( current ) )
+				return exactTarget;
+
+			string[] segments = relativePath.Split( AnySeparator, StringSplitOptions.RemoveEmptyEntries );
+			bool stillExists = true;
+			for( int i = 0; i < segments.Length; i++ )
+			{
+				string seg = segments[ i ];
+				bool isLast = i == segments.Length - 1;
+				if( stillExists )
+				{
+					string exactSeg = Path.Combine( current, seg );
+					if( isLast ? Path.Exists( exactSeg ) : Directory.Exists( exactSeg ) )
+					{
+						current = exactSeg;
+						continue;
+					}
+					if( Directory.Exists( current ) )
+					{
+						string? matched = FindCaseInsensitiveEntry( current, seg, directoriesOnly: !isLast );
+						if( matched is not null )
+						{
+							current = matched;
+							continue;
+						}
+					}
+					stillExists = false;
+				}
+				current = Path.Combine( current, seg );
+			}
+			string full = Path.TrimEndingDirectorySeparator( Path.GetFullPath( current ) );
+			return IsInsideDirectory( full, rootDirectory, allowRoot ) ? full : null;
+		}
+		catch
+		{
+			return exactTarget;
+		}
+	}
+
+	private static string? FindCaseInsensitiveEntry( string parentDir, string targetName, bool directoriesOnly )
+	{
+		string? best = null;
+		string? bestName = null;
+		IEnumerable<string> entries = directoriesOnly
+			? Directory.EnumerateDirectories( parentDir, "*", CaseInsensitiveSegmentOptions )
+			: Directory.EnumerateFileSystemEntries( parentDir, "*", CaseInsensitiveSegmentOptions );
+		foreach( string candidate in entries )
+		{
+			string name = Path.GetFileName( candidate );
+			if( string.Equals( name, targetName, StringComparison.OrdinalIgnoreCase )
+				&& ( bestName is null || StringComparer.Ordinal.Compare( name, bestName ) < 0 ) )
+			{
+				best = candidate;
+				bestName = name;
+			}
+		}
+		return best;
 	}
 
 	internal static bool ContainsTraversalSegment( string path )
@@ -194,6 +278,154 @@ public static class PwaPaths
 		return false;
 	}
 
+	internal static bool IsReparsePointOrSymlink( string path )
+	{
+		try
+		{
+			FileInfo info = new( path );
+			if( info.LinkTarget is not null )
+				return true;
+			FileAttributes attrs = info.Attributes;
+			return attrs != (FileAttributes)( -1 ) && ( attrs & FileAttributes.ReparsePoint ) != 0;
+		}
+		catch( Exception ex ) when( ex is FileNotFoundException or DirectoryNotFoundException )
+		{
+			return false;
+		}
+		catch
+		{
+			return true;
+		}
+	}
+
+	private static bool IsOsSeparator( char c )
+		=> c == Path.DirectorySeparatorChar || c == Path.AltDirectorySeparatorChar;
+
+	private static bool ContainsOsDotDotSegment( string path )
+	{
+		foreach( string seg in path.Split( OsSeparators, StringSplitOptions.RemoveEmptyEntries ) )
+		{
+			if( seg == ".." )
+				return true;
+		}
+		return false;
+	}
+
+	private static bool TryExtractUncollapsedSuffix( string candidatePath, string root, out string suffix )
+	{
+		suffix = "";
+		if( string.IsNullOrEmpty( root ) )
+			return false;
+		string trimmedRoot = Path.TrimEndingDirectorySeparator( root );
+		int ri = 0;
+		int ci = 0;
+		while( ri < trimmedRoot.Length && ci < candidatePath.Length )
+		{
+			if( IsOsSeparator( trimmedRoot[ ri ] ) )
+			{
+				if( !IsOsSeparator( candidatePath[ ci ] ) )
+					return false;
+				while( ri < trimmedRoot.Length && IsOsSeparator( trimmedRoot[ ri ] ) )
+					ri++;
+				while( ci < candidatePath.Length && IsOsSeparator( candidatePath[ ci ] ) )
+					ci++;
+			}
+			else
+			{
+				if( !trimmedRoot.AsSpan( ri, 1 ).Equals( candidatePath.AsSpan( ci, 1 ), PathComparison ) )
+					return false;
+				ri++;
+				ci++;
+			}
+		}
+		if( ri < trimmedRoot.Length )
+			return false;
+		if( ci == candidatePath.Length )
+			return true;
+		if( IsOsSeparator( trimmedRoot[ ^1 ] ) || IsOsSeparator( candidatePath[ ci ] ) )
+		{
+			suffix = candidatePath[ ci.. ];
+			return true;
+		}
+		return false;
+	}
+
+	private static bool HasDisallowedSymlinkBelowRoot( string normalizedRoot, string relativeBelowRoot )
+	{
+		string[] segments = relativeBelowRoot.Split( AnySeparator, StringSplitOptions.RemoveEmptyEntries );
+		string current = normalizedRoot;
+		for( int i = 0; i < segments.Length; i++ )
+		{
+			current = Path.Combine( current, segments[ i ] );
+			if( IsReparsePointOrSymlink( current ) )
+				return true;
+			if( !Path.Exists( current ) )
+				break;
+		}
+		return false;
+	}
+
+	private static bool HasDisallowedSymlinkInUncollapsedPath( string candidatePath, string normalizedRoot, string rawRoot, string fallbackRelative )
+	{
+		if( IsReparsePointOrSymlink( normalizedRoot ) )
+			return true;
+
+		if( TryExtractUncollapsedSuffix( candidatePath, normalizedRoot, out string suffix )
+			|| TryExtractUncollapsedSuffix( candidatePath, rawRoot, out suffix ) )
+		{
+			string[] segments = suffix.Split( OsSeparators, StringSplitOptions.RemoveEmptyEntries );
+			List<string> stack = new( segments.Length );
+			for( int i = 0; i < segments.Length; i++ )
+			{
+				string seg = segments[ i ];
+				if( seg == "." )
+					continue;
+				if( seg == ".." )
+				{
+					if( stack.Count == 0 )
+						return true;
+					stack.RemoveAt( stack.Count - 1 );
+					continue;
+				}
+				stack.Add( seg );
+				string current = normalizedRoot;
+				for( int j = 0; j < stack.Count; j++ )
+					current = Path.Combine( current, stack[ j ] );
+				if( IsReparsePointOrSymlink( current ) )
+					return true;
+			}
+			return false;
+		}
+
+		if( ContainsOsDotDotSegment( candidatePath ) )
+			return true;
+
+		return HasDisallowedSymlinkBelowRoot( normalizedRoot, fallbackRelative );
+	}
+
+	internal static bool IsLexicallyInsideVault( string? localPath )
+	{
+		string vault = Vault;
+		if( string.IsNullOrWhiteSpace( localPath ) || string.IsNullOrWhiteSpace( vault )
+			|| !Path.IsPathFullyQualified( localPath ) || !Path.IsPathFullyQualified( vault ) )
+			return false;
+		try
+		{
+			string normalizedRoot = Path.TrimEndingDirectorySeparator( Path.GetFullPath( vault ) );
+			string normalizedTarget = Path.TrimEndingDirectorySeparator( Path.GetFullPath( localPath ) );
+			if( string.Equals( normalizedTarget, normalizedRoot, PathComparison ) )
+				return true;
+			string prefix = normalizedRoot.EndsWith( Path.DirectorySeparatorChar )
+				? normalizedRoot
+				: normalizedRoot + Path.DirectorySeparatorChar;
+			return normalizedTarget.StartsWith( prefix, PathComparison );
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
 	internal static bool IsInsideDirectory( [NotNullWhen( true )] string? candidatePath, string? rootDirectory, bool allowRoot = false )
 	{
 		if( string.IsNullOrWhiteSpace( candidatePath ) || string.IsNullOrWhiteSpace( rootDirectory ) )
@@ -201,13 +433,21 @@ public static class PwaPaths
 		try
 		{
 			string normalizedRoot = Path.TrimEndingDirectorySeparator( Path.GetFullPath( rootDirectory ) );
+			if( IsReparsePointOrSymlink( normalizedRoot ) )
+				return false;
 			string normalizedTarget = Path.TrimEndingDirectorySeparator( Path.GetFullPath( candidatePath ) );
 			if( string.Equals( normalizedTarget, normalizedRoot, PathComparison ) )
-				return allowRoot;
+			{
+				if( !allowRoot )
+					return false;
+				return !HasDisallowedSymlinkInUncollapsedPath( candidatePath, normalizedRoot, rootDirectory, "" );
+			}
 			string prefix = normalizedRoot.EndsWith( Path.DirectorySeparatorChar )
 				? normalizedRoot
 				: normalizedRoot + Path.DirectorySeparatorChar;
-			return normalizedTarget.StartsWith( prefix, PathComparison );
+			if( !normalizedTarget.StartsWith( prefix, PathComparison ) )
+				return false;
+			return !HasDisallowedSymlinkInUncollapsedPath( candidatePath, normalizedRoot, rootDirectory, normalizedTarget[ prefix.Length.. ] );
 		}
 		catch
 		{
@@ -313,14 +553,17 @@ public static class PwaPaths
 			return null;
 		}
 
-		string relative = Path.GetRelativePath( normalizedVault, normalizedPath );
-		if( relative == "." )
-			return "";
-		if( relative == ".."
-			|| ( relative.Length >= 3 && relative[ 0 ] == '.' && relative[ 1 ] == '.' && relative[ 2 ] == Path.DirectorySeparatorChar )
-			|| Path.IsPathRooted( relative ) )
+		string normalizedRoot = Path.TrimEndingDirectorySeparator( normalizedVault );
+		string normalizedTarget = Path.TrimEndingDirectorySeparator( normalizedPath );
+		string relative = Path.GetRelativePath( normalizedRoot, normalizedTarget );
+		if( relative != "."
+			&& ( relative == ".."
+				|| ( relative.Length >= 3 && relative[ 0 ] == '.' && relative[ 1 ] == '.' && relative[ 2 ] == Path.DirectorySeparatorChar )
+				|| Path.IsPathRooted( relative ) ) )
 			return null;
-		return relative;
+		if( HasDisallowedSymlinkInUncollapsedPath( localPath, normalizedRoot, vault, relative == "." ? "" : relative ) )
+			return null;
+		return relative == "." ? "" : relative;
 	}
 
 	public static string[]? LocalSegments( string? localPath )

@@ -163,22 +163,22 @@
 				</Grid>
 			</Border>
 		</DataTemplate>
+		<controls:GroupedEntryColumnWidths x:Key="GroupedColWidths" />
 		<DataTemplate x:Key="GroupedEntryRowTemplate" x:DataType="rep:EntryRow">
 			<Grid
-				controls:RowSizing.ScalesColumns="True"
 				MinHeight="26"
 				Padding="14,1,6,1"
 				Background="{x:Bind Status, Converter={StaticResource StatusRowBackground}}"
 				ColumnSpacing="8">
 				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="36" />
+					<ColumnDefinition Width="{Binding Icon, Source={StaticResource GroupedColWidths}}" />
 					<ColumnDefinition Width="*" MinWidth="160" />
-					<ColumnDefinition Width="75" />
-					<ColumnDefinition Width="75" />
-					<ColumnDefinition Width="105" />
-					<ColumnDefinition Width="95" />
-					<ColumnDefinition Width="140" />
-					<ColumnDefinition Width="140" />
+					<ColumnDefinition Width="{Binding Type, Source={StaticResource GroupedColWidths}}" />
+					<ColumnDefinition Width="{Binding Size, Source={StaticResource GroupedColWidths}}" />
+					<ColumnDefinition Width="{Binding Status, Source={StaticResource GroupedColWidths}}" />
+					<ColumnDefinition Width="{Binding Checkout, Source={StaticResource GroupedColWidths}}" />
+					<ColumnDefinition Width="{Binding LocalDate, Source={StaticResource GroupedColWidths}}" />
+					<ColumnDefinition Width="{Binding RemoteDate, Source={StaticResource GroupedColWidths}}" />
 				</Grid.ColumnDefinitions>
 				<Canvas
 					Grid.Column="0"
@@ -606,7 +606,9 @@
 								</TreeView.Resources>
 							<TreeView.ContextFlyout>
 								<MenuFlyout>
-									<MenuFlyoutSubItem x:Name="TreeDownload" Text="Download">
+									<MenuFlyoutItem Text="Download Latest (All)"
+										Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
+									<MenuFlyoutSubItem x:Name="TreeDownload" Text="Download Options">
 										<MenuFlyoutItem Text="All"
 										Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
 										<MenuFlyoutItem Text="Top Directory"
@@ -627,7 +629,9 @@
 										<MenuFlyoutItem Text="Logical"
 										Command="{x:Bind ViewModel.LogicalDeleteDirectoryCommand}" />
 									</MenuFlyoutSubItem>
-									<MenuFlyoutSubItem x:Name="TreeUndelete" Text="Restore">
+									<MenuFlyoutItem Text="Restore All"
+										Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
+									<MenuFlyoutSubItem x:Name="TreeUndelete" Text="Restore Options">
 										<MenuFlyoutItem Text="All"
 										Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
 										<MenuFlyoutItem Text="Top Directory"
@@ -863,6 +867,7 @@
 								<!--  headers and widths come from the saved column settings (ApplyColumnSettings), matched by SortMemberPath  -->
 								<controls:EntryTableView
 									x:Name="OdooEntryList"
+									x:Load="{x:Bind ViewModel.IsFlatTableLoaded, Mode=OneWay}"
 									VerticalAlignment="Stretch"
 									VerticalContentAlignment="Stretch"
 									AutoGenerateColumns="False"
@@ -889,7 +894,8 @@
 									</tv:TableView.Columns>
 									<tv:TableView.ContextFlyout>
 										<MenuFlyout>
-											<MenuFlyoutSubItem x:Name="EntryOpen" Text="Open">
+											<MenuFlyoutItem Text="Open" Command="{x:Bind ViewModel.OpenSelectedCommand}" />
+											<MenuFlyoutSubItem x:Name="EntryOpen" Text="Open Options">
 												<MenuFlyoutItem Text="Preview Latest Remote" Command="{x:Bind ViewModel.OpenSelectedLatestRemoteCommand}" />
 												<MenuFlyoutItem Text="Latest Local" Command="{x:Bind ViewModel.OpenSelectedLatestLocalCommand}" />
 												<MenuFlyoutItem Text="File Directory" Command="{x:Bind ViewModel.OpenSelectedFoldersCommand}" />
@@ -900,14 +906,15 @@
 											<MenuFlyoutItem Text="Checkout" Command="{x:Bind ViewModel.CheckoutSelectedCommand}" />
 											<MenuFlyoutItem Text="Undo Checkout" Command="{x:Bind ViewModel.UndoCheckoutSelectedCommand}" />
 											<MenuFlyoutSeparator />
-											<!--  one item per EntryRowKeys.Names, added by the view  -->
+											<!--  one item per EntryRowKeys.Names, added lazily by the view  -->
 											<MenuFlyoutSubItem x:Name="EntryGroupBy" Text="Group By" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Commit" Command="{x:Bind ViewModel.CommitSelectedCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Upload Preview Image" Command="{x:Bind ViewModel.UploadPreviewImageCommand}" />
 											<MenuFlyoutSeparator />
-											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete">
+											<MenuFlyoutItem Text="Delete Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
+											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete Options">
 												<MenuFlyoutItem Text="Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
 												<MenuFlyoutItem Text="Logical" Command="{x:Bind ViewModel.LogicalDeleteSelectedCommand}" />
 												<MenuFlyoutItem Text="Permanent" Command="{x:Bind ViewModel.PermanentDeleteSelectedCommand}" />
@@ -919,6 +926,8 @@
 								<!--  Grouped entry list (used on non-Windows targets where TableView.GroupDescriptions is unavailable)  -->
 								<Grid
 									x:Name="GroupedEntryContainer"
+									x:Load="{x:Bind ViewModel.IsGroupedListLoaded, Mode=OneWay}"
+									Background="{ThemeResource SurfaceBrush}"
 									Visibility="Collapsed">
 									<Grid.RowDefinitions>
 										<RowDefinition Height="Auto" />
@@ -1011,15 +1020,61 @@
 										ItemTemplateSelector="{StaticResource EntryGroupTemplateSelector}"
 										SelectionMode="Extended">
 										<ListView.ItemContainerStyle>
-											<Style BasedOn="{StaticResource DefaultListViewItemStyle}" TargetType="ListViewItem">
+											<Style TargetType="ListViewItem">
 												<Setter Property="HorizontalContentAlignment" Value="Stretch" />
+												<Setter Property="VerticalContentAlignment" Value="Stretch" />
 												<Setter Property="Padding" Value="4,0" />
+												<Setter Property="Background" Value="Transparent" />
 												<!--  not 0: on Uno a row measures 0 px tall until its template loads, so a 0 floor makes the
 												     virtualizing panel realize every item to fill the viewport (5 900 containers for 2 000 rows)  -->
 												<Setter Property="MinHeight" Value="26" />
 												<!--  26 and 14px text, resized by Settings → Accessibility (Text size, row spacing)  -->
 												<Setter Property="controls:RowSizing.BaseHeight" Value="26" />
 												<Setter Property="controls:RowSizing.BaseFontSize" Value="14" />
+												<Setter Property="Template">
+													<Setter.Value>
+														<ControlTemplate TargetType="ListViewItem">
+															<Border
+																x:Name="RootBorder"
+																Padding="{TemplateBinding Padding}"
+																Background="{TemplateBinding Background}">
+																<VisualStateManager.VisualStateGroups>
+																	<VisualStateGroup x:Name="CommonStates">
+																		<VisualState x:Name="Normal" />
+																		<VisualState x:Name="PointerOver">
+																			<VisualState.Setters>
+																				<Setter Target="RootBorder.Background" Value="{ThemeResource TableViewRowBackgroundPointerOver}" />
+																			</VisualState.Setters>
+																		</VisualState>
+																		<VisualState x:Name="Pressed">
+																			<VisualState.Setters>
+																				<Setter Target="RootBorder.Background" Value="{ThemeResource TableViewRowBackgroundPressed}" />
+																			</VisualState.Setters>
+																		</VisualState>
+																		<VisualState x:Name="Selected">
+																			<VisualState.Setters>
+																				<Setter Target="RootBorder.Background" Value="{ThemeResource TableViewRowBackgroundSelected}" />
+																			</VisualState.Setters>
+																		</VisualState>
+																		<VisualState x:Name="PointerOverSelected">
+																			<VisualState.Setters>
+																				<Setter Target="RootBorder.Background" Value="{ThemeResource TableViewRowBackgroundSelectedPointerOver}" />
+																			</VisualState.Setters>
+																		</VisualState>
+																		<VisualState x:Name="PressedSelected">
+																			<VisualState.Setters>
+																				<Setter Target="RootBorder.Background" Value="{ThemeResource TableViewRowBackgroundSelectedPressed}" />
+																			</VisualState.Setters>
+																		</VisualState>
+																	</VisualStateGroup>
+																</VisualStateManager.VisualStateGroups>
+																<ContentPresenter
+																	HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+																	VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+															</Border>
+														</ControlTemplate>
+													</Setter.Value>
+												</Setter>
 											</Style>
 										</ListView.ItemContainerStyle>
 									</ListView>
@@ -1077,13 +1132,35 @@
 									IsHitTestVisible="False"
 									Text="This folder has no entries"
 									Visibility="{x:Bind ViewModel.ShowEmptyState, Mode=OneWay}" />
+
+								<InfoBar
+									x:Name="EntriesLoadErrorBanner"
+									VerticalAlignment="Top"
+									Margin="12"
+									IsClosable="False"
+									IsOpen="{x:Bind ViewModel.HasLoadError, Mode=OneWay}"
+									Message="{x:Bind ViewModel.LoadErrorMessage, Mode=OneWay}"
+									Severity="Error"
+									Title="Unable to load vault entries"
+									Visibility="{x:Bind ViewModel.HasLoadError, Mode=OneWay}">
+									<InfoBar.ActionButton>
+										<Button
+											Command="{x:Bind ViewModel.RetryLoadCommand}"
+											Content="Retry"
+											Style="{StaticResource FilledTonalButtonStyle}" />
+									</InfoBar.ActionButton>
+								</InfoBar>
 							</Grid>
 						</TabViewItem>
 						<TabViewItem
 							x:Name="ChangesTab"
 							Header="{x:Bind ViewModel.ChangesTabHeader, Mode=OneWay}"
 							IsClosable="False">
-							<Grid Padding="8" ColumnSpacing="10">
+							<Grid
+								x:Name="ChangesTabContent"
+								Padding="8"
+								x:Load="{x:Bind ViewModel.IsChangesTabLoaded, Mode=OneWay}"
+								ColumnSpacing="10">
 								<Grid.ColumnDefinitions>
 									<ColumnDefinition Width="*" />
 									<ColumnDefinition Width="*" />
@@ -1236,9 +1313,9 @@
 						<Grid>
 							<TabView
 								x:Name="VersionTabs"
+								x:Load="{x:Bind ViewModel.IsInspectorLoaded, Mode=OneWay}"
 								VerticalAlignment="Stretch"
 								IsAddTabButtonVisible="False"
-								SelectionChanged="VersionTabs_SelectionChanged"
 								TabWidthMode="SizeToContent">
 								<TabView.Resources>
 									<!--  Figma: secondary tabs keep the label in On Surface when selected  -->
@@ -1315,6 +1392,7 @@
 								<TabViewItem x:Name="HistoryTab" Header="History" IsClosable="False">
 									<controls:EntryTableView
 										x:Name="OdooHistory"
+										x:Load="{x:Bind ViewModel.IsHistoryTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OHistories}"
@@ -1330,7 +1408,9 @@
 										</tv:TableView.Columns>
 										<tv:TableView.ContextFlyout>
 											<MenuFlyout>
-												<MenuFlyoutSubItem x:Name="HistoryDownload" Text="Download">
+												<MenuFlyoutItem Text="Download (Conflict Check)"
+													Command="{x:Bind ViewModel.DownloadHistoryCommand}" />
+												<MenuFlyoutSubItem x:Name="HistoryDownload" Text="Download Options">
 													<MenuFlyoutItem Text="Temporary"
 													Command="{x:Bind ViewModel.DownloadHistoryToTempCommand}" />
 													<MenuFlyoutItem Text="Overwrite"
@@ -1342,7 +1422,9 @@
 													<MenuFlyoutItem Text="Overwrite"
 													Command="{x:Bind ViewModel.OpenHistoryOverwriteCommand}" />
 												</MenuFlyoutSubItem>
-												<MenuFlyoutSubItem x:Name="HistoryMove" Text="Move">
+												<MenuFlyoutItem Text="Move to Temporary"
+													Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
+												<MenuFlyoutSubItem x:Name="HistoryMove" Text="Move Options">
 													<MenuFlyoutItem Text="Temporary"
 													Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
 													<MenuFlyoutItem Text="Overwrite"
@@ -1355,6 +1437,7 @@
 								<TabViewItem x:Name="ParentTab" Header="Where Used" IsClosable="False">
 									<controls:EntryTableView
 										x:Name="OdooParents"
+										x:Load="{x:Bind ViewModel.IsParentTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										CanSortColumns="False"
 										IsReadOnly="True"
@@ -1373,6 +1456,7 @@
 								<TabViewItem x:Name="ChildTab" Header="Dependents" IsClosable="False">
 									<controls:EntryTableView
 										x:Name="OdooChildren"
+										x:Load="{x:Bind ViewModel.IsChildTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OChildren}"
@@ -1389,6 +1473,8 @@
 								</TabViewItem>
 								<TabViewItem x:Name="PropertiesTab" Header="Properties" IsClosable="False">
 									<tv:TableView
+										x:Name="OdooPropertiesTable"
+										x:Load="{x:Bind ViewModel.IsPropertiesTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OProperties}"
@@ -1404,6 +1490,8 @@
 								</TabViewItem>
 								<TabViewItem x:Name="InfoTab" Header="Info" IsClosable="False">
 									<tv:TableView
+										x:Name="OdooInfoTable"
+										x:Load="{x:Bind ViewModel.IsInfoTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OVersions}"
@@ -1506,6 +1594,8 @@
 
 						<!--  Preview image well  -->
 						<Border
+							x:Name="PreviewWell"
+							x:Load="{x:Bind ViewModel.IsInspectorLoaded, Mode=OneWay}"
 							Grid.Row="1"
 							Margin="12"
 							Background="{ThemeResource HackSurfaceContainerHighBrush}"

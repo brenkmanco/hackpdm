@@ -4,6 +4,8 @@ Works on files (hp.entry), through their latest versions: a file's children are 
 version references (hp.version.child_ids); its parents are the files whose latest version references
 any version of it ("where used" by the current assemblies).
 """
+from itertools import zip_longest
+
 from odoo import api, fields, models
 from odoo.exceptions import UserError
 
@@ -40,9 +42,9 @@ class hp_entry_dependency_graph(models.Model):
             raise UserError(f"dependency_graph expects entry ids, got {entry_ids!r}")
         if direction not in DIRECTIONS:
             raise UserError(f"dependency_graph: direction must be one of {', '.join(DIRECTIONS)}")
-        if not isinstance(max_depth, int) or max_depth < 0:
+        if not isinstance(max_depth, int) or isinstance(max_depth, bool) or max_depth < 0:
             raise UserError(f"dependency_graph: invalid max_depth {max_depth!r}")
-        if not isinstance(max_nodes, int) or max_nodes < 1:
+        if not isinstance(max_nodes, int) or isinstance(max_nodes, bool) or max_nodes < 1:
             raise UserError(f"dependency_graph: invalid max_nodes {max_nodes!r}")
         max_depth = min(max_depth, MAX_DEPTH)
         max_nodes = min(max_nodes, MAX_NODES)
@@ -51,15 +53,22 @@ class hp_entry_dependency_graph(models.Model):
         roots.check_access_rights("read")
         roots.check_access_rule("read")
 
-        seen = set(roots.ids)
+        total_seen = set(roots.ids)
+        children_seen = set(roots.ids) if direction in ("children", "both") else set()
+        parents_seen = set(roots.ids) if direction in ("parents", "both") else set()
         edges = set()
-        truncated = False
-        if direction in ("children", "both"):
-            truncated |= self._walk(roots, seen, edges, max_depth, max_nodes, self._children_of)
-        if direction in ("parents", "both"):
-            truncated |= self._walk(roots, seen, edges, max_depth, max_nodes, self._parents_of)
+        truncated = self._walk_bidirectional(
+            roots,
+            direction,
+            total_seen,
+            children_seen,
+            parents_seen,
+            edges,
+            max_depth,
+            max_nodes,
+        )
 
-        nodes = self.browse(sorted(seen))
+        nodes = self.browse(sorted(total_seen))
         return {
             "roots": roots.ids,
             "nodes": [self._graph_node(entry) for entry in nodes],
@@ -67,26 +76,46 @@ class hp_entry_dependency_graph(models.Model):
             "truncated": truncated,
         }
 
-    def _walk(self, roots, seen, edges, max_depth, max_nodes, step):
-        """Breadth-first from roots: step(entries) gives (entry, neighbour, edge) triples."""
-        frontier = roots
+    def _walk_bidirectional(
+        self, roots, direction, total_seen, children_seen, parents_seen, edges, max_depth, max_nodes
+    ):
+        """Level-by-level BFS with separate per-direction seen sets and a shared node cap."""
+        c_frontier = roots if direction in ("children", "both") else self.browse()
+        p_frontier = roots if direction in ("parents", "both") else self.browse()
         truncated = False
+
+        def _visit(neighbour, edge, dir_seen, next_frontier):
+            nonlocal truncated
+            if neighbour.id not in total_seen:
+                if len(total_seen) >= max_nodes:
+                    truncated = True
+                    return next_frontier
+                total_seen.add(neighbour.id)
+            edges.add(edge)
+            if neighbour.id not in dir_seen:
+                dir_seen.add(neighbour.id)
+                next_frontier |= neighbour
+            return next_frontier
+
         for _depth in range(max_depth):
-            if not frontier:
+            if not c_frontier and not p_frontier:
                 break
-            found = self.browse()
-            for neighbour, edge in step(frontier):
-                if neighbour.id not in seen:
-                    if len(seen) >= max_nodes:
-                        truncated = True
-                        continue
-                    seen.add(neighbour.id)
-                    found |= neighbour
-                edges.add(edge)
-            frontier = found
+            c_steps = list(self._children_of(c_frontier)) if c_frontier else []
+            p_steps = list(self._parents_of(p_frontier)) if p_frontier else []
+            c_next = self.browse()
+            p_next = self.browse()
+            for c_item, p_item in zip_longest(c_steps, p_steps):
+                if c_item is not None:
+                    c_next = _visit(c_item[0], c_item[1], children_seen, c_next)
+                if p_item is not None:
+                    p_next = _visit(p_item[0], p_item[1], parents_seen, p_next)
+            c_frontier = c_next
+            p_frontier = p_next
         else:
-            # stopped by max_depth: is there anything past the last level?
-            truncated = truncated or any(neighbour.id not in seen for neighbour, _edge in step(frontier))
+            if c_frontier and any(n.id not in children_seen for n, _e in self._children_of(c_frontier)):
+                truncated = True
+            if p_frontier and any(n.id not in parents_seen for n, _e in self._parents_of(p_frontier)):
+                truncated = True
         return truncated
 
     def _children_of(self, entries):

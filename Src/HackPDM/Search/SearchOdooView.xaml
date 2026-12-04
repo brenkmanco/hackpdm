@@ -23,7 +23,12 @@
 
     <Grid>
         <!--  Full Search View  -->
-        <Grid x:Name="FullSearchRoot" Margin="16" RowSpacing="12">
+        <Grid
+            x:Name="FullSearchRoot"
+            x:Load="{x:Bind IsFullMode, Mode=OneWay}"
+            Loaded="FullSearchRoot_Loaded"
+            Margin="16"
+            RowSpacing="12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -34,10 +39,12 @@
             <!--  Query & Property Builder Card  -->
             <Border
                 x:Name="QueryBuilderCard"
+                x:Load="{x:Bind IsQueryLoaded, Mode=OneWay}"
                 pp:Id="search.query"
                 Grid.Row="0"
                 Padding="16"
                 CornerRadius="{StaticResource HackPanelCornerRadius}"
+                Loaded="QueryBuilderCard_Loaded"
                 Style="{StaticResource HackPaneTintedStyle}">
                 <Grid x:Name="QueryLayoutGrid" ColumnSpacing="20" RowSpacing="10">
                     <Grid.ColumnDefinitions>
@@ -203,6 +210,8 @@
 
             <!--  Active Property Rules Card  -->
             <Border
+                x:Name="RulesCard"
+                x:Load="{x:Bind IsRulesLoaded, Mode=OneWay}"
                 pp:Id="search.rules"
                 Grid.Row="1"
                 Padding="8,0,8,8"
@@ -211,6 +220,7 @@
                 Style="{StaticResource HackPaneOutlinedStyle}">
                 <common:EntryTableView
                     x:Name="OdooSearchPropList"
+                    Loaded="FullSearchTable_Loaded"
                     Height="110"
                     AutoGenerateColumns="False"
                     BorderThickness="0"
@@ -262,6 +272,8 @@
 
             <!--  Search Results Card  -->
             <Border
+                x:Name="ResultsCard"
+                x:Load="{x:Bind IsResultsLoaded, Mode=OneWay}"
                 pp:Id="search.results"
                 Grid.Row="2"
                 Padding="8,0,8,8"
@@ -270,6 +282,7 @@
                 Style="{StaticResource HackPaneOutlinedStyle}">
                 <common:EntryTableView
                     x:Name="OdooSearchResults"
+                    Loaded="FullSearchTable_Loaded"
                     AutoGenerateColumns="False"
                     BorderThickness="0"
                     IsReadOnly="True"
@@ -389,11 +402,12 @@
         <!--  Minimal Quick Search Bar + Combolist Results  -->
         <Border
             x:Name="MinimalSearchRoot"
+            x:Load="{x:Bind IsMinimalMode, Mode=OneWay}"
+            Loaded="MinimalSearchRoot_Loaded"
             pp:Id="search.bar"
             Margin="12"
             VerticalAlignment="Center"
-            Style="{StaticResource HackToolbarStyle}"
-            Visibility="Collapsed">
+            Style="{StaticResource HackToolbarStyle}">
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="136" />

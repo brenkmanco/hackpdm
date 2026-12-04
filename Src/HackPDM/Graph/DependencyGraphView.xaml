@@ -244,9 +244,10 @@
 						</TreeView>
 
 						<Border
+							x:Name="TreeLoadingOverlay"
+							x:Load="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}"
 							Background="{ThemeResource HackSurfaceContainerLowBrush}"
-							CornerRadius="{StaticResource HackPanelCornerRadius}"
-							Visibility="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}">
+							CornerRadius="{StaticResource HackPanelCornerRadius}">
 							<Grid RowDefinitions="Auto,*">
 								<ProgressBar
 									Grid.Row="0"
@@ -333,19 +334,21 @@
 							</ListView.ItemTemplate>
 						</ListView>
 						<ProgressBar
+							x:Name="EntriesLoadingBar"
+							x:Load="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}"
 							Height="3"
 							VerticalAlignment="Top"
 							IsHitTestVisible="False"
-							IsIndeterminate="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}"
-							Visibility="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}" />
+							IsIndeterminate="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}" />
 						<Border
+							x:Name="EntriesLoadingOverlay"
+							x:Load="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}"
 							Padding="20,16"
 							HorizontalAlignment="Center"
 							VerticalAlignment="Center"
 							Background="{ThemeResource HackSurfaceContainerHighBrush}"
 							CornerRadius="12"
-							IsHitTestVisible="False"
-							Visibility="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}">
+							IsHitTestVisible="False">
 							<StackPanel Spacing="8">
 								<ProgressRing
 									Width="24"
@@ -453,6 +456,7 @@
 				<Button
 					x:Name="LimitsButton"
 					VerticalAlignment="Center"
+					Click="LimitsButton_Click"
 					Style="{StaticResource AssistChipButtonStyle}"
 					ToolTipService.ToolTip="Limit how much of the graph is drawn">
 					<StackPanel Orientation="Horizontal" Spacing="8">
@@ -462,57 +466,15 @@
 							Glyph="&#xE71C;" />
 						<TextBlock VerticalAlignment="Center" Text="{x:Bind ViewModel.LimitsSummary, Mode=OneWay}" />
 					</StackPanel>
-					<Button.Flyout>
-						<Flyout Placement="BottomEdgeAlignedLeft">
-							<StackPanel Width="280" Spacing="12">
-								<TextBlock Style="{StaticResource TitleSmall}" Text="Graph limits" />
-								<TextBlock
-									Style="{StaticResource BodySmall}"
-									Foreground="{ThemeResource OnSurfaceVariantBrush}"
-									Text="0 means no limit."
-									TextWrapping="Wrap" />
-								<NumberBox
-									Header="Depth (steps from the selected files)"
-									LargeChange="5"
-									Maximum="99"
-									Minimum="0"
-									SmallChange="1"
-									SpinButtonPlacementMode="Inline"
-									ToolTipService.ToolTip="How many links away from a selected file a file may be. 1 shows only the files it uses directly."
-									Value="{x:Bind ViewModel.MaxDepth, Mode=TwoWay}" />
-								<NumberBox
-									Header="Breadth (files under each file)"
-									LargeChange="5"
-									Maximum="999"
-									Minimum="0"
-									SmallChange="1"
-									SpinButtonPlacementMode="Inline"
-									ToolTipService.ToolTip="How many files each file may show beneath it (the first ones by name)."
-									Value="{x:Bind ViewModel.MaxBreadth, Mode=TwoWay}" />
-								<NumberBox
-									Header="Branches (off the main trunk)"
-									LargeChange="5"
-									Maximum="99"
-									Minimum="0"
-									SmallChange="1"
-									SpinButtonPlacementMode="Inline"
-									ToolTipService.ToolTip="How far side branches may grow off each selected file's longest chain. 1 keeps the trunk with one-file nubs; higher values let branches grow into sub-trees."
-									Value="{x:Bind ViewModel.MaxBranchDepth, Mode=TwoWay}" />
-								<Button
-									HorizontalAlignment="Right"
-									Command="{x:Bind ViewModel.ClearLimitsCommand}"
-									Content="Clear limits" />
-							</StackPanel>
-						</Flyout>
-					</Button.Flyout>
 				</Button>
 				<!--  shown while only the paths to some files are drawn (right-click a file -> Show paths)  -->
 				<Button
+					x:Name="ShowFullGraphButton"
+					x:Load="{x:Bind ViewModel.IsPathFocused, Mode=OneWay}"
 					VerticalAlignment="Center"
 					Command="{x:Bind ViewModel.ShowFullGraphCommand}"
 					Style="{StaticResource AssistChipButtonStyle}"
-					ToolTipService.ToolTip="Show the whole graph again"
-					Visibility="{x:Bind ViewModel.IsPathFocused, Mode=OneWay}">
+					ToolTipService.ToolTip="Show the whole graph again">
 					<StackPanel Orientation="Horizontal" Spacing="8">
 						<TextBlock VerticalAlignment="Center" Text="{x:Bind ViewModel.PathFocusText, Mode=OneWay}" />
 						<FontIcon
@@ -542,15 +504,27 @@
 						IsHitTestVisible="False"
 						Text="Pick one or more files to see their dependencies"
 						Visibility="{x:Bind ViewModel.ShowHint, Mode=OneWay}" />
+					<TextBlock
+						Margin="24"
+						HorizontalAlignment="Center"
+						VerticalAlignment="Center"
+						Style="{StaticResource BodyMedium}"
+						Foreground="{ThemeResource ErrorBrush}"
+						IsHitTestVisible="False"
+						Text="{x:Bind ViewModel.GraphErrorText, Mode=OneWay}"
+						TextAlignment="Center"
+						TextWrapping="Wrap"
+						Visibility="{x:Bind ViewModel.HasGraphError, Mode=OneWay}" />
 					<Border
+						x:Name="GraphBusyOverlay"
+						x:Load="{x:Bind ViewModel.IsGraphBusyOverlayVisible, Mode=OneWay}"
 						Margin="0,16,0,0"
 						Padding="16,10"
 						HorizontalAlignment="Center"
 						VerticalAlignment="Top"
 						Background="{ThemeResource HackSurfaceContainerHighBrush}"
 						CornerRadius="12"
-						IsHitTestVisible="False"
-						Visibility="{x:Bind ViewModel.IsGraphBusyOverlayVisible, Mode=OneWay}">
+						IsHitTestVisible="False">
 						<StackPanel Orientation="Horizontal" Spacing="10">
 							<ProgressRing
 								Width="18"
@@ -564,14 +538,16 @@
 					</Border>
 
 					<!--  details of the clicked file, over the bottom of the graph (Penpot: Details)  -->
-					<Border pp:Id="graph.details"
+					<Border
+						x:Name="DetailsPanel"
+						pp:Id="graph.details"
+						x:Load="{x:Bind ViewModel.IsDetailsOpen, Mode=OneWay}"
 						Height="320"
 						Margin="8"
 						Padding="12"
 						VerticalAlignment="Bottom"
 						Background="{ThemeResource HackSurfaceContainerHighBrush}"
-						CornerRadius="{StaticResource HackPanelCornerRadius}"
-						Visibility="{x:Bind ViewModel.IsDetailsOpen, Mode=OneWay}">
+						CornerRadius="{StaticResource HackPanelCornerRadius}">
 						<Grid ColumnSpacing="16">
 							<Grid.ColumnDefinitions>
 								<ColumnDefinition Width="310" />
@@ -682,6 +658,8 @@
 								Grid.Column="1"
 								Margin="0,0,40,0"
 								IsAddTabButtonVisible="False"
+								Loaded="DetailTabs_Loaded"
+								SelectionChanged="DetailTabs_SelectionChanged"
 								TabWidthMode="SizeToContent">
 								<TabView.Resources>
 									<!--  Penpot: secondary tabs keep the selected label in On Surface; tighter padding so all five fit  -->

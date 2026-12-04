@@ -13,9 +13,9 @@ Code layout:
 
 | Where | What |
 |---|---|
-| `Src/HackPDM.Core/Automation/` | UI-independent pieces: registry, command/result/args types, schema builder, JSON walker, event hub, policy, options, bridge server, dialog scope, core (Odoo/PDM/vault) commands, plugin loader |
-| `Src/HackPDM/Automation/` | UI pieces: `AutomationHost` (boot + event wiring), UI-thread marshalling, visual-tree inspector, view-model reflection, UI/nav/dialog/file-manager/session commands |
-| `Src/HackPDM.Tests/Core/AutomationTests.cs` | Registry, policy, JSON, args, dialog-scope and real-pipe bridge tests |
+| `Src/HackPDM.Core/Automation/` | UI-independent pieces: registry, command/result/args types, schema builder, JSON walker, event hub, policy, options, bridge server, dialog scope, core (Odoo/PDM/vault) commands, off-UI-thread `PngEncoder`, plugin loader |
+| `Src/HackPDM/Automation/` | UI pieces: `AutomationHost` (boot + async shutdown + event wiring), UI-thread marshalling, visual-tree inspector, view-model reflection, UI/nav/dialog/file-manager/session commands |
+| `Src/HackPDM.Tests/Core/AutomationTests.cs`, `Src/HackPDM.Tests/Automation/` | Registry, policy, JSON, args, dialog-scope, real-pipe bridge hardening, core command cancellation/validation, and `PngEncoder` tests |
 
 ## Enabling the bridge
 
@@ -136,7 +136,7 @@ Suggested MCP mapping:
 
 ### Events
 
-`Event = { sequence, timestamp, kind, payload, callId? }`. Kinds you will see:
+`Event = { seq, time, kind, callId?, payload }`. Kinds you will see:
 
 | Kind | When |
 |---|---|
@@ -152,7 +152,7 @@ Suggested MCP mapping:
 
 You can consume events in three ways:
 - Push: `events.subscribe` (MCP notifications or logging messages are a natural fit).
-- Pull: the `events.poll` command, with `after` = the last seen `sequence`.
+- Pull: the `events.poll` command, with `after` = the last seen `seq`.
 - Block: the `events.wait` command, e.g. wait for `dialog.opened` or `operation.completed`.
 
 The hub keeps a bounded backlog, so a reconnecting client can catch up with `events.poll`.
@@ -170,7 +170,7 @@ Many client operations finish with a modal box such as "Completed!" or "Overwrit
   | `auto_decline` | Answer No/Cancel to everything |
   | `show` | Leave every box to `dialogs.list` / `dialogs.respond` |
 
-- Auto-answered boxes are returned in the result (`dialogs: [{caption, message, buttons, answer}]`), so the agent still sees what was said.
+- Auto-answered boxes are returned in the result (`dialogs: [{Caption, Message, buttons, autoAnswer}]`), so the agent still sees what was said.
 - The scope is per call (`AsyncLocal`). A human's own clicks in the UI are never auto-answered.
 - With `show`, the box opens, `dialog.opened` fires, and `dialogs.list` shows it with the results each button gives. `dialogs.respond {id, result}` answers it, and the paused operation continues.
 
@@ -191,7 +191,7 @@ Many client operations finish with a modal box such as "Completed!" or "Overwrit
   2. `session.lookups` for types, categories and properties.
 - **Query Odoo:** `odoo.models`, `odoo.fields_get {model}`, then `odoo.search_read {model, domain, fields, limit, order}`. Any other method is available through `odoo.execute` / `odoo.call`.
 - **Browse the vault:** `dirs.tree {path?, depth}` → `entries.list {directory_id | path}` → `entries.history` / `entries.parents` / `entries.children` / `entries.properties`, or `graph.load`.
-- **PDM work without the UI:** `pdm.get_latest {entry_ids | directory_id, recursive}`, `pdm.checkout`, `pdm.commit_preview` → `pdm.commit {comment}`, `pdm.undo_checkout`.
+- **PDM work without the UI:** `pdm.get_latest {entry_ids | directory_id, recursive}`, `pdm.checkout`, `pdm.commit_preview` → `pdm.commit {paths}`, `pdm.undo_checkout`.
 - **Drive the UI like a user:**
   1. `nav.go {page:"HackFileManager"}` → `file_manager.open_folder {path:"Projects/Parts"}` → `file_manager.select_entries {names:["bracket.txt"]}` → `file_manager.action {action:"GetLatestSelected"}` → `ui.screenshot`.
   2. When something has no dedicated command: `ui.snapshot` / `ui.find` → `ui.act {id, action:"invoke"}`.
@@ -262,7 +262,7 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 | `entries.parents` | readOnly, idempotent, openWorld, requiresLogin | Versions that reference (use) the entry's latest version — the assemblies/drawings it is used in. |
 | `entries.preview` | readOnly, idempotent, openWorld | The preview image stored for a version (or extracted from a local file), base64-encoded, or null when there is none. |
 | `entries.properties` | readOnly, idempotent, openWorld, requiresLogin | Custom property values of the entry's versions (configuration, property name, value). |
-| `entries.upload_preview` | openWorld, requiresLogin | Replaces the preview image of a version with the given PNG/JPEG/BMP/GIF/WebP (base64 or a local file path). |
+| `entries.upload_preview` | destructive, openWorld, requiresLogin | Replaces the preview image of a version with the given PNG/JPEG/BMP/GIF/WebP (base64 or a local file path). |
 | `entries.versions` | readOnly, idempotent, openWorld, requiresLogin | Detailed fields of the entry's versions. |
 
 ### events
@@ -316,8 +316,8 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 | Command | Hints | Description |
 |---|---|---|
 | `odoo.call` | destructive, openWorld | Lowest-level escape hatch: POSTs a JSON-RPC call (service/method/args) to the Odoo server's /jsonrpc endpoint. For 'object' service calls the db/uid/password prefix is NOT added for you; use odoo.execute for model methods. |
-| `odoo.create` | openWorld, requiresLogin | Odoo create: creates one record from 'values' (or several from 'values_list') in 'model' and returns the new id(s). Prefer the pdm.* commands for vault files; writing hp.* records directly bypasses the client's safeguards. |
-| `odoo.execute` | destructive, openWorld, requiresLogin | Calls any public method of an Odoo model (execute_kw) with positional 'args' and keyword 'kwargs', e.g. model=hp.entry method=get_entries. This can change or delete data depending on the method. |
+| `odoo.create` | destructive, openWorld, requiresLogin | Odoo create: creates one record from 'values' (or several from 'values_list') in 'model' and returns the new id(s). Prefer the pdm.* commands for vault files; writing hp.* records directly bypasses the client's safeguards. |
+| `odoo.execute` | destructive, openWorld, requiresLogin | Calls any public method of an Odoo model (execute_kw) with positional 'args' and keyword 'kwargs', e.g. model=hp.directory method=get_entries. This can change or delete data depending on the method. |
 | `odoo.fields_get` | readOnly, idempotent, openWorld, requiresLogin | Odoo fields_get: field names, types, labels, relations and selection values of 'model'. Use it before building domains or writes. |
 | `odoo.models` | readOnly, idempotent | The Odoo models HackPDM uses, with their technical names. Any other installed model can also be queried with the odoo.* commands. |
 | `odoo.read` | readOnly, idempotent, openWorld, requiresLogin | Odoo read: the given 'fields' of the records 'ids' of 'model'. |
@@ -326,7 +326,7 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 | `odoo.search_read` | readOnly, idempotent, openWorld, requiresLogin | Odoo search_read: records of 'model' matching 'domain' with the listed 'fields'. Domains use Odoo syntax, e.g. [["name","ilike","bracket"],["deleted","=",false]]. Always pass 'fields' and a 'limit' to keep results small. Many2one fields come back as [id, display_name]. |
 | `odoo.unlink` | destructive, openWorld, requiresLogin | Odoo unlink: permanently deletes the records 'ids' of 'model'. Irreversible. For vault files use pdm.delete (logical, restorable) instead. |
 | `odoo.version` | readOnly, idempotent, openWorld | Calls common.version on the configured Odoo server (works without signing in) and returns its version info. |
-| `odoo.write` | openWorld, requiresLogin | Odoo write: sets 'values' on the records 'ids' of 'model'. Returns true on success. |
+| `odoo.write` | destructive, openWorld, requiresLogin | Odoo write: sets 'values' on the records 'ids' of 'model'. Returns true on success. |
 
 ### operations
 

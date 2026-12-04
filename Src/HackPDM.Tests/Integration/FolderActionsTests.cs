@@ -176,18 +176,18 @@ public sealed class FolderActionsTests : LiveVaultTests, IAsyncLifetime
 		Step( "5. undo check out of one selected assembly (with a local change)" );
 		int topAsm = await EntryIdAsync( TopAssembly );
 		_reporter.Logs.Clear();
-		await _service.CheckoutLatestAsync( [ topAsm ] );
+		await _service.CheckoutLatestAsync( [ topAsm ], includeDependencies: true );
 		await ExpectTopAsync( FileStatus.Cm ); // the assembly and what it depends on
 		await ExpectSubAsync( FileStatus.Ok );
 		string asm = Path.Combine( Top, TopAssembly );
 		using( FileStream stream = new( asm, FileMode.Append ) )
 			stream.Write( new byte[ 512 ] );
-		await _service.UnCheckoutAsync( [ topAsm ] );
+		await _service.UnCheckoutAsync( [ topAsm ], includeDependencies: true );
 		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
-		Note( "undo check out releases the entry and its parts, and leaves the local change in place (not reverted)" );
+		Note( "undo check out releases the entry and its parts, and keeps the local change writable (not reverted or locked)" );
 		await ExpectAsync( false, [ TopAssembly ], FileStatus.Lm );
 		await ExpectAsync( false, TopParts, FileStatus.Ok );
-		Assert.True( new FileInfo( asm ).IsReadOnly );
+		Assert.False( new FileInfo( asm ).IsReadOnly );
 
 		Step( "6. delete the folder tree (logically), then restore top-only and recursively" );
 		await OnFolderAsync( withSubdirectories: true, _service.LogicalDeleteAsync );

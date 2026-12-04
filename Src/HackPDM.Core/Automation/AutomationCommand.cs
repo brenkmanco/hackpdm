@@ -162,7 +162,12 @@ public sealed class AutomationArgs
 	public static AutomationArgs Empty { get; } = new( default );
 
 	public static AutomationArgs Parse( string? json )
-		=> string.IsNullOrWhiteSpace( json ) ? Empty : new( JsonDocument.Parse( json ).RootElement );
+	{
+		if( string.IsNullOrWhiteSpace( json ) )
+			return Empty;
+		using JsonDocument doc = JsonDocument.Parse( json );
+		return new( doc.RootElement );
+	}
 
 	public static AutomationArgs From( object? value )
 		=> value is null ? Empty : new( JsonSerializer.SerializeToElement( value, AutomationJson.Options ) );

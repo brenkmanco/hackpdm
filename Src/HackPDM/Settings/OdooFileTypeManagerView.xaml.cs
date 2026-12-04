@@ -15,7 +15,7 @@ public sealed partial class OdooFileTypeManagerView : Page
 {
 	private WeakReference<Window>? _windowRef;
 
-	public OdooFileTypeManagerViewModel ViewModel { get; } = new();
+	public OdooFileTypeManagerViewModel ViewModel { get; } = new( AppComposition.Session );
 
 	public OdooFileTypeManagerView()
 	{
@@ -29,7 +29,7 @@ public sealed partial class OdooFileTypeManagerView : Page
 		=> _windowRef = window is null ? null : new WeakReference<Window>( window );
 
 	private void OnLoaded( object sender, RoutedEventArgs e )
-		=> ViewModel.LoadFromCache();
+		=> _ = ViewModel.LoadFromCacheAsync();
 
 	private void OnUnloaded( object sender, RoutedEventArgs e )
 	{

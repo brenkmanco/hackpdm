@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 
 using Xunit;
@@ -16,6 +18,18 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 
 	public void Dispose()
 	{
+		try
+		{
+			string dir = Path.GetDirectoryName( FilePath )!;
+			if( !OperatingSystem.IsWindows() )
+			{
+				if( Directory.Exists( dir ) )
+					File.SetUnixFileMode( dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
+				if( File.Exists( FilePath ) )
+					File.SetUnixFileMode( FilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
+			}
+		}
+		catch { }
 		if( Directory.Exists( _dir ) )
 			Directory.Delete( _dir, recursive: true );
 	}
@@ -185,5 +199,92 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 		Assert.True( reloaded.Get<bool>( "KeyC" ) );
 		Assert.Equal( "delta", reloaded.Get<string>( "KeyD" ) );
 		Assert.Equal( 99L, reloaded.Get<long>( "KeyE" ) );
+	}
+
+	[Fact]
+	public void UnreadableFile_WhenBackupFails_ProtectsExistingFileFromOverwrite()
+	{
+		if( OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable( "USER" ) == "root" )
+			return;
+
+		string configDir = Path.GetDirectoryName( FilePath )!;
+		Directory.CreateDirectory( configDir );
+		const string originalBytes = "{\"OdooAddress\":\"keep-me\"}";
+		File.WriteAllText( FilePath, originalBytes );
+		File.SetUnixFileMode( FilePath, UnixFileMode.None );
+		File.SetUnixFileMode( configDir, UnixFileMode.UserRead | UnixFileMode.UserExecute );
+		try
+		{
+			JsonFileSettingsProvider settings = new( FilePath );
+			Assert.True( settings.IsWriteProtected );
+			Assert.NotEmpty( settings.Errors );
+
+			List<string> errorEvents = [];
+			settings.ErrorOccurred += errorEvents.Add;
+			settings.Set( "OdooAddress", "clobber" );
+			Assert.Single( errorEvents );
+		}
+		finally
+		{
+			File.SetUnixFileMode( configDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
+			File.SetUnixFileMode( FilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
+		}
+
+		Assert.Equal( originalBytes, File.ReadAllText( FilePath ) );
+	}
+
+	[Fact]
+	public void ExternalModification_IsPreservedAcrossSubsequentSet()
+	{
+		JsonFileSettingsProvider first = new( FilePath );
+		first.Set( "OdooAddress", "host-1" );
+
+		JsonFileSettingsProvider second = new( FilePath );
+		second.Set( "ExternalKey", "from-second" );
+
+		first.Set( "OdooDb", "db-1" );
+
+		JsonFileSettingsProvider reloaded = new( FilePath );
+		Assert.Equal( "host-1", reloaded.Get<string>( "OdooAddress" ) );
+		Assert.Equal( "from-second", reloaded.Get<string>( "ExternalKey" ) );
+		Assert.Equal( "db-1", reloaded.Get<string>( "OdooDb" ) );
+	}
+
+	[Fact]
+	public async Task ConcurrentMultiInstanceSet_PreservesAllKeysAcrossInstances()
+	{
+		const int rounds = 30;
+		JsonFileSettingsProvider first = new( FilePath );
+		JsonFileSettingsProvider second = new( FilePath );
+
+		for( int i = 0; i < rounds; i++ )
+		{
+			int round = i;
+			using Barrier barrier = new( 2 );
+			await Task.WhenAll(
+				Task.Run( () =>
+				{
+					Assert.True( barrier.SignalAndWait( TimeSpan.FromSeconds( 10 ) ) );
+					first.Set( $"a_{round}", round );
+				} ),
+				Task.Run( () =>
+				{
+					Assert.True( barrier.SignalAndWait( TimeSpan.FromSeconds( 10 ) ) );
+					second.Set( $"b_{round}", round );
+				} ) );
+		}
+
+		Assert.Empty( first.Errors );
+		Assert.Empty( second.Errors );
+
+		using var doc = System.Text.Json.JsonDocument.Parse( File.ReadAllText( FilePath ) );
+		Assert.Equal( rounds * 2, doc.RootElement.EnumerateObject().Count() );
+
+		JsonFileSettingsProvider reloaded = new( FilePath );
+		for( int i = 0; i < rounds; i++ )
+		{
+			Assert.Equal( i, reloaded.Get<int?>( $"a_{i}" ) );
+			Assert.Equal( i, reloaded.Get<int?>( $"b_{i}" ) );
+		}
 	}
 }

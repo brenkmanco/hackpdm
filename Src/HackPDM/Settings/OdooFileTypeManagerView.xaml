@@ -41,6 +41,10 @@
 				Style="{StaticResource BodyMedium}"
 				Text="{x:Bind ViewModel.PolicySummaryText, Mode=OneWay}"
 				TextWrapping="Wrap" />
+			<TextBlock
+				Style="{StaticResource HackCaptionStyle}"
+				Text="Read-only view of server file types and ignore filters; manage rules in Odoo."
+				TextWrapping="Wrap" />
 		</StackPanel>
 
 		<Grid

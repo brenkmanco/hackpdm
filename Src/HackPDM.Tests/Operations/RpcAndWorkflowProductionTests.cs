@@ -894,7 +894,7 @@ public sealed class RpcAndWorkflowProductionTests
 	}
 
 	[Fact]
-	public async Task EntrySearchService_PropertyFilters_QueryHpVersionPropertyEntryId()
+	public async Task EntrySearchService_PropertyFilters_QueryHpVersionPropertyVersionId()
 	{
 		await using MockOdooServer server = new( call =>
 		{
@@ -902,7 +902,12 @@ public sealed class RpcAndWorkflowProductionTests
 			{
 				return new object[]
 				{
-					new Dictionary<string, object?> { [ "id" ] = 1, [ nameof( HpVersionProperty.entry_id ) ] = new object[] { 55, "Part.sldprt" } },
+					new Dictionary<string, object?>
+					{
+						[ "id" ] = 1,
+						[ nameof( HpVersionProperty.version_id ) ] = new object[] { 101, "v1" },
+						[ nameof( HpVersionProperty.entry_id ) ] = new object[] { 55, "Part.sldprt" },
+					},
 				};
 			}
 			if( call.Model == HpEntry.ModelName && call.ModelMethod == "search_read" )
@@ -928,7 +933,9 @@ public sealed class RpcAndWorkflowProductionTests
 		SearchRow row = Assert.Single( rows );
 		Assert.Equal( 55, row.Id );
 		RpcCall propCall = Assert.Single( server.Calls, c => c.Model == HpVersionProperty.ModelName );
-		Assert.Contains( nameof( HpVersionProperty.entry_id ), propCall.Args[ 6 ].GetRawText() );
+		Assert.Contains( nameof( HpVersionProperty.version_id ), propCall.Args[ 6 ].GetRawText() );
+		RpcCall entryCall = Assert.Single( server.Calls, c => c.Model == HpEntry.ModelName );
+		Assert.Contains( nameof( HpEntry.latest_version_id ), entryCall.Args[ 5 ].GetRawText() );
 	}
 
 	// audit S4-01: "Local only" must ask the server about the local names themselves, not the typed text with

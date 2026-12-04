@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices.WindowsRuntime;
@@ -60,9 +61,6 @@ public sealed partial class NodeGraphView : Grid
 
 	private const double GridSpacing = 32;
 
-	/// <summary>How far past the graph the background grid reaches, so panning doesn't run off it at once.</summary>
-	private const double GridReach = 600;
-
 	/// <summary>How far past the view (as a fraction of its size) boxes and links are kept built, so small pans build nothing.</summary>
 	private const double RealizeMargin = 0.25;
 
@@ -106,6 +104,7 @@ public sealed partial class NodeGraphView : Grid
 	private Rect _rasterArea = Rect.Empty;
 	private double _rasterZoom;
 	private CancellationTokenSource? _rasterCts;
+	private CancellationTokenSource? _realizeCts;
 	private readonly Path _overviewSelection = new() { IsHitTestVisible = false };
 	private readonly Dictionary<uint, SolidColorBrush> _brushCache = [];
 	private readonly Dictionary<uint, LinearGradientBrush> _gradientCache = [];
@@ -194,10 +193,27 @@ public sealed partial class NodeGraphView : Grid
 	/// <summary>The selected file; null when none.</summary>
 	public GraphNode? SelectedNode { get; private set; }
 
+	/// <summary>Atomically updates <see cref="Theme"/> and draws <paramref name="layout"/> together on the UI thread.</summary>
+	public void Show( GraphLayoutResult layout, GraphTheme theme )
+	{
+		_theme = theme;
+		Background = Brush( theme.Palette.Backdrop );
+		Show( layout );
+	}
+
+	/// <summary>Cancels any in-flight background link or highlight rasterization.</summary>
+	internal void CancelPendingRenders()
+	{
+		CancelLinkRaster();
+		CtsHelper.CancelAndDispose( ref _realizeCts );
+		CtsHelper.CancelAndDispose( ref _litCts );
+	}
+
 	/// <summary>Replaces the drawing with <paramref name="layout"/> (made with <see cref="Theme"/>'s form) and fits it to the view.</summary>
 	public void Show( GraphLayoutResult layout )
 	{
 		_layout = layout;
+		CtsHelper.CancelAndDispose( ref _realizeCts );
 		_canvas.Children.Clear();
 		_nodeLayer.Children.Clear();
 		_overviewLayer.Children.Clear();
@@ -273,9 +289,7 @@ public sealed partial class NodeGraphView : Grid
 			_nodes[ i ] = visual;
 			_nodesById[ box.Node.Id ] = visual;
 		}
-		Fit();
-		UpdateRealized( force: true );
-		UpdateLinkRaster( force: true );
+		FitCore( forceRender: true );
 	}
 
 	private static Rect LinkBounds( EdgeRoute r )
@@ -346,6 +360,7 @@ public sealed partial class NodeGraphView : Grid
 		if( !force && Contains( _realizedArea, view ) )
 			return;
 
+		CtsHelper.CancelAndDispose( ref _realizeCts );
 		Rect area = VisibleArea( RealizeMargin );
 		for( int i = _liveNodes.Count - 1; i >= 0; i-- )
 		{
@@ -356,20 +371,73 @@ public sealed partial class NodeGraphView : Grid
 				_liveNodes.RemoveAt( i );
 			}
 		}
+
+		List<NodeVisual>? pending = null;
+		const int immediateLimit = 3;
+		const long sliceBudgetMs = 4;
+		Stopwatch sw = Stopwatch.StartNew();
+		int builtNow = 0;
 		foreach( NodeVisual n in _nodes )
 		{
 			NodeBox b = n.Box;
 			if( !n.IsLive && Intersects( area, b.X, b.Y, b.Width, b.Height ) )
 			{
-				Realize( n );
-				_liveNodes.Add( n );
+				if( builtNow < immediateLimit && sw.ElapsedMilliseconds < sliceBudgetMs )
+				{
+					Realize( n );
+					_liveNodes.Add( n );
+					builtNow++;
+				}
+				else
+				{
+					( pending ??= [] ).Add( n );
+				}
 			}
 		}
 		_realizedArea = area;
+		if( pending is { Count: > 0 } )
+		{
+			CancellationTokenSource cts = CtsHelper.Replace( ref _realizeCts );
+			_ = RealizePendingSlicedAsync( pending, _nodes, cts.Token );
+		}
+	}
+
+	private async Task RealizePendingSlicedAsync( List<NodeVisual> pending, NodeVisual[] expectedNodes, CancellationToken token )
+	{
+		const int maxPerSlice = 3;
+		const long sliceBudgetMs = 4;
+		try
+		{
+			int index = 0;
+			while( index < pending.Count )
+			{
+				await UiDispatcher.YieldSliceAsync( token );
+				if( token.IsCancellationRequested || _overview || !ReferenceEquals( _nodes, expectedNodes ) )
+					return;
+
+				Stopwatch sw = Stopwatch.StartNew();
+				int count = 0;
+				while( index < pending.Count && count < maxPerSlice )
+				{
+					NodeVisual n = pending[ index++ ];
+					if( !n.IsLive && Intersects( _realizedArea, n.Box.X, n.Box.Y, n.Box.Width, n.Box.Height ) )
+					{
+						Realize( n );
+						_liveNodes.Add( n );
+						count++;
+					}
+					if( count > 0 && sw.ElapsedMilliseconds >= sliceBudgetMs )
+						break;
+				}
+			}
+		}
+		catch( OperationCanceledException ) { }
+		catch( ObjectDisposedException ) { }
 	}
 
 	private void EnterOverview()
 	{
+		CtsHelper.CancelAndDispose( ref _realizeCts );
 		_overview = true;
 		foreach( NodeVisual n in _liveNodes )
 			ClearRefs( n );
@@ -439,11 +507,10 @@ public sealed partial class NodeGraphView : Grid
 	private double OverviewLinkThickness => Math.Max( _theme.Form.LinkThickness, 2 );
 
 	/// <summary>Every box as a plain rectangle in its header color, roots outlined, for the overview image.</summary>
-	private List<RasterBox> OverviewBoxes()
+	private static List<RasterBox> OverviewBoxes( NodeVisual[] nodes, GraphPalette p )
 	{
-		GraphPalette p = _theme.Palette;
-		List<RasterBox> boxes = new( _nodes.Length );
-		foreach( NodeVisual n in _nodes )
+		List<RasterBox> boxes = new( nodes.Length );
+		foreach( NodeVisual n in nodes )
 		{
 			NodeBox b = n.Box;
 			uint header = p.Header( GraphThemes.KindOf( b.Node ) );
@@ -473,15 +540,17 @@ public sealed partial class NodeGraphView : Grid
 	}
 
 	/// <summary>Zooms and moves the drawing so the whole graph is visible and centered (never above 100%).</summary>
-	public void Fit()
+	public void Fit() => FitCore( forceRender: false );
+
+	private void FitCore( bool forceRender )
 	{
 		if( ActualWidth <= 0 || ActualHeight <= 0 || _layout.Width <= 0 )
 		{
-			SetView( 1, 0, 0 );
+			SetView( 1, 0, 0, forceRender );
 			return;
 		}
 		double zoom = Math.Clamp( Math.Min( ActualWidth / _layout.Width, ActualHeight / _layout.Height ), MinZoom, 1 );
-		SetView( zoom, ( ActualWidth - _layout.Width * zoom ) / 2, ( ActualHeight - _layout.Height * zoom ) / 2 );
+		SetView( zoom, ( ActualWidth - _layout.Width * zoom ) / 2, ( ActualHeight - _layout.Height * zoom ) / 2, forceRender );
 	}
 
 	/// <summary>Zooms by <paramref name="factor"/> around the view's center.</summary>
@@ -530,14 +599,14 @@ public sealed partial class NodeGraphView : Grid
 	/// <summary>The header color of <paramref name="node"/> in the current palette.</summary>
 	public Color HeaderColor( GraphNode node ) => UiColors.ToUiColor( _theme.Palette.Header( GraphThemes.KindOf( node ) ) );
 
-	private void SetView( double zoom, double x, double y )
+	private void SetView( double zoom, double x, double y, bool forceRender = false )
 	{
 		bool zoomed = Math.Abs( zoom - _transform.ScaleX ) > 1e-9;
 		_transform.ScaleX = _transform.ScaleY = zoom;
 		_transform.TranslateX = x;
 		_transform.TranslateY = y;
-		UpdateRealized();
-		UpdateLinkRaster();
+		UpdateRealized( forceRender );
+		UpdateLinkRaster( forceRender );
 		if( zoomed )
 			ZoomChanged?.Invoke( zoom );
 	}
@@ -703,9 +772,22 @@ public sealed partial class NodeGraphView : Grid
 		GraphPalette p = _theme.Palette;
 		GraphForm form = _theme.Form;
 		List<EdgeRoute> routes = new( _litLinks.Count );
+		Rect area = Rect.Empty;
 		foreach( int i in _litLinks )
-			routes.Add( _links[ i ].Route );
-		Rect area = _rasterArea;
+		{
+			LinkVisual lv = _links[ i ];
+			routes.Add( lv.Route );
+			if( area.IsEmpty )
+				area = lv.Bounds;
+			else
+				area.Union( lv.Bounds );
+		}
+		area.Intersect( _rasterArea );
+		if( area.IsEmpty )
+		{
+			_litImage.Source = null;
+			return;
+		}
 		LinkStyle style = !_overview || form.Links == LinkStyle.Elbow ? form.Links : LinkStyle.Curve;
 		LinkRasterRequest request = new( routes, style, area.X, area.Y, area.Width, area.Height, _rasterScale,
 			_overview ? OverviewLinkThickness * 2 : form.LinkThickness * 1.5, p.LinkHighlight, WithAlpha( p.LinkHighlight, 0x70u ) );
@@ -906,11 +988,13 @@ public sealed partial class NodeGraphView : Grid
 		bool grid = _theme.Form.ShowGrid;
 		if( _drawExtent.IsEmpty || ActualWidth <= 0 || ActualHeight <= 0 || ( _links.Length == 0 && !_overview && !grid ) )
 			return;
+		Rect viewport = VisibleArea( 0 );
+		Rect paddedViewport = VisibleArea( 0.15 );
 		Rect extent = _drawExtent;
 		if( grid )
-			extent = new Rect( extent.X - GridReach, extent.Y - GridReach, extent.Width + 2 * GridReach, extent.Height + 2 * GridReach );
+			extent.Union( paddedViewport );
 		double zoom = Zoom;
-		Rect needed = VisibleArea( 0 );
+		Rect needed = viewport;
 		needed.Intersect( extent );
 		if( needed.IsEmpty )
 			return;
@@ -919,13 +1003,12 @@ public sealed partial class NodeGraphView : Grid
 			return;
 
 		double scale = zoom * ( XamlRoot?.RasterizationScale ?? 1 );
-		Rect area = extent;
+		Rect area = paddedViewport;
+		area.Intersect( extent );
+		if( area.IsEmpty )
+			area = needed;
 		if( area.Width * scale > LinkRaster.MaxSide || area.Height * scale > LinkRaster.MaxSide )
-		{
-			area = VisibleArea( 0.25 );
-			area.Intersect( extent );
 			scale = Math.Min( scale, Math.Min( LinkRaster.MaxSide / area.Width, LinkRaster.MaxSide / area.Height ) );
-		}
 
 		CancelLinkRaster();
 		CancellationTokenSource cts = new();
@@ -938,20 +1021,28 @@ public sealed partial class NodeGraphView : Grid
 		GraphForm form = _theme.Form;
 		LinkRasterRequest request = new( [], form.Links, area.X, area.Y, area.Width, area.Height, scale,
 			form.LinkThickness, p.Link, WithAlpha( p.Link, 0x38u ), GridSpacing: grid ? GridSpacing : 0, GridColor: p.GridLine );
-		_ = RenderLinksAsync( _links, request, _overview ? OverviewBoxes() : null, area, cts.Token );
+		_ = RenderLinksAsync( _links, request, _overview ? _nodes : null, _overview ? p : null, area, cts.Token );
 		UpdateLitLinks();
 	}
 
-	private async Task RenderLinksAsync( LinkVisual[] links, LinkRasterRequest request, List<RasterBox>? boxes, Rect area, CancellationToken token )
+	private async Task RenderLinksAsync(
+		LinkVisual[] links,
+		LinkRasterRequest request,
+		NodeVisual[]? overviewNodes,
+		GraphPalette? overviewPalette,
+		Rect area,
+		CancellationToken token )
 	{
 		try
 		{
 			// let a burst of wheel steps or drag moves settle first
 			await Task.Delay( 40, token );
 			// the overview's boxes first: they take milliseconds, the links can take seconds
-			if( boxes is not null )
+			if( overviewNodes is not null && overviewPalette is not null )
 			{
-				LinkRasterImage boxImage = await Task.Run( () => LinkRaster.Render( request with { Boxes = boxes }, token ), token );
+				LinkRasterImage boxImage = await Task.Run(
+					() => LinkRaster.Render( request with { Boxes = OverviewBoxes( overviewNodes, overviewPalette ) }, token ),
+					token );
 				if( token.IsCancellationRequested || !ReferenceEquals( links, _links ) )
 					return;
 				Place( _boxImage, boxImage, area );
@@ -986,11 +1077,15 @@ public sealed partial class NodeGraphView : Grid
 	/// <summary>Shows <paramref name="image"/> in <paramref name="target"/>, stretched over <paramref name="area"/> (layout coordinates).</summary>
 	private static void Place( Image target, LinkRasterImage image, Rect area )
 	{
-		WriteableBitmap bitmap = new( image.Width, image.Height );
+		WriteableBitmap? bitmap = target.Source as WriteableBitmap;
+		if( bitmap is null || bitmap.PixelWidth != image.Width || bitmap.PixelHeight != image.Height )
+		{
+			bitmap = new WriteableBitmap( image.Width, image.Height );
+			target.Source = bitmap;
+		}
 		using( Stream pixels = bitmap.PixelBuffer.AsStream() )
 			pixels.Write( image.Bgra, 0, image.Bgra.Length );
 		bitmap.Invalidate();
-		target.Source = bitmap;
 		target.Width = area.Width;
 		target.Height = area.Height;
 		Canvas.SetLeft( target, area.X );

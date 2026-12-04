@@ -13,7 +13,6 @@
                         </h1>
                     </div>
                     <group>
-                        <field name="name"/>
                         <field name="directory_complete_name"/>
                         <field name="windows_complete_path"/>
                         <field name="windows_complete_name"/>

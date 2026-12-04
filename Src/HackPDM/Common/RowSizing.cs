@@ -1,14 +1,48 @@
 using System;
 using System.Collections.Generic;
 
+using CommunityToolkit.Mvvm.ComponentModel;
+
 using HackPDM.Core.Configuration;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Data;
 
 using WinUI.TableView;
 
 namespace HackPDM.Common;
+
+/// <summary>Shared scaled column widths for the grouped entry list so rows do not attach per-row <c>Loaded</c> handlers.</summary>
+[Bindable]
+public sealed partial class GroupedEntryColumnWidths : ObservableObject
+{
+	private double _scale;
+
+	public GroupedEntryColumnWidths()
+	{
+		_scale = AccessibilitySettings.RowScaleFor( UIStorage.GlobalData.Accessibility.TextSize );
+		RowSizing.RegisterGroupedColumns( this );
+	}
+
+	public GridLength Icon => Scale( 36 );
+	public GridLength Type => Scale( 75 );
+	public GridLength Size => Scale( 75 );
+	public GridLength Status => Scale( 105 );
+	public GridLength Checkout => Scale( 95 );
+	public GridLength LocalDate => Scale( 140 );
+	public GridLength RemoteDate => Scale( 140 );
+
+	private GridLength Scale( double baseWidth ) => new( Math.Round( baseWidth * _scale ) );
+
+	internal void UpdateScale( double scale )
+	{
+		if( Math.Abs( _scale - scale ) < 1e-6 )
+			return;
+		_scale = scale;
+		OnPropertyChanged( string.Empty );
+	}
+}
 
 /// <summary>
 /// Row sizes for Settings → Accessibility (Text size and Comfortable row spacing). A list, tree or table row declares
@@ -26,6 +60,7 @@ public static class RowSizing
 	private const double TableMinGap = 4;
 
 	private static readonly List<WeakReference<FrameworkElement>> Rows = [];
+	private static readonly List<WeakReference<GroupedEntryColumnWidths>> GroupedColumnSets = [];
 	private static int _registrationsSincePrune;
 
 	public static readonly DependencyProperty BaseHeightProperty = DependencyProperty.RegisterAttached(
@@ -97,9 +132,22 @@ public static class RowSizing
 		}
 	}
 
+	internal static void RegisterGroupedColumns( GroupedEntryColumnWidths widths )
+	{
+		GroupedColumnSets.RemoveAll( static r => !r.TryGetTarget( out _ ) );
+		GroupedColumnSets.Add( new( widths ) );
+	}
+
 	/// <summary>Resizes every list, tree and table row on screen to the current settings.</summary>
 	public static void RefreshAll()
 	{
+		double scale = ColumnScale;
+		GroupedColumnSets.RemoveAll( static r => !r.TryGetTarget( out _ ) );
+		foreach( var entry in GroupedColumnSets )
+		{
+			if( entry.TryGetTarget( out var widths ) )
+				widths.UpdateScale( scale );
+		}
 		Rows.RemoveAll( static r => !r.TryGetTarget( out _ ) );
 		foreach( var row in Rows )
 		{

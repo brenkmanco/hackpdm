@@ -114,6 +114,8 @@
 			</StackPanel>
 
 			<Border
+				x:Name="ColorListHost"
+				x:Load="{x:Bind ViewModel.IsColorListLoaded, Mode=OneWay}"
 				pp:Id="theme.colorList"
 				Grid.Row="1"
 				Grid.RowSpan="3"
@@ -121,9 +123,11 @@
 				CornerRadius="{StaticResource HackPanelCornerRadius}"
 				Style="{StaticResource HackPaneOutlinedStyle}">
 				<ListView
+					x:Name="ColorList"
 					Padding="0,4"
-					ItemsSource="{x:Bind ViewModel.Colors}"
-					SelectedItem="{x:Bind ViewModel.SelectedColor, Mode=TwoWay}"
+					ItemsSource="{x:Bind ViewModel.DisplayedColors}"
+					SelectedItem="{x:Bind ViewModel.SelectedColor, Mode=OneWay}"
+					SelectionChanged="ColorList_SelectionChanged"
 					SelectionMode="Single">
 					<ListView.ItemTemplate>
 						<DataTemplate x:DataType="vm:ThemeColorItem">
@@ -179,6 +183,7 @@
 					TextWrapping="Wrap" />
 				<ColorPicker
 					x:Name="Picker"
+					x:Load="{x:Bind ViewModel.IsPickerLoaded, Mode=OneWay}"
 					ColorChanged="Picker_ColorChanged"
 					ColorSpectrumShape="Box"
 					IsAlphaEnabled="True"
@@ -258,6 +263,10 @@
 					Style="{StaticResource TitleLarge}"
 					Text="Preview" />
 
+				<StackPanel
+					x:Name="PreviewTopHost"
+					x:Load="{x:Bind ViewModel.IsPreviewTopLoaded, Mode=OneWay}"
+					Spacing="16">
 				<Border
 					pp:Id="theme.previewText"
 					BorderThickness="{StaticResource HackPanelBorderThickness}"
@@ -300,6 +309,8 @@
 				</Border>
 
 				<Border
+					x:Name="PreviewButtonsHost"
+					x:Load="{x:Bind ViewModel.IsPreviewButtonsLoaded, Mode=OneWay}"
 					pp:Id="theme.previewButtons"
 					BorderThickness="{StaticResource HackPanelBorderThickness}"
 					CornerRadius="{StaticResource HackPanelCornerRadius}"
@@ -378,94 +389,107 @@
 						</Border>
 					</StackPanel>
 				</Border>
+				</StackPanel>
 
+				<StackPanel
+					x:Name="PreviewMiddleHost"
+					x:Load="{x:Bind ViewModel.IsPreviewMiddleLoaded, Mode=OneWay}"
+					Spacing="16">
 				<Border
 					pp:Id="theme.previewInputs"
 					BorderThickness="{StaticResource HackPanelBorderThickness}"
 					CornerRadius="{StaticResource HackPanelCornerRadius}"
 					Style="{StaticResource GallerySection}">
-					<Grid ColumnSpacing="16" RowSpacing="12">
-						<Grid.ColumnDefinitions>
-							<ColumnDefinition Width="*" />
-							<ColumnDefinition Width="*" />
-						</Grid.ColumnDefinitions>
-						<Grid.RowDefinitions>
-							<RowDefinition Height="Auto" />
-							<RowDefinition Height="Auto" />
-							<RowDefinition Height="Auto" />
-							<RowDefinition Height="Auto" />
-							<RowDefinition Height="Auto" />
-						</Grid.RowDefinitions>
-						<TextBlock
-							Grid.ColumnSpan="2"
-							Style="{StaticResource SectionHeader}"
-							Text="Inputs" />
-						<TextBox
-							Grid.Row="1"
-							Header="Text field"
-							PlaceholderText="Placeholder text"
-							Style="{StaticResource OutlinedTextBoxStyle}" />
-						<PasswordBox
-							Grid.Row="1"
-							Grid.Column="1"
-							Header="Password"
-							Password="password"
-							Style="{StaticResource OutlinedPasswordBoxStyle}" />
-						<NumberBox
-							Grid.Row="2"
-							Header="Number box"
-							SpinButtonPlacementMode="Inline"
-							Value="42" />
-						<ComboBox
-							Grid.Row="2"
-							Grid.Column="1"
-							HorizontalAlignment="Stretch"
-							Header="Dropdown"
-							SelectedIndex="0"
-							Style="{StaticResource HackOutlinedComboBoxStyle}">
-							<x:String>ilike</x:String>
-							<x:String>=</x:String>
-							<x:String>!=</x:String>
-						</ComboBox>
-						<StackPanel
-							Grid.Row="3"
-							Orientation="Horizontal"
-							Spacing="12">
-							<CheckBox Content="Checked" IsChecked="True" />
-							<CheckBox Content="Unchecked" />
-							<CheckBox Content="Disabled" IsEnabled="False" />
-						</StackPanel>
-						<StackPanel
-							Grid.Row="3"
-							Grid.Column="1"
-							Orientation="Horizontal"
-							Spacing="12">
-							<ToggleSwitch IsOn="True" />
-							<ToggleSwitch IsOn="False" />
-						</StackPanel>
-						<TextBox
-							Grid.Row="4"
-							Header="Disabled field"
-							IsEnabled="False"
-							Style="{StaticResource OutlinedTextBoxStyle}"
-							Text="Can't edit" />
-						<!--  RichEditBox is not implemented in Uno: a multi-line text box stands in elsewhere  -->
-						<win:RichEditBox
-							Grid.Row="4"
-							Grid.Column="1"
-							MinHeight="60"
-							Header="Rich edit box" />
-						<not_win:TextBox
-							Grid.Row="4"
-							Grid.Column="1"
-							MinHeight="60"
-							AcceptsReturn="True"
-							Header="Multi-line field"
-							Style="{StaticResource OutlinedTextBoxStyle}"
-							TextWrapping="Wrap" />
-					</Grid>
+					<StackPanel Spacing="12">
+						<TextBlock Style="{StaticResource SectionHeader}" Text="Inputs" />
+						<Grid ColumnSpacing="16" RowSpacing="12">
+							<Grid.ColumnDefinitions>
+								<ColumnDefinition Width="*" />
+								<ColumnDefinition Width="*" />
+							</Grid.ColumnDefinitions>
+							<TextBox
+								Header="Text field"
+								PlaceholderText="Placeholder text"
+								Style="{StaticResource OutlinedTextBoxStyle}" />
+							<PasswordBox
+								Grid.Column="1"
+								Header="Password"
+								Password="password"
+								Style="{StaticResource OutlinedPasswordBoxStyle}" />
+						</Grid>
+						<Grid
+							x:Name="PreviewInputs2Grid"
+							x:Load="{x:Bind ViewModel.IsPreviewInputs2Loaded, Mode=OneWay}"
+							ColumnSpacing="16"
+							RowSpacing="12">
+							<Grid.ColumnDefinitions>
+								<ColumnDefinition Width="*" />
+								<ColumnDefinition Width="*" />
+							</Grid.ColumnDefinitions>
+							<Grid.RowDefinitions>
+								<RowDefinition Height="Auto" />
+								<RowDefinition Height="Auto" />
+								<RowDefinition Height="Auto" />
+							</Grid.RowDefinitions>
+							<NumberBox
+								Header="Number box"
+								SpinButtonPlacementMode="Inline"
+								Value="42" />
+							<ComboBox
+								Grid.Column="1"
+								HorizontalAlignment="Stretch"
+								Header="Dropdown"
+								SelectedIndex="0"
+								Style="{StaticResource HackOutlinedComboBoxStyle}">
+								<x:String>ilike</x:String>
+								<x:String>=</x:String>
+								<x:String>!=</x:String>
+							</ComboBox>
+							<StackPanel
+								Grid.Row="1"
+								Orientation="Horizontal"
+								Spacing="12">
+								<CheckBox Content="Checked" IsChecked="True" />
+								<CheckBox Content="Unchecked" />
+								<CheckBox Content="Disabled" IsEnabled="False" />
+							</StackPanel>
+							<StackPanel
+								Grid.Row="1"
+								Grid.Column="1"
+								Orientation="Horizontal"
+								Spacing="12">
+								<ToggleSwitch IsOn="True" />
+								<ToggleSwitch IsOn="False" />
+							</StackPanel>
+							<TextBox
+								Grid.Row="2"
+								Header="Disabled field"
+								IsEnabled="False"
+								Style="{StaticResource OutlinedTextBoxStyle}"
+								Text="Can't edit" />
+							<!--  RichEditBox is not implemented in Uno: a multi-line text box stands in elsewhere  -->
+							<win:RichEditBox
+								Grid.Row="2"
+								Grid.Column="1"
+								MinHeight="60"
+								Header="Rich edit box" />
+							<not_win:TextBox
+								Grid.Row="2"
+								Grid.Column="1"
+								MinHeight="60"
+								AcceptsReturn="True"
+								Header="Multi-line field"
+								Style="{StaticResource OutlinedTextBoxStyle}"
+								TextWrapping="Wrap" />
+						</Grid>
+					</StackPanel>
 				</Border>
+				</StackPanel>
 
+				<StackPanel
+					x:Name="PreviewNavHost"
+					x:Load="{x:Bind ViewModel.IsPreviewNavLoaded, Mode=OneWay}"
+					Spacing="16">
 				<Border
 					pp:Id="theme.previewNavigation"
 					BorderThickness="{StaticResource HackPanelBorderThickness}"
@@ -494,8 +518,11 @@
 						</TabView>
 					</StackPanel>
 				</Border>
+				</StackPanel>
 
 				<Border
+					x:Name="PreviewListsHost"
+					x:Load="{x:Bind ViewModel.IsPreviewListsLoaded, Mode=OneWay}"
 					pp:Id="theme.previewLists"
 					BorderThickness="{StaticResource HackPanelBorderThickness}"
 					CornerRadius="{StaticResource HackPanelCornerRadius}"
@@ -516,11 +543,13 @@
 							Text="Trees, lists and tables" />
 						<TreeView
 							x:Name="SampleTree"
+							x:Load="{x:Bind ViewModel.IsPreviewTreeLoaded, Mode=OneWay}"
 							Grid.Row="1"
 							Grid.RowSpan="2"
 							Height="220" />
 						<tv:TableView
 							x:Name="SampleTable"
+							x:Load="{x:Bind ViewModel.IsPreviewTableLoaded, Mode=OneWay}"
 							Grid.Row="1"
 							Grid.Column="1"
 							Height="170"
@@ -568,6 +597,8 @@
 				</Border>
 
 				<Border
+					x:Name="PreviewStatusHost"
+					x:Load="{x:Bind ViewModel.IsPreviewStatusLoaded, Mode=OneWay}"
 					pp:Id="theme.previewStatus"
 					BorderThickness="{StaticResource HackPanelBorderThickness}"
 					CornerRadius="{StaticResource HackPanelCornerRadius}"

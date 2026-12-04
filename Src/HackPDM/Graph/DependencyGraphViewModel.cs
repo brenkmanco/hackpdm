@@ -62,6 +62,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 
 	private readonly IEntryDetailsService _details;
 	private readonly IPreviewImageLoader _previews;
+	private readonly FileManagerState? _state;
 	private readonly CancellationTokenSource _lifetimeCts = new();
 	private readonly Dictionary<int, GraphNode> _nodesById = [];
 	private readonly Dictionary<int, List<int>> _childrenByParent = [];
@@ -82,16 +83,20 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private CancellationTokenSource? _filterLayoutCts;
 	private IReadOnlyList<int> _roots = [];
 	private GraphNode? _detailNode;
-	private GraphForm _currentForm = GraphTheme.Default.Form;
+	private GraphTheme _currentTheme = GraphTheme.Default;
+	private long _themeGeneration;
 	private GraphDetailTab _selectedDetailTab = GraphDetailTab.History;
+	private bool _suppressDirectionReload;
 
-	public DependencyGraphViewModel( IEntryDetailsService details, IPreviewImageLoader previews )
+	public DependencyGraphViewModel( IEntryDetailsService details, IPreviewImageLoader previews, FileManagerState? state = null )
 	{
 		_details = details;
 		_previews = previews;
+		_state = state;
+		RestoreFromState();
 	}
 
-	public event Action<GraphLayoutResult>? GraphArranged;
+	public event Action<GraphLayoutResult, GraphTheme>? GraphArranged;
 	public event Action<GraphEntryItem>? SelectEntryInListRequested;
 	public event Action? ClearEntryListSelectionRequested;
 	public event Action<double>? ZoomRequested;
@@ -110,7 +115,9 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	public bool IsDisposed { get; private set; }
 	public Task? PendingLoad { get; set; }
 	public Task? DetailsLoad { get; private set; }
+	public string? SavedFolderPath { get; private set; }
 	public IReadOnlyList<int> Roots => _graph.Roots;
+	public IReadOnlyList<int> SelectedRootIds => _graph.Roots.Count > 0 ? _graph.Roots : _roots;
 	/// <summary>The graph as drawn, after the cutoffs and the path focus.</summary>
 	public DependencyGraph ShownGraph => _shown;
 	public GraphNode? DetailNode => _detailNode;
@@ -127,6 +134,13 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 
 	[ObservableProperty] public partial bool IsGraphBusyOverlayVisible { get; set; }
 	[ObservableProperty] public partial bool ShowHint { get; set; } = true;
+
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( HasGraphError ) )]
+	public partial string? GraphErrorText { get; set; }
+
+	public bool HasGraphError => !string.IsNullOrEmpty( GraphErrorText );
+
 	[ObservableProperty] public partial string EntryCountText { get; set; } = string.Empty;
 	[ObservableProperty] public partial string StatusText { get; set; } = string.Empty;
 	[ObservableProperty] public partial string ZoomText { get; set; } = "100%";
@@ -158,22 +172,9 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	};
 
 	/// <summary>The toolbar button's label: "Limits" or the cutoffs in effect.</summary>
-	public string LimitsSummary
-	{
-		get
-		{
-			GraphLimits l = Limits;
-			if( !l.Any )
-				return "Limits";
-			List<string> parts = new( 3 );
-			if( l.MaxDepth > 0 ) parts.Add( $"depth {l.MaxDepth}" );
-			if( l.MaxBreadth > 0 ) parts.Add( $"breadth {l.MaxBreadth}" );
-			if( l.MaxBranchDepth > 0 ) parts.Add( $"branches {l.MaxBranchDepth}" );
-			return string.Join( " · ", parts );
-		}
-	}
+	public string LimitsSummary => GraphViewLogic.FormatLimitsSummary( Limits );
 
-	private static int ToLimit( double value ) => double.IsFinite( value ) ? Math.Max( 0, (int)Math.Round( value ) ) : 0;
+	private static int ToLimit( double value ) => GraphViewLogic.ToLimit( value );
 
 	partial void OnMaxDepthChanged( double value ) => OnLimitChanged();
 	partial void OnMaxBreadthChanged( double value ) => OnLimitChanged();
@@ -205,6 +206,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	{
 		_pathTargets = [ .. targets.Distinct() ];
 		UpdatePathFocusText();
+		PersistSavedGraph();
 		return PendingLoad = RefilterAsync();
 	}
 
@@ -214,14 +216,9 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private void UpdatePathFocusText()
 	{
 		IsPathFocused = _pathTargets.Count > 0;
-		if( !IsPathFocused )
-		{
-			PathFocusText = string.Empty;
-			return;
-		}
-		PathFocusText = _pathTargets.Count == 1 && _nodesById.TryGetValue( _pathTargets[ 0 ], out GraphNode? one )
-			? $"Paths to {one.Name}"
-			: $"Paths to {_pathTargets.Count} files";
+		PathFocusText = GraphViewLogic.FormatPathFocusText(
+			_pathTargets,
+			id => _nodesById.TryGetValue( id, out GraphNode? one ) ? one.Name : null );
 	}
 
 	/// <summary>Cuts the loaded graph down again and redraws it, no server call.</summary>
@@ -235,19 +232,37 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		GraphDirection dir = Direction;
 		GraphLimits limits = Limits;
 		IReadOnlyList<int> targets = _pathTargets;
-		LayoutOptions formLayout = _currentForm.Layout;
 		try
 		{
-			var (filtered, arranged) = await Task.Run( () =>
+			GraphTheme arrangeTheme = _currentTheme;
+			bool needsIndex = _nodesById.Count == 0 && snapshot.Nodes.Count > 0;
+			var (filtered, arranged, indexed) = await Task.Run( () =>
 			{
 				FilteredGraph f = GraphFilter.Apply( snapshot, dir, limits, targets );
-				return (f, GraphLayout.Arrange( f.Graph, dir, formLayout ));
+				GraphLayoutResult a = GraphLayout.Arrange( f.Graph, dir, arrangeTheme.Form.Layout );
+				(Dictionary<int, GraphNode> NodesById, Dictionary<int, List<int>> ChildrenByParent, Dictionary<int, List<int>> ParentsByChild)? idx =
+					needsIndex ? GraphViewLogic.IndexGraph( snapshot ) : null;
+				return (f, a, idx);
 			}, token );
+			GraphTheme finalTheme = _currentTheme;
+			while( !IsDisposed && !token.IsCancellationRequested && ReferenceEquals( _graph, snapshot )
+				&& GraphViewLogic.NeedsLayoutRearrange( arrangeTheme.Form.Layout, finalTheme.Form.Layout ) )
+			{
+				arrangeTheme = finalTheme;
+				arranged = await Task.Run( () => GraphLayout.Arrange( filtered.Graph, dir, arrangeTheme.Form.Layout ), token );
+				finalTheme = _currentTheme;
+			}
 			if( IsDisposed || token.IsCancellationRequested || !ReferenceEquals( _graph, snapshot ) )
 				return;
 			_shown = filtered.Graph;
 			_hiddenNodes = filtered.HiddenNodes;
-			GraphArranged?.Invoke( arranged );
+			if( indexed is var (nodesById, childrenByParent, parentsByChild) )
+			{
+				ReplaceIndices( nodesById, childrenByParent, parentsByChild );
+				UpdatePathFocusText();
+			}
+			finalTheme = GraphViewLogic.ResolveFinalRenderTheme( arrangeTheme, _currentTheme );
+			GraphArranged?.Invoke( arranged, finalTheme );
 		}
 		catch( OperationCanceledException ) { }
 		catch( ObjectDisposedException ) { }
@@ -283,8 +298,10 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 
 	partial void OnDirectionChanged( GraphDirection value )
 	{
-		if( !IsDisposed )
-			PendingLoad = LoadGraphAsync();
+		if( _suppressDirectionReload || IsDisposed )
+			return;
+		PersistSavedGraph();
+		PendingLoad = LoadGraphAsync();
 	}
 
 	public bool IsBusy => IsEntriesLoading || IsGraphLoading;
@@ -316,7 +333,18 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	public string DetailsText => string.Join( " | ",
 		PreviewStatusText, InfoName, InfoType, InfoSize, InfoVersions, InfoState, InfoFolder, InfoModified, InfoUses, InfoUsedBy );
 
-	public void SetCurrentForm( GraphForm form ) => _currentForm = form;
+	public long CurrentThemeGeneration => Volatile.Read( ref _themeGeneration );
+
+	public void SetCurrentTheme( GraphTheme theme ) => _currentTheme = theme;
+
+	public void SetCurrentForm( GraphForm form ) => _currentTheme = _currentTheme with { Form = form };
+
+	public long BeginThemeUpdate( GraphTheme next )
+	{
+		CtsHelper.CancelAndDispose( ref _themeLayoutCts );
+		_currentTheme = next;
+		return Interlocked.Increment( ref _themeGeneration );
+	}
 
 	public void SetSelectedDetailTab( GraphDetailTab tab, bool reloadIfOpen = true )
 	{
@@ -332,7 +360,71 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		_roots = ids;
 		_pathTargets = [];
 		UpdatePathFocusText();
+		PersistSavedGraph();
 		PendingLoad = LoadGraphAsync( debounce );
+	}
+
+	public void SaveNavigationState( string? selectedFolderPath )
+	{
+		if( IsDisposed )
+			return;
+		PersistSavedGraph( selectedFolderPath );
+	}
+
+	public Task RestoreGraphViewAsync()
+	{
+		if( IsDisposed )
+			return Task.CompletedTask;
+		if( _graph.Nodes.Count > 0 )
+			return PendingLoad = RefilterAsync();
+		if( _roots.Count > 0 )
+			return PendingLoad = LoadGraphAsync();
+		return Task.CompletedTask;
+	}
+
+	private void RestoreFromState()
+	{
+		if( _state is not { PendingGraphRoots: null, SavedGraph: { Roots.Count: > 0 } saved } )
+			return;
+		_suppressDirectionReload = true;
+		try
+		{
+			Direction = saved.Direction;
+		}
+		finally
+		{
+			_suppressDirectionReload = false;
+		}
+		_roots = [ .. saved.Roots ];
+		_pathTargets = [ .. saved.PathTargets ];
+		SavedFolderPath = saved.SelectedFolderPath;
+		if( saved.Graph is { Nodes.Count: > 0 } cached )
+		{
+			_graph = cached;
+			_shown = DependencyGraph.Empty;
+			_hiddenNodes = 0;
+			ShowHint = _graph.Nodes.Count == 0;
+		}
+		UpdatePathFocusText();
+	}
+
+	private void PersistSavedGraph( string? selectedFolderPath = null )
+	{
+		if( _state is null )
+			return;
+		if( _roots.Count == 0 )
+		{
+			_state.SavedGraph = null;
+			return;
+		}
+		string? folder = selectedFolderPath ?? SavedFolderPath ?? _state.SavedGraph?.SelectedFolderPath;
+		SavedFolderPath = folder;
+		_state.SavedGraph = new GraphViewSnapshot(
+			Direction,
+			[ .. _roots ],
+			[ .. _pathTargets ],
+			folder,
+			_graph.Nodes.Count > 0 ? _graph : null );
 	}
 
 	public async Task<DirectoryNode?> LoadDirectoryTreeAsync()
@@ -428,7 +520,23 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 				EntryCountText = $"The files could not be read: {error}";
 				return;
 			}
-			Entries.ReplaceAll( items! );
+			if( items!.Count <= 20 )
+			{
+				Entries.ReplaceAll( items );
+			}
+			else
+			{
+				Entries.ReplaceAll( items.GetRange( 0, 10 ) );
+				for( int offset = 10; offset < items.Count; offset += 12 )
+				{
+					await UiDispatcher.YieldSliceAsync( token );
+					if( IsDisposed || token.IsCancellationRequested )
+						return;
+					int end = Math.Min( offset + 12, items.Count );
+					for( int i = offset; i < end; i++ )
+						Entries.Add( items[ i ] );
+				}
+			}
 			EntryCountText = Entries.Count == 1 ? "1 file" : $"{Entries.Count} files";
 		}
 		catch( OperationCanceledException ) { }
@@ -448,16 +556,17 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 
 	public void FocusNode( GraphNode node )
 	{
+		int[] entryIds = new int[ Entries.Count ];
 		for( int i = 0; i < Entries.Count; i++ )
-		{
-			if( Entries[ i ].Id == node.Id )
-			{
-				SelectEntryInListRequested?.Invoke( Entries[ i ] );
-				return;
-			}
-		}
-		ClearEntryListSelectionRequested?.Invoke();
-		SetRoots( [ node.Id ] );
+			entryIds[ i ] = Entries[ i ].Id;
+		FocusNodePlan plan = GraphViewLogic.ComputeFocusPlan( entryIds, _roots, node.Id );
+		if( plan.SelectEntryIndex is int idx )
+			SelectEntryInListRequested?.Invoke( Entries[ idx ] );
+		else if( plan.ClearListSelection )
+			ClearEntryListSelectionRequested?.Invoke();
+
+		if( plan.ShouldReloadRoots )
+			SetRoots( [ node.Id ] );
 	}
 
 	public async Task LoadGraphAsync( bool debounce = false )
@@ -468,12 +577,14 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		if( roots.Count == 0 )
 		{
 			CtsHelper.CancelAndDispose( ref _graphLoadCts );
+			GraphErrorText = null;
 			ClearGraphState();
+			PersistSavedGraph();
 			IsGraphLoading = false;
 			IsGraphBusyOverlayVisible = false;
 			ShowHint = true;
 			CloseDetails();
-			GraphArranged?.Invoke( GraphLayoutResult.Empty );
+			GraphArranged?.Invoke( GraphLayoutResult.Empty, _currentTheme );
 			UpdateStatus( null );
 			return;
 		}
@@ -484,7 +595,6 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			return;
 
 		GraphDirection direction = Direction;
-		LayoutOptions formLayout = _currentForm.Layout;
 		GraphLimits limits = Limits;
 		IReadOnlyList<int> targets = _pathTargets;
 		try
@@ -494,6 +604,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			if( IsDisposed || token.IsCancellationRequested )
 				return;
 
+			GraphErrorText = null;
 			IsGraphLoading = true;
 			IsGraphBusyOverlayVisible = true;
 
@@ -502,29 +613,48 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 				return;
 			if( !graphResult.Ok )
 			{
-				StatusText = $"The dependencies could not be read: {graphResult.Error}";
+				ClearGraphState();
+				CloseDetails();
+				ShowHint = false;
+				GraphArranged?.Invoke( GraphLayoutResult.Empty, _currentTheme );
+				string err = $"The dependencies could not be read: {graphResult.Error}";
+				StatusText = err;
+				GraphErrorText = err;
 				return;
 			}
 
 			DependencyGraph loaded = graphResult.Value!;
+			GraphTheme arrangeTheme = _currentTheme;
 			var prepared = await Task.Run( () =>
 			{
 				FilteredGraph filtered = GraphFilter.Apply( loaded, direction, limits, targets );
-				GraphLayoutResult arranged = GraphLayout.Arrange( filtered.Graph, direction, formLayout );
-				var (nodesById, childrenByParent, parentsByChild) = IndexGraph( loaded );
+				GraphLayoutResult arranged = GraphLayout.Arrange( filtered.Graph, direction, arrangeTheme.Form.Layout );
+				var (nodesById, childrenByParent, parentsByChild) = GraphViewLogic.IndexGraph( loaded );
 				return (arranged, filtered, nodesById, childrenByParent, parentsByChild);
 			}, token );
+			GraphLayoutResult finalArranged = prepared.arranged;
+			GraphTheme finalTheme = _currentTheme;
+			while( !IsDisposed && !token.IsCancellationRequested
+				&& GraphViewLogic.NeedsLayoutRearrange( arrangeTheme.Form.Layout, finalTheme.Form.Layout ) )
+			{
+				arrangeTheme = finalTheme;
+				finalArranged = await Task.Run( () => GraphLayout.Arrange( prepared.filtered.Graph, direction, arrangeTheme.Form.Layout ), token );
+				finalTheme = _currentTheme;
+			}
 
 			if( IsDisposed || token.IsCancellationRequested )
 				return;
 
+			GraphErrorText = null;
 			_graph = loaded;
 			_shown = prepared.filtered.Graph;
 			_hiddenNodes = prepared.filtered.HiddenNodes;
 			ReplaceIndices( prepared.nodesById, prepared.childrenByParent, prepared.parentsByChild );
+			PersistSavedGraph();
 			ShowHint = _graph.Nodes.Count == 0;
 			UpdatePathFocusText();
-			GraphArranged?.Invoke( prepared.arranged );
+			finalTheme = GraphViewLogic.ResolveFinalRenderTheme( arrangeTheme, _currentTheme );
+			GraphArranged?.Invoke( finalArranged, finalTheme );
 		}
 		catch( OperationCanceledException ) { }
 		catch( ObjectDisposedException ) { }
@@ -532,7 +662,15 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		{
 			HackLogger.Warn( nameof( NavigatePageMenu.DependencyGraph ), $"Loading dependency graph failed: {ex.Message}", ex );
 			if( !IsDisposed && ReferenceEquals( Volatile.Read( ref _graphLoadCts ), opCts ) )
-				StatusText = $"The dependencies could not be read: {ex.Message}";
+			{
+				ClearGraphState();
+				CloseDetails();
+				ShowHint = false;
+				GraphArranged?.Invoke( GraphLayoutResult.Empty, _currentTheme );
+				string err = $"The dependencies could not be read: {ex.Message}";
+				StatusText = err;
+				GraphErrorText = err;
+			}
 		}
 		finally
 		{
@@ -548,17 +686,13 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	{
 		if( IsDisposed )
 			return null;
-		_currentForm = next.Form;
+		if( _currentTheme != next )
+			BeginThemeUpdate( next );
+		long gen = Volatile.Read( ref _themeGeneration );
 		if( _graph.Nodes.Count == 0 )
-		{
-			CtsHelper.CancelAndDispose( ref _themeLayoutCts );
 			return null;
-		}
 		if( next.Form.Layout == prev.Form.Layout && currentLayout.Nodes.Count > 0 )
-		{
-			CtsHelper.CancelAndDispose( ref _themeLayoutCts );
 			return currentLayout;
-		}
 
 		(_, CancellationTokenSource? linkedCts, CancellationToken token) = CtsHelper.BeginLinked( ref _themeLayoutCts, _lifetimeCts );
 		using CancellationTokenSource? linkedGuard = linkedCts;
@@ -571,7 +705,8 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		try
 		{
 			GraphLayoutResult arranged = await Task.Run( () => GraphLayout.Arrange( shown, dir, next.Form.Layout ), token );
-			if( IsDisposed || token.IsCancellationRequested || !ReferenceEquals( _graph, snapshot ) || !ReferenceEquals( _shown, shown ) )
+			if( IsDisposed || token.IsCancellationRequested || gen != Volatile.Read( ref _themeGeneration )
+				|| !ReferenceEquals( _graph, snapshot ) || !ReferenceEquals( _shown, shown ) )
 				return null;
 			return arranged;
 		}
@@ -586,28 +721,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	}
 
 	public void UpdateStatus( GraphNode? selectedNode )
-	{
-		if( _graph.Nodes.Count == 0 )
-		{
-			StatusText = string.Empty;
-			return;
-		}
-		int others = _graph.Nodes.Count - _graph.Roots.Count;
-		string what = Direction switch
-		{
-			GraphDirection.Children => others == 1 ? "1 file used" : $"{others} files used",
-			GraphDirection.Parents => others == 1 ? "used by 1 file" : $"used by {others} files",
-			_ => others == 1 ? "1 related file" : $"{others} related files",
-		};
-		string text = $"{_graph.Roots.Count} selected · {what} · {_graph.Edges.Count} links";
-		if( _hiddenNodes > 0 )
-			text += _hiddenNodes == 1 ? " · 1 hidden" : $" · {_hiddenNodes} hidden";
-		if( _graph.Truncated )
-			text += " · stopped early (too many files), not everything is shown";
-		if( selectedNode is { } node )
-			text += $"   |   {node.Path}  ({ByteSize.Format( node.Size, " " )})";
-		StatusText = text;
-	}
+		=> StatusText = GraphViewLogic.FormatStatusText( _graph, Direction, _hiddenNodes, selectedNode );
 
 	public Task ShowDetailsAsync( GraphNode? node, Color headerColor )
 	{
@@ -812,24 +926,11 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	}
 
 	private string Related( IReadOnlyList<int>? ids, GraphDirection hiddenIn )
-	{
-		if( ids is null || ids.Count == 0 )
-			return Direction == hiddenIn ? "not shown in this view" : "nothing";
-
-		HashSet<int> seen = [];
-		List<string> names = new( ids.Count );
-		for( int i = 0; i < ids.Count; i++ )
-		{
-			int id = ids[ i ];
-			if( seen.Add( id ) && _nodesById.TryGetValue( id, out GraphNode? found ) )
-				names.Add( found.Name );
-		}
-		if( names.Count == 0 )
-			return Direction == hiddenIn ? "not shown in this view" : "nothing";
-		names.Sort( StringComparer.OrdinalIgnoreCase );
-		string list = string.Join( ", ", names.Take( 4 ) ) + ( names.Count > 4 ? $", +{names.Count - 4} more" : "" );
-		return names.Count == 1 ? list : $"{names.Count} files: {list}";
-	}
+		=> GraphViewLogic.FormatRelatedSummary(
+			ids,
+			Direction,
+			hiddenIn,
+			id => _nodesById.TryGetValue( id, out GraphNode? found ) ? found.Name : null );
 
 	private void ClearDetailTables()
 	{
@@ -866,28 +967,6 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		_parentsByChild.Clear();
 		foreach( var kv in parentsByChild )
 			_parentsByChild[ kv.Key ] = kv.Value;
-	}
-
-	private static (Dictionary<int, GraphNode> NodesById, Dictionary<int, List<int>> ChildrenByParent, Dictionary<int, List<int>> ParentsByChild) IndexGraph( DependencyGraph graph )
-	{
-		Dictionary<int, GraphNode> nodesById = new( graph.Nodes.Count );
-		for( int i = 0; i < graph.Nodes.Count; i++ )
-			nodesById[ graph.Nodes[ i ].Id ] = graph.Nodes[ i ];
-
-		Dictionary<int, List<int>> childrenByParent = [];
-		Dictionary<int, List<int>> parentsByChild = [];
-		for( int i = 0; i < graph.Edges.Count; i++ )
-		{
-			GraphEdge edge = graph.Edges[ i ];
-			if( !childrenByParent.TryGetValue( edge.Parent, out List<int>? children ) )
-				childrenByParent[ edge.Parent ] = children = [];
-			children.Add( edge.Child );
-
-			if( !parentsByChild.TryGetValue( edge.Child, out List<int>? parents ) )
-				parentsByChild[ edge.Child ] = parents = [];
-			parents.Add( edge.Parent );
-		}
-		return (nodesById, childrenByParent, parentsByChild);
 	}
 
 	public void Dispose()

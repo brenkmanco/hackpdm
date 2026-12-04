@@ -1,5 +1,6 @@
 using System;
 
+using HackPDM.Common;
 using HackPDM.Core.Configuration;
 
 using Microsoft.UI.Xaml;
@@ -12,7 +13,13 @@ namespace HackPDM.Settings;
 
 public sealed partial class OdooSettingsView : Page
 {
-	public OdooSettingsViewModel ViewModel { get; } = AppComposition.CreateOdooSettings();
+	public OdooSettingsViewModel ViewModel { get; } = new(
+		AppComposition.Dialogs,
+		AppComposition.Session,
+		AppComposition.FileManagerState,
+		AppComposition.SearchOdoo,
+		AppComposition.OnVaultPathChangedAsync,
+		() => UiDispatcher.RunOrPost( () => AppComposition.StatusLog.RefreshResumableDownloadState() ) );
 
 	public OdooSettingsView()
 	{

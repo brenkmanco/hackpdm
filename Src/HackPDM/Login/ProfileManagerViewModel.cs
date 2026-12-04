@@ -58,14 +58,16 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 	private readonly Func<IReadOnlyList<(StatusMessage Status, string Category, string Message)>> _inspectSettings;
 	private readonly SearchOdooViewModel _search;
 	private readonly Action? _onAuthStateChanged;
+	private static readonly Lock InitGate = new();
+	private static Task? _inflightInitTask;
+	private static long _initGeneration;
+
 	private CancellationTokenSource? _operationCts;
 	private CancellationTokenSource? _inspectCts;
 	private Task? _inspectTask;
 	private bool _attached;
 	private bool _batchingSessionLogs;
-	private int _errorCount;
-	private int _warningCount;
-	private int _infoCount;
+	private StatusCounts _counts;
 
 	public ProfileManagerViewModel(
 		LoginSession session,
@@ -265,7 +267,8 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		}
 		finally
 		{
-			LoginStatusText = string.Empty;
+			if( _attached )
+				LoginStatusText = string.Empty;
 			IsTestingConnection = false;
 		}
 	}
@@ -334,9 +337,13 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		}
 		finally
 		{
-			ConnectionTargetText = await Task.Run( FormatConnectionTarget );
-			if( !signedIn )
-				LoginStatusText = string.Empty;
+			string refreshedTarget = await Task.Run( FormatConnectionTarget );
+			if( _attached )
+			{
+				ConnectionTargetText = refreshedTarget;
+				if( !signedIn )
+					LoginStatusText = string.Empty;
+			}
 			IsLoggingIn = false;
 		}
 		if( signedIn && !token.IsCancellationRequested )
@@ -409,16 +416,12 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 
 		IsLoggedIn = false;
 		_session.VersionMismatchMessage = null;
+		OdooDefaults.Instance.OdooId = 0;
 		OdooDefaults.Instance.Lookups = OdooLookupCache.Empty;
 		if( targetChanged )
-		{
 			await _accountChanged();
-			_search.ResetForSessionChange();
-		}
-		else
-		{
-			_search.LoadLookups();
-		}
+		_onAuthStateChanged?.Invoke();
+		_search.ResetForSessionChange();
 
 		string targetSummary = await Task.Run( FormatConnectionTarget, token );
 		LogSession( StatusMessage.INFO, ProfileStatusCategory.Configuration, $"Loaded profile '{fileName}' ({targetSummary}).", updateBanner: true );
@@ -469,31 +472,106 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		}
 	}
 
+	private void ResetUnauthenticatedSessionState()
+	{
+		IsLoggedIn = false;
+		OdooDefaults.Instance.OdooId = 0;
+		OdooDefaults.Instance.Lookups = OdooLookupCache.Empty;
+		_onAuthStateChanged?.Invoke();
+		_search.ResetForSessionChange();
+	}
+
 	public async Task<bool> AbleToLoginAsync( CancellationToken token = default )
 	{
+		bool initializedAttempt = false;
 		try
 		{
 			token.ThrowIfCancellationRequested();
 			List<(string Category, string Message)> errors = [];
-			IProgress<string> stageProgress = new UiThreadProgress<string>( message => LoginStatusText = message );
+			using UiThreadProgress<string> stageProgress = new( message =>
+			{
+				if( !token.IsCancellationRequested && _attached )
+					LoginStatusText = message;
+			} );
 			LoginStatusText = "Signing in to Odoo…";
 			string targetText = await Task.Run( FormatConnectionTarget, token );
 			LogSession( StatusMessage.INFO, ProfileStatusCategory.Login, $"Attempting login ({targetText})…" );
 
+			Task? priorInit;
+			lock( InitGate )
+				priorInit = _inflightInitTask;
+			if( priorInit is { IsCompleted: false } )
+			{
+				try
+				{
+					await priorInit.WaitAsync( token );
+				}
+				catch( Exception ) when( !token.IsCancellationRequested )
+				{
+				}
+				if( !_session.IsLoggedIn )
+				{
+					OdooDefaults.Instance.OdooId = 0;
+					OdooDefaults.Instance.Lookups = OdooLookupCache.Empty;
+				}
+			}
+
+			long myGen;
+			Task initTask;
+			lock( InitGate )
+			{
+				myGen = ++_initGeneration;
+				initTask = Task.Run( () => OdooDefaults.Instance.InitializeAsync( stageProgress ) );
+				_inflightInitTask = initTask;
+			}
+
 			try
 			{
-				await Task.Run( () => OdooDefaults.Instance.InitializeAsync( stageProgress ), token ).WaitAsync( token );
+				await initTask.WaitAsync( token );
 			}
 			catch( OperationCanceledException ) when( token.IsCancellationRequested )
 			{
+				LoginSession session = _session;
+				_ = initTask.ContinueWith(
+					static ( t, state ) =>
+					{
+						_ = t.Exception;
+						var (s, gen, task) = ((LoginSession, long, Task))state!;
+						lock( InitGate )
+						{
+							if( ReferenceEquals( _inflightInitTask, task ) )
+								_inflightInitTask = null;
+							if( _initGeneration == gen && !s.IsLoggedIn )
+							{
+								OdooDefaults.Instance.OdooId = 0;
+								OdooDefaults.Instance.Lookups = OdooLookupCache.Empty;
+							}
+						}
+					},
+					(session, myGen, initTask),
+					CancellationToken.None,
+					TaskContinuationOptions.ExecuteSynchronously,
+					TaskScheduler.Default );
 				throw;
 			}
 			catch( Exception ex )
 			{
+				lock( InitGate )
+				{
+					if( ReferenceEquals( _inflightInitTask, initTask ) )
+						_inflightInitTask = null;
+				}
 				OdooDefaults.Instance.OdooId = 0;
 				errors.Add( ( ClassifyErrorCategory( ex.Message ), ex.Message ) );
 			}
 
+			lock( InitGate )
+			{
+				if( ReferenceEquals( _inflightInitTask, initTask ) )
+					_inflightInitTask = null;
+			}
+
+			initializedAttempt = true;
 			token.ThrowIfCancellationRequested();
 			if( OdooConnection.CorrectUserId() == 1 )
 			{
@@ -507,10 +585,14 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 					return true;
 				}
 				OdooDefaults.Instance.OdooId = 0;
+				OdooDefaults.Instance.Lookups = OdooLookupCache.Empty;
 				IsLoggedIn = false;
 				string required = HackUpdater.RequiredVersionRequirement ?? "(unspecified)";
 				string mismatchMsg = $"Access denied: HackPDM {ClientUpdate.CurrentText} does not satisfy the server's required version '{required}'. Update HackPDM to continue.";
 				_session.VersionMismatchMessage = mismatchMsg;
+				_dialogs.CloseSearchWindow();
+				_onAuthStateChanged?.Invoke();
+				_search.ResetForSessionChange();
 				errors.Add( ( ProfileStatusCategory.Login, mismatchMsg ) );
 			}
 			else
@@ -532,10 +614,14 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{
+			if( initializedAttempt )
+				ResetUnauthenticatedSessionState();
 			throw;
 		}
 		catch( Exception ex )
 		{
+			if( initializedAttempt )
+				ResetUnauthenticatedSessionState();
 			HackLogger.Error( "Login", $"Unexpected login error: {ex.Message}", ex );
 			LogSession( StatusMessage.ERROR, ProfileStatusCategory.Login, $"Unexpected login error: {ex.Message}", updateBanner: true );
 			return false;
@@ -683,35 +769,17 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 	private static string FormatConnectionTarget()
 	{
 		OdooDefaults odoo = OdooDefaults.Instance;
-		string host = odoo.OdooAddress?.Trim() ?? string.Empty;
-		if( host.Length == 0 )
-			return "No Odoo server configured yet";
-		string url = odoo.OdooUrl is { Length: > 0 } u ? u : OdooEndpoint.BuildUrl( host, odoo.OdooPort, odoo.OdooUseHttps );
-		string user = odoo.OdooUser is { Length: > 0 } usr ? usr : "(no user)";
-		string db = odoo.OdooDb is { Length: > 0 } d ? d : "(no db)";
-		return $"{user} @ {db} — {url}";
+		return ProfileStatusLogic.FormatConnectionTarget(
+			odoo.OdooAddress,
+			odoo.OdooPort,
+			odoo.OdooUseHttps,
+			odoo.OdooUrl,
+			odoo.OdooUser,
+			odoo.OdooDb );
 	}
 
 	private static string ClassifyErrorCategory( string message )
-	{
-		if( message.Contains( "must be set", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "database", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "address is not set", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "not a valid server", StringComparison.OrdinalIgnoreCase ) )
-			return ProfileStatusCategory.Configuration;
-
-		if( message.Contains( "unencrypted", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "timeout", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "timed out", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "refused", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "unreachable", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "ssl", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "tls", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "connect", StringComparison.OrdinalIgnoreCase ) )
-			return ProfileStatusCategory.Connection;
-
-		return ProfileStatusCategory.Login;
-	}
+		=> ProfileStatusLogic.ClassifyErrorCategory( message );
 
 	private void LogSession( StatusMessage status, string category, string message, bool updateBanner = false )
 	{
@@ -743,26 +811,24 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		HasBanner = true;
 	}
 
-	private void CountStatus( StatusMessage status )
-	{
-		switch( status )
-		{
-			case StatusMessage.ERROR: _errorCount++; break;
-			case StatusMessage.WARNING: _warningCount++; break;
-			default: _infoCount++; break;
-		}
-	}
-
 	private void OnSessionMessageLogged( BasicStatusMessage entry )
 	{
 		if( _batchingSessionLogs )
 			return;
 		UiDispatcher.RunOrPost( () =>
 		{
-			OStatus.Add( entry );
-			CountStatus( entry.Status );
-			if( MatchesFilters( entry ) )
-				FilteredStatus.Insert( 0, entry );
+			StatusCounts counts = _counts;
+			ProfileStatusLogic.AppendCapped(
+				OStatus,
+				FilteredStatus,
+				ref counts,
+				entry,
+				MatchesFilters,
+				SelectedStatusMessage,
+				out bool clearSelected );
+			_counts = counts;
+			if( clearSelected )
+				SelectedStatusMessage = null;
 			if( entry.Status is StatusMessage.ERROR or StatusMessage.WARNING or StatusMessage.SUCCESS )
 				SetBanner( entry.Status, entry.Category, entry.Message ?? string.Empty );
 			UpdateCountsAndHints();
@@ -775,18 +841,23 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 			OStatus.ClearIfNonEmpty();
 			FilteredStatus.ClearIfNonEmpty();
 			SelectedStatusMessage = null;
-			_errorCount = _warningCount = _infoCount = 0;
+			_counts = default;
 			UpdateCountsAndHints();
 		} );
 
 	private void SyncFromSession()
 	{
 		IReadOnlyList<BasicStatusMessage> lastErrors = _session.LastErrors;
-		OStatus.ReplaceAll( lastErrors );
-		_errorCount = _warningCount = _infoCount = 0;
-		for( int i = 0; i < lastErrors.Count; i++ )
-			CountStatus( lastErrors[ i ].Status );
-		ApplyFilters();
+		_counts = ProfileStatusLogic.SyncCapped(
+			lastErrors,
+			capped => OStatus.ReplaceAll( capped ),
+			filtered => FilteredStatus.ReplaceAll( filtered ),
+			MatchesFilters,
+			SelectedStatusMessage,
+			out bool clearSelected );
+		if( clearSelected )
+			SelectedStatusMessage = null;
+		UpdateCountsAndHints();
 	}
 
 	private void ApplyFilters()
@@ -804,47 +875,19 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 	}
 
 	private bool MatchesFilters( BasicStatusMessage item )
-	{
-		if( SelectedCategoryFilterIndex > 0 && SelectedCategoryFilterIndex < CategoryFilterOptions.Length )
-		{
-			if( !string.Equals( item.Category, CategoryFilterOptions[ SelectedCategoryFilterIndex ], StringComparison.OrdinalIgnoreCase ) )
-				return false;
-		}
-
-		return SelectedLevelFilterIndex switch
-		{
-			1 => item.Status is StatusMessage.ERROR or StatusMessage.WARNING,
-			2 => item.Status is StatusMessage.ERROR,
-			3 => item.Status is StatusMessage.INFO or StatusMessage.SUCCESS or StatusMessage.FOUND,
-			_ => true,
-		};
-	}
+		=> ProfileStatusLogic.MatchesFilters( item, SelectedCategoryFilterIndex, CategoryFilterOptions, SelectedLevelFilterIndex );
 
 	private void UpdateCountsAndHints()
 	{
 		OnPropertyChanged( nameof( IsFilteredStatusEmpty ) );
+		StatusCountsText = ProfileStatusLogic.FormatCountsText( OStatus.Count, _counts );
 		if( OStatus.Count == 0 )
 		{
-			StatusCountsText = "No status messages";
 			EmptyHintTitle = "Ready to connect";
 			EmptyHintSubtitle = "Click Odoo Login or Test Connection to record login, connection, config, and settings status.";
 		}
 		else
 		{
-			StringBuilder sb = new( 32 );
-			if( _errorCount > 0 )
-				sb.Append( _errorCount ).Append( _errorCount == 1 ? " error" : " errors" );
-			if( _warningCount > 0 )
-			{
-				if( sb.Length > 0 ) sb.Append( " · " );
-				sb.Append( _warningCount ).Append( _warningCount == 1 ? " warning" : " warnings" );
-			}
-			if( _infoCount > 0 )
-			{
-				if( sb.Length > 0 ) sb.Append( " · " );
-				sb.Append( _infoCount ).Append( " info" );
-			}
-			StatusCountsText = sb.ToString();
 			EmptyHintTitle = FilteredStatus.Count == 0 ? "No matching status messages" : "Ready to connect";
 			EmptyHintSubtitle = FilteredStatus.Count == 0
 				? "Change the area or severity filter above to view other recorded messages."

@@ -16,7 +16,6 @@
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
 		</Grid.RowDefinitions>
 		<Grid.ColumnDefinitions>
 			<ColumnDefinition Width="*" />
@@ -71,23 +70,9 @@
 			PlaceholderText="Password or Odoo API key"
 			Style="{StaticResource OutlinedPasswordBoxStyle}" />
 
-		<TextBox
-			Grid.Row="4"
-			Grid.Column="0"
-			Header="SolidWorks key"
-			PlaceholderText="Optional Document Manager key"
-			Style="{StaticResource OutlinedTextBoxStyle}"
-			Text="{x:Bind ViewModel.OdooSwKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-		<TextBox
-			Grid.Row="4"
-			Grid.Column="1"
-			Header="Area factor"
-			Style="{StaticResource OutlinedTextBoxStyle}"
-			Text="{x:Bind ViewModel.OdooAreaFactor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-
 		<Button
 			pp:Id="config.odooSave"
-			Grid.Row="5"
+			Grid.Row="4"
 			Grid.ColumnSpan="2"
 			Margin="0,4,0,0"
 			HorizontalAlignment="Right"

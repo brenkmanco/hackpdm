@@ -22,10 +22,15 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 {
 	private const int FilterDebounceMs = 180;
 
+	private readonly LoginSession? _session;
 	private List<FileTypeRow> _allTypes = [];
 	private List<FileTypeEntryFilterRow> _allFilters = [];
 	private CancellationTokenSource? _refreshCts;
+	private CancellationTokenSource? _cacheLoadCts;
 	private CancellationTokenSource? _filterDebounceCts;
+
+	public OdooFileTypeManagerViewModel( LoginSession? session = null )
+		=> _session = session;
 
 	public RangeObservableCollection<FileTypeRow> FilteredTypes { get; } = [];
 	public RangeObservableCollection<FileTypeEntryFilterRow> FilteredEntryFilters { get; } = [];
@@ -48,61 +53,38 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 		_ = DebounceApplyFilterAsync( value, token );
 	}
 
-	public void LoadFromCache()
+	public async Task LoadFromCacheAsync()
 	{
 		CtsHelper.CancelAndDispose( ref _filterDebounceCts );
-		OdooDefaults defaults = OdooDefaults.Instance;
-		Dictionary<int, string> categoryById = [];
-		foreach( var c in defaults.HpCategories ?? [] )
+		CancellationTokenSource opCts = CtsHelper.Replace( ref _cacheLoadCts );
+		CancellationToken token = opCts.Token;
+
+		OdooLookupCache cache = OdooDefaults.Instance.Lookups;
+		string rawQuery = FilterQuery;
+		try
 		{
-			if( c.id is int cid )
-				categoryById[ cid ] = c.name ?? string.Empty;
+			var built = await Task.Run( () =>
+			{
+				var (allTypes, allFilters, policySummary) = OdooFileTypeLogic.BuildRows( cache );
+				var (filteredTypes, filteredFilters) = OdooFileTypeLogic.FilterRows( allTypes, allFilters, rawQuery );
+				return (allTypes, allFilters, policySummary, filteredTypes, filteredFilters);
+			}, token );
+			if( token.IsCancellationRequested || !ReferenceEquals( Volatile.Read( ref _cacheLoadCts ), opCts ) )
+				return;
+
+			_allTypes = built.allTypes;
+			_allFilters = built.allFilters;
+			PolicySummaryText = built.policySummary;
+			ApplyFilteredResults( built.filteredTypes, built.filteredFilters );
 		}
-
-		_allTypes =
-		[
-			.. ( defaults.HpTypes ?? [] )
-				.OrderBy( t => t.file_ext, StringComparer.OrdinalIgnoreCase )
-				.Select( t => new FileTypeRow
-				{
-					Extension = string.IsNullOrWhiteSpace( t.file_ext ) ? "" : $".{t.file_ext.TrimStart( '.' ).ToLowerInvariant()}",
-					Category = t.cat_id?.id is int cid && categoryById.TryGetValue( cid, out string? cname ) && cname.Length > 0
-						? cname
-						: t.cat_id?.name ?? "",
-					RegEx = t.type_regex ?? "",
-					Description = t.description ?? "",
-				} )
-		];
-
-		_allFilters =
-		[
-			.. ( defaults.HpEntryNameFilters ?? [] )
-				.OrderBy( f => f.name_proto, StringComparer.OrdinalIgnoreCase )
-				.Select( f => new FileTypeEntryFilterRow
-				{
-					Id = f.id ?? 0,
-					Proto = f.name_proto ?? "",
-					RegEx = f.name_regex ?? "",
-					Description = f.description ?? "",
-				} )
-		];
-
-		string restrictTypes = defaults.RestrictTypes switch
+		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{
-			true => "Unknown extensions: Restricted to registered types",
-			false => "Unknown extensions: Allowed",
-			null => "Server policy not loaded (sign in to view live server rules)",
-		};
-		string restrictProps = defaults.RestrictProperties switch
+		}
+		catch( Exception ex )
 		{
-			true => " · Custom properties: Restricted",
-			false => " · Custom properties: Unrestricted",
-			null => "",
-		};
-		PolicySummaryText = restrictTypes + restrictProps;
-
-		var (types, filters) = FilterRows( _allTypes, _allFilters, FilterQuery );
-		ApplyFilteredResults( types, filters );
+			HackLogger.Warn( "FileTypes", $"Loading cached file types failed: {ex.Message}", ex );
+			PolicySummaryText = $"Could not read cached server rules: {ex.Message}";
+		}
 	}
 
 	[RelayCommand( CanExecute = nameof( CanRefresh ) )]
@@ -112,10 +94,11 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 			return;
 		if( OdooDefaults.Instance is not OdooDefaults concrete || concrete.OdooId == 0 )
 		{
-			LoadFromCache();
+			await LoadFromCacheAsync();
 			return;
 		}
 
+		OdooSessionEpoch epoch = OdooFileTypeLogic.CaptureEpoch( concrete, _session );
 		CancellationToken token = CtsHelper.Replace( ref _refreshCts ).Token;
 		IsRefreshing = true;
 		try
@@ -123,8 +106,23 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 			OdooLookupCache loaded = await Task.Run( () => OdooLookupCache.LoadAsync(), token ).WaitAsync( token );
 			if( token.IsCancellationRequested )
 				return;
+
+			if( !OdooFileTypeLogic.IsCompleteLookupCache( loaded ) )
+			{
+				HackLogger.Warn( "FileTypes", "Discarded partial Odoo lookup cache returned during refresh." );
+				PolicySummaryText = "Could not refresh server rules: server returned incomplete lookup data.";
+				return;
+			}
+
+			if( !OdooFileTypeLogic.IsStillValid( epoch, OdooDefaults.Instance, _session ) )
+			{
+				HackLogger.Warn( "FileTypes", "Discarded stale Odoo lookup refresh because the session or account changed." );
+				await LoadFromCacheAsync();
+				return;
+			}
+
 			concrete.Lookups = loaded;
-			LoadFromCache();
+			await LoadFromCacheAsync();
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{
@@ -143,6 +141,7 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 	public void CancelPendingOperations()
 	{
 		CtsHelper.CancelAndDispose( ref _refreshCts );
+		CtsHelper.CancelAndDispose( ref _cacheLoadCts );
 		CtsHelper.CancelAndDispose( ref _filterDebounceCts );
 	}
 
@@ -178,27 +177,5 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 		List<FileTypeRow> allTypes,
 		List<FileTypeEntryFilterRow> allFilters,
 		string rawQuery )
-	{
-		string query = rawQuery.Trim();
-		if( query.Length == 0 )
-			return ( allTypes, allFilters );
-
-		static bool Matches( string? text, string q )
-			=> !string.IsNullOrEmpty( text ) && text.Contains( q, StringComparison.OrdinalIgnoreCase );
-
-		List<FileTypeRow> types =
-		[
-			.. allTypes.Where( t => Matches( t.Extension, query )
-				|| Matches( t.Category, query )
-				|| Matches( t.RegEx, query )
-				|| Matches( t.Description, query ) )
-		];
-		List<FileTypeEntryFilterRow> filters =
-		[
-			.. allFilters.Where( f => Matches( f.Proto, query )
-				|| Matches( f.RegEx, query )
-				|| Matches( f.Description, query ) )
-		];
-		return ( types, filters );
-	}
+		=> OdooFileTypeLogic.FilterRows( allTypes, allFilters, rawQuery );
 }

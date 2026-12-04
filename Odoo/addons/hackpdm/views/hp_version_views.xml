@@ -13,7 +13,6 @@
                         </h1>
                     </div>
                     <group>
-                        <field name="name"/>
                         <field name="entry_id"/>
                         <field name="node_id"/>
                         <field name="dir_id"/>

@@ -33,12 +33,21 @@ public sealed record AutomationPolicy
 
 	private bool IsDenied( string name )
 	{
+		if( Denied is null || Denied.Count == 0 )
+			return false;
 		if( Denied.Contains( name ) )
 			return true;
 		foreach( string pattern in Denied )
 		{
-			if( pattern.EndsWith( ".*", StringComparison.Ordinal ) && name.StartsWith( pattern[ ..^1 ], StringComparison.OrdinalIgnoreCase ) )
+			if( pattern.EndsWith( ".*", StringComparison.Ordinal ) )
+			{
+				if( name.StartsWith( pattern[ ..^1 ], StringComparison.OrdinalIgnoreCase ) )
+					return true;
+			}
+			else if( string.Equals( pattern, name, StringComparison.OrdinalIgnoreCase ) )
+			{
 				return true;
+			}
 		}
 		return false;
 	}
@@ -55,8 +64,12 @@ public sealed record AutomationPolicy
 /// </remarks>
 public sealed class AutomationRegistry
 {
+	private static readonly Lazy<AutomationRegistry> SharedInstance = new( static () => new AutomationRegistry(), LazyThreadSafetyMode.ExecutionAndPublication );
 	private readonly Lock _gate = new();
 	private readonly Dictionary<string, IAutomationCommand> _commands = new( StringComparer.OrdinalIgnoreCase );
+	private volatile AutomationPolicy _policy = AutomationPolicy.Default;
+	private volatile Func<bool> _isLoggedIn = static () => Odoo.OdooDefaults.Instance.OdooId > 0;
+	private volatile Func<bool> _isUiAvailable = static () => false;
 
 	public AutomationRegistry( AutomationEventHub? events = null )
 	{
@@ -65,17 +78,29 @@ public sealed class AutomationRegistry
 	}
 
 	/// <summary>The process-wide registry the desktop app fills at startup.</summary>
-	public static AutomationRegistry Shared => field ??= new();
+	public static AutomationRegistry Shared => SharedInstance.Value;
 
 	public AutomationEventHub Events { get; }
 
-	public AutomationPolicy Policy { get; set; } = AutomationPolicy.Default;
+	public AutomationPolicy Policy
+	{
+		get => _policy;
+		set => _policy = value ?? AutomationPolicy.Default;
+	}
 
 	/// <summary>Reports whether a signed-in Odoo session exists; checked before <see cref="AutomationHints.RequiresLogin"/> commands.</summary>
-	public Func<bool> IsLoggedIn { get; set; } = static () => Odoo.OdooDefaults.Instance.OdooId > 0;
+	public Func<bool> IsLoggedIn
+	{
+		get => _isLoggedIn;
+		set => _isLoggedIn = value ?? ( static () => false );
+	}
 
 	/// <summary>Reports whether the desktop UI is up; checked before <see cref="AutomationHints.RequiresUi"/> commands.</summary>
-	public Func<bool> IsUiAvailable { get; set; } = static () => false;
+	public Func<bool> IsUiAvailable
+	{
+		get => _isUiAvailable;
+		set => _isUiAvailable = value ?? ( static () => false );
+	}
 
 	/// <summary>Raised after every invocation (for auditing).</summary>
 	public event Action<AutomationCommandInfo, AutomationContext, AutomationResult>? Invoked;
@@ -216,6 +241,14 @@ public sealed class AutomationRegistry
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{
 			return AutomationResult.Failure( AutomationErrorCodes.Cancelled, "the call was cancelled", null, sw.ElapsedMilliseconds );
+		}
+		catch( OperationCanceledException e )
+		{
+			return AutomationResult.Failure(
+				AutomationErrorCodes.Cancelled,
+				string.IsNullOrWhiteSpace( e.Message ) ? "the operation was cancelled" : e.Message,
+				null,
+				sw.ElapsedMilliseconds );
 		}
 		catch( TimeoutException e )
 		{

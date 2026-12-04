@@ -46,7 +46,7 @@
 						<TextBlock
 							pp:Id="config.odooCaption"
 							Style="{StaticResource HackCaptionStyle}"
-							Text="Endpoint host, database, login account, and SolidWorks Document Manager key." />
+							Text="Endpoint host, database, and login account." />
 					</StackPanel>
 					<Frame x:Name="OdooFrame" />
 				</StackPanel>

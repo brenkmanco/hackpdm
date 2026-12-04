@@ -25,6 +25,7 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 		MatchCasing = MatchCasing.CaseInsensitive,
 		IgnoreInaccessible = true,
 		MatchType = MatchType.Simple,
+		AttributesToSkip = FileAttributes.ReparsePoint,
 	};
 	private static readonly EnumerationOptions Recursive = new()
 	{

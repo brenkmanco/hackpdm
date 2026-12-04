@@ -162,7 +162,7 @@ internal static class SmokeTestRunner
 		HackFileManagerView? page = null;
 		TreeData? directory = null;
 
-		return await Step( "configure", () =>
+		return await Step( "configure", async () =>
 			{
 				string address = Env( "HACKPDM_ODOO_ADDRESS", "localhost" );
 				string port = Env( "HACKPDM_ODOO_PORT", "8069" );
@@ -185,21 +185,44 @@ internal static class SmokeTestRunner
 					Path.Combine( Path.GetTempPath(), $"hackpdm-smoke-{Guid.NewGuid():N}" ) );
 				Directory.CreateDirectory( pwa );
 				HackDefaults.Instance.PwaPathAbsolute = pwa;
-				return Task.FromResult( $"{odoo.OdooUrl} db={db} user={odoo.OdooUser} pwa={pwa}" );
+
+				await WaitUntil(
+					() => HackApp.HomePage?.ContentFrame.Content is ProfileManagerView { IsLoaded: true },
+					"initial ProfileManagerView loaded" );
+				await UiDispatcher.YieldSliceAsync();
+				_ = AppComposition.StatusLog;
+				await UiDispatcher.YieldSliceAsync();
+				_ = AppComposition.LocalFiles;
+				await UiDispatcher.YieldSliceAsync();
+				_ = AppComposition.Workflow;
+				await UiDispatcher.YieldSliceAsync();
+				_ = AppComposition.SearchOdoo;
+				await UiDispatcher.YieldSliceAsync();
+
+				return $"{odoo.OdooUrl} db={db} user={odoo.OdooUser} pwa={pwa}";
 			} )
 			&& await Step( "login", async () =>
 			{
-				// same call the Profile Manager "Login" button makes
-				using var pm = AppComposition.CreateProfileManager();
-				pm.IsLoggedIn = await pm.AbleToLoginAsync();
-				if( !pm.IsLoggedIn )
+				// Reuse the active shell ProfileManagerViewModel instead of constructing a duplicate instance
+				ProfileManagerViewModel? owned = null;
+				ProfileManagerViewModel pm = ( HackApp.HomePage?.ContentFrame.Content as ProfileManagerView )?.ViewModel
+					?? ( owned = AppComposition.CreateProfileManager() );
+				try
 				{
-					string reasons = string.Join( "; ", pm.OStatus.Select( s => s.Message ) );
-					throw new InvalidOperationException(
-						$"login rejected: {( reasons.Length > 0 ? reasons : "no status" )}; login: {OdooDefaults.Instance.LoginError}" );
+					pm.IsLoggedIn = await pm.AbleToLoginAsync();
+					if( !pm.IsLoggedIn )
+					{
+						string reasons = string.Join( "; ", pm.OStatus.Select( s => s.Message ) );
+						throw new InvalidOperationException(
+							$"login rejected: {( reasons.Length > 0 ? reasons : "no status" )}; login: {OdooDefaults.Instance.LoginError}" );
+					}
+					var odoo = OdooDefaults.Instance;
+					return $"uid={odoo.OdooId} node={odoo.MyNode?.name} root={odoo.HpDirectoryRoot?.name}";
 				}
-				var odoo = OdooDefaults.Instance;
-				return $"uid={odoo.OdooId} node={odoo.MyNode?.name} root={odoo.HpDirectoryRoot?.name}";
+				finally
+				{
+					owned?.Dispose();
+				}
 			} )
 			&& await Step( "navigate to file manager", async () =>
 			{
@@ -595,7 +618,7 @@ internal static class SmokeTestRunner
 		fmPage.ViewModel.IsEntriesLoading = false;
 		fmPage.ViewModel.IsTreeLoading = false;
 
-		WindowHelper.CreateWindowAndPage<OdooFileTypeManagerView>( out var typesPage, out var typesWindow, presetName: WindowHelper.Presets.OdooFileTypeManagerView );
+		var (typesPage, typesWindow) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>( presetName: WindowHelper.Presets.OdooFileTypeManagerView );
 		typesPage.StoreWindowInstance( typesWindow );
 		await WaitUntil( () => typesPage.IsLoaded, "OdooFileTypeManagerView shown" );
 		await Task.Delay( 200 );
@@ -650,6 +673,7 @@ internal static class SmokeTestRunner
 		// Exercise Graph -> FileManager locate navigation
 		AppComposition.Navigation.NavigateTo( NavigatePageMenu.DependencyGraph );
 		await WaitUntil( () => frame.Content is DependencyGraphView { IsLoaded: true }, "DependencyGraph shown for locate" );
+		await UiDispatcher.YieldSliceAsync();
 		await AppComposition.LocateInFileManagerAsync( PwaPaths.Segments( @"Projects\Assembly" ), "bolt.sldprt" );
 		await WaitUntil( () => frame.Content is HackFileManagerView { IsLoaded: true } locatedFm
 				&& locatedFm.ViewModel.IsListLoaded
@@ -673,6 +697,7 @@ internal static class SmokeTestRunner
 		dialogs.SetStatusMinimalMode( false );
 		dialogs.SetSearchMinimalMode( false );
 		dialogs.ShowStatusWindow();
+		await UiDispatcher.YieldSliceAsync();
 		dialogs.ShowSearchWindow();
 		await WaitUntil(
 			() => dialogs.CurrentStatusPage is { IsLoaded: true }
@@ -723,7 +748,7 @@ internal static class SmokeTestRunner
 		await WaitUntil( () => !statusPage.IsMinimalMode && !searchPage.IsMinimalMode, "Full Status and Search restored from minimal mode" );
 
 		// Detach Status Log into its own window, capture screenshot, exercise minimal-detach -> re-dock cleanly, then close
-		dialogs.DetachStatusWindow();
+		await dialogs.DetachStatusWindowAsync();
 		await WaitUntil( () => statusPage.ParentWindow is not null && statusPage.IsLoaded, "StatusDialogView detached" );
 		await Task.Delay( 200 );
 		saved.Add( await SaveScreenshotAsync( statusPage, "status-dialog" ) );
@@ -738,7 +763,7 @@ internal static class SmokeTestRunner
 		await WaitUntil( () => HackApp.HomePage is { IsStatusDrawerOpen: false }, "StatusDialogView closed" );
 
 		// Detach Search Vault into its own window, capture screenshot, re-dock back into HomeView, then close
-		dialogs.DetachSearchWindow();
+		await dialogs.DetachSearchWindowAsync();
 		await WaitUntil( () => dialogs.CurrentSearchPage is { IsLoaded: true }, "SearchOdooView detached" );
 		await Task.Delay( 200 );
 		saved.Add( await SaveScreenshotAsync( searchPage, "search" ) );
@@ -918,7 +943,10 @@ internal static class SmokeTestRunner
 			return $"; started as {startup}: density, corners, colors as the preset{shots}";
 		}
 
-		uint darkPage = Argb( "ApplicationPageBackgroundThemeBrush" );
+		PaletteName startPalette = theme.Palette;
+		FormName startForm = theme.Form;
+		GraphTheme startGraphTheme = theme.GraphTheme;
+		uint startPage = Argb( "ApplicationPageBackgroundThemeBrush" );
 		List<string> seen = [];
 		foreach( var (palette, form) in new[] { (PaletteName.NavyBlue, FormName.Fancy), (PaletteName.Light, FormName.Modern), (PaletteName.Dark, FormName.Compact) } )
 		{
@@ -931,7 +959,7 @@ internal static class SmokeTestRunner
 			Check( graph.SelectedNode?.Id == fileId && page.DetailsOpen, "the clicked file's details were lost" );
 			var box = graph.Layout.Find( fileId )!;
 			Check( Math.Abs( box.Width - GraphLayout.BoxSize( box.Node.Size, graph.Theme.Form.Layout ).Width ) < 0.01, "graph box size" );
-			bool live = p.IsDark == ( Application.Current.RequestedTheme == ApplicationTheme.Dark );
+			bool live = p.IsDark == ( ThemeService.StartupIsDark ?? ( Application.Current.RequestedTheme == ApplicationTheme.Dark ) );
 			Check( theme.NeedsRestart != live, live ? "asks for a restart" : "should ask for a restart (other base theme)" );
 			if( live )
 				CheckColors( p, f );
@@ -941,10 +969,10 @@ internal static class SmokeTestRunner
 			Check( theme.StyleNeedsRestart, "a style switch should ask for a restart (controls)" );
 			seen.Add( $"{palette}+{form}{( live ? " live" : " preview" )}" + await SaveScreenshotAsync( root, $"live-{palette}-{form}".ToLowerInvariant() ) );
 		}
-		theme.SetPalette( PaletteName.Dark );
-		theme.SetForm( FormName.Default );
-		await WaitUntil( () => graph.Theme == GraphTheme.Default, "back to Dark + Default" );
-		Check( Argb( "ApplicationPageBackgroundThemeBrush" ) == darkPage, "dark colors not restored" );
+		theme.SetPalette( startPalette );
+		theme.SetForm( startForm );
+		await WaitUntil( () => graph.Theme == startGraphTheme, $"back to {startPalette} + {startForm}" );
+		Check( Argb( "ApplicationPageBackgroundThemeBrush" ) == startPage, "startup colors not restored" );
 		Check( !theme.NeedsRestart && !theme.StyleNeedsRestart, "still asks for a restart after switching back" );
 		return "; themes: " + string.Join( ", ", seen );
 	}
@@ -960,13 +988,22 @@ internal static class SmokeTestRunner
 		try
 		{
 			await Task.Delay( 300 );
+			await UiDispatcher.YieldSliceAsync();
 			var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
 			await bitmap.RenderAsync( element );
+			await UiDispatcher.YieldSliceAsync();
 			var pixels = await bitmap.GetPixelsAsync();
+			await UiDispatcher.YieldSliceAsync();
 			byte[] bgra = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray( pixels );
-			Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( path ) )! );
-			await File.WriteAllBytesAsync( path, PngEncoder.FromBgra( bgra, bitmap.PixelWidth, bitmap.PixelHeight ) );
-			return $"; screenshot {bitmap.PixelWidth}x{bitmap.PixelHeight} at {path}";
+			int width = bitmap.PixelWidth;
+			int height = bitmap.PixelHeight;
+			await Task.Run( async () =>
+			{
+				Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( path ) )! );
+				byte[] png = HackPDM.Core.Automation.PngEncoder.FromBgra( bgra, width, height );
+				await File.WriteAllBytesAsync( path, png );
+			} );
+			return $"; screenshot {width}x{height} at {path}";
 		}
 		catch( Exception e )
 		{

@@ -319,4 +319,27 @@ public class GraphLayoutTests
 				Assert.False( a.X < b.X + b.Width && b.X < a.X + a.Width && a.Y < b.Y + b.Height && b.Y < a.Y + a.Height );
 		}
 	}
+
+	[Fact]
+	public void Both_MultiRootWithSharedDescendantAncestorAndCycle_PreservesAllNodesAndEdges()
+	{
+		// S7-18: root1 (10) -> mid (20) -> leaf (30); topParent (5) -> root1 (10), topParent (5) -> mid (20),
+		// plus a cycle back from leaf (30) -> root1 (10). Both directions must keep all nodes & edges cleanly.
+		var graph = new DependencyGraph(
+			[ 10, 20 ],
+			[ Node( 5 ), Node( 10 ), Node( 20 ), Node( 30 ) ],
+			[ new( 5, 10 ), new( 5, 20 ), new( 10, 20 ), new( 20, 30 ), new( 30, 10 ) ],
+			false );
+		var r = GraphLayout.Arrange( graph, GraphDirection.Both );
+
+		Assert.Equal( 4, r.Nodes.Count );
+		Assert.Equal( 5, r.Edges.Count );
+		Assert.Equal( -1, LayerOf( r, 5 ) );
+		Assert.Equal( 0, LayerOf( r, 10 ) );
+		Assert.Equal( 1, LayerOf( r, 20 ) );
+		Assert.Equal( 2, LayerOf( r, 30 ) );
+		foreach( var a in r.Nodes )
+			foreach( var b in r.Nodes.Where( b => b != a ) )
+				Assert.False( a.X < b.X + b.Width && b.X < a.X + a.Width && a.Y < b.Y + b.Height && b.Y < a.Y + a.Height );
+	}
 }

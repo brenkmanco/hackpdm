@@ -23,7 +23,7 @@ public interface IEntryListService
 		CancellationToken token )
 		=> LoadAsync( directoryId, treePath, includeDeleted, filterUnknownTypes, token );
 
-	Task<EntryRow?> RefreshRowAsync( EntryRow? existing, string localPath, bool filterUnknownTypes );
+	Task<EntryRow?> RefreshRowAsync( EntryRow? existing, string localPath, bool filterUnknownTypes, CancellationToken token = default );
 }
 
 public sealed class EntryListService : IEntryListService
@@ -36,7 +36,7 @@ public sealed class EntryListService : IEntryListService
 		RecurseSubdirectories = false,
 		IgnoreInaccessible = true,
 		ReturnSpecialDirectories = false,
-		AttributesToSkip = FileAttributes.None,
+		AttributesToSkip = FileAttributes.ReparsePoint,
 	};
 
 	private readonly record struct CachedChecksum( long Length, long LastWriteUtcTicks, string Sha1 );
@@ -53,8 +53,8 @@ public sealed class EntryListService : IEntryListService
 		IProgress<EntryLoadProgress>? progress,
 		CancellationToken token )
 	{
-		string localFolder = PwaPaths.ToAbsolute( treePath ) ?? PwaPaths.Vault;
-		Task<Dictionary<string, FileInfo>> localScanTask = treePath is not null
+		string? localFolder = treePath is null ? PwaPaths.Vault : PwaPaths.ToAbsolute( treePath );
+		Task<Dictionary<string, FileInfo>> localScanTask = treePath is not null && localFolder is not null
 			? Task.Run( () => ScanLocalDirectory( localFolder ), token )
 			: Task.FromResult( new Dictionary<string, FileInfo>( PwaPaths.PathComparer ) );
 
@@ -78,7 +78,7 @@ public sealed class EntryListService : IEntryListService
 		List<EntryRow> rows = new( ( remote?.Count ?? 0 ) + localFilesByPath.Count );
 		HashSet<string> matchedLocalPaths = new( PwaPaths.PathComparer );
 		HackFile?[]? resolvedLocals = null;
-		string? folderRelPath = remote is { Count: > 0 } || localFilesByPath.Count > 0
+		string? folderRelPath = localFolder is not null && ( remote is { Count: > 0 } || localFilesByPath.Count > 0 )
 			? BuildRelativeFolderPath( localFolder )
 			: null;
 
@@ -86,6 +86,7 @@ public sealed class EntryListService : IEntryListService
 		{
 			resolvedLocals = new HackFile?[ remote.Count ];
 			List<(int Index, FileInfo Info)> toHash = [];
+			Dictionary<string, FileInfo>? localFilesByNameIgnoreCase = null;
 
 			for( int i = 0; i < remote.Count; i++ )
 			{
@@ -95,9 +96,14 @@ public sealed class EntryListService : IEntryListService
 
 				string fullLocalPath = Path.GetFullPath( candidate );
 				if( !localFilesByPath.TryGetValue( fullLocalPath, out FileInfo? localInfo ) )
-					continue;
+				{
+					localFilesByNameIgnoreCase ??= BuildCaseInsensitiveNameMap( localFilesByPath );
+					string targetName = entry.Name ?? Path.GetFileName( fullLocalPath );
+					if( !localFilesByNameIgnoreCase.TryGetValue( targetName, out localInfo ) || matchedLocalPaths.Contains( localInfo.FullName ) )
+						continue;
+				}
 
-				matchedLocalPaths.Add( fullLocalPath );
+				matchedLocalPaths.Add( localInfo.FullName );
 				bool hasVersionChecksum = entry.LatestChecksum is string || ( entry.LatestVersionId is > 0 && entry.Size == 0 );
 				bool needsChecksum = !entry.Deleted && entry.CheckoutUserId is null or 0 && hasVersionChecksum;
 				if( needsChecksum )
@@ -148,12 +154,21 @@ public sealed class EntryListService : IEntryListService
 		return new EntryListResult( rows, remote?.Count ?? 0, localOnlyCount, matchedLocalPaths.Count );
 	}
 
-	public async Task<EntryRow?> RefreshRowAsync( EntryRow? existing, string localPath, bool filterUnknownTypes )
+	public async Task<EntryRow?> RefreshRowAsync( EntryRow? existing, string localPath, bool filterUnknownTypes, CancellationToken token = default )
 	{
-		HackFile? local = await ReadLocalFileWithRetryAsync( localPath ).ConfigureAwait( false );
+		token.ThrowIfCancellationRequested();
+		HackFile? local = await ReadLocalFileWithRetryAsync( localPath, token ).ConfigureAwait( false );
 		if( existing?.Remote is { } remote )
 			return CreateRemoteRow( remote, local );
 		return local is null ? null : CreateLocalRow( local, filterUnknownTypes );
+	}
+
+	private static Dictionary<string, FileInfo> BuildCaseInsensitiveNameMap( Dictionary<string, FileInfo> localFilesByPath )
+	{
+		Dictionary<string, FileInfo> map = new( localFilesByPath.Count, StringComparer.OrdinalIgnoreCase );
+		foreach( FileInfo file in localFilesByPath.Values.OrderBy( static f => f.Name, StringComparer.Ordinal ) )
+			map.TryAdd( file.Name, file );
+		return map;
 	}
 
 	private static Dictionary<string, FileInfo> ScanLocalDirectory( string folderPath )
@@ -209,19 +224,20 @@ public sealed class EntryListService : IEntryListService
 		return hack;
 	}
 
-	private static Task<HackFile?> ReadLocalFileWithRetryAsync( string localPath )
+	private static Task<HackFile?> ReadLocalFileWithRetryAsync( string localPath, CancellationToken token )
 		=> Task.Run( async () =>
 		{
 			for( int attempt = 0; ; attempt++ )
 			{
+				token.ThrowIfCancellationRequested();
 				if( !File.Exists( localPath ) )
 					return null;
 				HackFile? local = HackFile.GetFromPath( localPath ) is { Exists: true } hack ? hack : null;
 				if( local is null || local.Checksum is not null || attempt >= RetryDelaysMs.Length || !File.Exists( localPath ) )
 					return local;
-				await Task.Delay( RetryDelaysMs[ attempt ] ).ConfigureAwait( false );
+				await Task.Delay( RetryDelaysMs[ attempt ], token ).ConfigureAwait( false );
 			}
-		} );
+		}, token );
 
 	private static EntryRow CreateRemoteRow( RemoteEntryDto entry, HackFile? local )
 	{

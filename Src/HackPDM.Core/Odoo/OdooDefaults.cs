@@ -19,8 +19,6 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 	private string? _db;
 	private bool? _useHttps;
 	private string? _url;
-	private string? _swKey;
-	private decimal? _areaFactor;
 	private string? _credentialTarget;
 
 	public ISettingsProvider? Settings
@@ -38,8 +36,6 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 			_db = null;
 			_useHttps = null;
 			_url = null;
-			_swKey = null;
-			_areaFactor = null;
 			_credentialTarget = null;
 		}
 	}
@@ -107,7 +103,11 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 	public string? OdooDb
 	{
 		get => _db ??= _settings?.Get<string>( nameof( OdooDb ) );
-		set => _settings?.Set( nameof( OdooDb ), _db = value );
+		set
+		{
+			_db = value;
+			_settings?.Set( nameof( OdooDb ), value );
+		}
 	}
 
 	public bool OdooUseHttps
@@ -125,21 +125,6 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 	{
 		get => _url ??= OdooEndpoint.BuildUrl( OdooAddress, OdooPort, OdooUseHttps );
 		set => _url = value;
-	}
-
-	public const string SwLicenseKey = nameof( SwLicenseKey );
-	public const string AreaFactor = nameof( AreaFactor );
-
-	public string? OdooSwKey
-	{
-		get => _swKey ??= _settings?.Get<string>( nameof( SwLicenseKey ) );
-		set => _settings?.Set( nameof( SwLicenseKey ), _swKey = value );
-	}
-
-	public decimal? OdooAreaFactor
-	{
-		get => _areaFactor ??= _settings?.Get<decimal?>( nameof( AreaFactor ) );
-		set => _settings?.Set( nameof( AreaFactor ), _areaFactor = value );
 	}
 
 	public string? OdooCredentialTarget
@@ -238,10 +223,13 @@ public sealed record OdooLookupCache
 	public FrozenDictionary<string, HpCategory> NameToCategory { get; init; } = FrozenDictionary<string, HpCategory>.Empty;
 	internal string? SettingsError { get; init; }
 
-	public static Task<OdooLookupCache> LoadAsync() => LoadAsync( progress: null );
+	public static Task<OdooLookupCache> LoadAsync() => LoadAsync( progress: null, CancellationToken.None );
 
-	public static async Task<OdooLookupCache> LoadAsync( IProgress<string>? progress )
+	public static Task<OdooLookupCache> LoadAsync( CancellationToken token ) => LoadAsync( progress: null, token );
+
+	public static async Task<OdooLookupCache> LoadAsync( IProgress<string>? progress, CancellationToken token = default )
 	{
+		token.ThrowIfCancellationRequested();
 		string machine = Environment.MachineName.ToLowerInvariant();
 		HpNode[]? nodes = null;
 		HpNode? myNode = null;
@@ -262,24 +250,24 @@ public sealed record OdooLookupCache
 			{
 				nodes = value;
 				nodesRead = true;
-			} ),
+			}, token ),
 			TryAsync( async () =>
 			{
-				Result<HpDirectory[]> res = await Repository<HpDirectory>.ReadAsync( [ 1 ] ).ConfigureAwait( false );
+				Result<HpDirectory[]> res = await Repository<HpDirectory>.ReadAsync( [ 1 ], token: token ).ConfigureAwait( false );
 				if( res.Ok )
 					root = res.Value?.FirstOrDefault();
 				else
 					HackLogger.Warn( "OdooLookup", $"Failed loading {HpDirectory.ModelName}(1): {res.Error}" );
-			} ),
-			Load<HpUser>( value => users = value ),
-			Load<HpProperty>( value => properties = value ),
-			Load<HpType>( value => types = value ),
-			Load<HpCategory>( value => categories = value ),
-			Load<HpEntryNameFilter>( value => filters = value ),
+			}, token ),
+			Load<HpUser>( value => users = value, token ),
+			Load<HpProperty>( value => properties = value, token ),
+			Load<HpType>( value => types = value, token ),
+			Load<HpCategory>( value => categories = value, token ),
+			Load<HpEntryNameFilter>( value => filters = value, token ),
 			TryAsync(
 				async () =>
 				{
-					Result<HpSetting[]> res = await Repository<HpSetting>.SearchReadAsync().ConfigureAwait( false );
+					Result<HpSetting[]> res = await Repository<HpSetting>.SearchReadAsync( token: token ).ConfigureAwait( false );
 					if( res.Ok )
 					{
 						settings = res.Value;
@@ -291,8 +279,10 @@ public sealed record OdooLookupCache
 						HackLogger.Error( "OdooLookup", $"Failed loading {HpSetting.ModelName}: {settingsError}" );
 					}
 				},
+				token,
 				onException: ex => settingsError = ex.Message ) ).ConfigureAwait( false );
 
+		token.ThrowIfCancellationRequested();
 		myNode = nodes?.FirstOrDefault( node => string.Equals( node.name, machine, StringComparison.OrdinalIgnoreCase ) );
 		if( myNode is null && nodesRead )
 		{
@@ -300,10 +290,10 @@ public sealed record OdooLookupCache
 			await TryAsync( async () =>
 			{
 				HpNode created = new() { name = machine };
-				int createdId = await created.CreateAsync().ConfigureAwait( false );
+				int createdId = await created.CreateAsync( token: token ).ConfigureAwait( false );
 				if( createdId != 0 )
-					myNode = await HpNode.GetRecordByIdAsync( createdId ).ConfigureAwait( false );
-			} ).ConfigureAwait( false );
+					myNode = await HpNode.GetRecordByIdAsync( createdId, token: token ).ConfigureAwait( false );
+			}, token ).ConfigureAwait( false );
 		}
 
 		HpSetting? Setting( string name ) => settings?.FirstOrDefault( s => s.name == name );
@@ -356,15 +346,15 @@ public sealed record OdooLookupCache
 	}
 
 	/// <summary>Reads every <typeparamref name="T"/> record and hands it to <paramref name="assign"/>; a failure is logged as a warning.</summary>
-	private static Task Load<T>( Action<T[]?> assign ) where T : HpRecord<T>, IOdooModel<T>, new()
+	private static Task Load<T>( Action<T[]?> assign, CancellationToken token ) where T : HpRecord<T>, IOdooModel<T>, new()
 		=> TryAsync( async () =>
 		{
-			Result<T[]> res = await Repository<T>.SearchReadAsync().ConfigureAwait( false );
+			Result<T[]> res = await Repository<T>.SearchReadAsync( token: token ).ConfigureAwait( false );
 			if( res.Ok )
 				assign( res.Value );
 			else
 				HackLogger.Warn( "OdooLookup", $"Failed loading {T.ModelName}: {res.Error}" );
-		} );
+		}, token );
 
 	internal static Regex? BuildFilterRegex( string[]? patterns )
 	{
@@ -391,11 +381,15 @@ public sealed record OdooLookupCache
 			: new Regex( string.Join( "|", valid ), RegexOptions.IgnoreCase | RegexOptions.Compiled );
 	}
 
-	private static async Task TryAsync( Func<Task> action, Action<Exception>? onException = null )
+	private static async Task TryAsync( Func<Task> action, CancellationToken token, Action<Exception>? onException = null )
 	{
 		try
 		{
 			await action().ConfigureAwait( false );
+		}
+		catch( OperationCanceledException ) when( token.IsCancellationRequested )
+		{
+			throw;
 		}
 		catch( Exception ex )
 		{
@@ -457,8 +451,6 @@ public sealed class OdooDefaults
 	public string? OdooDb { get => Connection.OdooDb; set => Connection.OdooDb = value; }
 	public string? OdooUrl { get => Connection.OdooUrl; set => Connection.OdooUrl = value; }
 	public bool OdooUseHttps { get => Connection.OdooUseHttps; set => Connection.OdooUseHttps = value; }
-	public string? OdooSwKey { get => Connection.OdooSwKey; set => Connection.OdooSwKey = value; }
-	public decimal? OdooAreaFactor { get => Connection.OdooAreaFactor; set => Connection.OdooAreaFactor = value; }
 	public string? OdooCredentialTarget { get => Connection.OdooCredentialTarget; set => Connection.OdooCredentialTarget = value; }
 
 	public bool SaveCredentials() => Connection.SaveCredentials();
@@ -468,21 +460,22 @@ public sealed class OdooDefaults
 	public int OdooId { get; set; }
 	public string? LoginError { get; private set; }
 
-	public ValueTask InitializeLoginAsync()
+	public ValueTask InitializeLoginAsync( CancellationToken token = default )
 	{
+		token.ThrowIfCancellationRequested();
 		if( OdooId != 0 )
 			return ValueTask.CompletedTask;
-		return InitializeLoginSlowAsync();
+		return InitializeLoginSlowAsync( token );
 	}
 
-	private async ValueTask InitializeLoginSlowAsync()
+	private async ValueTask InitializeLoginSlowAsync( CancellationToken token )
 	{
-		await _loginGate.WaitAsync().ConfigureAwait( false );
+		await _loginGate.WaitAsync( token ).ConfigureAwait( false );
 		try
 		{
 			if( OdooId != 0 )
 				return;
-			Result<int> login = await OdooRpc.LoginAsync( 7000 ).ConfigureAwait( false );
+			Result<int> login = await OdooRpc.LoginAsync( 7000, token ).ConfigureAwait( false );
 			LoginError = login.Error;
 			OdooId = login.ValueOr( 0 );
 		}
@@ -492,15 +485,18 @@ public sealed class OdooDefaults
 		}
 	}
 
-	public Task InitializeAsync() => InitializeAsync( progress: null );
+	public Task InitializeAsync() => InitializeAsync( progress: null, CancellationToken.None );
 
-	public async Task InitializeAsync( IProgress<string>? progress )
+	public Task InitializeAsync( CancellationToken token ) => InitializeAsync( progress: null, token );
+
+	public async Task InitializeAsync( IProgress<string>? progress, CancellationToken token = default )
 	{
+		token.ThrowIfCancellationRequested();
 		progress?.Report( "Signing in to Odoo…" );
-		await InitializeLoginAsync().ConfigureAwait( false );
+		await InitializeLoginAsync( token ).ConfigureAwait( false );
 		if( OdooId == 0 )
 			throw new Exception( $"login failed: {LoginError ?? "no user id"}" );
-		OdooLookupCache lookups = await OdooLookupCache.LoadAsync( progress ).ConfigureAwait( false );
+		OdooLookupCache lookups = await OdooLookupCache.LoadAsync( progress, token ).ConfigureAwait( false );
 		if( lookups.HpSettings is null )
 		{
 			OdooId = 0;

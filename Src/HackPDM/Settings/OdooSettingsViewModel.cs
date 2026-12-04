@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -8,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 
 using HackPDM.Common;
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Credentials;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
@@ -24,17 +24,18 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 	private readonly LoginSession? _session;
 	private readonly FileManagerState _fileManagerState;
 	private readonly SearchOdooViewModel _search;
+	private readonly Func<Task>? _accountChanged;
+	private readonly Action? _onAuthStateChanged;
 	private CancellationTokenSource? _loadCts;
 	private Task? _credentialsLoadTask;
 	private bool _loadingCredentials;
+	private bool _credentialsLoadSucceeded;
 	private bool _userDirty;
 	private bool _passDirty;
 
 	[ObservableProperty] public partial string OdooAddress { get; set; }
 	[ObservableProperty] public partial string OdooPort { get; set; }
 	[ObservableProperty] public partial string OdooDb { get; set; }
-	[ObservableProperty] public partial string OdooSwKey { get; set; }
-	[ObservableProperty] public partial string OdooAreaFactor { get; set; }
 	[ObservableProperty] public partial string OdooUser { get; set; }
 	[ObservableProperty] public partial string OdooPass { get; set; }
 	[ObservableProperty] public partial bool OdooUseHttps { get; set; }
@@ -55,18 +56,20 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 		IDialogService dialogs,
 		LoginSession? session,
 		FileManagerState fileManagerState,
-		SearchOdooViewModel search )
+		SearchOdooViewModel search,
+		Func<Task>? accountChanged = null,
+		Action? onAuthStateChanged = null )
 	{
 		_dialogs = dialogs;
 		_session = session;
 		_fileManagerState = fileManagerState;
 		_search = search;
+		_accountChanged = accountChanged;
+		_onAuthStateChanged = onAuthStateChanged;
 		OdooDefaults defaults = OdooDefaults.Instance;
 		OdooAddress = defaults.OdooAddress ?? "";
 		OdooPort = defaults.OdooPort ?? "";
 		OdooDb = defaults.OdooDb ?? "";
-		OdooSwKey = defaults.OdooSwKey ?? "";
-		OdooAreaFactor = defaults.OdooAreaFactor?.ToString( CultureInfo.CurrentCulture ) ?? "1";
 		OdooUser = "";
 		OdooPass = "";
 		OdooUseHttps = defaults.OdooUseHttps;
@@ -89,6 +92,7 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 			if( token.IsCancellationRequested )
 				return;
 
+			_credentialsLoadSucceeded = true;
 			_loadingCredentials = true;
 			try
 			{
@@ -107,6 +111,7 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 		}
 		catch( Exception ex )
 		{
+			_credentialsLoadSucceeded = false;
 			HackLogger.Warn( "OdooSettings", $"Loading stored Odoo credentials failed: {ex.Message}", ex );
 		}
 	}
@@ -116,30 +121,24 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 	{
 		try
 		{
-			if( string.IsNullOrWhiteSpace( OdooAddress ) )
+			EndpointValidationResult endpoint = OdooSettingsLogic.ValidateAndNormalizeEndpoint( OdooAddress, OdooPort, OdooUseHttps );
+			if( !endpoint.IsValid )
 			{
-				_session?.LogError( ProfileStatusCategory.Configuration, "Odoo configuration error: Server Address cannot be empty." );
-				await _dialogs.ShowMessageAsync( "Odoo Address cannot be empty.", "Invalid Server Address", MessageBoxButtons.OK, MessageBoxIcon.Warning );
-				return;
-			}
-			if( !string.IsNullOrWhiteSpace( OdooPort ) && ( !int.TryParse( OdooPort.Trim(), out int port ) || port is < 1 or > 65535 ) )
-			{
-				_session?.LogError( ProfileStatusCategory.Configuration, $"Odoo configuration error: Port '{OdooPort.Trim()}' must be between 1 and 65535." );
-				await _dialogs.ShowMessageAsync( "Odoo Port must be a number between 1 and 65535 (or left empty).", "Invalid Port", MessageBoxButtons.OK, MessageBoxIcon.Warning );
-				return;
-			}
-			if( !decimal.TryParse( OdooAreaFactor, NumberStyles.Number, CultureInfo.CurrentCulture, out decimal areaFactor ) )
-			{
-				_session?.LogError( ProfileStatusCategory.Configuration, $"Odoo configuration error: Area Factor '{OdooAreaFactor}' is not a valid decimal number." );
-				await _dialogs.ShowMessageAsync( "Area Factor must be a decimal number.", "Invalid Area Factor", MessageBoxButtons.OK, MessageBoxIcon.Warning );
+				_session?.LogError( ProfileStatusCategory.Configuration, $"Odoo configuration error: {endpoint.ErrorMessage}" );
+				await _dialogs.ShowMessageAsync( endpoint.ErrorMessage!, endpoint.ErrorTitle!, MessageBoxButtons.OK, MessageBoxIcon.Warning );
 				return;
 			}
 
-			string address = OdooAddress.Trim();
-			string trimmedPort = OdooPort?.Trim() ?? string.Empty;
-			bool useHttps = OdooUseHttps;
-			string url = OdooEndpoint.BuildUrl( address, trimmedPort, useHttps );
-			if( !useHttps && OdooEndpoint.InsecureReason( url, allowPlainHttp: false ) is not null )
+			string address = endpoint.NormalizedAddress;
+			string trimmedPort = endpoint.EffectivePort;
+			bool useHttps = endpoint.EffectiveUseHttps;
+			string url = endpoint.BuiltUrl;
+
+			OdooAddress = address;
+			OdooPort = trimmedPort;
+			OdooUseHttps = useHttps;
+
+			if( OdooSettingsLogic.RequiresPlainHttpConfirmation( url, useHttps ) )
 			{
 				if( !await _dialogs.ConfirmAsync( "Without HTTPS your password is sent unencrypted. Save anyway?", "Unencrypted connection", MessageBoxIcon.Warning ) )
 				{
@@ -156,17 +155,53 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 			}
 
 			string db = OdooDb.Trim();
-			string user = OdooUser.Trim();
-			string pass = OdooPass;
-			string swKey = OdooSwKey.Trim();
+			string uiUser = OdooUser;
+			string uiPass = OdooPass;
+			bool userDirty = _userDirty;
+			bool passDirty = _passDirty;
+			bool loadSucceeded = _credentialsLoadSucceeded;
 
-			bool changed = await Task.Run( () =>
+			var (changed, savedUser, credAction, credSaved, credError) = await Task.Run( () =>
 			{
 				OdooDefaults defaults = OdooDefaults.Instance;
-				bool isChanged = !string.Equals( defaults.OdooUrl, url, StringComparison.OrdinalIgnoreCase )
-					|| !string.Equals( defaults.OdooDb, db, StringComparison.Ordinal )
-					|| !string.Equals( defaults.OdooUser, user, StringComparison.Ordinal )
-					|| !string.Equals( defaults.OdooPass, pass, StringComparison.Ordinal );
+				bool canReadOrUpdateCreds = loadSucceeded || userDirty || passDirty;
+				string? existingUser = null;
+				string? existingPass = null;
+				if( loadSucceeded )
+				{
+					try
+					{
+						existingUser = defaults.OdooUser;
+						existingPass = defaults.OdooPass;
+					}
+					catch
+					{
+					}
+				}
+
+				CredentialSavePlan credPlan = OdooSettingsLogic.ResolveCredentials(
+					uiUser,
+					uiPass,
+					userDirty,
+					passDirty,
+					loadSucceeded,
+					existingUser,
+					existingPass );
+
+				if( credPlan.ErrorMessage is not null )
+					return (false, string.Empty, CredentialPersistenceAction.None, (bool?)null, credPlan.ErrorMessage);
+
+				bool isChanged = OdooSettingsLogic.HasConnectionChanged(
+					defaults.OdooUrl,
+					url,
+					defaults.OdooDb,
+					db,
+					existingUser,
+					credPlan.EffectiveUser,
+					existingPass,
+					credPlan.EffectivePass,
+					compareCredentials: canReadOrUpdateCreds );
+
 				if( isChanged )
 				{
 					defaults.OdooId = 0;
@@ -177,13 +212,50 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 				defaults.OdooAddress = address;
 				defaults.OdooPort = trimmedPort;
 				defaults.OdooDb = db;
-				defaults.OdooSwKey = swKey;
-				defaults.OdooAreaFactor = areaFactor;
-				defaults.OdooUser = user;
-				defaults.OdooPass = pass;
 				defaults.OdooUrl = url;
-				return isChanged;
+
+				bool? persisted = null;
+				if( canReadOrUpdateCreds )
+				{
+					if( loadSucceeded || userDirty )
+						defaults.OdooUser = credPlan.EffectiveUser;
+					if( loadSucceeded || passDirty )
+						defaults.OdooPass = credPlan.EffectivePass;
+					if( credPlan.Action == CredentialPersistenceAction.Save )
+					{
+						persisted = defaults.SaveCredentials();
+					}
+					else if( credPlan.Action == CredentialPersistenceAction.Delete )
+					{
+						CrossPlatformCredentialManager.DeleteCredential( defaults.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
+						persisted = true;
+					}
+				}
+
+				return (isChanged, credPlan.EffectiveUser, credPlan.Action, persisted, (string?)null);
 			} );
+
+			if( credError is not null )
+			{
+				_session?.LogError( ProfileStatusCategory.Configuration, $"Odoo credentials error: {credError}" );
+				await _dialogs.ShowMessageAsync( credError, "Incomplete Credentials", MessageBoxButtons.OK, MessageBoxIcon.Warning );
+				return;
+			}
+
+			if( credSaved == true && credAction is CredentialPersistenceAction.Save or CredentialPersistenceAction.Delete )
+				_credentialsLoadSucceeded = true;
+
+			if( credAction == CredentialPersistenceAction.Save )
+			{
+				if( credSaved == true )
+					_session?.LogInfo( ProfileStatusCategory.Settings, $"Credentials saved to keyring ({OdooDefaults.Instance.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials})." );
+				else
+					_session?.LogWarning( ProfileStatusCategory.Settings, "Credentials could not be stored in the system keyring." );
+			}
+			else if( credAction == CredentialPersistenceAction.Delete )
+			{
+				_session?.LogInfo( ProfileStatusCategory.Settings, "Removed cleared Odoo credentials from keyring." );
+			}
 
 			if( changed )
 			{
@@ -194,10 +266,14 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 				}
 				EntryIcons.ClearServerCache();
 				_fileManagerState.Reset();
+				if( _accountChanged is not null )
+					await _accountChanged();
+				_onAuthStateChanged?.Invoke();
 				_search.ResetForSessionChange();
 			}
 
-			_session?.LogInfo( ProfileStatusCategory.Configuration, $"Saved Odoo configuration: {( user.Length > 0 ? user : "(no user)" )} @ {( db.Length > 0 ? db : "(no db)" )} — {url}." );
+			string displayUser = savedUser.Length > 0 ? savedUser : "(no user)";
+			_session?.LogInfo( ProfileStatusCategory.Configuration, $"Saved Odoo configuration: {displayUser} @ {( db.Length > 0 ? db : "(no db)" )} — {url}." );
 			await _dialogs.ShowMessageAsync( "Odoo settings saved.", "Saved", MessageBoxButtons.OK, MessageBoxIcon.Information );
 		}
 		catch( Exception ex )

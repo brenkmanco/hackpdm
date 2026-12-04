@@ -370,11 +370,13 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	{
 		string a = WriteFile( "a.txt", "version one\n" );
 		await CommitAsync( a );
+		Assert.True( new FileInfo( a ).IsReadOnly );
 		var entry = await RequireEntryAsync( "a.txt" );
 		int entryId = Convert.ToInt32( entry[ "id" ] );
 		int firstVersion = Id( entry[ "latest_version_id" ] );
 
 		// not checked out: the change must not reach the server
+		File.SetAttributes( a, FileAttributes.Normal );
 		File.WriteAllText( a, "version two, not checked out\n" );
 		await CommitAsync( a );
 		Assert.True( _reporter.Errors.Any( e => e.Contains( "not checked out" ) ), _reporter.Dump() );
@@ -561,12 +563,12 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 		Assert.All( all, name => Assert.Equal(
 			File.ReadAllBytes( Path.Combine( dir, name ) ), File.ReadAllBytes( LocalPath( _otherVault, "Sw", name ) ) ) );
 
-		await _service.CheckoutAsync( [ asmEntry ] );
+		await _service.CheckoutAsync( [ asmEntry ], includeDependencies: true );
 		AssertNoErrors();
 		foreach( string name in all )
 			Assert.Equal( _me, Id( ( await RequireEntryAsync( $"Sw/{name}" ) )[ "checkout_user" ] ) );
 
-		await _service.UnCheckoutAsync( [ asmEntry ] );
+		await _service.UnCheckoutAsync( [ asmEntry ], includeDependencies: true );
 		foreach( string name in all )
 			Assert.Equal( false, ( await RequireEntryAsync( $"Sw/{name}" ) )[ "is_checked_out" ] );
 	}

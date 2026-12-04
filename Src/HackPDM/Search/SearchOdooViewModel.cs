@@ -11,6 +11,7 @@ using CommunityToolkit.Mvvm.Input;
 using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
+using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 
@@ -87,9 +88,8 @@ public sealed partial class SearchOdooViewModel(
 		string accountKey = CurrentAccountKey();
 		bool accountChanged = _loadedAccountKey is not null
 			&& !string.Equals( _loadedAccountKey, accountKey, StringComparison.OrdinalIgnoreCase );
-		bool lookupsChanged = !ReferenceEquals( _loadedLookups, currentLookups );
 
-		if( accountChanged || lookupsChanged )
+		if( SearchQueryLogic.HasSessionOrLookupsChanged( _loadedAccountKey, accountKey, _loadedLookups, currentLookups ) )
 		{
 			_loadedLookups = currentLookups;
 			_loadedAccountKey = accountKey;
@@ -145,52 +145,63 @@ public sealed partial class SearchOdooViewModel(
 	[RelayCommand]
 	private async Task SearchAsync()
 	{
-		if( !int.TryParse( MaxResults, out int maxResults ) || maxResults <= 0 )
+		if( !SearchQueryLogic.TryParseMaxResults( MaxResults, out int maxResults ) )
 		{
 			await Dialogs.ShowMessageAsync( "Max Results must be a positive whole number.", "Invalid Limit", MessageBoxButtons.OK, MessageBoxIcon.Warning );
 			return;
 		}
 
-		CancellationToken token = CtsHelper.Replace( ref _searchCts ).Token;
+		CancellationTokenSource localCts = CtsHelper.Replace( ref _searchCts );
+		CancellationToken token = localCts.Token;
 		IsSearching = true;
 		SearchStatusText = "Searching…";
 		try
 		{
-			EntrySearchQuery query = new(
+			EntrySearchQuery query = SearchQueryLogic.BuildQuery(
 				FileName,
-				SelectedComparer?.OpRepr ?? "=",
+				SelectedComparer?.OpRepr,
 				CheckedOutMe,
 				DeletedRemotely,
 				LocalOnly,
 				maxResults,
-				LocalOnly ? Array.Empty<SearchPropertiesRow>() : new List<SearchPropertiesRow>( PropertiesActive ) );
+				PropertiesActive );
 
-			List<SearchRow> rows = await search.SearchAsync( query, token );
-			if( token.IsCancellationRequested )
+			Result<List<SearchRow>> result = await search.SearchWithStatusAsync( query, token );
+			if( token.IsCancellationRequested || !ReferenceEquals( Volatile.Read( ref _searchCts ), localCts ) )
 				return;
-			SearchResultsList.ReplaceAll( rows );
-			SearchStatusText = rows.Count switch
+
+			if( result.Ok && result.Value is { } rows )
 			{
-				0 => "No matching files found.",
-				1 => "1 file found",
-				_ => $"{rows.Count} files found",
-			};
-			OnPropertyChanged( nameof( QuickResultsPlaceholder ) );
-			SearchCompleted?.Invoke( rows.Count );
+				SearchResultsList.ReplaceAll( rows );
+				SearchStatusText = SearchQueryLogic.FormatSearchStatusText( result );
+				OnPropertyChanged( nameof( QuickResultsPlaceholder ) );
+				SearchCompleted?.Invoke( rows.Count );
+			}
+			else
+			{
+				SearchResultsList.ClearIfNonEmpty();
+				SelectedResults = [];
+				SearchStatusText = SearchQueryLogic.FormatSearchStatusText( result );
+				OnPropertyChanged( nameof( QuickResultsPlaceholder ) );
+				SearchCompleted?.Invoke( 0 );
+			}
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{
-			if( SearchStatusText == "Searching…" )
+			if( ReferenceEquals( Volatile.Read( ref _searchCts ), localCts ) && SearchStatusText == "Searching…" )
 				SearchStatusText = string.Empty;
 		}
 		catch( Exception ex )
 		{
 			HackLogger.Error( "Search", $"Search failed: {ex.Message}", ex );
-			SearchStatusText = $"Search failed: {ex.Message}";
+			if( ReferenceEquals( Volatile.Read( ref _searchCts ), localCts ) )
+				SearchStatusText = $"Search failed: {ex.Message}";
 		}
 		finally
 		{
-			IsSearching = false;
+			CancellationTokenSource? current = Volatile.Read( ref _searchCts );
+			if( ReferenceEquals( current, localCts ) || current is null )
+				IsSearching = false;
 		}
 	}
 
@@ -224,12 +235,29 @@ public sealed partial class SearchOdooViewModel(
 	{
 		try
 		{
-			if( SelectedProperty is not { } property || SelectedPropertyOperator is not { } op )
+			string? propType = SelectedProperty is { } selectedProp
+				&& OdooDefaults.Instance.IdToProp.TryGetValue( selectedProp.ID, out HpProperty? hpProp )
+				? hpProp.prop_type
+				: null;
+
+			(bool isValid, string? errorMessage) = SearchQueryLogic.ValidatePropertyFilter(
+				SelectedProperty,
+				SelectedPropertyOperator,
+				PropertyValue,
+				propType );
+
+			if( !isValid )
 			{
-				await Dialogs.ShowMessageAsync( "Select both a Property and a Comparer before adding a filter.", "Missing Filter Field", MessageBoxButtons.OK, MessageBoxIcon.Information );
+				await Dialogs.ShowMessageAsync(
+					errorMessage ?? "Select both a Property and a Comparer before adding a filter.",
+					SelectedProperty is null || SelectedPropertyOperator is null ? "Missing Filter Field" : "Invalid Filter Value",
+					MessageBoxButtons.OK,
+					SelectedProperty is null || SelectedPropertyOperator is null ? MessageBoxIcon.Information : MessageBoxIcon.Warning );
 				return;
 			}
 
+			SearchPropertiesRow property = SelectedProperty!;
+			OperatorsRow op = SelectedPropertyOperator!;
 			PropertiesActive.Add( new SearchPropertiesRow
 			{
 				ID = property.ID,
@@ -318,7 +346,7 @@ public sealed partial class SearchOdooViewModel(
 				{
 					token.ThrowIfCancellationRequested();
 					if( row.Id is int id and not 0 )
-						await files.OpenLatestRemoteAsync( id ).WaitAsync( token );
+						await files.OpenLatestRemoteAsync( id, token );
 					else if( row.Directory is { Length: > 0 } directory )
 					{
 						if( row.Name is { Length: > 0 } name )

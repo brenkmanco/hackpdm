@@ -276,7 +276,7 @@ public sealed class SolidWorksLifecycleTests : LiveVaultTests, IAsyncLifetime
 		// ---------------------------------------------------------------- 8. checkout
 		Step( "8. check out the remote-only assembly (get latest, then check out)" );
 		_reporter.Logs.Clear();
-		await _service.CheckoutLatestAsync( [ asmId ] );
+		await _service.CheckoutLatestAsync( [ asmId ], includeDependencies: true );
 		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
 		Assert.True( File.Exists( asm ), "checkout did not get the latest first" );
 		Assert.Equal( v1Row[ "checksum" ], Sha1( asm ) );

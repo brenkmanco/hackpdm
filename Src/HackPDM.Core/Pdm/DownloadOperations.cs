@@ -72,6 +72,7 @@ public static class DownloadOperations
 		nameof( HpVersion.file_contents ),
 		nameof( HpVersion.dir_id ),
 		nameof( HpVersion.name ),
+		nameof( HpVersion.checksum ),
 		nameof( HpVersion.file_modify_stamp ),
 		nameof( HpVersion.file_size ),
 		nameof( HpVersion.checkout_user ),
@@ -81,7 +82,6 @@ public static class DownloadOperations
 	private static readonly string[] LargeFileFields =
 	[
 		.. ContentFields.Where( f => f != nameof( HpVersion.file_contents ) ),
-		nameof( HpVersion.checksum ),
 	];
 
 	public static long MaxBatchBytes { get; set; } = 16L * 1024 * 1024;
@@ -311,7 +311,17 @@ public static class DownloadOperations
 		}
 
 		string? localPath = ResolveLocalPath( version );
-		string? localChecksum = localPath is not null ? Checksums.OfFile( localPath ) : null;
+		if( localPath is null )
+		{
+			log?.Invoke( StatusMessage.ERROR, $"Refused invalid or unsafe local path for version: {version.name}" );
+			if( version.id is int badId and > 0 )
+				summary.FailedIds.Add( badId );
+			summary.Failed.Enqueue( $"{DisplayPath( version )}: invalid or unsafe local path" );
+			summary.AddSkipped();
+			progress.Report( 0, 1 );
+			return false;
+		}
+		string? localChecksum = Checksums.OfFile( localPath );
 
 		if( localChecksum is { Length: > 0 } && string.Equals( localChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) )
 		{
@@ -369,27 +379,42 @@ public static class DownloadOperations
 		if( versions.Count == 0 )
 			return [];
 
-		ConcurrentBag<HpVersion> toDownload = [];
-		ConcurrentBag<(HpVersion Version, string LocalChecksum)> changedLocalCandidates = [];
+		HpVersion?[] directDownloads = new HpVersion?[ versions.Count ];
+		(HpVersion Version, string LocalChecksum)?[] changedCandidates = new (HpVersion, string)?[ versions.Count ];
 		DeltaProgressCoalescer progress = new( onProgress );
 
 		int diskParallelism = Math.Clamp( Environment.ProcessorCount, 2, 8 );
-		Parallel.ForEach(
-			versions,
+		Parallel.For(
+			0,
+			versions.Count,
 			new ParallelOptions { MaxDegreeOfParallelism = diskParallelism, CancellationToken = cToken },
-			version =>
+			i =>
 			{
+				HpVersion version = versions[ i ];
 				if( TryClassifyVersion( version, summary, log, progress, out var candidate ) )
-					toDownload.Add( version );
+					directDownloads[ i ] = version;
 				else if( candidate is { } changed )
-					changedLocalCandidates.Add( changed );
+					changedCandidates[ i ] = changed;
 			} );
 
-		List<HpVersion> result = [ .. toDownload ];
-		if( !changedLocalCandidates.IsEmpty )
+		List<HpVersion> result = new( versions.Count );
+		for( int i = 0; i < directDownloads.Length; i++ )
+		{
+			if( directDownloads[ i ] is { } v )
+				result.Add( v );
+		}
+
+		List<(HpVersion Version, string LocalChecksum)> changedLocalCandidates = [];
+		for( int i = 0; i < changedCandidates.Length; i++ )
+		{
+			if( changedCandidates[ i ] is { } c )
+				changedLocalCandidates.Add( c );
+		}
+
+		if( changedLocalCandidates.Count > 0 )
 		{
 			List<HpVersion> verified = await ResolveChangedLocalCandidatesAsync(
-				[ .. changedLocalCandidates ], cToken, summary, log, progress ).ConfigureAwait( false );
+				changedLocalCandidates, cToken, summary, log, progress ).ConfigureAwait( false );
 			result.AddRange( verified );
 		}
 
@@ -411,9 +436,19 @@ public static class DownloadOperations
 	{
 		if( version.windows_complete_name is { Length: > 0 } complete )
 			return PwaPaths.ToAbsolute( complete );
-		if( version.name is { Length: > 0 } name && version.WinPathway is not null )
-			return Path.Combine( PwaPaths.Vault, version.WinPathway, name );
-		return null;
+		if( !LocalFileWriter.IsSingleSafeFileName( version.name ) || version.WinPathway is null )
+			return null;
+		string vault = PwaPaths.Vault;
+		if( string.IsNullOrWhiteSpace( vault ) )
+			return null;
+		string relDir = version.WinPathway
+			.Replace( '\\', Path.DirectorySeparatorChar )
+			.Replace( '/', Path.DirectorySeparatorChar )
+			.TrimStart( Path.DirectorySeparatorChar );
+		if( Path.IsPathRooted( relDir ) || PwaPaths.ContainsTraversalSegment( relDir ) )
+			return null;
+		string combined = relDir.Length == 0 ? version.name : Path.Combine( relDir, version.name );
+		return PwaPaths.ResolveRelativeInRoot( vault, combined, matchExistingCase: true, allowRoot: false );
 	}
 
 	private static Task<HashSet<string>> FetchVaultChecksumsAsync(
@@ -577,10 +612,24 @@ public static class DownloadOperations
 					if( downloadedSize > 0 )
 						onBytesDownloaded?.Invoke( downloadedSize );
 
+					string? expectedChecksum = ExpectedChecksum( got ) ?? ExpectedChecksum( requested );
+					if( expectedChecksum is not null )
+					{
+						string actualChecksum = Checksums.OfBytes( got.file_contents ?? [] );
+						if( !string.Equals( actualChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) )
+						{
+							got.file_contents = null;
+							lastError[ id ] = "the downloaded file does not match the vault's checksum";
+							continue;
+						}
+					}
+
 					got.name ??= requested.name;
 					got.WinPathway ??= requested.WinPathway;
 					got.windows_complete_name ??= requested.windows_complete_name;
-					bool wroteOk = await LocalFileWriter.WriteAsync( got.ToHackFile() ).ConfigureAwait( false );
+					got.IsEntryCheckedOutToCurrentUser ??= requested.IsEntryCheckedOutToCurrentUser;
+					bool safePath = got.windows_complete_name is not { Length: > 0 } wcn || PwaPaths.ToAbsolute( wcn ) is not null;
+					bool wroteOk = safePath && await LocalFileWriter.WriteAsync( got.ToHackFile() ).ConfigureAwait( false );
 					got.file_contents = null;
 
 					if( !wroteOk )
@@ -633,6 +682,9 @@ public static class DownloadOperations
 		}
 		if( read.Value is not [ { } version, .. ] )
 			return read.Error ?? "the version could not be read";
+		version.IsEntryCheckedOutToCurrentUser ??= requested.IsEntryCheckedOutToCurrentUser;
+		if( version.windows_complete_name is { Length: > 0 } wcn && PwaPaths.ToAbsolute( wcn ) is null )
+			return "the version path is invalid or points outside the vault";
 		Result<string> temp = await ContentTransfer.DownloadToTempFileAsync( version, cToken, onBytesDownloaded, controller, pause ).ConfigureAwait( false );
 		if( !temp.Ok )
 			return temp.Error;

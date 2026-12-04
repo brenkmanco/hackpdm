@@ -101,3 +101,82 @@ class TestDependencyGraph(TransactionCase):
                      (self.top.id, "children", -1), (self.top.id, "children", 5, 0)):
             with self.assertRaises(UserError):
                 self.env["hp.entry"].with_user(self.viewer).dependency_graph(*args)
+
+    def test_both_discovers_parents_beyond_shared_nodes(self):
+        """In R -> C -> P -> R plus X -> P, children-walk visits P, yet parents-walk must still expand P to X."""
+        folder = self.env["hp.directory"].create({"name": "hp_graph_cycle"})
+        entries = {}
+        versions = {}
+        for name in ("R.sldasm", "C.sldasm", "P.sldasm", "X.sldasm"):
+            e = self.env["hp.entry"].create({"name": name, "dir_id": folder.id})
+            v = self.env["hp.version"].create({"entry_id": e.id, "file_contents": b64(name.encode())})
+            entries[name[0]] = e
+            versions[name[0]] = v
+        versions["R"].write({"child_ids": [(6, 0, [versions["C"].id])]})
+        versions["C"].write({"child_ids": [(6, 0, [versions["P"].id])]})
+        versions["P"].write({"child_ids": [(6, 0, [versions["R"].id])]})
+        versions["X"].write({"child_ids": [(6, 0, [versions["P"].id])]})
+        self.env.flush_all()
+
+        graph = self._graph(entries["R"].id, "both")
+        self.assertEqual({n["id"] for n in graph["nodes"]}, {e.id for e in entries.values()})
+        self.assertEqual(
+            self._edges(graph),
+            {
+                (entries["R"].id, entries["C"].id),
+                (entries["C"].id, entries["P"].id),
+                (entries["P"].id, entries["R"].id),
+                (entries["X"].id, entries["P"].id),
+            },
+        )
+        self.assertFalse(graph["truncated"])
+
+    def test_both_respects_max_nodes_without_starving_parents(self):
+        """A wide children fanout must not starve parents when direction='both' and max_nodes is tight."""
+        folder = self.env["hp.directory"].create({"name": "hp_graph_fanout"})
+        root_e = self.env["hp.entry"].create({"name": "hub.sldasm", "dir_id": folder.id})
+        root_v = self.env["hp.version"].create({"entry_id": root_e.id, "file_contents": b64(b"hub")})
+        child_vs = []
+        child_es = []
+        for i in range(4):
+            ce = self.env["hp.entry"].create({"name": f"c{i}.sldprt", "dir_id": folder.id})
+            cv = self.env["hp.version"].create({"entry_id": ce.id, "file_contents": b64(b"c")})
+            child_es.append(ce)
+            child_vs.append(cv)
+        root_v.write({"child_ids": [(6, 0, [v.id for v in child_vs])]})
+
+        parent_es = []
+        for i in range(2):
+            pe = self.env["hp.entry"].create({"name": f"p{i}.sldasm", "dir_id": folder.id})
+            pv = self.env["hp.version"].create({"entry_id": pe.id, "file_contents": b64(b"p")})
+            pv.write({"child_ids": [(6, 0, [root_v.id])]})
+            parent_es.append(pe)
+        self.env.flush_all()
+
+        graph = self._graph(root_e.id, "both", max_nodes=4)
+        node_ids = {n["id"] for n in graph["nodes"]}
+        self.assertEqual(len(node_ids), 4)
+        self.assertTrue(graph["truncated"])
+        self.assertTrue(any(eid in node_ids for eid in [e.id for e in child_es]))
+        self.assertTrue(any(eid in node_ids for eid in [e.id for e in parent_es]))
+
+    def test_both_respects_max_depth_per_direction(self):
+        graph = self._graph(self.sub.id, "both", max_depth=1)
+        self.assertEqual(
+            {n["id"] for n in graph["nodes"]},
+            {self.sub.id, self.top.id, self.bolt.id, self.plate.id},
+        )
+        self.assertFalse(graph["truncated"])
+
+        # Add a deeper parent (grandparent -> top) and verify depth=1 stops before grandparent and sets truncated
+        folder = self.top.dir_id
+        grand = self.env["hp.entry"].create({"name": "grand.sldasm", "dir_id": folder.id})
+        grand_v = self.env["hp.version"].create({"entry_id": grand.id, "file_contents": b64(b"grand")})
+        grand_v.write({"child_ids": [(6, 0, [self.top_v.id])]})
+        self.env.flush_all()
+
+        graph2 = self._graph(self.sub.id, "both", max_depth=1)
+        node_ids2 = {n["id"] for n in graph2["nodes"]}
+        self.assertIn(self.top.id, node_ids2)
+        self.assertNotIn(grand.id, node_ids2)
+        self.assertTrue(graph2["truncated"])

@@ -1,13 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
 
 using CommunityToolkit.Mvvm.ComponentModel;
 
 using HackPDM.Core.Pdm;
+using HackPDM.FileManager;
 
 using Microsoft.UI.Text;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
@@ -62,8 +67,17 @@ public sealed partial class TreeData : ObservableObject
 		set
 		{
 			field = value;
-			_cachedFullPath = null;
+			InvalidateFullPathCache();
 		}
+	}
+
+	internal void InvalidateFullPathCache()
+	{
+		_cachedFullPath = null;
+		if( Node is not { Children.Count: > 0 } node )
+			return;
+		for( int i = 0; i < node.Children.Count; i++ )
+			node.Children[ i ].LinkedData.InvalidateFullPathCache();
 	}
 
 	public string? FullPath
@@ -109,6 +123,19 @@ public sealed partial class TreeData : ObservableObject
 			BranchRevision++;
 			OnPropertyChanged( nameof( IsExpanded ) );
 		}
+	}
+
+	internal void ApplyPrecomputedBranchState(
+		bool isLastSibling,
+		bool[] ancestorContinuations,
+		int siblingIndex,
+		string? fullPath )
+	{
+		SiblingIndex = siblingIndex;
+		IsLastSibling = isLastSibling;
+		AncestorContinuations = ancestorContinuations;
+		_cachedFullPath = fullPath;
+		BranchRevision++;
 	}
 
 	internal void SetBranchState(
@@ -299,40 +326,109 @@ public static class TreeViewExtensions
 
 internal static class DirectoryTreeBuilder
 {
+	private const int DefaultSliceBudgetMs = 4;
+
 	public static void Build( TreeView tree, DirectoryNode root, IReadOnlySet<string>? expandedPaths = null, bool expandAll = false )
+		=> Build( tree, DirectoryTreePlan.BuildPlan( root, expandedPaths, expandAll ) );
+
+	public static void Build( TreeView tree, DirectoryTreePlanNode plan )
 	{
+		ArgumentNullException.ThrowIfNull( tree );
+		ArgumentNullException.ThrowIfNull( plan );
+
 		tree.RootNodes.Clear();
-		TreeViewNode rootNode = CreateNode( tree, root, parentPath: null, expandedPaths, expandAll );
-		rootNode.LinkedData.SetBranchState( isLastSibling: true, [], recursive: true, depth: 0, notifyDisplay: false );
+		TreeViewNode rootNode = CreateNodeFromPlan( tree, plan );
+		for( int i = 0; i < plan.Children.Count; i++ )
+			PopulateSubtreeSync( tree, rootNode, plan.Children[ i ] );
+		if( plan.IsExpanded )
+			rootNode.IsExpanded = true;
 		tree.RootNodes.Add( rootNode );
 	}
 
-	private static TreeViewNode CreateNode(
+	public static async Task BuildSlicedAsync(
 		TreeView tree,
-		DirectoryNode directory,
-		string? parentPath,
-		IReadOnlySet<string>? expandedPaths,
-		bool expandAll )
+		DirectoryTreePlanNode plan,
+		int sliceBudgetMs = DefaultSliceBudgetMs,
+		CancellationToken token = default )
 	{
-		string fullPath = parentPath is null ? directory.Name : $"{parentPath}\\{directory.Name}";
+		ArgumentNullException.ThrowIfNull( tree );
+		ArgumentNullException.ThrowIfNull( plan );
+		token.ThrowIfCancellationRequested();
+
+		TreeViewNode rootNode = CreateNodeFromPlan( tree, plan );
+		if( plan.Children.Count > 0 )
+		{
+			Stack<(DirectoryTreePlanNode Plan, TreeViewNode UiNode)> stack = new();
+			stack.Push( ( plan, rootNode ) );
+
+			Stopwatch sw = Stopwatch.StartNew();
+			int opsInSlice = 0;
+
+			while( stack.Count > 0 )
+			{
+				token.ThrowIfCancellationRequested();
+				var (currentPlan, currentUi) = stack.Pop();
+				IReadOnlyList<DirectoryTreePlanNode> children = currentPlan.Children;
+				for( int i = 0; i < children.Count; i++ )
+				{
+					DirectoryTreePlanNode childPlan = children[ i ];
+					TreeViewNode childUi = CreateNodeFromPlan( tree, childPlan );
+					currentUi.Children.Add( childUi );
+					if( childPlan.IsExpanded )
+						childUi.IsExpanded = true;
+					if( childPlan.Children.Count > 0 )
+						stack.Push( ( childPlan, childUi ) );
+
+					if( ++opsInSlice >= 8 )
+					{
+						opsInSlice = 0;
+						if( sw.ElapsedMilliseconds >= sliceBudgetMs )
+						{
+							await UiDispatcher.YieldSliceAsync( token );
+							token.ThrowIfCancellationRequested();
+							sw.Restart();
+						}
+					}
+				}
+			}
+
+			if( plan.IsExpanded )
+				rootNode.IsExpanded = true;
+		}
+
+		token.ThrowIfCancellationRequested();
+		tree.RootNodes.Clear();
+		tree.RootNodes.Add( rootNode );
+	}
+
+	private static void PopulateSubtreeSync( TreeView tree, TreeViewNode parentUi, DirectoryTreePlanNode childPlan )
+	{
+		TreeViewNode childUi = CreateNodeFromPlan( tree, childPlan );
+		for( int i = 0; i < childPlan.Children.Count; i++ )
+			PopulateSubtreeSync( tree, childUi, childPlan.Children[ i ] );
+		if( childPlan.IsExpanded )
+			childUi.IsExpanded = true;
+		parentUi.Children.Add( childUi );
+	}
+
+	private static TreeViewNode CreateNodeFromPlan( TreeView tree, DirectoryTreePlanNode plan )
+	{
 		TreeViewNode node = new();
 		TreeData data = node.LinkedData;
 		data.ParentTree = tree;
-		data.Name = directory.Name;
-		data.DirectoryId = directory.DirectoryId;
-		data.Origin = !directory.IsRemote
-			? FolderOriginKind.LocalOnly
-			: directory.ExistsLocally
-				? FolderOriginKind.Synced
-				: FolderOriginKind.RemoteOnly;
-
-		if( directory.Children.Count > 0 )
+		data.Name = plan.Name;
+		data.DirectoryId = plan.DirectoryId;
+		data.Origin = plan.Origin switch
 		{
-			for( int i = 0; i < directory.Children.Count; i++ )
-				node.Children.Add( CreateNode( tree, directory.Children[ i ], fullPath, expandedPaths, expandAll ) );
-			if( expandAll || ( expandedPaths is not null && expandedPaths.Contains( fullPath ) ) )
-				node.IsExpanded = true;
-		}
+			PlannedFolderOrigin.LocalOnly => FolderOriginKind.LocalOnly,
+			PlannedFolderOrigin.RemoteOnly => FolderOriginKind.RemoteOnly,
+			_ => FolderOriginKind.Synced,
+		};
+		data.ApplyPrecomputedBranchState(
+			plan.IsLastSibling,
+			plan.AncestorContinuations,
+			plan.SiblingIndex,
+			plan.FullPath );
 		return node;
 	}
 }

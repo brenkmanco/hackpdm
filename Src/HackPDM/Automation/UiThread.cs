@@ -22,6 +22,8 @@ internal static class UiThread
 
 	public static Task<T> RunAsync<T>( Func<Task<T>> work, CancellationToken token = default )
 	{
+		if( token.IsCancellationRequested )
+			return Task.FromCanceled<T>( token );
 		if( UiDispatcher.Current.HasThreadAccess )
 			return work();
 
@@ -38,26 +40,36 @@ internal static class UiThread
 				}
 				tcs.TrySetResult( await work() );
 			}
+			catch( OperationCanceledException ) when( token.IsCancellationRequested )
+			{
+				tcs.TrySetCanceled( token );
+			}
 			catch( Exception e )
 			{
 				tcs.TrySetException( e );
 			}
 		} );
 		if( !posted )
+		{
+			reg.Dispose();
 			tcs.TrySetException( new AutomationException( AutomationErrorCodes.UiUnavailable, "the UI dispatcher did not accept the work item (shutting down?)" ) );
-		_ = tcs.Task.ContinueWith( _ => reg.Dispose(), TaskScheduler.Default );
+		}
+		else
+		{
+			_ = tcs.Task.ContinueWith( _ => reg.Dispose(), TaskScheduler.Default );
+		}
 		return tcs.Task;
 	}
 
 	/// <summary>Polls <paramref name="condition"/> on the UI thread until true or the timeout passes.</summary>
 	public static async Task<bool> WaitUntilAsync( Func<bool> condition, TimeSpan timeout, CancellationToken token = default, int pollMs = 100 )
 	{
-		DateTime deadline = DateTime.UtcNow + timeout;
+		long deadline = Environment.TickCount64 + Math.Max( 0L, (long)timeout.TotalMilliseconds );
 		while( true )
 		{
 			if( await RunAsync( condition, token ) )
 				return true;
-			if( DateTime.UtcNow >= deadline )
+			if( Environment.TickCount64 >= deadline )
 				return false;
 			await Task.Delay( pollMs, token );
 		}
@@ -76,6 +88,7 @@ internal static class AutomationWindows
 
 	public static int Track( Window window )
 	{
+		int trackId;
 		lock( Gate )
 		{
 			foreach( var (id, weak) in Windows )
@@ -83,19 +96,19 @@ internal static class AutomationWindows
 				if( weak.TryGetTarget( out Window? existing ) && ReferenceEquals( existing, window ) )
 					return id;
 			}
-			int newId = ++_nextId;
-			Windows.Add( ( newId, new WeakReference<Window>( window ) ) );
+			trackId = ++_nextId;
+			Windows.Add( ( trackId, new WeakReference<Window>( window ) ) );
 			window.Closed += ( _, _ ) =>
 			{
 				lock( Gate )
-					Windows.RemoveAll( w => w.Id == newId );
-				try { Changed?.Invoke( newId, window, false ); }
+					Windows.RemoveAll( w => w.Id == trackId );
+				try { Changed?.Invoke( trackId, window, false ); }
 				catch { }
 			};
-			try { Changed?.Invoke( newId, window, true ); }
-			catch { }
-			return newId;
 		}
+		try { Changed?.Invoke( trackId, window, true ); }
+		catch { }
+		return trackId;
 	}
 
 	public static IReadOnlyList<(int Id, Window Window)> All

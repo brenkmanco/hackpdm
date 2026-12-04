@@ -85,6 +85,76 @@ class hp_directory(models.Model):
         for directory in self:
             hp_guard.check_name(directory.name, "folder")
 
+    def _validate_parent_id(self, parent_id, required=True):
+        if parent_id in (False, None):
+            if required:
+                raise UserError("A directory must belong to an existing parent directory (parent_id is required).")
+            return self.browse()
+        if not isinstance(parent_id, int) or isinstance(parent_id, bool) or parent_id <= 0:
+            raise UserError(f"Invalid parent directory ID {parent_id!r}.")
+        parent = self.env["hp.directory"].browse(parent_id).exists()
+        if not parent:
+            raise UserError(f"Parent directory with ID {parent_id} does not exist.")
+        cur = parent
+        seen = set()
+        while cur and cur.id not in seen:
+            seen.add(cur.id)
+            if cur.deleted:
+                raise UserError(f"Parent directory '{cur.complete_name}' has been deleted.")
+            cur = cur.parent_id
+        return parent
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        is_admin = hp_guard.is_pdm_admin(self.env)
+        for vals in vals_list:
+            if not isinstance(vals, dict):
+                raise UserError("Directory payload must be a dictionary.")
+            if not isinstance(vals.get("name"), str):
+                raise UserError(f"Invalid folder name {vals.get('name')!r}: expected a string.")
+            if is_admin:
+                if "parent_id" in vals and vals["parent_id"] not in (False, None):
+                    self._validate_parent_id(vals["parent_id"], required=False)
+            else:
+                self._validate_parent_id(vals.get("parent_id"), required=True)
+                if vals.get("deleted"):
+                    raise UserError("Directories cannot be created already deleted.")
+        return super().create(vals_list)
+
+    def write(self, vals):
+        is_admin = hp_guard.is_pdm_admin(self.env)
+        if "name" in vals and not isinstance(vals["name"], str):
+            raise UserError(f"Invalid folder name {vals['name']!r}: expected a string.")
+        if "parent_id" in vals:
+            self._validate_parent_id(vals["parent_id"], required=not is_admin)
+        elif "deleted" in vals and not vals["deleted"]:
+            for rec in self:
+                if rec.parent_id:
+                    self._validate_parent_id(rec.parent_id.id, required=False)
+        res = super().write(vals)
+        if "deleted" in vals and vals["deleted"] and self.ids and not self.env.context.get("_cascading_dir_delete"):
+            self.env["hp.directory"].flush_model(["parent_id", "deleted"])
+            self.env.cr.execute(
+                """
+                WITH RECURSIVE subdirs (id) AS (
+                    SELECT id FROM hp_directory WHERE id = ANY(%s)
+                UNION
+                    SELECT d.id
+                    FROM hp_directory d
+                    JOIN subdirs s ON d.parent_id = s.id
+                )
+                SELECT s.id
+                FROM subdirs s
+                JOIN hp_directory d ON d.id = s.id
+                WHERE s.id <> ALL(%s) AND COALESCE(d.deleted, false) = false
+                """,
+                (self.ids, self.ids),
+            )
+            child_ids = [row[0] for row in self.env.cr.fetchall()]
+            if child_ids:
+                self.env["hp.directory"].sudo().with_context(_cascading_dir_delete=True).browse(child_ids).write({"deleted": True})
+        return res
+
     @api.depends('name', 'parent_id', 'parent_id.complete_name')
     def _compute_complete_name(self):
         for directory in self:
@@ -99,7 +169,6 @@ class hp_directory(models.Model):
     @api.model
     def _get_entry_dict(self, directory, withDetails, showInactive=False):
         child_entries = {}
-        entry_dict = {}
         for entry in directory.entry_ids:
             if not(showInactive) and entry["deleted"] == True:
                 continue
@@ -130,17 +199,17 @@ class hp_directory(models.Model):
         return child_entries
 
     @api.model
-    @api.depends('name')
-    def _recurse_directories(self, directory, withEntries:bool):
+    def _recurse_directories(self, directory, withEntries: bool):
         directory_dict = {}
         # get id and name for directory
         directory_dict["id"] = directory.id
         directory_dict["name"] = directory.name
 
-        # get all children directories within directory
-
+        # get all active children directories within directory
         child_directories = {}
         for child_id in directory.child_ids:
+            if child_id.deleted:
+                continue
             child_directories[child_id.name] = self._recurse_directories(child_id, withEntries)
 
         directory_dict["directories"] = child_directories
@@ -158,24 +227,27 @@ class hp_directory(models.Model):
 
         Each level is ``{"id": int, "name": str, "directories": {name: <level>}, "entries": {name: info}}``.
         Entries (the same fields as :meth:`get_entries`, without "type") are filled in only when
-        ``withEntries`` is true; deleted entries are left out.
+        ``withEntries`` is true; deleted folders and deleted entries are left out.
 
         Args:
             value (int): The hp.directory id of the top folder.
             withEntries (bool): Whether to list each folder's entries as well as its sub-folders.
 
         Returns:
-            dict: The nested tree, or ``{}`` when the folder does not exist.
+            dict: The nested tree, or ``{}`` when the folder does not exist or is deleted.
 
         Raises:
-            IndexError: No folder has that id (the search result is indexed before it is checked).
+            UserError: ``value`` is not a positive integer.
+            AccessError: The caller may not read directories.
         """
-        record = self.env["hp.directory"].search([('id', '=', value)])[0]
-        directory_dict = {}
-        if record:
-            directory_dict = self._recurse_directories(record, withEntries)
-
-        return directory_dict
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise UserError(f"get_children_directories_by_id expects a directory id, got {value!r}")
+        self.check_access_rights("read")
+        record = self.env["hp.directory"].browse(value).exists()
+        if not record or record.deleted:
+            return {}
+        record.check_access_rule("read")
+        return self._recurse_directories(record, bool(withEntries))
 
     @api.model
     def get_entries(self, value):
@@ -191,29 +263,32 @@ class hp_directory(models.Model):
                 are included only when show_deleted is true.
 
         Returns:
-            dict[str, dict]: File name to entry info; ``{}`` when the folder does not exist or anything
-            fails (the error is logged, not raised).
+            dict[str, dict]: File name to entry info; ``{}`` when the folder does not exist or is
+            deleted (unless ``show_deleted`` is true).
+
+        Raises:
+            UserError: ``value`` is not a valid ``[directory_id, show_deleted]`` list.
+            AccessError: The caller may not read directories or entries.
         """
+        if (
+            not isinstance(value, (list, tuple))
+            or len(value) < 2
+            or not isinstance(value[0], int)
+            or isinstance(value[0], bool)
+            or value[0] <= 0
+        ):
+            raise UserError(f"get_entries expects [directory_id, show_deleted], got {value!r}")
 
-        showInactive = value[1]
-        value = value[0]
+        dir_id = value[0]
+        showInactive = bool(value[1])
 
-        entry_dict = {}
-        try:
-            record = self.env["hp.directory"].search([('id', '=', value)])[0]
-
-            if record:
-                entry_dict = self._get_entry_dict(record, True, showInactive)
-        except Exception:
-            logging.exception("get_entries failed for directory %s", value)
-        return entry_dict
-
-    def _get_all_entry_ids(self, directory, root_entry_list, withDeleted=False):
-        for entry in directory.entry_ids:
-            if withDeleted or not(entry.deleted):
-                root_entry_list.append(entry.id)
-        for children_directory in directory.child_ids:
-            self._get_all_entry_ids(children_directory, root_entry_list, withDeleted)
+        self.env["hp.directory"].check_access_rights("read")
+        self.env["hp.entry"].check_access_rights("read")
+        record = self.env["hp.directory"].browse(dir_id).exists()
+        if not record or (record.deleted and not showInactive):
+            return {}
+        record.check_access_rule("read")
+        return self._get_entry_dict(record, True, showInactive)
 
     @api.model
     def get_all_entry_ids(self, value, withDeleted=False, withSubEntries=True):
@@ -223,109 +298,106 @@ class hp_directory(models.Model):
 
         Args:
             value (int): The hp.directory id.
-            withDeleted (bool, optional): Include files marked deleted. Defaults to False.
+            withDeleted (bool, optional): Include files and sub-folders marked deleted. Defaults to False.
             withSubEntries (bool, optional): Include the files of all sub-folders, recursively.
                 Defaults to True.
 
         Returns:
-            list[int]: hp.entry ids; ``[]`` when the folder does not exist or anything fails (logged).
-        """
-        try:
-            self.env["hp.directory"].check_access_rights("read")
-            self.env["hp.entry"].check_access_rights("read")
-            dir_id = int(value) if value else 0
-            if dir_id <= 0:
-                return []
-            record = self.env["hp.directory"].browse(dir_id).exists()
-            if not record:
-                return []
+            list[int]: hp.entry ids; ``[]`` when the folder does not exist or is deleted (when
+            ``withDeleted`` is False).
 
-            # Walk parent_id recursively in SQL instead of relying on parent_path ("child_of"):
-            # legacy-migrated hp_directory rows can have NULL/stale parent_path, which makes
-            # child_of return [] and breaks recursive Get Latest.
-            self.env.flush_all()
-            if withSubEntries:
-                if withDeleted:
-                    self.env.cr.execute(
-                        """
-                        WITH RECURSIVE subdirs (id) AS (
-                            SELECT id FROM hp_directory WHERE id = %s
-                        UNION
-                            SELECT d.id
-                            FROM hp_directory d
-                            JOIN subdirs s ON d.parent_id = s.id
-                        )
-                        SELECT e.id
-                        FROM hp_entry e
-                        JOIN subdirs s ON e.dir_id = s.id
-                        """,
-                        (dir_id,),
-                    )
-                else:
-                    self.env.cr.execute(
-                        """
-                        WITH RECURSIVE subdirs (id) AS (
-                            SELECT id FROM hp_directory WHERE id = %s
-                        UNION
-                            SELECT d.id
-                            FROM hp_directory d
-                            JOIN subdirs s ON d.parent_id = s.id
-                        )
-                        SELECT e.id
-                        FROM hp_entry e
-                        JOIN subdirs s ON e.dir_id = s.id
-                        WHERE COALESCE(e.deleted, false) = false
-                        """,
-                        (dir_id,),
-                    )
-            else:
-                if withDeleted:
-                    self.env.cr.execute(
-                        "SELECT id FROM hp_entry WHERE dir_id = %s",
-                        (dir_id,),
-                    )
-                else:
-                    self.env.cr.execute(
-                        "SELECT id FROM hp_entry WHERE dir_id = %s AND COALESCE(deleted, false) = false",
-                        (dir_id,),
-                    )
-            return [row[0] for row in self.env.cr.fetchall()]
-        except Exception as e:
-            logging.error(e)
+        Raises:
+            UserError: ``value`` is invalid.
+            AccessError: The caller may not read directories or entries.
+        """
+        self.env["hp.directory"].check_access_rights("read")
+        self.env["hp.entry"].check_access_rights("read")
+        if value is False or value is None or value == 0:
+            return []
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise UserError(f"get_all_entry_ids expects a directory id, got {value!r}")
+
+        record = self.env["hp.directory"].browse(value).exists()
+        if not record:
+            return []
+        record.check_access_rule("read")
+        if not withDeleted and record.deleted:
             return []
 
+        # Walk parent_id recursively in SQL instead of relying on parent_path ("child_of"):
+        # legacy-migrated hp_directory rows can have NULL/stale parent_path, which makes
+        # child_of return [] and breaks recursive Get Latest.
+        self.env.flush_all()
+        if withSubEntries:
+            if withDeleted:
+                self.env.cr.execute(
+                    """
+                    WITH RECURSIVE subdirs (id) AS (
+                        SELECT id FROM hp_directory WHERE id = %s
+                    UNION
+                        SELECT d.id
+                        FROM hp_directory d
+                        JOIN subdirs s ON d.parent_id = s.id
+                    )
+                    SELECT e.id
+                    FROM hp_entry e
+                    JOIN subdirs s ON e.dir_id = s.id
+                    """,
+                    (value,),
+                )
+            else:
+                self.env.cr.execute(
+                    """
+                    WITH RECURSIVE subdirs (id) AS (
+                        SELECT id FROM hp_directory WHERE id = %s AND COALESCE(deleted, false) = false
+                    UNION
+                        SELECT d.id
+                        FROM hp_directory d
+                        JOIN subdirs s ON d.parent_id = s.id
+                        WHERE COALESCE(d.deleted, false) = false
+                    )
+                    SELECT e.id
+                    FROM hp_entry e
+                    JOIN subdirs s ON e.dir_id = s.id
+                    WHERE COALESCE(e.deleted, false) = false
+                    """,
+                    (value,),
+                )
+        else:
+            if withDeleted:
+                self.env.cr.execute(
+                    "SELECT id FROM hp_entry WHERE dir_id = %s",
+                    (value,),
+                )
+            else:
+                self.env.cr.execute(
+                    "SELECT id FROM hp_entry WHERE dir_id = %s AND COALESCE(deleted, false) = false",
+                    (value,),
+                )
+        return [row[0] for row in self.env.cr.fetchall()]
+
     @api.model
-    def _recurse_directories_finding(self, directory, paths:list[str], index:int, forClient:bool, directories:list):
+    def _recurse_directories_finding(self, directory, paths: list[str], index: int, directories: list):
         directories.append(directory.id)
-        if (index < len(paths) - 1):
+        if index < len(paths) - 1:
             wanted = paths[index + 1]
-            children = directory.child_ids
+            children = directory.child_ids.filtered(lambda d: not d.deleted)
             # the exact name first; otherwise the same name in another case, which is the same
             # folder on Windows (and creating it again would break the case-insensitive unique index)
             match = children.filtered(lambda d: d.name == wanted)[:1] \
                 or children.filtered(lambda d: (d.name or "").casefold() == (wanted or "").casefold())[:1]
             if match:
-                return self._recurse_directories_finding(match, paths, index + 1, forClient, directories)
+                return self._recurse_directories_finding(match, paths, index + 1, directories)
 
-        # if there are no children inside of directory equal to the name
-        # in paths[index] then the previous index
-        # or index is greater than or equal to the count of paths in paths
-        if (forClient):
-            return {
-                'index': index,
-                'dir_id': directory.id,
-                'known': directories,
-            }
-        else:
-            return {
-                'index': index,
-                'dir_id': directory.id,
-                'known': directories,
-            }
+        return {
+            'index': index,
+            'dir_id': directory.id,
+            'known': directories,
+        }
 
     # pathway will have a path that needs to be parsed to find the last available directory
     # and then return a dictionary with the index of the path where it was last available
-    # and the ID of the last last available dir_id
+    # and the ID of the last available dir_id
     @api.model
     def last_available_directory(self, paths):
         """Walks a folder path from the root and reports how far it already exists in the vault.
@@ -344,19 +416,30 @@ class hp_directory(models.Model):
             along the way (root first).
 
         Raises:
-            UserError: ``paths`` is empty.
+            UserError: ``paths`` is empty/invalid or the vault root directory is missing/deleted.
+            AccessError: The caller may not read directories.
         """
-        last_dir = {}
-        # if the first array element is pwa change it to root and
-        # then if the first array element doesn't equal root then
-        # the beginning of the path isn't going to be found
-        if paths and type(paths[0]) == list:
-            paths = paths[0]
-        if not paths:
+        self.env["hp.directory"].check_access_rights("read")
+        if paths and isinstance(paths, (list, tuple)) and isinstance(paths[0], (list, tuple)):
+            paths = list(paths[0])
+        elif isinstance(paths, (list, tuple)):
+            paths = list(paths)
+        else:
+            raise UserError("Expected a path of folder names.")
+        if not paths or not all(isinstance(p, str) and p for p in paths):
             raise UserError("Expected a path of folder names, got an empty one.")
         paths[0] = "root"
 
-        records = self.env["hp.directory"].search([("id", "=", 1)])
-        root = records[0]
-        last_dir = self._recurse_directories_finding(root, paths, 0, True, [])
-        return last_dir
+        Directory = self.env["hp.directory"]
+        id1 = Directory.browse(1).exists()
+        if id1 and not id1.deleted and not id1.parent_id and (id1.name or "").lower() == "root":
+            root = id1
+        else:
+            root = Directory.search(
+                [("parent_id", "=", False), ("name", "=ilike", "root"), ("deleted", "=", False)],
+                limit=1,
+            )
+        if not root or root.deleted:
+            raise UserError("Vault root directory is missing or deleted.")
+        root.check_access_rule("read")
+        return self._recurse_directories_finding(root, paths, 0, [])

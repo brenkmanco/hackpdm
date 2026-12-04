@@ -283,6 +283,7 @@ public sealed class PauseAndDownloadResumeTests
 		RecordingReporter firstReporter = new( pausable: true );
 		bool pauseOnFirstContentBatch = true;
 		int phase1ContentReads = 0;
+		List<int> phase1ReadIds = [];
 
 		await using MockOdooServer server = new( call =>
 		{
@@ -303,10 +304,15 @@ public sealed class PauseAndDownloadResumeTests
 			if( call.Model == HpVersion.ModelName && call.ModelMethod == "read" )
 			{
 				bool wantsContents = call.Args[ 6 ].GetRawText().Contains( nameof( HpVersion.file_contents ), StringComparison.Ordinal );
-				if( wantsContents && pauseOnFirstContentBatch && Interlocked.Increment( ref phase1ContentReads ) == 1 )
-					firstReporter.PauseController?.RequestPause();
-
 				int[] requested = ExtractIntArray( call.Args[ 5 ] );
+				if( wantsContents && pauseOnFirstContentBatch )
+				{
+					lock( phase1ReadIds )
+						phase1ReadIds.AddRange( requested );
+					if( Interlocked.Increment( ref phase1ContentReads ) == 1 )
+						firstReporter.PauseController?.RequestPause();
+				}
+
 				return requested.Select( vid => BuildVersionRow( vid, payloads[ vid ], wantsContents ) ).ToArray();
 			}
 
@@ -328,12 +334,16 @@ public sealed class PauseAndDownloadResumeTests
 		firstReporter.Cancel();
 		await firstDownloadTask.WaitAsync( TimeSpan.FromSeconds( 5 ) );
 
+		int[] completedPhase1 = [ .. phase1ReadIds.Distinct().OrderBy( static x => x ) ];
+		int[] expectedRemaining = [ .. payloads.Keys.Except( completedPhase1 ).OrderBy( static x => x ) ];
+		Assert.Equal( 2, completedPhase1.Length );
+
 		DownloadResumeState? saved = env.ResumeStore.Load();
 		Assert.NotNull( saved );
 		Assert.Equal( DownloadResumeKind.GetLatest, saved!.OperationKind );
 		Assert.Equal( 4, saved.TotalCount );
 		Assert.Equal( 2, saved.CompletedCount );
-		Assert.Equal( [ 103, 104 ], [ .. saved.RemainingVersionIds.OrderBy( static x => x ) ] );
+		Assert.Equal<int[]>( expectedRemaining, [ .. saved.RemainingVersionIds.OrderBy( static x => x ) ] );
 
 		// Simulate app restart with a fresh PdmWorkflowService reading from the same store
 		pauseOnFirstContentBatch = false;
@@ -343,7 +353,7 @@ public sealed class PauseAndDownloadResumeTests
 		PdmWorkflowService secondWorkflow = new( secondReporter, resumeStore: env.ResumeStore );
 		DownloadResumeState? discovered = secondWorkflow.GetResumableDownload();
 		Assert.NotNull( discovered );
-		Assert.Equal( [ 103, 104 ], [ .. discovered!.RemainingVersionIds.OrderBy( static x => x ) ] );
+		Assert.Equal<int[]>( expectedRemaining, [ .. discovered!.RemainingVersionIds.OrderBy( static x => x ) ] );
 
 		bool resumed = await secondWorkflow.ResumeDownloadAsync().WaitAsync( TimeSpan.FromSeconds( 5 ) );
 		Assert.True( resumed );
@@ -351,10 +361,10 @@ public sealed class PauseAndDownloadResumeTests
 		int[] resumedReadIds = [ .. server.Calls
 			.Where( c => c.Model == HpVersion.ModelName && c.ModelMethod == "read" )
 			.SelectMany( c => ExtractIntArray( c.Args[ 5 ] ) ) ];
-		Assert.DoesNotContain( 101, resumedReadIds );
-		Assert.DoesNotContain( 102, resumedReadIds );
-		Assert.Contains( 103, resumedReadIds );
-		Assert.Contains( 104, resumedReadIds );
+		foreach( int doneId in completedPhase1 )
+			Assert.DoesNotContain( doneId, resumedReadIds );
+		foreach( int remId in expectedRemaining )
+			Assert.Contains( remId, resumedReadIds );
 
 		foreach( var (vid, expected) in payloads )
 		{
@@ -531,5 +541,46 @@ public sealed class PauseAndDownloadResumeTests
 		if( includeContents )
 			row[ "file_contents" ] = Convert.ToBase64String( bytes );
 		return row;
+	}
+
+	[Fact]
+	public async Task FilterVersionsToDownloadAsync_AndInterleavedQueue_AreDeterministic()
+	{
+		using ScopedOdooEnvironment env = new();
+		HpVersion[] versions =
+		[
+			.. Enumerable.Range( 1, 24 ).Select( i => new HpVersion
+			{
+				id = 100 + i,
+				name = $"det-{i:D2}.txt",
+				checksum = new string( 'a', 40 ),
+				file_size = 16,
+				windows_complete_name = $@"root\det-{i:D2}.txt",
+			} )
+		];
+
+		DownloadOperations.DownloadSummary s1 = new();
+		DownloadOperations.DownloadSummary s2 = new();
+		List<HpVersion> filtered1 = await DownloadOperations.FilterVersionsToDownloadAsync( versions, CancellationToken.None, s1 );
+		List<HpVersion> filtered2 = await DownloadOperations.FilterVersionsToDownloadAsync( versions, CancellationToken.None, s2 );
+
+		Assert.Equal( versions.Select( v => v.id ), filtered1.Select( v => v.id ) );
+		Assert.Equal( filtered1.Select( v => v.id ), filtered2.Select( v => v.id ) );
+
+		// Equal-size versions dequeue deterministically by id
+		HpVersion[] reversed = [ .. versions.Reverse() ];
+		InterleavedDownloadQueue q1 = new( versions );
+		InterleavedDownloadQueue q2 = new( reversed );
+		AdaptiveTransferController c1 = new( maxBatchCount: 4 );
+		AdaptiveTransferController c2 = new( maxBatchCount: 4 );
+
+		List<int?> order1 = [];
+		List<int?> order2 = [];
+		while( q1.TryDequeue( c1, out List<HpVersion> b1, out _ ) )
+			order1.AddRange( b1.Select( v => v.id ) );
+		while( q2.TryDequeue( c2, out List<HpVersion> b2, out _ ) )
+			order2.AddRange( b2.Select( v => v.id ) );
+
+		Assert.Equal( order1, order2 );
 	}
 }

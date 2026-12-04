@@ -93,7 +93,12 @@ public static class FileOps
 			if( !Directory.Exists( directory ) )
 				return;
 			ClearReadOnlyIfPresent( directory );
-			EnumerationOptions opts = new() { RecurseSubdirectories = true, IgnoreInaccessible = true };
+			EnumerationOptions opts = new()
+			{
+				RecurseSubdirectories = true,
+				IgnoreInaccessible = true,
+				AttributesToSkip = FileAttributes.ReparsePoint,
+			};
 			foreach( string entry in Directory.EnumerateFileSystemEntries( directory, "*", opts ) )
 				ClearReadOnlyIfPresent( entry );
 		}
@@ -129,12 +134,13 @@ public static class LocalFileWriter
 		}
 		try
 		{
-			string target = Path.GetFullPath( Path.Combine( dir, file.Name ) );
-			if( !PwaPaths.IsInsideDirectory( target, allowedRoot ) )
+			string rawTarget = Path.Combine( dir, file.Name );
+			if( !PwaPaths.IsInsideDirectory( rawTarget, allowedRoot ) )
 			{
 				HackLogger.Warn( nameof( LocalFileWriter ), $"Refused writing '{file.Name}' outside allowed root '{allowedRoot}'" );
 				return null;
 			}
+			string target = Path.GetFullPath( rawTarget );
 			Directory.CreateDirectory( Path.GetDirectoryName( target )! );
 			FileOps.ClearReadOnlyIfPresent( target );
 			FileOps.WriteAtomic( target, file.FileContents );
@@ -191,9 +197,9 @@ public static class LocalFileWriter
 			return null;
 		try
 		{
-			string target = Path.GetFullPath( Path.Combine( dir, name ) );
-			if( PwaPaths.IsInsideDirectory( target, allowedRoot ) )
-				return target;
+			string rawTarget = Path.Combine( dir, name );
+			if( PwaPaths.IsInsideDirectory( rawTarget, allowedRoot ) )
+				return Path.GetFullPath( rawTarget );
 			if( warnOnReject )
 				HackLogger.Warn( nameof( LocalFileWriter ), $"Refused writing '{name}' outside allowed root '{allowedRoot}'" );
 			return null;
@@ -277,7 +283,9 @@ public static class LocalFileWriter
 		if( Path.IsPathRooted( relative ) )
 			return null;
 		string combined = relative.Length == 0 ? file.Name : Path.Combine( relative, file.Name );
-		return PwaPaths.ResolveInsideRoot( rawRoot, combined );
+		if( PwaPaths.ContainsTraversalSegment( combined ) )
+			return null;
+		return PwaPaths.ResolveRelativeInRoot( rawRoot, combined, matchExistingCase: true, allowRoot: false );
 	}
 
 	private static async Task<bool> WriteBytesAtomicAsync( string path, byte[] bytes, CancellationToken token = default )

@@ -45,86 +45,106 @@ public sealed partial class HackSettingsViewModel : ObservableObject
 	[RelayCommand]
 	private async Task BrowsePwaAsync()
 	{
-		if( _pickers is not null && await _pickers.PickFolderAsync() is { Length: > 0 } chosen )
-			PwaPath = chosen;
+		try
+		{
+			if( _pickers is not null && await _pickers.PickFolderAsync() is { Length: > 0 } chosen )
+				PwaPath = chosen;
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "HackSettings", $"Browsing for PWA folder failed: {ex.Message}", ex );
+			_session?.LogError( ProfileStatusCategory.Configuration, $"Unable to select PWA folder: {ex.Message}" );
+			await ShowErrorSafeAsync( $"Unable to open folder picker: {ex.Message}" );
+		}
 	}
 
 	[RelayCommand]
 	private async Task BrowseTempAsync()
 	{
-		if( _pickers is not null && await _pickers.PickFolderAsync() is { Length: > 0 } chosen )
-			TempFolderPath = chosen;
+		try
+		{
+			if( _pickers is not null && await _pickers.PickFolderAsync() is { Length: > 0 } chosen )
+				TempFolderPath = chosen;
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "HackSettings", $"Browsing for temporary folder failed: {ex.Message}", ex );
+			_session?.LogError( ProfileStatusCategory.Configuration, $"Unable to select temporary folder: {ex.Message}" );
+			await ShowErrorSafeAsync( $"Unable to open folder picker: {ex.Message}" );
+		}
 	}
 
 	private List<string> Validate()
 	{
-		PwaPath = PwaPath?.Trim() ?? string.Empty;
-		TempFolderPath = TempFolderPath?.Trim() ?? string.Empty;
-		List<string> errors = [];
-		if( !IsValidDirectoryPath( PwaPath ) )
-			errors.Add( "invalid pwa directory path" );
-		if( !IsValidDirectoryPath( TempFolderPath ) )
-			errors.Add( "invalid temporary directory path" );
+		var (pwa, temp, errors) = HackSettingsLogic.ValidateFolders( PwaPath, TempFolderPath );
+		PwaPath = pwa;
+		TempFolderPath = temp;
 		return errors;
 	}
 
 	[RelayCommand]
 	private async Task SubmitAsync()
 	{
-		List<string> errors = Validate();
-		string pwa = PwaPath;
-		string temp = TempFolderPath;
-		if( errors.Count == 0 )
-		{
-			var (pwaOk, tempOk) = await Task.Run( () => ( TryCreateDirectory( pwa ), TryCreateDirectory( temp ) ) );
-			if( !pwaOk )
-				errors.Add( "invalid pwa directory path" );
-			if( !tempOk )
-				errors.Add( "invalid temporary directory path" );
-		}
-		if( errors.Count > 0 )
-		{
-			_session?.LogError( ProfileStatusCategory.Configuration, $"Local folder configuration error: {string.Join( "; ", errors )}; changes were not saved." );
-			errors.Add( "changes were not saved" );
-			await _dialogs.ShowMessageAsync( string.Join( Environment.NewLine, errors ) );
-			return;
-		}
-
-		bool vaultChanged = await Task.Run( () =>
-		{
-			string previousPwa = HackDefaults.Instance.PwaPathAbsolute;
-			HackDefaults.Instance.PwaPathAbsolute = pwa;
-			HackDefaults.Instance.PwaPathRelative = new DirectoryInfo( pwa ).Name;
-			PdmConstants.TemporaryPath = temp;
-			HackDefaults.Instance.SettingsProvider?.Set( nameof( PdmConstants.TemporaryPath ), temp );
-			return !string.Equals( previousPwa, pwa, StringComparison.OrdinalIgnoreCase );
-		} );
-
-		if( vaultChanged && _onVaultPathChanged is not null )
-			await _onVaultPathChanged();
-
-		_session?.LogInfo( ProfileStatusCategory.Configuration, $"Saved local workspace folders: PWA '{pwa}', Temp '{temp}'." );
-		await _dialogs.ShowMessageAsync( "Local folder settings saved." );
-	}
-
-	private static bool IsValidDirectoryPath( string path )
-	{
-		if( string.IsNullOrWhiteSpace( path ) || !Path.IsPathFullyQualified( path ) )
-			return false;
 		try
 		{
-			_ = Path.GetFullPath( path );
-			return true;
+			List<string> errors = Validate();
+			string pwa = PwaPath;
+			string temp = TempFolderPath;
+			if( errors.Count == 0 )
+			{
+				var (pwaOk, tempOk) = await Task.Run( () => ( TryCreateDirectory( pwa ), TryCreateDirectory( temp ) ) );
+				if( !pwaOk )
+					errors.Add( "invalid pwa directory path" );
+				if( !tempOk )
+					errors.Add( "invalid temporary directory path" );
+			}
+			if( errors.Count > 0 )
+			{
+				_session?.LogError( ProfileStatusCategory.Configuration, $"Local folder configuration error: {string.Join( "; ", errors )}; changes were not saved." );
+				errors.Add( "changes were not saved" );
+				await _dialogs.ShowMessageAsync( string.Join( Environment.NewLine, errors ) );
+				return;
+			}
+
+			bool vaultChanged = await Task.Run( () =>
+			{
+				string previousPwa = HackDefaults.Instance.PwaPathAbsolute;
+				HackDefaults.Instance.PwaPathAbsolute = pwa;
+				HackDefaults.Instance.PwaPathRelative = new DirectoryInfo( pwa ).Name;
+				PdmConstants.TemporaryPath = temp;
+				HackDefaults.Instance.SettingsProvider?.Set( nameof( PdmConstants.TemporaryPath ), temp );
+				return HackSettingsLogic.HasVaultPathChanged( previousPwa, pwa );
+			} );
+
+			if( vaultChanged && _onVaultPathChanged is not null )
+				await _onVaultPathChanged();
+
+			_session?.LogInfo( ProfileStatusCategory.Configuration, $"Saved local workspace folders: PWA '{pwa}', Temp '{temp}'." );
+			await _dialogs.ShowMessageAsync( "Local folder settings saved." );
 		}
-		catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException )
+		catch( Exception ex )
 		{
-			return false;
+			HackLogger.Error( "HackSettings", $"Saving local folder settings failed: {ex.Message}", ex );
+			_session?.LogError( ProfileStatusCategory.Configuration, $"Failed saving local folder settings: {ex.Message}" );
+			await ShowErrorSafeAsync( $"Unable to save local folder settings: {ex.Message}" );
+		}
+	}
+
+	private async Task ShowErrorSafeAsync( string message )
+	{
+		try
+		{
+			await _dialogs.ShowMessageAsync( message, "Local Folders", MessageBoxButtons.OK, MessageBoxIcon.Error );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "HackSettings", $"Could not display settings dialog: {ex.Message}", ex );
 		}
 	}
 
 	private static bool TryCreateDirectory( string path )
 	{
-		if( !IsValidDirectoryPath( path ) )
+		if( !HackSettingsLogic.IsValidDirectoryPath( path ) )
 			return false;
 		try
 		{

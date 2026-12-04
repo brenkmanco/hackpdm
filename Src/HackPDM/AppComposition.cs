@@ -24,10 +24,11 @@ namespace HackPDM;
 public static class AppComposition
 {
 	private static readonly Lock WorkflowLock = new();
+	private static readonly Lock LocalFilesLock = new();
 	private static LocalFileWatcher? _localFiles;
 	private static PdmWorkflowService? _workflow;
 
-	public static JsonFileSettingsProvider Settings => field ??= AppSettingsStore.Open();
+	public static JsonFileSettingsProvider Settings => AppSettingsStore.GetOrOpen();
 	public static IDialogService Dialogs => field ??= new DialogService();
 	public static IFilePickerService FilePickers => field ??= new FilePickerService();
 	public static NavigationService Navigation => field ??= new();
@@ -47,7 +48,16 @@ public static class AppComposition
 	public static IEntryDetailsService EntryDetails => field ??= new EntryDetailsService();
 	public static LoginSession Session => field ??= CreateSession();
 	public static FileManagerState FileManagerState => field ??= new();
-	public static LocalFileWatcher LocalFiles => _localFiles ??= CreateLocalFileWatcher();
+	public static LocalFileWatcher LocalFiles
+	{
+		get
+		{
+			if( Volatile.Read( ref _localFiles ) is { } existing )
+				return existing;
+			lock( LocalFilesLock )
+				return _localFiles ??= CreateLocalFileWatcher();
+		}
+	}
 	public static StatusDialogViewModel StatusLog => field ??= CreateStatusLog();
 
 	public static bool TryGetWorkflow( out IPdmWorkflowService? workflow )
@@ -67,10 +77,13 @@ public static class AppComposition
 
 	public static void DisposeLocalFilesIfCreated()
 	{
-		if( _localFiles is not { } watcher )
-			return;
-		_localFiles = null;
-		watcher.Dispose();
+		LocalFileWatcher? watcher;
+		lock( LocalFilesLock )
+		{
+			watcher = _localFiles;
+			_localFiles = null;
+		}
+		watcher?.Dispose();
 	}
 
 	public static void Initialize( DispatcherQueue queue )
@@ -132,10 +145,27 @@ public static class AppComposition
 	}
 
 	internal static Task LocateInFileManagerAsync( IReadOnlyList<string> segments, string? fileName )
+		=> LocateInFileManagerAsync( segments, fileName, notifyOnFailure: true );
+
+	internal static async Task LocateInFileManagerAsync( IReadOnlyList<string> segments, string? fileName, bool notifyOnFailure )
 	{
-		Task located = FileManagerState.RequestLocateAsync( segments, fileName );
-		Navigation.NavigateTo( NavigatePageMenu.HackFileManager );
-		return located;
+		Task located;
+		if( UiDispatcher.Current.HasThreadAccess )
+		{
+			located = FileManagerState.RequestLocateAsync( segments, fileName, notifyOnFailure );
+			Navigation.NavigateTo( NavigatePageMenu.HackFileManager );
+		}
+		else
+		{
+			Task inner = Task.CompletedTask;
+			await UiDispatcher.Current.RunAsync( () =>
+			{
+				inner = FileManagerState.RequestLocateAsync( segments, fileName, notifyOnFailure );
+				Navigation.NavigateTo( NavigatePageMenu.HackFileManager );
+			} ).ConfigureAwait( false );
+			located = inner;
+		}
+		await located.ConfigureAwait( false );
 	}
 
 	private static PdmWorkflowService CreateWorkflow()

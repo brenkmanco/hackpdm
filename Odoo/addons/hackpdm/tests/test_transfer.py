@@ -23,6 +23,8 @@ class TestTransfer(HackpdmCase):
         cls.bob = cls._create_user("Bob Transfer", "hp_tr_bob")
         cls.viewer = cls._create_user("Viewer Transfer", "hp_tr_viewer", "hackpdm.group_pdm_viewer")
         cls.node = cls.env["hp.node"].create({"name": "hp-tr-node"})
+        cls.env["hp.type"].create({"file_ext": "bin", "description": "Binary"})
+        cls.env["hp.type"].create({"file_ext": "txt", "description": "Text"})
         cls.folder = cls.env["hp.directory"].create({"name": "hp_tr_tests"})
         # more than one chunk, and not a multiple of the chunk size
         cls.big = os.urandom(MAX_CHUNK_BYTES + 12345)
@@ -214,5 +216,161 @@ class TestTransfer(HackpdmCase):
         self._next_rpc()
         Upload._gc_uploads()
         self.assertFalse(Upload.browse(stale).exists())
+        self.assertTrue(os.path.exists(path))
+        self.env.cr.postcommit.run()
         self.assertFalse(os.path.exists(path))
         self.assertTrue(Upload.browse(fresh).exists())
+
+    def test_gc_uploads_skips_locked_upload_during_commit(self):
+        import secrets
+        from odoo import SUPERUSER_ID, api
+
+        Upload = self.env["hp.upload"].sudo()
+        dummy = Upload.browse(self._upload(self.alice, b"dir-init", finish=False))
+        spool_dir = os.path.dirname(dummy._spool_path())
+        os.makedirs(spool_dir, exist_ok=True)
+
+        locked_token = secrets.token_hex(16)
+        unlocked_token = secrets.token_hex(16)
+        old_dt = fields.Datetime.now() - timedelta(days=2)
+        locked_id = None
+        unlocked_id = None
+        locked_spool = None
+        unlocked_spool = None
+
+        cr_setup = self.registry.cursor()
+        try:
+            cr_setup.execute(
+                """
+                INSERT INTO hp_upload (size, checksum, received, state, token, create_uid, write_uid, create_date, write_date)
+                VALUES (%s, %s, %s, 'done', %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                [4, hashlib.sha1(b"lock").hexdigest(), 4, locked_token, SUPERUSER_ID, SUPERUSER_ID, old_dt, old_dt],
+            )
+            locked_id = cr_setup.fetchone()[0]
+            cr_setup.execute(
+                """
+                INSERT INTO hp_upload (size, checksum, received, state, token, create_uid, write_uid, create_date, write_date)
+                VALUES (%s, %s, %s, 'done', %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                [4, hashlib.sha1(b"free").hexdigest(), 4, unlocked_token, SUPERUSER_ID, SUPERUSER_ID, old_dt, old_dt],
+            )
+            unlocked_id = cr_setup.fetchone()[0]
+            cr_setup.commit()
+        finally:
+            cr_setup.close()
+
+        locked_spool = os.path.join(spool_dir, f"{locked_id}-{locked_token}")
+        unlocked_spool = os.path.join(spool_dir, f"{unlocked_id}-{unlocked_token}")
+        with open(locked_spool, "wb") as f:
+            f.write(b"lock")
+        with open(unlocked_spool, "wb") as f:
+            f.write(b"free")
+
+        cr_commit = self.registry.cursor()
+        cr_gc = self.registry.cursor()
+        try:
+            env_commit = api.Environment(cr_commit, SUPERUSER_ID, {})
+            locked_upload = env_commit["hp.upload"]._committable(locked_id)
+            self.assertEqual(locked_upload.id, locked_id)
+
+            env_gc = api.Environment(cr_gc, SUPERUSER_ID, {})
+            removed = env_gc["hp.upload"].sudo()._gc_uploads()
+            cr_gc.commit()
+
+            self.assertGreaterEqual(removed, 1)
+            cr_gc.execute("SELECT id FROM hp_upload WHERE id = %s", [unlocked_id])
+            self.assertIsNone(cr_gc.fetchone())
+            cr_gc.execute("SELECT id FROM hp_upload WHERE id = %s", [locked_id])
+            self.assertIsNotNone(cr_gc.fetchone())
+
+            self.assertTrue(os.path.isfile(locked_spool), "GC deleted spool of locked upload!")
+            self.assertFalse(os.path.exists(unlocked_spool), "GC did not remove unlocked stale spool")
+
+            cr_commit.execute("SELECT state FROM hp_upload WHERE id = %s", [locked_id])
+            self.assertEqual(cr_commit.fetchone()[0], "done")
+            cr_commit.rollback()
+        finally:
+            cr_commit.close()
+            cr_gc.close()
+            cr_clean = self.registry.cursor()
+            try:
+                ids = [x for x in (locked_id, unlocked_id) if x]
+                if ids:
+                    cr_clean.execute("DELETE FROM hp_upload WHERE id = ANY(%s)", [ids])
+                    cr_clean.commit()
+            finally:
+                cr_clean.close()
+            for p in (locked_spool, unlocked_spool):
+                if p and os.path.exists(p):
+                    os.remove(p)
+
+    def test_failed_commit_savepoint_rollback_preserves_upload_spool(self):
+        # Create an existing file that Bob does NOT hold a checkout for
+        locked_entry = self.env["hp.entry"].with_user(self.alice).create(
+            {"name": "locked_for_rollback.txt", "dir_id": self.folder.id}
+        )
+        self.env["hp.version"].with_user(self.alice).create(
+            {"entry_id": locked_entry.id, "file_contents": b64(b"v1"), "node_id": self.node.id}
+        )
+        self._next_rpc()
+
+        data = b"preserve-my-spool-across-savepoint-rollback"
+        upload_id = self._upload(self.bob, data)
+        upload = self.env["hp.upload"].sudo().browse(upload_id)
+        spool_path = upload._spool_path()
+        self.assertTrue(os.path.isfile(spool_path))
+        postcommit_before = len(self.env.cr.postcommit._funcs)
+
+        commit = self.env["hp.pdm.commit"].with_user(self.bob).create({"name": "rb_spool", "node_by": self.node.id})
+        Staged = self.env["hp.record.staged"].with_user(self.bob)
+        e_row = Staged.create({
+            "commit_id": commit.id,
+            "committing_id": commit.id,
+            "target_model": "hp.entry",
+            "payload": {"name": "will_rollback.txt", "deleted": False, "dir_id": self.folder.id},
+        })
+        Staged.create({
+            "commit_id": commit.id,
+            "committing_id": commit.id,
+            "target_model": "hp.version",
+            "payload": {
+                "name": "will_rollback.txt",
+                "dir_id": self.folder.id,
+                "entry_id": e_row.id,
+                "node_id": self.node.id,
+                "upload_id": upload_id,
+            },
+        })
+        Staged.create({
+            "commit_id": commit.id,
+            "committing_id": commit.id,
+            "target_model": "hp.version",
+            "payload": {
+                "__internal__existing": True,
+                "name": "locked_for_rollback.txt",
+                "dir_id": self.folder.id,
+                "entry_id": locked_entry.id,
+                "node_id": self.node.id,
+                "file_contents": b64(b"hijack"),
+            },
+        })
+        self._next_rpc()
+
+        result = self.env["hp.pdm.commit"].with_user(self.bob).start_commit([commit.id])[0]
+        self._next_rpc()
+        self.assertTrue(result["errored"])
+        self.assertFalse(result["committed"])
+        upload.invalidate_recordset(["state"])
+        self.assertEqual(upload.state, "done")
+        self.assertTrue(os.path.isfile(spool_path))
+        # No postcommit spool deletion callback was registered from the rolled-back savepoint
+        self.assertEqual(len(self.env.cr.postcommit._funcs), postcommit_before)
+
+        # Retrying the same upload_id in a clean commit succeeds
+        retry = self._commit_new_file(self.bob, "retried_clean.bin", upload_id)
+        self.assertTrue(retry["committed"], retry["message_exception"])
+        upload.invalidate_recordset(["state"])
+        self.assertEqual(upload.state, "used")

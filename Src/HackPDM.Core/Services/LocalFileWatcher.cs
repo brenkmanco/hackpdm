@@ -47,6 +47,7 @@ public sealed class LocalChangeBatcher( TimeSpan quiet )
 		( null, _ ) => later,
 		( LocalChangeKind.Created, LocalChangeKind.Deleted ) => null,
 		( LocalChangeKind.Created, _ ) => LocalChangeKind.Created,
+		( LocalChangeKind.Updated, LocalChangeKind.Created ) => LocalChangeKind.Created,
 		( LocalChangeKind.Deleted, LocalChangeKind.Created ) => LocalChangeKind.Updated,
 		( _, LocalChangeKind.Deleted ) => LocalChangeKind.Deleted,
 		_ => LocalChangeKind.Updated,
@@ -100,6 +101,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		RecurseSubdirectories = true,
 		IgnoreInaccessible = true,
 		ReturnSpecialDirectories = false,
+		AttributesToSkip = FileAttributes.ReparsePoint,
 	};
 
 	private const int MaxRecoveryAttempts = 5;

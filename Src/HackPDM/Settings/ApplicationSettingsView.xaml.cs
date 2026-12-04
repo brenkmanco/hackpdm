@@ -1,9 +1,12 @@
 using System;
+using System.Threading;
 
 using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Themes;
 
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Animation;
 
@@ -17,22 +20,55 @@ public sealed partial class ApplicationSettingsView : Page
 	public const string AccessibilitySectionKey = "Accessibility";
 	public const string AboutSectionKey = "About";
 
+	private CancellationTokenSource? _loadCts;
+	private bool _unloaded;
+	private bool _initialSectionReady;
+
 	public ApplicationSettingsView()
 	{
 		InitializeComponent();
-		Loaded += ( _, _ ) =>
+		Loaded += OnLoaded;
+		Unloaded += OnUnloaded;
+	}
+
+	private async void OnLoaded( object sender, RoutedEventArgs e )
+	{
+		Loaded -= OnLoaded;
+		_unloaded = false;
+		CancellationTokenSource cts = CtsHelper.Replace( ref _loadCts );
+		try
 		{
+			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, cts.Token );
+			if( _unloaded || cts.Token.IsCancellationRequested )
+				return;
+			_initialSectionReady = true;
 			SettingsSections.SelectedItem ??= ThemeSection;
 			ShowSection( SettingsSections.SelectedItem as TabViewItem );
-		};
+		}
+		catch( OperationCanceledException ) { }
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "Settings", $"Loading initial settings section failed: {ex.Message}", ex );
+		}
+	}
+
+	private void OnUnloaded( object sender, RoutedEventArgs e )
+	{
+		_unloaded = true;
+		CtsHelper.CancelAndDispose( ref _loadCts );
 	}
 
 	private void SettingsSections_SelectionChanged( object sender, SelectionChangedEventArgs args )
-		=> ShowSection( SettingsSections.SelectedItem as TabViewItem );
+	{
+		if( !_initialSectionReady )
+			return;
+		ShowSection( SettingsSections.SelectedItem as TabViewItem );
+	}
 
 	/// <summary>Switches the active tab (for example <see cref="StatusSectionKey"/>, <see cref="AccessibilitySectionKey"/>, or <see cref="AboutSectionKey"/>).</summary>
 	public void SelectSection( string sectionName )
 	{
+		_initialSectionReady = true;
 		TabViewItem target = sectionName switch
 		{
 			StatusSectionKey => StatusSection,

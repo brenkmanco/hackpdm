@@ -63,7 +63,7 @@ public static class OdooTransport
 			: default;
 		HttpClient httpClient = HttpClientFor( proxy, pooled: !ServerClosesConnections( url ) );
 
-		using ByteArrayContent body = SerializeRequest( request );
+		using HttpContent body = SerializeRequest( request );
 		using HttpRequestMessage message = new( HttpMethod.Post, url )
 		{
 			Content = body,
@@ -82,9 +82,9 @@ public static class OdooTransport
 		}
 	}
 
-	internal static ByteArrayContent SerializeRequest( JsonRpcRequest request )
+	internal static HttpContent SerializeRequest( JsonRpcRequest request )
 	{
-		ArrayBufferWriter<byte> buffer = new( 1024 );
+		using PooledBufferWriter buffer = new( 1024 );
 		using( Utf8JsonWriter writer = new( buffer ) )
 		{
 			writer.WriteStartObject();
@@ -116,9 +116,95 @@ public static class OdooTransport
 			writer.WriteEndObject();
 		}
 
-		ByteArrayContent content = new( buffer.WrittenSpan.ToArray() );
+		var (rented, length) = buffer.DetachBuffer();
+		PooledJsonContent content = new( rented, length );
 		content.Headers.ContentType = new MediaTypeHeaderValue( "application/json" ) { CharSet = "utf-8" };
 		return content;
+	}
+
+	private sealed class PooledBufferWriter( int initialCapacity ) : IBufferWriter<byte>, IDisposable
+	{
+		private byte[]? _buffer = ArrayPool<byte>.Shared.Rent( Math.Max( 256, initialCapacity ) );
+		private int _written;
+
+		public void Advance( int count )
+		{
+			ArgumentOutOfRangeException.ThrowIfNegative( count );
+			_written += count;
+		}
+
+		public Memory<byte> GetMemory( int sizeHint = 0 )
+		{
+			EnsureCapacity( sizeHint );
+			return _buffer!.AsMemory( _written );
+		}
+
+		public Span<byte> GetSpan( int sizeHint = 0 )
+		{
+			EnsureCapacity( sizeHint );
+			return _buffer!.AsSpan( _written );
+		}
+
+		public (byte[] Buffer, int Length) DetachBuffer()
+		{
+			byte[]? buf = Interlocked.Exchange( ref _buffer, null )
+				?? throw new ObjectDisposedException( nameof( PooledBufferWriter ) );
+			return ( buf, _written );
+		}
+
+		public void Dispose()
+		{
+			if( Interlocked.Exchange( ref _buffer, null ) is { } buf )
+				ArrayPool<byte>.Shared.Return( buf );
+		}
+
+		private void EnsureCapacity( int sizeHint )
+		{
+			byte[] current = _buffer ?? throw new ObjectDisposedException( nameof( PooledBufferWriter ) );
+			int needed = Math.Max( sizeHint, 1 );
+			if( current.Length - _written >= needed )
+				return;
+
+			int nextSize = Math.Max( current.Length * 2, _written + needed );
+			byte[] next = ArrayPool<byte>.Shared.Rent( nextSize );
+			current.AsSpan( 0, _written ).CopyTo( next );
+			_buffer = next;
+			ArrayPool<byte>.Shared.Return( current );
+		}
+	}
+
+	private sealed class PooledJsonContent( byte[] buffer, int length ) : HttpContent
+	{
+		private byte[]? _buffer = buffer;
+		private readonly int _length = length;
+
+		protected override Task SerializeToStreamAsync( Stream stream, TransportContext? context )
+			=> SerializeToStreamAsync( stream, context, CancellationToken.None );
+
+		protected override Task SerializeToStreamAsync( Stream stream, TransportContext? context, CancellationToken cancellationToken )
+		{
+			byte[] buf = Volatile.Read( ref _buffer ) ?? throw new ObjectDisposedException( nameof( PooledJsonContent ) );
+			return stream.WriteAsync( buf.AsMemory( 0, _length ), cancellationToken ).AsTask();
+		}
+
+		protected override Task<Stream> CreateContentReadStreamAsync( CancellationToken cancellationToken )
+		{
+			byte[] buf = Volatile.Read( ref _buffer ) ?? throw new ObjectDisposedException( nameof( PooledJsonContent ) );
+			return Task.FromResult<Stream>( new MemoryStream( buf, 0, _length, writable: false ) );
+		}
+
+		protected override bool TryComputeLength( out long length )
+		{
+			length = _length;
+			return true;
+		}
+
+		protected override void Dispose( bool disposing )
+		{
+			if( disposing && Interlocked.Exchange( ref _buffer, null ) is { } buf )
+				ArrayPool<byte>.Shared.Return( buf );
+			base.Dispose( disposing );
+		}
 	}
 
 	private static void WriteRpcValue( Utf8JsonWriter writer, object? value )

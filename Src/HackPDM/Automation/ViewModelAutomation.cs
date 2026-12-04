@@ -15,6 +15,8 @@ using CommunityToolkit.Mvvm.Input;
 using HackPDM.Core.Automation;
 
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace HackPDM.Automation;
 
@@ -52,10 +54,9 @@ internal static class ViewModelAutomation
 
 		foreach( var (windowId, _, root) in UiInspector.Roots( null ) )
 		{
-			foreach( FrameworkElement fe in UiInspector.Descendants( root, includeHidden: true ) )
+			foreach( FrameworkElement fe in TargetedViewContainers( root ) )
 			{
-				if( fe.GetType().GetProperty( "ViewModel", BindingFlags.Public | BindingFlags.Instance ) is { } prop
-					&& prop.GetIndexParameters().Length == 0
+				if( ViewModelDiscoveryPolicy.GetViewModelProperty( fe.GetType() ) is { } prop
 					&& TryGet( () => prop.GetValue( fe ) ) is INotifyPropertyChanged vm )
 					Add( vm, fe.GetType().Name, windowId );
 			}
@@ -65,6 +66,52 @@ internal static class ViewModelAutomation
 		Add( AppComposition.StatusLog, null, null );
 		Add( AppComposition.SearchOdoo, null, null );
 		return found;
+	}
+
+	private static IEnumerable<FrameworkElement> TargetedViewContainers( UIElement root )
+	{
+		Stack<DependencyObject> stack = new();
+		stack.Push( root );
+		while( stack.Count > 0 )
+		{
+			DependencyObject current = stack.Pop();
+			if( current is FrameworkElement fe )
+				yield return fe;
+
+			if( ViewModelDiscoveryPolicy.ShouldSkipSubtreeByTypeHierarchy( current.GetType() ) )
+				continue;
+
+			if( current is Frame frame )
+			{
+				if( frame.Content is DependencyObject frameContent )
+					stack.Push( frameContent );
+				continue;
+			}
+			if( current is ScrollViewer scrollViewer )
+			{
+				if( scrollViewer.Content is DependencyObject svContent )
+					stack.Push( svContent );
+				continue;
+			}
+			if( current is ContentPresenter presenter )
+			{
+				if( presenter.Content is DependencyObject cpContent )
+					stack.Push( cpContent );
+				continue;
+			}
+
+			int count;
+			try { count = VisualTreeHelper.GetChildrenCount( current ); }
+			catch { continue; }
+			for( int i = count - 1; i >= 0; i-- )
+			{
+				DependencyObject? child = null;
+				try { child = VisualTreeHelper.GetChild( current, i ); }
+				catch { }
+				if( child is not null )
+					stack.Push( child );
+			}
+		}
 	}
 
 	public static LiveViewModel Get( string key )
@@ -253,7 +300,16 @@ internal static class ViewModelAutomation
 			values[ i ] = ConvertArgument( vm, raw, param.ParameterType, param.Name ?? $"arg{i}" );
 		}
 
-		object? result = method.Invoke( vm.Instance, values );
+		object? result;
+		try
+		{
+			result = method.Invoke( vm.Instance, values );
+		}
+		catch( TargetInvocationException tie ) when( tie.InnerException is not null )
+		{
+			System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture( tie.InnerException ).Throw();
+			throw;
+		}
 		if( result is Task task )
 		{
 			await task;

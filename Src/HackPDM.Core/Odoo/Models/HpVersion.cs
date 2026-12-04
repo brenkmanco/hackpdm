@@ -30,6 +30,7 @@ public sealed class HpVersion : HpRecord<HpVersion>, IOdooModel<HpVersion>
 	public int? file_size { get; set; }
 	public byte[]? preview_image { get; set; }
 	public byte[]? file_contents { get; set; }
+	internal bool? IsEntryCheckedOutToCurrentUser { get; set; }
 
 	public string? WinPathway
 	{
