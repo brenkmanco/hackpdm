@@ -106,9 +106,11 @@ public sealed partial class EntryTableView : TableView
 #if !WINDOWS
 	private const long CellRepairFrameBudgetMs = 4;
 	private const int ImmediateRepairRowThreshold = 25;
+	private const int MaxCellRepairRetries = 12;
 	private readonly Queue<TableViewRow> _pendingCellRepairs = new();
 	private readonly HashSet<TableViewRow> _pendingCellRepairSet = [];
 	private readonly HashSet<TableViewRow> _repairLoadedHooked = [];
+	private readonly Dictionary<TableViewRow, int> _repairRetryCounts = [];
 	private bool _cellRepairScheduled;
 	private long _visibilityCallbackToken;
 #endif
@@ -291,6 +293,7 @@ public sealed partial class EntryTableView : TableView
 		_pendingCellRepairs.Clear();
 		_pendingCellRepairSet.Clear();
 		_repairLoadedHooked.Clear();
+		_repairRetryCounts.Clear();
 		_cellRepairScheduled = false;
 #endif
 	}
@@ -475,6 +478,11 @@ public sealed partial class EntryTableView : TableView
 			_realizedRows.Add( row );
 			UpdateRowHighlight( row, item );
 #if !WINDOWS
+			if( row.TableView is null )
+				TrySetRowTableView( row, this );
+			if( ItemContainerStyle is { } style && !ReferenceEquals( row.Style, style ) )
+				row.Style = style;
+			_repairRetryCounts.Remove( row );
 			EnsureRowCellsSoon( row );
 #endif
 		}
@@ -486,13 +494,15 @@ public sealed partial class EntryTableView : TableView
 	/// only once it knows that presenter; it adds cells for columns added later only while it has the presenter.
 	/// With the lean row template, rows prepared before the table's columns arrive (or before the row picked up its
 	/// presenter) can end up with no cells, showing just the item's type name until they are recycled.
-	/// Repairs are coalesced into a single frame-budgeted (&lt;= 8ms) queue so bulk loads yield cleanly to UI probes.
+	/// Recycled rows also have <c>row.TableView = null</c> until <c>TableView.PrepareContainerForItemOverride</c>'s
+	/// async dispatcher callback runs, which can leave <c>RowPresenter.TableView</c> permanently <c>null</c> if
+	/// templated first. We restore both links, ensure row/presenter templates are applied, and rebuild missing cells.
 	/// </summary>
 	private void EnsureRowCellsSoon( TableViewRow row )
 	{
-		if( row.IsLoaded && row.RowPresenter is not null && _realizedRows.Count <= ImmediateRepairRowThreshold )
+		if( row.IsLoaded && _realizedRows.Count <= ImmediateRepairRowThreshold && RepairRowCells( row ) )
 		{
-			RepairRowCells( row );
+			_repairRetryCounts.Remove( row );
 			return;
 		}
 		if( _pendingCellRepairSet.Add( row ) )
@@ -517,14 +527,14 @@ public sealed partial class EntryTableView : TableView
 			ScheduleCellRepairDrain();
 	}
 
-	private void ScheduleCellRepairDrain()
+	private void ScheduleCellRepairDrain( bool forceLowPriority = false )
 	{
 		if( _cellRepairScheduled )
 			return;
 		if( DispatcherQueue is not { } dq )
 			return;
 		_cellRepairScheduled = true;
-		var priority = _pendingCellRepairs.Count <= ImmediateRepairRowThreshold
+		var priority = !forceLowPriority && _pendingCellRepairs.Count <= ImmediateRepairRowThreshold
 			? Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal
 			: Microsoft.UI.Dispatching.DispatcherQueuePriority.Low;
 		if( !dq.TryEnqueue( priority, DrainCellRepairs ) )
@@ -539,12 +549,21 @@ public sealed partial class EntryTableView : TableView
 
 		Stopwatch sw = Stopwatch.StartNew();
 		int processedInSlice = 0;
+		List<TableViewRow>? retryRows = null;
 
 		while( _pendingCellRepairs.Count > 0 )
 		{
 			if( processedInSlice > 0 && sw.ElapsedMilliseconds >= CellRepairFrameBudgetMs )
 			{
-				ScheduleCellRepairDrain();
+				ScheduleCellRepairDrain( forceLowPriority: retryRows is { Count: > 0 } );
+				if( retryRows is { Count: > 0 } )
+				{
+					foreach( TableViewRow retryRow in retryRows )
+					{
+						if( _pendingCellRepairSet.Add( retryRow ) )
+							_pendingCellRepairs.Enqueue( retryRow );
+					}
+				}
 				return;
 			}
 
@@ -553,7 +572,7 @@ public sealed partial class EntryTableView : TableView
 			if( !_realizedRows.Contains( row ) )
 				continue;
 
-			if( !row.IsLoaded || row.RowPresenter is null )
+			if( !row.IsLoaded )
 			{
 				if( _repairLoadedHooked.Add( row ) )
 				{
@@ -569,42 +588,155 @@ public sealed partial class EntryTableView : TableView
 				continue;
 			}
 
-			RepairRowCells( row );
-			processedInSlice++;
+			if( RepairRowCells( row ) )
+			{
+				_repairRetryCounts.Remove( row );
+				processedInSlice++;
+			}
+			else
+			{
+				int attempts = _repairRetryCounts.TryGetValue( row, out int prev ) ? prev + 1 : 1;
+				if( attempts <= MaxCellRepairRetries )
+				{
+					_repairRetryCounts[ row ] = attempts;
+					retryRows ??= [];
+					retryRows.Add( row );
+				}
+			}
+		}
+
+		if( retryRows is { Count: > 0 } )
+		{
+			bool enqueued = false;
+			foreach( TableViewRow retryRow in retryRows )
+			{
+				if( _pendingCellRepairSet.Add( retryRow ) )
+				{
+					_pendingCellRepairs.Enqueue( retryRow );
+					enqueued = true;
+				}
+			}
+			if( enqueued )
+				ScheduleCellRepairDrain( forceLowPriority: true );
 		}
 	}
 
-	/// <summary>Rebuilds a row's cells when it has fewer than the visible columns; false if it can't yet (no presenter).</summary>
+	/// <summary>Rebuilds a row's cells when it has fewer than the visible columns; false if it can't yet.</summary>
 	private bool RepairRowCells( TableViewRow row )
 	{
-		if( row.RowPresenter is null || row.TableView is null )
+		if( row.TableView is null )
+			TrySetRowTableView( row, this );
+		if( row.TableView is null )
 			return false;
+
+		if( row.RowPresenter is null )
+		{
+			if( ItemContainerStyle is { } style && !ReferenceEquals( row.Style, style ) )
+				row.Style = style;
+			row.ApplyTemplate();
+		}
+		if( row.RowPresenter is not { } presenter )
+			return false;
+
+		if( TryGetScrollableCellsPanel( presenter ) is null )
+			presenter.ApplyTemplate();
+		Panel? scrollablePanel = TryGetScrollableCellsPanel( presenter );
+		if( scrollablePanel is null )
+			return false;
+
+		if( !ReferenceEquals( presenter.TableViewRow, row ) || !ReferenceEquals( presenter.TableView, this ) )
+			TrySetPresenterLinks( presenter, row, this );
+		if( presenter.TableView is null )
+			return false;
+
 		int visibleColumns = 0;
+		int visibleScrollableColumns = 0;
 		foreach( TableViewColumn column in Columns )
 		{
 			if( column.Visibility == Visibility.Visible )
+			{
 				visibleColumns++;
+				if( !column.IsFrozen )
+					visibleScrollableColumns++;
+			}
 		}
-		if( visibleColumns == 0 || row.Cells.Count >= visibleColumns )
+		if( visibleColumns == 0 )
 			return true;
+
+		bool needsCells = row.Cells.Count < visibleColumns
+			|| ( visibleScrollableColumns > 0 && scrollablePanel.Children.Count < visibleScrollableColumns );
+		if( needsCells )
+		{
+			try
+			{
+				EnsureCellsFlag( row ) = true;
+				CallEnsureCells( row );
+				presenter.InvalidateMeasure();
+				row.InvalidateMeasure();
+			}
+			catch( Exception ex ) when( ex is MissingMethodException or MissingFieldException )
+			{
+				// a WinUI.TableView without these members: nothing to repair with
+				return true;
+			}
+		}
+		return row.Cells.Count >= visibleColumns
+			&& ( visibleScrollableColumns == 0 || scrollablePanel.Children.Count >= visibleScrollableColumns );
+	}
+
+	private static Panel? TryGetScrollableCellsPanel( TableViewRowPresenter presenter )
+	{
 		try
 		{
-			EnsureCellsFlag( row ) = true;
-			CallEnsureCells( row );
+			return GetScrollableCellsPanel( presenter );
 		}
 		catch( Exception ex ) when( ex is MissingMethodException or MissingFieldException )
 		{
-			// a WinUI.TableView without these members: nothing to repair with
+			return null;
 		}
-		return true;
 	}
 
-	/// <summary>TableViewRow.EnsureCells and its _ensureCells flag are internal/private in WinUI.TableView 1.5.</summary>
+	private static void TrySetRowTableView( TableViewRow row, TableView tableView )
+	{
+		try
+		{
+			SetRowTableView( row, tableView );
+		}
+		catch( Exception ex ) when( ex is MissingMethodException or MissingFieldException )
+		{
+		}
+	}
+
+	private static void TrySetPresenterLinks( TableViewRowPresenter presenter, TableViewRow row, TableView tableView )
+	{
+		try
+		{
+			SetPresenterTableViewRow( presenter, row );
+			SetPresenterTableView( presenter, tableView );
+		}
+		catch( Exception ex ) when( ex is MissingMethodException or MissingFieldException )
+		{
+		}
+	}
+
+	/// <summary>TableViewRow.EnsureCells and its _ensureCells/_TableView members are internal/private in WinUI.TableView 1.5.</summary>
 	[UnsafeAccessor( UnsafeAccessorKind.Method, Name = "EnsureCells" )]
 	private static extern void CallEnsureCells( TableViewRow row );
 
 	[UnsafeAccessor( UnsafeAccessorKind.Field, Name = "_ensureCells" )]
 	private static extern ref bool EnsureCellsFlag( TableViewRow row );
+
+	[UnsafeAccessor( UnsafeAccessorKind.Method, Name = "set_TableView" )]
+	private static extern void SetRowTableView( TableViewRow row, TableView? tableView );
+
+	[UnsafeAccessor( UnsafeAccessorKind.Method, Name = "set_TableView" )]
+	private static extern void SetPresenterTableView( TableViewRowPresenter presenter, TableView? tableView );
+
+	[UnsafeAccessor( UnsafeAccessorKind.Method, Name = "set_TableViewRow" )]
+	private static extern void SetPresenterTableViewRow( TableViewRowPresenter presenter, TableViewRow? row );
+
+	[UnsafeAccessor( UnsafeAccessorKind.Method, Name = "get_ScrollableCellsPanel" )]
+	private static extern Panel? GetScrollableCellsPanel( TableViewRowPresenter presenter );
 #endif
 
 	protected override void ClearContainerForItemOverride( DependencyObject element, object item )
@@ -612,6 +744,9 @@ public sealed partial class EntryTableView : TableView
 		if( element is TableViewRow row )
 		{
 			_realizedRows.Remove( row );
+#if !WINDOWS
+			_repairRetryCounts.Remove( row );
+#endif
 			if( ReferenceEquals( _hoveredRow, row ) )
 				_hoveredRow = null;
 			ResetRowHighlight( row );
@@ -627,6 +762,9 @@ public sealed partial class EntryTableView : TableView
 		if( args.InRecycleQueue )
 		{
 			_realizedRows.Remove( row );
+#if !WINDOWS
+			_repairRetryCounts.Remove( row );
+#endif
 			if( ReferenceEquals( _hoveredRow, row ) )
 				_hoveredRow = null;
 			ResetRowHighlight( row );
@@ -635,6 +773,12 @@ public sealed partial class EntryTableView : TableView
 
 		_realizedRows.Add( row );
 		UpdateRowHighlight( row, args.Item );
+#if !WINDOWS
+		if( row.TableView is null )
+			TrySetRowTableView( row, this );
+		_repairRetryCounts.Remove( row );
+		EnsureRowCellsSoon( row );
+#endif
 	}
 
 	private bool ApplyExtendedSelection( object item, int index, bool ctrl, bool shift )

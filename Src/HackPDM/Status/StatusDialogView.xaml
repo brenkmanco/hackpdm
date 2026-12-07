@@ -19,6 +19,14 @@
             by tools/WyrmpdmSync (see design/README.md). The minimal strip's warning/error pill colors and the hover
             card are set in code (StatusDialogView.xaml.cs) from the same Material roles.
         -->
+        <DataTemplate x:Key="StatusTimestampCellTemplate" x:DataType="rep:BasicStatusMessage">
+            <TextBlock
+                Padding="4,0,4,0"
+                VerticalAlignment="Center"
+                Text="{x:Bind TimestampText}"
+                TextTrimming="CharacterEllipsis"
+                ToolTipService.ToolTip="{x:Bind Timestamp}" />
+        </DataTemplate>
         <DataTemplate x:Key="StatusActionCellTemplate" x:DataType="rep:BasicStatusMessage">
             <TextBlock
                 Padding="4,0,4,0"
@@ -114,6 +122,11 @@
                         RowDetailsVisibilityMode="Collapsed">
                         <tv:TableView.Columns>
                             <tv:TableViewTemplateColumn
+                                Width="86"
+                                CellTemplate="{StaticResource StatusTimestampCellTemplate}"
+                                Header="Time"
+                                SortMemberPath="Timestamp" />
+                            <tv:TableViewTemplateColumn
                                 Width="128"
                                 CellTemplate="{StaticResource StatusActionCellTemplate}"
                                 Header="Action"
@@ -171,6 +184,11 @@
                             RowDetailsVisibilityMode="Collapsed">
                             <tv:TableView.Columns>
                                 <tv:TableViewTemplateColumn
+                                    Width="86"
+                                    CellTemplate="{StaticResource StatusTimestampCellTemplate}"
+                                    Header="Time"
+                                    SortMemberPath="Timestamp" />
+                                <tv:TableViewTemplateColumn
                                     Width="128"
                                     CellTemplate="{StaticResource StatusActionCellTemplate}"
                                     Header="Action"
@@ -218,6 +236,11 @@
                             ItemsSource="{x:Bind ViewModel.OError, Mode=OneWay}"
                             RowDetailsVisibilityMode="Collapsed">
                             <tv:TableView.Columns>
+                                <tv:TableViewTemplateColumn
+                                    Width="86"
+                                    CellTemplate="{StaticResource StatusTimestampCellTemplate}"
+                                    Header="Time"
+                                    SortMemberPath="Timestamp" />
                                 <tv:TableViewTemplateColumn
                                     Width="128"
                                     CellTemplate="{StaticResource StatusActionCellTemplate}"

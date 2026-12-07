@@ -508,17 +508,30 @@ public sealed partial class HackFileManagerView : Page
 	{
 		switch( tab?.Name )
 		{
+			case nameof( HistoryTab ):
+				ViewModel.IsHistoryTabLoaded = true;
+				if( OdooHistory is null )
+					_ = FindName( nameof( OdooHistory ) );
+				break;
 			case nameof( ParentTab ):
 				ViewModel.IsParentTabLoaded = true;
+				if( OdooParents is null )
+					_ = FindName( nameof( OdooParents ) );
 				break;
 			case nameof( ChildTab ):
 				ViewModel.IsChildTabLoaded = true;
+				if( OdooChildren is null )
+					_ = FindName( nameof( OdooChildren ) );
 				break;
 			case nameof( PropertiesTab ):
 				ViewModel.IsPropertiesTabLoaded = true;
+				if( OdooPropertiesTable is null )
+					_ = FindName( nameof( OdooPropertiesTable ) );
 				break;
 			case nameof( InfoTab ):
 				ViewModel.IsInfoTabLoaded = true;
+				if( OdooInfoTable is null )
+					_ = FindName( nameof( OdooInfoTable ) );
 				break;
 		}
 	}

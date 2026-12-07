@@ -1156,11 +1156,12 @@
 							x:Name="ChangesTab"
 							Header="{x:Bind ViewModel.ChangesTabHeader, Mode=OneWay}"
 							IsClosable="False">
-							<Grid
-								x:Name="ChangesTabContent"
-								Padding="8"
-								x:Load="{x:Bind ViewModel.IsChangesTabLoaded, Mode=OneWay}"
-								ColumnSpacing="10">
+							<Grid>
+								<Grid
+									x:Name="ChangesTabContent"
+									Padding="8"
+									x:Load="{x:Bind ViewModel.IsChangesTabLoaded, Mode=OneWay}"
+									ColumnSpacing="10">
 								<Grid.ColumnDefinitions>
 									<ColumnDefinition Width="*" />
 									<ColumnDefinition Width="*" />
@@ -1249,6 +1250,7 @@
 										</controls:EntryTableView>
 									</Grid>
 								</Border>
+								</Grid>
 							</Grid>
 						</TabViewItem>
 					</TabView>
@@ -1390,6 +1392,7 @@
 									</StackPanel>
 								</TabView.TabStripFooter>
 								<TabViewItem x:Name="HistoryTab" Header="History" IsClosable="False">
+									<Grid>
 									<controls:EntryTableView
 										x:Name="OdooHistory"
 										x:Load="{x:Bind ViewModel.IsHistoryTabLoaded, Mode=OneWay}"
@@ -1433,8 +1436,10 @@
 											</MenuFlyout>
 										</tv:TableView.ContextFlyout>
 									</controls:EntryTableView>
+									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="ParentTab" Header="Where Used" IsClosable="False">
+									<Grid>
 									<controls:EntryTableView
 										x:Name="OdooParents"
 										x:Load="{x:Bind ViewModel.IsParentTabLoaded, Mode=OneWay}"
@@ -1452,8 +1457,10 @@
 											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ParentPathCellTemplate}" Header="Folder Path" />
 										</tv:TableView.Columns>
 									</controls:EntryTableView>
+									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="ChildTab" Header="Dependents" IsClosable="False">
+									<Grid>
 									<controls:EntryTableView
 										x:Name="OdooChildren"
 										x:Load="{x:Bind ViewModel.IsChildTabLoaded, Mode=OneWay}"
@@ -1470,8 +1477,10 @@
 											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ChildPathCellTemplate}" Header="Folder Path" />
 										</tv:TableView.Columns>
 									</controls:EntryTableView>
+									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="PropertiesTab" Header="Properties" IsClosable="False">
+									<Grid>
 									<controls:EntryTableView
 										x:Name="OdooPropertiesTable"
 										x:Load="{x:Bind ViewModel.IsPropertiesTabLoaded, Mode=OneWay}"
@@ -1490,8 +1499,10 @@
 											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource PropertyValueCellTemplate}" Header="Value" />
 										</tv:TableView.Columns>
 									</controls:EntryTableView>
+									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="InfoTab" Header="Info" IsClosable="False">
+									<Grid>
 									<controls:EntryTableView
 										x:Name="OdooInfoTable"
 										x:Load="{x:Bind ViewModel.IsInfoTabLoaded, Mode=OneWay}"
@@ -1514,6 +1525,7 @@
 											<tv:TableViewTemplateColumn Width="260" CellTemplate="{StaticResource VersionOdooPathCellTemplate}" Header="Odoo Complete Path" />
 										</tv:TableView.Columns>
 									</controls:EntryTableView>
+									</Grid>
 								</TabViewItem>
 							</TabView>
 							<ProgressBar
