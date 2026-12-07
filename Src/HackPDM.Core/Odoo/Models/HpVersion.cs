@@ -5,13 +5,22 @@ namespace HackPDM.Core.Odoo.Models;
 public sealed class HpVersion : HpRecord<HpVersion>, IOdooModel<HpVersion>
 {
 	public static string ModelName => "hp.version";
-	public static string[] AllFields { get; } =
-	[
-		nameof( name ), nameof( file_ext ), nameof( checksum ), nameof( windows_complete_name ),
-		nameof( entry_id ), nameof( node_id ), nameof( dir_id ), nameof( checkout_user ), nameof( attachment_id ),
-		nameof( parent_ids ), nameof( child_ids ), nameof( file_modify_stamp ), nameof( file_size ),
-		nameof( preview_image ), nameof( file_contents ),
-	];
+	public static OdooFieldMap<HpVersion> FieldMap { get; } = new(
+		OdooField<HpVersion>.String( nameof( name ), static ( r, v ) => r.name = v, static r => r.name ),
+		OdooField<HpVersion>.String( nameof( file_ext ), static ( r, v ) => r.file_ext = v, static r => r.file_ext ),
+		OdooField<HpVersion>.String( nameof( checksum ), static ( r, v ) => r.checksum = v, static r => r.checksum ),
+		OdooField<HpVersion>.String( nameof( windows_complete_name ), static ( r, v ) => r.windows_complete_name = v, static r => r.windows_complete_name ),
+		OdooField<HpVersion>.Many2One( nameof( entry_id ), static ( r, v ) => r.entry_id = v, static r => r.entry_id ),
+		OdooField<HpVersion>.Many2One( nameof( node_id ), static ( r, v ) => r.node_id = v, static r => r.node_id ),
+		OdooField<HpVersion>.Many2One( nameof( dir_id ), static ( r, v ) => r.dir_id = v, static r => r.dir_id ),
+		OdooField<HpVersion>.Many2One( nameof( checkout_user ), static ( r, v ) => r.checkout_user = v, static r => r.checkout_user ),
+		OdooField<HpVersion>.Many2One( nameof( attachment_id ), static ( r, v ) => r.attachment_id = v, static r => r.attachment_id ),
+		OdooField<HpVersion>.Many2Many( nameof( parent_ids ), static ( r, v ) => r.parent_ids = v, static r => r.parent_ids ),
+		OdooField<HpVersion>.Many2Many( nameof( child_ids ), static ( r, v ) => r.child_ids = v, static r => r.child_ids ),
+		OdooField<HpVersion>.DateTime( nameof( file_modify_stamp ), static ( r, v ) => r.file_modify_stamp = v, static r => r.file_modify_stamp ),
+		OdooField<HpVersion>.Int( nameof( file_size ), static ( r, v ) => r.file_size = v, static r => r.file_size ),
+		OdooField<HpVersion>.Bytes( nameof( preview_image ), static ( r, v ) => r.preview_image = v, static r => r.preview_image ),
+		OdooField<HpVersion>.Bytes( nameof( file_contents ), static ( r, v ) => r.file_contents = v, static r => r.file_contents ) );
 
 	static HpVersion() => UsualExcludedFields = [ nameof( preview_image ), nameof( file_contents ) ];
 
@@ -36,55 +45,6 @@ public sealed class HpVersion : HpRecord<HpVersion>, IOdooModel<HpVersion>
 	{
 		get => field ??= windows_complete_name is null ? null : PwaPaths.FolderOf( windows_complete_name );
 		set;
-	}
-
-	public override bool TrySetField( string field, object? value )
-	{
-		switch( field )
-		{
-			case nameof( name ): name = OdooValues.ReadString( value ); return true;
-			case nameof( file_ext ): file_ext = OdooValues.ReadString( value ); return true;
-			case nameof( checksum ): checksum = OdooValues.ReadString( value ); return true;
-			case nameof( windows_complete_name ): windows_complete_name = OdooValues.ReadString( value ); return true;
-			case nameof( entry_id ): entry_id = OdooValues.ReadMany2One( value ); return true;
-			case nameof( node_id ): node_id = OdooValues.ReadMany2One( value ); return true;
-			case nameof( dir_id ): dir_id = OdooValues.ReadMany2One( value ); return true;
-			case nameof( checkout_user ): checkout_user = OdooValues.ReadMany2One( value ); return true;
-			case nameof( attachment_id ): attachment_id = OdooValues.ReadMany2One( value ); return true;
-			case nameof( parent_ids ): parent_ids = OdooValues.ReadMany2Many( value ); return true;
-			case nameof( child_ids ): child_ids = OdooValues.ReadMany2Many( value ); return true;
-			case nameof( file_modify_stamp ): file_modify_stamp = OdooValues.ReadDateTime( value ); return true;
-			case nameof( file_size ): file_size = OdooValues.ReadInt( value ); return true;
-			case nameof( preview_image ): preview_image = OdooValues.ReadBytes( value ); return true;
-			case nameof( file_contents ): file_contents = OdooValues.ReadBytes( value ); return true;
-			default: return false;
-		}
-	}
-
-	public override Dictionary<string, object?> ToOdoo() => ToOdoo( excludedFields: null );
-
-	protected override Dictionary<string, object?> ToOdoo( string[]? excludedFields )
-	{
-		bool skipPreview = excludedFields is not null && Array.IndexOf( excludedFields, nameof( preview_image ) ) >= 0;
-		bool skipContents = excludedFields is not null && Array.IndexOf( excludedFields, nameof( file_contents ) ) >= 0;
-		return new()
-		{
-			[ nameof( name ) ] = name,
-			[ nameof( file_ext ) ] = file_ext,
-			[ nameof( checksum ) ] = checksum,
-			[ nameof( windows_complete_name ) ] = windows_complete_name,
-			[ nameof( entry_id ) ] = entry_id?.id,
-			[ nameof( node_id ) ] = node_id?.id,
-			[ nameof( dir_id ) ] = dir_id?.id,
-			[ nameof( checkout_user ) ] = checkout_user?.id,
-			[ nameof( attachment_id ) ] = attachment_id?.id,
-			[ nameof( parent_ids ) ] = OdooValues.OutX2Many( parent_ids ),
-			[ nameof( child_ids ) ] = OdooValues.OutX2Many( child_ids ),
-			[ nameof( file_modify_stamp ) ] = OdooValues.OutDateTime( file_modify_stamp ),
-			[ nameof( file_size ) ] = file_size,
-			[ nameof( preview_image ) ] = skipPreview ? null : OdooValues.OutBytes( preview_image ),
-			[ nameof( file_contents ) ] = skipContents ? null : OdooValues.OutBytes( file_contents ),
-		};
 	}
 
 	public override void CompleteConstruction()

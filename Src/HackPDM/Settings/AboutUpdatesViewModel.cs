@@ -20,7 +20,7 @@ namespace HackPDM.Settings;
 
 /// <summary>View model for <see cref="AboutUpdatesView"/>: version metadata, update checks/install, and diagnostics links.</summary>
 [Bindable]
-public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposable
+public sealed partial class AboutUpdatesViewModel : OperationLockViewModelBase
 {
 	private sealed class UpdateCoordinator
 	{
@@ -159,15 +159,11 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 
 	private static readonly UpdateCoordinator Coordinator = new();
 
-	private readonly IPdmOperationLock? _operationLock;
 	private string _releaseNotesUrl = UpdatePolicyLogic.DefaultReleaseNotesUrl;
-	private bool _attached;
 
 	public AboutUpdatesViewModel( IPdmOperationLock? operationLock = null )
+		: base( operationLock, attachImmediately: true )
 	{
-		_operationLock = operationLock;
-		IsOperationLocked = _operationLock?.IsLocked ?? false;
-		Attach();
 	}
 
 	public string VersionText { get; } = $"Version {ClientUpdate.CurrentText}";
@@ -185,49 +181,24 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 	[NotifyPropertyChangedFor( nameof( HasAvailableUpdate ), nameof( InstallButtonText ) )]
 	public partial UpdateInfo? AvailableUpdate { get; set; }
 
-	[ObservableProperty]
-	[NotifyCanExecuteChangedFor( nameof( InstallUpdateCommand ) )]
-	public partial bool IsOperationLocked { get; private set; }
-
 	public bool HasAvailableUpdate => AvailableUpdate is not null;
 	public string InstallButtonText => AvailableUpdate is { } u ? $"Download & Install {u.Version}" : "Download & Install";
 
 	private bool CanCheckUpdates() => !IsUpdating;
 	private bool CanInstallUpdate() => !IsUpdating && !IsOperationLocked && AvailableUpdate is not null;
 
-	public void Attach()
+	protected override void OnAttached()
 	{
-		if( !_attached )
-		{
-			Coordinator.StateChanged += OnCoordinatorStateChanged;
-			if( _operationLock is not null )
-				_operationLock.StateChanged += OnOperationLockStateChanged;
-			_attached = true;
-		}
-		IsOperationLocked = _operationLock?.IsLocked ?? false;
+		Coordinator.StateChanged += OnCoordinatorStateChanged;
 		SyncFromCoordinator();
 		RefreshServerPolicy();
 	}
 
-	public void Detach()
-	{
-		if( !_attached )
-			return;
-		Coordinator.StateChanged -= OnCoordinatorStateChanged;
-		if( _operationLock is not null )
-			_operationLock.StateChanged -= OnOperationLockStateChanged;
-		_attached = false;
-	}
+	protected override void OnDetached()
+		=> Coordinator.StateChanged -= OnCoordinatorStateChanged;
 
-	private void OnOperationLockStateChanged()
-	{
-		if( _attached )
-			UiDispatcher.RunOrPost( () =>
-			{
-				if( _attached )
-					IsOperationLocked = _operationLock?.IsLocked ?? false;
-			} );
-	}
+	protected override void OnOperationLockChanged()
+		=> InstallUpdateCommand.NotifyCanExecuteChanged();
 
 	public void RefreshServerPolicy() => ServerPolicyText = FormatServerPolicy();
 
@@ -245,8 +216,6 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 	}
 
 	public void CancelPendingUpdates() => Coordinator.Cancel();
-
-	public void Dispose() => Detach();
 
 	private void OnCoordinatorStateChanged()
 	{
@@ -271,13 +240,11 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 	[RelayCommand( CanExecute = nameof( CanInstallUpdate ) )]
 	private async Task InstallUpdateAsync()
 	{
-		using IDisposable? lease = _operationLock?.TryAcquire( "Install Update" );
-		if( _operationLock is not null && lease is null )
-		{
-			await AppComposition.Dialogs.ShowMessageAsync( _operationLock.FormatBusyMessage( "Install Update" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+		var (acquired, lease) = await TryAcquireOperationLockAsync( AppComposition.Dialogs, "Install Update" );
+		if( !acquired )
 			return;
-		}
-		await Coordinator.InstallUpdateAsync();
+		using( lease )
+			await Coordinator.InstallUpdateAsync();
 	}
 
 	[RelayCommand]

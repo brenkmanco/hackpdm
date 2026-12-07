@@ -5,35 +5,20 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	xmlns:rep="using:HackPDM.Core.Services"
 	xmlns:tv="using:WinUI.TableView"
 	Background="{ThemeResource BackgroundBrush}"
-	mc:Ignorable="d pp">
+	mc:Ignorable="d">
 	<!--
 		File Types & Filters window (File Manager → Tools), on the shared Material styles: a page header, a filter
 		row (outlined text field + Refresh), the two lists as tabs in an outlined pane, and a footer with the counts
-		and Close. Its Penpot frames ("File Types — Light" / "— Dark") are owed; the pp:Id markers are ready for the
-		link (see design/README.md).
+		and Close.
 	-->
-	<Page.Resources>
-		<Style x:Key="FileTypeCellTextStyle" BasedOn="{StaticResource BodyMedium}" TargetType="TextBlock">
-						<Setter Property="VerticalAlignment" Value="Center" />
-			<Setter Property="TextTrimming" Value="CharacterEllipsis" />
-		</Style>
-	</Page.Resources>
 
-	<Grid Padding="24,20,24,16" RowSpacing="16">
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="*" />
-			<RowDefinition Height="Auto" />
-		</Grid.RowDefinitions>
+	<Grid Padding="24,20,24,16" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="16">
 
 		<StackPanel Spacing="4">
 			<TextBlock
-				pp:Id="fileTypes.title"
 				Style="{StaticResource HeadlineSmall}"
 				Text="File Types &amp; Filters" />
 			<TextBlock
@@ -48,7 +33,6 @@
 		</StackPanel>
 
 		<Grid
-			pp:Id="fileTypes.filterRow"
 			Grid.Row="1"
 			ColumnSpacing="12">
 			<Grid.ColumnDefinitions>
@@ -82,7 +66,6 @@
 		</Grid>
 
 		<Border
-			pp:Id="fileTypes.lists"
 			Grid.Row="2"
 			BorderThickness="{StaticResource HackPanelBorderThickness}"
 			CornerRadius="{StaticResource HackPanelCornerRadius}"
@@ -104,28 +87,28 @@
 							<tv:TableViewTemplateColumn Width="115" Header="Extension" SortMemberPath="Extension">
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:FileTypeRow">
-										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind Extension}" />
+										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Extension}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>
 							<tv:TableViewTemplateColumn Width="170" Header="Category" SortMemberPath="Category">
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:FileTypeRow">
-										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind Category}" />
+										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Category}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>
 							<tv:TableViewTemplateColumn Width="220" Header="Regex" SortMemberPath="RegEx">
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:FileTypeRow">
-										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind RegEx}" />
+										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind RegEx}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>
 							<tv:TableViewTemplateColumn Width="*" Header="Description" SortMemberPath="Description">
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:FileTypeRow">
-										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind Description}" />
+										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Description}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>
@@ -146,21 +129,21 @@
 							<tv:TableViewTemplateColumn Width="160" Header="Pattern" SortMemberPath="Proto">
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
-										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind Proto}" />
+										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Proto}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>
 							<tv:TableViewTemplateColumn Width="240" Header="Regular Expression" SortMemberPath="RegEx">
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
-										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind RegEx}" />
+										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind RegEx}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>
 							<tv:TableViewTemplateColumn Width="*" Header="Description" SortMemberPath="Description">
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
-										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind Description}" />
+										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Description}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>

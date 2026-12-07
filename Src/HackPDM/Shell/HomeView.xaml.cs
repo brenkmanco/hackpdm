@@ -22,6 +22,25 @@ using Windows.System;
 
 namespace HackPDM.Shell;
 
+public interface INavigationService
+{
+	void NavigateTo( NavigatePageMenu page );
+}
+
+/// <summary>Navigation through the home page's menu. Does nothing until the home page exists.</summary>
+public sealed class NavigationService : INavigationService
+{
+	private WeakReference<HomeView>? _home;
+
+	internal void Attach( HomeView home ) => _home = new( home );
+
+	public void NavigateTo( NavigatePageMenu page )
+	{
+		if( _home is not null && _home.TryGetTarget( out HomeView? home ) )
+			home.Select( page );
+	}
+}
+
 /// <summary>
 /// The main window's page: a navigation menu and the frame showing the chosen page. Each menu item's
 /// Tag is its <see cref="NavigatePageMenu"/> name; <see cref="NavigationService"/> selects items from
@@ -32,6 +51,10 @@ public sealed partial class HomeView : Page
 	private const int MinimalSearchMinWidth = 960;
 	private const int FullSearchMinWidth = 1120;
 	private const int FullStatusMinHeight = 720;
+	private const double MinSearchDrawerWidth = 340;
+	private const double MaxSearchDrawerWidth = 760;
+	private const double MinStatusDrawerHeight = 160;
+	private const double MaxStatusDrawerHeight = 560;
 
 	/// <summary>Each page and the window size, title, and menu order it uses.</summary>
 	private static readonly FrozenDictionary<NavigatePageMenu, (Type Page, string Config, int Order)> Pages = new Dictionary<NavigatePageMenu, (Type Page, string Config, int Order)>
@@ -309,18 +332,6 @@ public sealed partial class HomeView : Page
 		}
 	}
 
-	private static string? ResolvePresetConfig( Type? page )
-	{
-		if( page == typeof( NotLoggedInView ) )
-			return WindowHelper.Presets.NotLoggedIn;
-		foreach( var entry in Pages.Values )
-		{
-			if( entry.Page == page )
-				return entry.Config;
-		}
-		return null;
-	}
-
 	private void HomeView_KeyDown( object sender, KeyRoutedEventArgs e )
 	{
 		bool ctrl = KeyboardHelper.IsDown( VirtualKey.Control );
@@ -368,13 +379,7 @@ public sealed partial class HomeView : Page
 	internal void ShowStatusPanel( StatusDialogView page )
 	{
 		page.ParentWindow = null;
-		page.SetHostMode( isDocked: true );
-		page.SetMinimalMode( UIStorage.WorkspaceLayout.StatusMinimalMode );
-		if( !ReferenceEquals( DockedStatusHost.Content, page ) )
-			DockedStatusHost.Content = page;
-
-		DockedStatusDrawer.Visibility = Visibility.Visible;
-		ApplyStatusDrawerMode();
+		AttachDockedDrawer( DockedStatusHost, DockedStatusDrawer, page, UIStorage.WorkspaceLayout.StatusMinimalMode, ApplyStatusDrawerMode );
 	}
 
 	internal void ApplyStatusDrawerMode()
@@ -391,7 +396,7 @@ public sealed partial class HomeView : Page
 			StatusDrawerRow.Height = GridLength.Auto;
 			return;
 		}
-		StatusDrawerRow.Height = new GridLength( Math.Clamp( UIStorage.WorkspaceLayout.StatusDrawerHeight, 160, 560 ) );
+		StatusDrawerRow.Height = new GridLength( ClampStatusHeight( UIStorage.WorkspaceLayout.StatusDrawerHeight ) );
 		EnsureMinimumWindowDimensions( minWidth: 0, minHeight: FullStatusMinHeight );
 	}
 
@@ -404,25 +409,14 @@ public sealed partial class HomeView : Page
 	}
 
 	internal StatusDialogView? TakeStatusPageForDetach()
-	{
-		StatusDialogView? page = DockedStatusHost.Content as StatusDialogView;
-		DockedStatusHost.Content = null;
-		HideStatusPanelImmediate();
-		return page;
-	}
+		=> TakePageFromDrawer<StatusDialogView>( DockedStatusHost, HideStatusPanelImmediate );
 
 	internal void ShowSearchPanel( SearchOdooView page )
 	{
 		if( AppComposition.Session.IsVersionMismatch )
 			return;
 		page.StoreWindowInstance( null );
-		page.SetHostMode( isDocked: true );
-		page.SetMinimalMode( UIStorage.WorkspaceLayout.SearchMinimalMode );
-		if( !ReferenceEquals( DockedSearchHost.Content, page ) )
-			DockedSearchHost.Content = page;
-
-		DockedSearchDrawer.Visibility = Visibility.Visible;
-		ArrangeSearchDrawer();
+		AttachDockedDrawer( DockedSearchHost, DockedSearchDrawer, page, UIStorage.WorkspaceLayout.SearchMinimalMode, ArrangeSearchDrawer );
 	}
 
 	internal void HideSearchPanelImmediate()
@@ -432,10 +426,28 @@ public sealed partial class HomeView : Page
 	}
 
 	internal SearchOdooView? TakeSearchPageForDetach()
+		=> TakePageFromDrawer<SearchOdooView>( DockedSearchHost, HideSearchPanelImmediate );
+
+	private static void AttachDockedDrawer(
+		ContentControl host,
+		Border drawer,
+		IDockablePanel page,
+		bool minimal,
+		Action applyLayout )
 	{
-		SearchOdooView? page = DockedSearchHost.Content as SearchOdooView;
-		DockedSearchHost.Content = null;
-		HideSearchPanelImmediate();
+		page.SetHostMode( isDocked: true );
+		page.SetMinimalMode( minimal );
+		if( !ReferenceEquals( host.Content, page ) )
+			host.Content = page;
+		drawer.Visibility = Visibility.Visible;
+		applyLayout();
+	}
+
+	private static TPage? TakePageFromDrawer<TPage>( ContentControl host, Action hideDrawer ) where TPage : class
+	{
+		TPage? page = host.Content as TPage;
+		host.Content = null;
+		hideDrawer();
 		return page;
 	}
 
@@ -476,7 +488,7 @@ public sealed partial class HomeView : Page
 		bool onLeft = UIStorage.WorkspaceLayout.SearchDock == FolderDockSide.Left;
 		DockedSearchDrawer.BorderThickness = onLeft ? new Thickness( 0, 0, 1, 0 ) : new Thickness( 1, 0, 0, 0 );
 		MainAndSearchGrid.RowDefinitions.Add( new RowDefinition { Height = star } );
-		_searchColumn = new ColumnDefinition { Width = new GridLength( Math.Clamp( UIStorage.WorkspaceLayout.SearchDrawerWidth, 340, 760 ) ) };
+		_searchColumn = new ColumnDefinition { Width = new GridLength( ClampSearchWidth( UIStorage.WorkspaceLayout.SearchDrawerWidth ) ) };
 		ColumnDefinition mainCol = new() { Width = star };
 
 		MainAndSearchGrid.ColumnDefinitions.Add( onLeft ? _searchColumn : mainCol );
@@ -499,17 +511,23 @@ public sealed partial class HomeView : Page
 		if( _searchColumn is null )
 			return;
 		double sign = UIStorage.WorkspaceLayout.SearchDock == FolderDockSide.Left ? 1 : -1;
-		double next = Math.Clamp( _searchColumn.Width.Value + delta * sign, 340, 760 );
+		double next = ClampSearchWidth( _searchColumn.Width.Value + delta * sign );
 		_searchColumn.Width = new GridLength( next );
 		UIStorage.WorkspaceLayout.SearchDrawerWidth = next;
 	}
 
 	private void StatusSplitter_DragDelta( double delta )
 	{
-		double next = Math.Clamp( StatusDrawerRow.Height.Value - delta, 160, 560 );
+		double next = ClampStatusHeight( StatusDrawerRow.Height.Value - delta );
 		StatusDrawerRow.Height = new GridLength( next );
 		UIStorage.WorkspaceLayout.StatusDrawerHeight = next;
 	}
+
+	private static double ClampSearchWidth( double width )
+		=> Math.Clamp( width, MinSearchDrawerWidth, MaxSearchDrawerWidth );
+
+	private static double ClampStatusHeight( double height )
+		=> Math.Clamp( height, MinStatusDrawerHeight, MaxStatusDrawerHeight );
 
 	private void ShellSplitter_DragCompleted() => SaveLayoutAsync();
 	private void SwitchSearchMinimal_Click( object sender, RoutedEventArgs e ) => AppComposition.Dialogs.SetSearchMinimalMode( true );

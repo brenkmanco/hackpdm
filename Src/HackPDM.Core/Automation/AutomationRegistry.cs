@@ -234,38 +234,21 @@ public sealed class AutomationRegistry
 			object? value = await command.ExecuteAsync( args, context, token ).ConfigureAwait( false );
 			return AutomationResult.Success( AutomationJson.ToNode( value ), sw.ElapsedMilliseconds );
 		}
-		catch( AutomationException e )
-		{
-			return AutomationResult.Failure( e.Code, e.Message, AutomationJson.ToNode( e.Details ), sw.ElapsedMilliseconds );
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
-			return AutomationResult.Failure( AutomationErrorCodes.Cancelled, "the call was cancelled", null, sw.ElapsedMilliseconds );
-		}
-		catch( OperationCanceledException e )
-		{
-			return AutomationResult.Failure(
-				AutomationErrorCodes.Cancelled,
-				string.IsNullOrWhiteSpace( e.Message ) ? "the operation was cancelled" : e.Message,
-				null,
-				sw.ElapsedMilliseconds );
-		}
-		catch( TimeoutException e )
-		{
-			return AutomationResult.Failure( AutomationErrorCodes.Timeout, e.Message, null, sw.ElapsedMilliseconds );
-		}
-		catch( Services.PdmOperationInProgressException e )
-		{
-			return AutomationResult.Failure( AutomationErrorCodes.Busy, e.Message, null, sw.ElapsedMilliseconds );
-		}
-		catch( Odoo.OdooException e )
-		{
-			return AutomationResult.Failure( AutomationErrorCodes.ServerError, e.Message, null, sw.ElapsedMilliseconds );
-		}
 		catch( Exception e )
 		{
-			HackLogger.Error( "Automation", $"[{context.CallId}] {command.Info.Name} threw: {e.Message}", e );
-			return AutomationResult.Failure( AutomationErrorCodes.Internal, $"{e.GetType().Name}: {e.Message}", null, sw.ElapsedMilliseconds );
+			(string code, string message, JsonNode? data) = e switch
+			{
+				AutomationException ae => ( ae.Code, ae.Message, AutomationJson.ToNode( ae.Details ) ),
+				OperationCanceledException when token.IsCancellationRequested => ( AutomationErrorCodes.Cancelled, "the call was cancelled", null ),
+				OperationCanceledException oce => ( AutomationErrorCodes.Cancelled, string.IsNullOrWhiteSpace( oce.Message ) ? "the operation was cancelled" : oce.Message, null ),
+				TimeoutException te => ( AutomationErrorCodes.Timeout, te.Message, null ),
+				Services.PdmOperationInProgressException pe => ( AutomationErrorCodes.Busy, pe.Message, null ),
+				Odoo.OdooException oe => ( AutomationErrorCodes.ServerError, oe.Message, null ),
+				_ => ( AutomationErrorCodes.Internal, $"{e.GetType().Name}: {e.Message}", null ),
+			};
+			if( code == AutomationErrorCodes.Internal )
+				HackLogger.Error( "Automation", $"[{context.CallId}] {command.Info.Name} threw: {e.Message}", e );
+			return AutomationResult.Failure( code, message, data, sw.ElapsedMilliseconds );
 		}
 	}
 

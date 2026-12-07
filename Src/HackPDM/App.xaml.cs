@@ -27,7 +27,7 @@ public sealed partial class HackApp : Application
 	private bool _closeSaveInProgress;
 	private static int _terminating;
 
-	/// <summary>Roboto, the Material type face the design (Penpot) uses; shipped by Uno.Fonts.Roboto with the Material feature.</summary>
+	/// <summary>Roboto, the Material type face used by the app; shipped by Uno.Fonts.Roboto with the Material feature.</summary>
 	internal const string RobotoFontFamily = "ms-appx:///Uno.Fonts.Roboto/Fonts/Roboto-Regular.ttf#Roboto";
 
 	public HackApp()
@@ -269,10 +269,7 @@ public sealed partial class HackApp : Application
 
 			try
 			{
-				bool waitCommitCleanup = await Task.Run( workflow.PrepareForShutdown );
-				AppComposition.Reporter.CancelSilent();
-				if( waitCommitCleanup )
-					await workflow.WaitActiveCommitCleanupAsync( TimeSpan.FromSeconds( 3 ) );
+				await PrepareWorkflowShutdownAsync( workflow );
 			}
 			catch( Exception ex )
 			{
@@ -280,15 +277,7 @@ public sealed partial class HackApp : Application
 			}
 		}
 
-		try
-		{
-			HomePage?.CaptureLayoutState();
-			WindowHelper.CaptureAllTrackedWindows();
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "App", $"Could not capture window/layout state on close: {ex.Message}", ex );
-		}
+		CaptureAllStateSafe( logErrors: true );
 
 		try
 		{
@@ -332,12 +321,7 @@ public sealed partial class HackApp : Application
 			if( !_closeSaveCompleted )
 			{
 				_closeSaveCompleted = true;
-				try
-				{
-					HomePage?.CaptureLayoutState();
-					WindowHelper.CaptureAllTrackedWindows();
-				}
-				catch { }
+				CaptureAllStateSafe( logErrors: false );
 				_ = UIStorage.BeginFlushFromUiThread();
 			}
 			return;
@@ -356,12 +340,7 @@ public sealed partial class HackApp : Application
 		_closeSaveCompleted = true;
 
 		// Fallback if Closed arrived without AppWindow.Closing: snapshot on UI thread and start async stop/flush before exiting.
-		try
-		{
-			HomePage?.CaptureLayoutState();
-			WindowHelper.CaptureAllTrackedWindows();
-		}
-		catch { }
+		CaptureAllStateSafe( logErrors: false );
 
 		Task flushTask = Task.CompletedTask;
 		try { flushTask = UIStorage.BeginFlushFromUiThread(); } catch { }
@@ -377,12 +356,7 @@ public sealed partial class HackApp : Application
 					try
 					{
 						if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow ) && workflow is not null )
-						{
-							bool wait = workflow.PrepareForShutdown();
-							AppComposition.Reporter.CancelSilent();
-							if( wait )
-								await workflow.WaitActiveCommitCleanupAsync( TimeSpan.FromSeconds( 3 ) ).ConfigureAwait( false );
-						}
+							await PrepareWorkflowShutdownAsync( workflow, runOffThread: false ).ConfigureAwait( false );
 					}
 					catch { }
 					try
@@ -402,5 +376,29 @@ public sealed partial class HackApp : Application
 			Name = "UIStorageShutdownSave",
 		};
 		saveThread.Start();
+	}
+
+	private static void CaptureAllStateSafe( bool logErrors )
+	{
+		try
+		{
+			HomePage?.CaptureLayoutState();
+			WindowHelper.CaptureAllTrackedWindows();
+		}
+		catch( Exception ex )
+		{
+			if( logErrors )
+				HackLogger.Warn( "App", $"Could not capture window/layout state on close: {ex.Message}", ex );
+		}
+	}
+
+	private static async Task PrepareWorkflowShutdownAsync( IPdmWorkflowService workflow, bool runOffThread = true )
+	{
+		bool waitCommitCleanup = runOffThread
+			? await Task.Run( workflow.PrepareForShutdown )
+			: workflow.PrepareForShutdown();
+		AppComposition.Reporter.CancelSilent();
+		if( waitCommitCleanup )
+			await workflow.WaitActiveCommitCleanupAsync( TimeSpan.FromSeconds( 3 ) ).ConfigureAwait( false );
 	}
 }

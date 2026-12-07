@@ -134,12 +134,8 @@ public static class AutomationJson
 				return dto.ToString( "O", CultureInfo.InvariantCulture );
 			case TimeSpan ts:
 				return ts.ToString( "c", CultureInfo.InvariantCulture );
-			case Guid g:
-				return g.ToString();
-			case Uri u:
-				return u.ToString();
-			case Version v:
-				return v.ToString();
+			case Guid or Uri or Version:
+				return value.ToString();
 			case FileSystemInfo fsi:
 				return fsi.FullName;
 			case byte[] bytes:

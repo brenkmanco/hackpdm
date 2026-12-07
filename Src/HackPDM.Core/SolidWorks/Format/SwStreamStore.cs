@@ -7,18 +7,7 @@ using HackPDM.Core.Pdm;
 
 namespace HackPDM.Core.SolidWorks.Format;
 
-/// <summary>
-/// The named streams inside a SolidWorks file, read without SolidWorks or its Document Manager.
-/// Handles both container formats:
-/// <list type="bullet">
-/// <item>SolidWorks 2014 and earlier: an OLE compound file (MS-CFB); streams named "…__ZLB" are
-/// zlib-compressed after a 24-byte header and are exposed without the suffix.</item>
-/// <item>SolidWorks 2015 and later: a sequence of chunks, each starting with 14 00 06 00 08 00,
-/// with a bit-rotated stream name and a raw-DEFLATE payload checked by CRC-32
-/// (layout as documented by the MIT-licensed openswx project).</item>
-/// </list>
-/// Streams are decompressed on first use.
-/// </summary>
+/// <summary>Reads named streams from OLE (pre-2015) and chunked (2015+) SolidWorks files, decompressing on first use.</summary>
 public sealed class SwStreamStore
 {
 	/// <summary>The container layout of a SolidWorks file.</summary>
@@ -46,12 +35,7 @@ public sealed class SwStreamStore
 		}
 	}
 
-	/// <summary>Reads a whole file into memory and indexes its streams. Streams are decompressed only when first read.</summary>
-	/// <param name="path">Path of the SolidWorks file.</param>
-	/// <returns>The store; check <see cref="Format"/> since an unrecognised file gives an empty <see cref="ContainerFormat.Unknown"/> store rather than an error.</returns>
-	/// <exception cref="IOException">The file can't be read (including <see cref="FileNotFoundException"/>).</exception>
-	/// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
-	/// <exception cref="InvalidDataException">An OLE file is shorter than its 512-byte header or its structure is corrupt.</exception>
+	/// <summary>Reads a file into memory and indexes its streams for lazy decompression.</summary>
 	public static SwStreamStore Open( string path )
 	{
 		using FileStream stream = new( path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete );
@@ -61,28 +45,20 @@ public sealed class SwStreamStore
 		stream.CopyTo( copy );
 		return new( copy.ToByteArrayZeroCopy() );
 	}
+
 	/// <summary>Indexes the streams of a SolidWorks file already in memory.</summary>
-	/// <param name="data">The whole file; kept (not copied) by the store.</param>
-	/// <returns>The store; check <see cref="Format"/>.</returns>
-	/// <exception cref="InvalidDataException">An OLE file is shorter than its 512-byte header or its structure is corrupt.</exception>
 	public static SwStreamStore FromBytes( byte[] data ) => new( data );
 
-	/// <summary>The names of all indexed streams, such as "Header2" or "docProps/custom.xml" (OLE storages joined with "/", "__ZLB" suffixes removed).</summary>
+	/// <summary>Names of all indexed streams.</summary>
 	public IEnumerable<string> Names => _sources.Keys;
 
-	/// <summary>Gets a stream's decompressed contents, decompressing it on first use and caching the result.</summary>
-	/// <param name="name">The stream name, as in <see cref="Names"/> (case-sensitive).</param>
-	/// <returns>
-	/// The bytes, or null when the stream is missing or no copy of it is intact. In 2015+ files the first copy whose size and
-	/// CRC-32 match is used, since files can hold stale copies.
-	/// </returns>
-	/// <remarks>Not thread-safe: the cache is a plain dictionary.</remarks>
+	/// <summary>Gets a stream's decompressed contents, caching the result on first read.</summary>
 	public byte[]? Get( string name )
 	{
-		if( _decoded.TryGetValue( name, out var cached ) )
+		if( _decoded.TryGetValue( name, out byte[]? cached ) )
 			return cached;
 		byte[]? result = null;
-		if( _sources.TryGetValue( name, out var candidates ) )
+		if( _sources.TryGetValue( name, out List<StreamSource>? candidates ) )
 		{
 			for( int i = 0; i < candidates.Count; i++ )
 			{
@@ -107,14 +83,10 @@ public sealed class SwStreamStore
 		_ => null,
 	};
 
-	/// <summary>Gets a stream's contents decoded as UTF-8 text (used for the XML streams of 2015+ files).</summary>
-	/// <param name="name">The stream name.</param>
-	/// <returns>The text, or null when the stream is missing or damaged.</returns>
+	/// <summary>Gets a stream's contents decoded as UTF-8 text.</summary>
 	public string? GetText( string name ) => Get( name ) is { } bytes ? Encoding.UTF8.GetString( bytes ) : null;
 
 	/// <summary>Identifies the container layout from the first bytes of a file.</summary>
-	/// <param name="data">The file's contents (at least the first 64 bytes).</param>
-	/// <returns><see cref="ContainerFormat.Ole"/> for the OLE signature, <see cref="ContainerFormat.Modern"/> when a chunk marker appears in the first 64 bytes, otherwise <see cref="ContainerFormat.Unknown"/>.</returns>
 	public static ContainerFormat DetectFormat( ReadOnlySpan<byte> data )
 	{
 		if( data.Length >= 8 && data[ ..8 ].SequenceEqual( OleSignature ) )
@@ -127,7 +99,7 @@ public sealed class SwStreamStore
 
 	private void Add( string name, StreamSource source )
 	{
-		if( !_sources.TryGetValue( name, out var list ) )
+		if( !_sources.TryGetValue( name, out List<StreamSource>? list ) )
 			_sources[ name ] = list = [];
 		list.Add( source );
 	}
@@ -144,7 +116,7 @@ public sealed class SwStreamStore
 			return;
 		// stream names are bit-rotated left by the key stored in byte 7 (4 in every file seen so far)
 		int key = _data[ 7 ] & 7;
-		var data = _data.AsSpan();
+		ReadOnlySpan<byte> data = _data.AsSpan();
 		int pos = 0;
 		while( pos < data.Length )
 		{
@@ -187,7 +159,6 @@ public sealed class SwStreamStore
 		return new string( chars );
 	}
 
-	/// <summary>Inflates a payload, accepting it only if its size and CRC-32 match the chunk header.</summary>
 	private byte[]? InflateChecked( int start, int length, uint expectedSize, uint expectedCrc )
 	{
 		if( expectedSize > 512 * 1024 * 1024 )
@@ -195,12 +166,12 @@ public sealed class SwStreamStore
 		// DEFLATE max theoretical expansion ratio is ~1032:1
 		if( expectedSize > 1024 * 1024 && (ulong)expectedSize > (ulong)Math.Max( length, 1 ) * 1032 + 1024 )
 			return null;
-		using var input = new MemoryStream( _data, start, length, writable: false );
-		using var inflater = new DeflateStream( input, CompressionMode.Decompress );
+		using MemoryStream input = new( _data, start, length, writable: false );
+		using DeflateStream inflater = new( input, CompressionMode.Decompress );
 		int expected = (int)expectedSize;
 		if( expected <= 1024 * 1024 )
 		{
-			var output = new byte[ expected ];
+			byte[] output = new byte[ expected ];
 			int read = 0;
 			while( read < output.Length )
 			{
@@ -213,7 +184,7 @@ public sealed class SwStreamStore
 				return null; // longer than the header says
 			return Crc32.HashToUInt32( output ) == expectedCrc ? output : null;
 		}
-		using var ms = new MemoryStream( Math.Min( expected, Math.Max( length * 4, 65536 ) ) );
+		using MemoryStream ms = new( Math.Min( expected, Math.Max( length * 4, 65536 ) ) );
 		byte[] buf = new byte[ 65536 ];
 		long total = 0;
 		int chunk;
@@ -246,7 +217,7 @@ public sealed class SwStreamStore
 	{
 		if( _data.Length < 512 )
 			throw new InvalidDataException( "OLE file is shorter than its 512-byte header" );
-		var header = _data.AsSpan( 0, 512 );
+		ReadOnlySpan<byte> header = _data.AsSpan( 0, 512 );
 		ushort sectorShift = BinaryPrimitives.ReadUInt16LittleEndian( header[ 0x1E.. ] );
 		ushort miniShift = BinaryPrimitives.ReadUInt16LittleEndian( header[ 0x20.. ] );
 		if( sectorShift is < 7 or > 16 || miniShift is < 3 or > 16 || miniShift > sectorShift )
@@ -262,7 +233,7 @@ public sealed class SwStreamStore
 		uint difatSectors = BinaryPrimitives.ReadUInt32LittleEndian( header[ 0x48.. ] );
 
 		// sector allocation table: the first 109 FAT sector numbers are in the header, the rest in DIFAT sectors
-		var fatSectorIds = new List<uint>();
+		List<uint> fatSectorIds = [];
 		for( int i = 0; i < 109; i++ )
 			fatSectorIds.Add( BinaryPrimitives.ReadUInt32LittleEndian( header[ ( 0x4C + i * 4 ).. ] ) );
 		uint difat = difatStart;
@@ -271,7 +242,7 @@ public sealed class SwStreamStore
 		{
 			if( !visitedDifat.Add( difat ) )
 				throw new InvalidDataException( "cyclic DIFAT chain in OLE header" );
-			var sector = Sector( difat );
+			ReadOnlySpan<byte> sector = Sector( difat );
 			int perSector = _sectorSize / 4;
 			for( int i = 0; i < perSector - 1 && (uint)fatSectorIds.Count < fatSectors; i++ )
 				fatSectorIds.Add( BinaryPrimitives.ReadUInt32LittleEndian( sector[ ( i * 4 ).. ] ) );
@@ -286,24 +257,24 @@ public sealed class SwStreamStore
 		int fatIdx = 0;
 		for( int f = 0; f < fatCount; f++ )
 		{
-			var sector = Sector( fatSectorIds[ f ] );
+			ReadOnlySpan<byte> sector = Sector( fatSectorIds[ f ] );
 			for( int i = 0; i + 4 <= sector.Length; i += 4 )
 				_fat[ fatIdx++ ] = BinaryPrimitives.ReadUInt32LittleEndian( sector[ i.. ] );
 		}
 
 		if( miniFatSectors > 0 )
 		{
-			var raw = Chain( miniFatStart );
+			byte[] raw = Chain( miniFatStart );
 			_miniFat = new uint[ raw.Length / 4 ];
 			for( int i = 0; i < _miniFat.Length; i++ )
 				_miniFat[ i ] = BinaryPrimitives.ReadUInt32LittleEndian( raw.AsSpan( i * 4 ) );
 		}
 
-		var directory = Chain( directoryStart );
-		var entries = new List<DirEntry>( directory.Length / 128 );
+		byte[] directory = Chain( directoryStart );
+		List<DirEntry> entries = new( directory.Length / 128 );
 		for( int off = 0; off + 128 <= directory.Length; off += 128 )
 		{
-			var e = directory.AsSpan( off, 128 );
+			ReadOnlySpan<byte> e = directory.AsSpan( off, 128 );
 			int nameLength = Math.Max( BinaryPrimitives.ReadUInt16LittleEndian( e[ 0x40.. ] ) - 2, 0 );
 			entries.Add( new DirEntry(
 				Encoding.Unicode.GetString( e[ ..Math.Min( nameLength, 64 ) ] ),
@@ -318,19 +289,17 @@ public sealed class SwStreamStore
 		if( entries.Count == 0 )
 			return;
 
-		var root = entries[ 0 ];
+		DirEntry root = entries[ 0 ];
 		if( root.Start < EndOfChain )
-		{
 			_miniStream = Chain( root.Start, root.Size ) ?? [];
-		}
 
 		// walk the red-black tree of each storage to build "Storage/Stream" paths
-		var visited = new HashSet<uint>();
+		HashSet<uint> visited = [];
 		void Walk( uint index, string prefix )
 		{
 			if( index >= entries.Count || !visited.Add( index ) )
 				return;
-			var entry = entries[ (int)index ];
+			DirEntry entry = entries[ (int)index ];
 			Walk( entry.Left, prefix );
 			string path = prefix + entry.Name;
 			if( entry.Type == 1 )
@@ -357,7 +326,7 @@ public sealed class SwStreamStore
 		{
 			if( size > (uint)_miniStream.Length )
 				return null;
-			var output = new byte[ (int)size ];
+			byte[] output = new byte[ (int)size ];
 			int written = 0;
 			uint sector = start;
 			HashSet<uint> visited = [];
@@ -383,9 +352,9 @@ public sealed class SwStreamStore
 		// 24-byte header (uncompressed size at 16, compressed size at 20), then a zlib stream
 		uint hinted = BinaryPrimitives.ReadUInt32LittleEndian( raw.AsSpan( 16 ) );
 		int capacity = hinted is > 0 and <= 64 * 1024 * 1024 ? (int)hinted : Math.Min( raw.Length * 2, 64 * 1024 );
-		using var input = new MemoryStream( raw, 24, raw.Length - 24, writable: false );
-		using var inflater = new ZLibStream( input, CompressionMode.Decompress );
-		using var output = new MemoryStream( capacity );
+		using MemoryStream input = new( raw, 24, raw.Length - 24, writable: false );
+		using ZLibStream inflater = new( input, CompressionMode.Decompress );
+		using MemoryStream output = new( capacity );
 		inflater.CopyTo( output );
 		return output.ToByteArrayZeroCopy();
 	}
@@ -402,7 +371,7 @@ public sealed class SwStreamStore
 	{
 		long boundedMax = maxBytes >= 0 ? Math.Min( maxBytes, _data.Length ) : _data.Length;
 		int initialCapacity = maxBytes > 0 ? (int)Math.Min( boundedMax, 16 * 1024 * 1024 ) : Math.Min( _sectorSize * 4, Math.Max( _data.Length, 0 ) );
-		using var output = new MemoryStream( initialCapacity );
+		using MemoryStream output = new( initialCapacity );
 		uint sector = start;
 		HashSet<uint> visited = [];
 		for( int guard = 0; sector < EndOfChain && sector != FreeSector && guard <= _fat.Length; guard++ )

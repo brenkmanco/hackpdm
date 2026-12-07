@@ -159,7 +159,7 @@ internal sealed class EntryListColumnManager( Func<bool> isLeft, Action schedule
 		}
 		for( int i = 0; i < _columnWidthCallbacks.Count; i++ )
 		{
-			var (col, token) = _columnWidthCallbacks[ i ];
+			(TableViewColumn col, long token) = _columnWidthCallbacks[ i ];
 			col.UnregisterPropertyChangedCallback( TableViewColumn.WidthProperty, token );
 		}
 		_columnWidthCallbacks.Clear();
@@ -179,14 +179,12 @@ internal sealed class EntryListColumnManager( Func<bool> isLeft, Action schedule
 	private void OnFlyoutOpening( object? sender, object e ) => EnsureGroupByFlyoutsPopulated();
 
 	private void OnEntryColumnWidthChanged( DependencyObject sender, DependencyProperty dp )
-	{
-		if( _applyingColumns || isLeft() )
-			return;
-		SaveColumnSettings();
-		scheduleSave();
-	}
+		=> PersistColumnChanges();
 
 	private void OnEntryColumnsReordered( object? sender, TableViewColumnReorderedEventArgs e )
+		=> PersistColumnChanges();
+
+	private void PersistColumnChanges()
 	{
 		if( _applyingColumns || isLeft() )
 			return;

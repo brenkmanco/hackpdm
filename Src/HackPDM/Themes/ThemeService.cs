@@ -121,35 +121,25 @@ public sealed class ThemeService
 
 	/// <summary>The theme settings as saved, or defaults when they can't be read.</summary>
 	public static ThemeSettings ReadSavedSettings()
-	{
-		try
-		{
-			return UIStorage.IsLoaded
-				? UIStorage.GlobalData.Theme ?? new ThemeSettings()
-				: AppSettingsStore.LoadUiConfig().Theme ?? new ThemeSettings();
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( nameof( ThemeService ), $"Could not read saved theme; falling back to defaults: {ex.Message}", ex );
-			return new ThemeSettings();
-		}
-	}
+		=> ReadSavedSection( static cfg => cfg.Theme, "saved theme; falling back to defaults" );
 
 	public static (PaletteName Palette, FormName Form) ReadSavedTheme() => StartupTheme( ReadSavedSettings() );
 
 	/// <summary>The saved Settings → Accessibility choices, or defaults when they can't be read.</summary>
 	public static AccessibilitySettings ReadSavedAccessibility()
+		=> ReadSavedSection( static cfg => cfg.Accessibility, "accessibility settings" );
+
+	private static T ReadSavedSection<T>( Func<AppUiConfig, T?> selector, string label ) where T : new()
 	{
 		try
 		{
-			return UIStorage.IsLoaded
-				? UIStorage.GlobalData.Accessibility ?? new AccessibilitySettings()
-				: AppSettingsStore.LoadUiConfig().Accessibility ?? new AccessibilitySettings();
+			AppUiConfig config = UIStorage.IsLoaded ? UIStorage.GlobalData : AppSettingsStore.LoadUiConfig();
+			return selector( config ) ?? new T();
 		}
 		catch( Exception ex )
 		{
-			HackLogger.Warn( nameof( ThemeService ), $"Could not read accessibility settings: {ex.Message}", ex );
-			return new AccessibilitySettings();
+			HackLogger.Warn( nameof( ThemeService ), $"Could not read {label}: {ex.Message}", ex );
+			return new T();
 		}
 	}
 
@@ -172,17 +162,15 @@ public sealed class ThemeService
 		bool deferCompactRemoval = false )
 	{
 		var (palette, form) = StartupTheme( savedTheme );
-		AppPalette activePalette = ThemePresets.Palette( palette );
-		IReadOnlyDictionary<string, uint> activeScheme = DisplayScheme( activePalette, savedTheme.OverridesFor( activePalette.IsDark ), accessibility.HighContrastText );
-		IReadOnlyDictionary<string, uint> lightScheme = activePalette.IsDark
-			? DisplayScheme( ThemePresets.Palette( PaletteName.Light ), savedTheme.Light, accessibility.HighContrastText )
-			: activeScheme;
-		IReadOnlyDictionary<string, uint> darkScheme = activePalette.IsDark
-			? activeScheme
-			: DisplayScheme( ThemePresets.Palette( PaletteName.Dark ), savedTheme.Dark, accessibility.HighContrastText );
-
-		ApplyStartupResourcesCore( resources, palette, form, activeScheme, lightScheme, darkScheme, deferCompactRemoval );
-		_startupApplied = ( palette, accessibility.HighContrastText, activeScheme );
+		ApplyStartupResourcesCore(
+			resources,
+			palette,
+			form,
+			savedTheme.OverridesFor( ThemePresets.Palette( palette ).IsDark ),
+			savedTheme.Light,
+			savedTheme.Dark,
+			accessibility.HighContrastText,
+			deferCompactRemoval );
 	}
 
 	/// <summary>Sets up the app resources for a preset before any page loads: colors, corners, panel borders and density.</summary>
@@ -194,29 +182,36 @@ public sealed class ThemeService
 		bool highContrastText = false,
 		bool deferCompactRemoval = false )
 	{
-		AppPalette activePalette = ThemePresets.Palette( palette );
-		IReadOnlyDictionary<string, uint> activeScheme = DisplayScheme( activePalette, overrides, highContrastText );
-		IReadOnlyDictionary<string, uint> lightScheme = activePalette.IsDark
-			? DisplayScheme( ThemePresets.Palette( PaletteName.Light ), null, highContrastText )
-			: activeScheme;
-		IReadOnlyDictionary<string, uint> darkScheme = activePalette.IsDark
-			? activeScheme
-			: DisplayScheme( ThemePresets.Palette( PaletteName.Dark ), null, highContrastText );
-
-		ApplyStartupResourcesCore( resources, palette, form, activeScheme, lightScheme, darkScheme, deferCompactRemoval );
-		_startupApplied = ( palette, highContrastText, activeScheme );
+		ApplyStartupResourcesCore(
+			resources,
+			palette,
+			form,
+			overrides,
+			lightOverrides: null,
+			darkOverrides: null,
+			highContrastText,
+			deferCompactRemoval );
 	}
 
 	private static void ApplyStartupResourcesCore(
 		ResourceDictionary resources,
 		PaletteName palette,
 		FormName form,
-		IReadOnlyDictionary<string, uint> activeScheme,
-		IReadOnlyDictionary<string, uint> lightScheme,
-		IReadOnlyDictionary<string, uint> darkScheme,
+		IReadOnlyDictionary<string, string>? activeOverrides,
+		IReadOnlyDictionary<string, string>? lightOverrides,
+		IReadOnlyDictionary<string, string>? darkOverrides,
+		bool highContrastText,
 		bool deferCompactRemoval )
 	{
 		AppPalette resolvedPalette = ThemePresets.Palette( palette );
+		IReadOnlyDictionary<string, uint> activeScheme = DisplayScheme( resolvedPalette, activeOverrides, highContrastText );
+		IReadOnlyDictionary<string, uint> lightScheme = resolvedPalette.IsDark
+			? DisplayScheme( ThemePresets.Palette( PaletteName.Light ), lightOverrides, highContrastText )
+			: activeScheme;
+		IReadOnlyDictionary<string, uint> darkScheme = resolvedPalette.IsDark
+			? activeScheme
+			: DisplayScheme( ThemePresets.Palette( PaletteName.Dark ), darkOverrides, highContrastText );
+
 		StartupIsDark = resolvedPalette.IsDark;
 		ApplySchemeResources( resources, activeScheme, lightScheme, darkScheme );
 		AppForm f = ThemePresets.Form( form );
@@ -230,6 +225,7 @@ public sealed class ThemeService
 			&& !f.CompactDensity
 			&& resources.MergedDictionaries.FirstOrDefault( d => d.Source?.OriginalString.EndsWith( "Compact.xaml", StringComparison.OrdinalIgnoreCase ) == true ) is { } compact )
 			resources.MergedDictionaries.Remove( compact );
+		_startupApplied = ( palette, highContrastText, activeScheme );
 	}
 
 	/// <summary>A preset's scheme with saved overrides applied; unknown roles and unreadable colors are ignored.</summary>
@@ -470,15 +466,12 @@ public sealed class ThemeService
 		uint selectedPressed = ThemePresets.Blend( 0x1F000000 | layer, selected );
 
 		string targetDictKey = IsDarkActive ? "Dark" : "Light";
-		SetThemeDictionaryBrush( Application.Current.Resources, targetDictKey, "TableViewRowBackgroundSelected", selected );
-		SetThemeDictionaryBrush( Application.Current.Resources, targetDictKey, "TableViewRowBackgroundSelectedPointerOver", selectedHover );
-		SetThemeDictionaryBrush( Application.Current.Resources, targetDictKey, "TableViewRowBackgroundSelectedPressed", selectedPressed );
-
-		if( PresetApplies )
+		ResourceDictionary resources = Application.Current.Resources;
+		foreach( string dictKey in PresetApplies ? [ targetDictKey, "Default" ] : (string[])[ targetDictKey ] )
 		{
-			SetThemeDictionaryBrush( Application.Current.Resources, "Default", "TableViewRowBackgroundSelected", selected );
-			SetThemeDictionaryBrush( Application.Current.Resources, "Default", "TableViewRowBackgroundSelectedPointerOver", selectedHover );
-			SetThemeDictionaryBrush( Application.Current.Resources, "Default", "TableViewRowBackgroundSelectedPressed", selectedPressed );
+			SetThemeDictionaryBrush( resources, dictKey, "TableViewRowBackgroundSelected", selected );
+			SetThemeDictionaryBrush( resources, dictKey, "TableViewRowBackgroundSelectedPointerOver", selectedHover );
+			SetThemeDictionaryBrush( resources, dictKey, "TableViewRowBackgroundSelectedPressed", selectedPressed );
 		}
 
 		static void SetThemeDictionaryBrush( ResourceDictionary root, string themeKey, string key, uint argb )
@@ -531,19 +524,20 @@ public sealed class ThemeService
 	{
 		if( NeedsRestart || !_settings.OverridesFor( _startupDark ).Remove( key ) )
 			return;
-		CancelDeferredThemeChanged();
-		ApplyScheme();
-		UpdateTableRowHighlightBrushes();
-		RefreshOwnedBackgrounds();
-		ThemeChanged?.Invoke();
+		ApplyAndNotifyThemeReset();
 	}
 
 	public void ResetAll()
 	{
 		if( NeedsRestart )
 			return;
-		CancelDeferredThemeChanged();
 		_settings.OverridesFor( _startupDark ).Clear();
+		ApplyAndNotifyThemeReset();
+	}
+
+	private void ApplyAndNotifyThemeReset()
+	{
+		CancelDeferredThemeChanged();
 		ApplyScheme();
 		UpdateTableRowHighlightBrushes();
 		RefreshOwnedBackgrounds();
@@ -564,18 +558,15 @@ public sealed class ThemeService
 
 	public void Save()
 	{
-		FlushDeferredThemeChanged();
-		_savedSettings = ThemeLogic.CloneSettings( _settings );
-		UIStorage.GlobalData.Theme = ThemeLogic.CloneSettings( _settings );
+		ThemeSettings snapshot = PrepareSaveSnapshot();
+		_savedSettings = snapshot;
 		UIStorage.Save();
 	}
 
 	public async Task SaveAsync()
 	{
-		FlushDeferredThemeChanged();
-		ThemeSettings snapshot = ThemeLogic.CloneSettings( _settings );
 		ThemeSettings previousGlobal = UIStorage.GlobalData.Theme;
-		UIStorage.GlobalData.Theme = ThemeLogic.CloneSettings( snapshot );
+		ThemeSettings snapshot = PrepareSaveSnapshot();
 		try
 		{
 			await UIStorage.SaveAsync();
@@ -586,6 +577,14 @@ public sealed class ThemeService
 			UIStorage.GlobalData.Theme = previousGlobal;
 			throw;
 		}
+	}
+
+	private ThemeSettings PrepareSaveSnapshot()
+	{
+		FlushDeferredThemeChanged();
+		ThemeSettings snapshot = ThemeLogic.CloneSettings( _settings );
+		UIStorage.GlobalData.Theme = ThemeLogic.CloneSettings( snapshot );
+		return snapshot;
 	}
 
 	private void ScheduleCoalescedThemeChanged()

@@ -10,15 +10,27 @@
 		<ResourceDictionary>
 			<ResourceDictionary.MergedDictionaries>
 				<controls:XamlControlsResources />
-				<!--  Material + Uno Toolkit theme. Its colors come from the active preset (ThemePresets, matching the Figma
-				     "HackPDM colors" variables), set at startup by ThemeService.ApplyStartupResources.  -->
+				<!--  Material + Uno Toolkit theme; colors are set at startup by ThemeService.ApplyStartupResources  -->
 				<MaterialToolkitTheme xmlns="using:Uno.Toolkit.UI.Material" />
 				<!--  Other merged dictionaries here  -->
 				<ResourceDictionary Source="ms-appx:///Microsoft.UI.Xaml/DensityStyles/Compact.xaml" />
 				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableView.xaml" />
 				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableViewColumnHeader.xaml" />
-				<!--  shared HackPDM styles (Figma Components page); after the theme and TableView so its keys win  -->
+				<!--  shared HackPDM styles; after the theme and TableView so its keys win  -->
 				<ResourceDictionary Source="ms-appx:///Styles/HackControls.xaml" />
+				<!--  global value converters resolved by DetailCellTemplates and feature pages  -->
+				<ResourceDictionary>
+					<common:FileSizeConverter x:Key="FileSizeFormatter" />
+					<common:LocalDateTimeConverter x:Key="LocalDateFormatter" />
+					<common:OperatorConverter x:Key="OperationConverter" />
+					<common:HexToBrushConverter x:Key="HexToBrush" />
+					<common:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+					<common:TypeIconConverter x:Key="TypeIcon" />
+					<common:StatusIconConverter x:Key="StatusIcon" />
+					<common:FileStatusDescriptionConverter x:Key="StatusDescription" />
+					<common:StatusRowBackgroundConverter x:Key="StatusRowBackground" />
+					<common:StatusTextBrushConverter x:Key="StatusTextBrush" />
+				</ResourceDictionary>
 				<!--  detail-table cell templates shared by the file manager and the dependency graph  -->
 				<common:DetailCellTemplates />
 			</ResourceDictionary.MergedDictionaries>
@@ -74,7 +86,7 @@
 			     sets Uno's default text font in HackApp()  -->
 			<FontFamily x:Key="ContentControlThemeFontFamily">ms-appx:///Uno.Fonts.Roboto/Fonts/Roboto-Regular.ttf#Roboto</FontFamily>
 			<!--
-				Table typography and heights for every TableView grid, from the Penpot "File table row" component:
+				Table typography and heights for every TableView grid:
 				header 36px with 12px medium labels (Label medium), rows 36px with 14px text (Body medium).
 				The keys keep their old "Compact" names because views refer to them.
 			-->
@@ -96,7 +108,7 @@
 				<!--  rows 36 (min 32) and 14px text, resized by Settings → Accessibility (Text size, row spacing)  -->
 				<Setter Property="common:RowSizing.BaseHeight" Value="36" />
 				<Setter Property="common:RowSizing.BaseFontSize" Value="14" />
-				<!--  Penpot tables have no grid lines: rows are separated by space, the header by its tint  -->
+				<!--  rows are separated by space, the header by its tint  -->
 				<Setter Property="GridLinesVisibility" Value="None" />
 				<Setter Property="HeaderGridLinesVisibility" Value="None" />
 				<Setter Property="ColumnHeaderStyle" Value="{StaticResource CompactTableViewColumnHeaderStyle}" />

@@ -1,4 +1,3 @@
-using System;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
@@ -64,13 +63,8 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 			}
 			finally
 			{
-				if( value != IntPtr.Zero )
-				{
-					NativeMemory.Clear( (void*)value, (nuint)System.Text.Encoding.UTF8.GetByteCount( secret ) );
-					Marshal.FreeCoTaskMem( value );
-				}
-				if( label != IntPtr.Zero )
-					Marshal.FreeCoTaskMem( label );
+				FreeUtf8( value, System.Text.Encoding.UTF8.GetByteCount( secret ) );
+				FreeUtf8( label );
 			}
 		} );
 	}
@@ -131,39 +125,36 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 			{
 				if( attributes != IntPtr.Zero )
 					g_hash_table_unref( attributes );
-				if( key != IntPtr.Zero )
-					Marshal.FreeCoTaskMem( key );
-				if( value != IntPtr.Zero )
-					Marshal.FreeCoTaskMem( value );
+				FreeUtf8( key );
+				FreeUtf8( value );
 			}
 		}
 	}
 
-	internal static bool IsServiceUnavailableError( string? message )
+	private static void FreeUtf8( IntPtr ptr, int clearByteCount = 0 )
 	{
-		if( string.IsNullOrWhiteSpace( message ) )
-			return false;
-		if( message.Contains( "cancel", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "locked", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "dismiss", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "denied", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "timeout", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "timed out", StringComparison.OrdinalIgnoreCase ) )
-			return false;
-
-		return message.Contains( "was not provided by any .service files", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "ServiceUnknown", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "NameHasNoOwner", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "No such service", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "autolaunch", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "dbus-launch", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "dbus-daemon", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "DBUS_SESSION_BUS_ADDRESS", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "No session bus", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "Cannot connect to", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "Failed to connect to socket", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "Connection refused", StringComparison.OrdinalIgnoreCase );
+		if( ptr == IntPtr.Zero )
+			return;
+		if( clearByteCount > 0 )
+			NativeMemory.Clear( (void*)ptr, (nuint)clearByteCount );
+		Marshal.FreeCoTaskMem( ptr );
 	}
+
+	private static readonly string[] TransientMarkers = [ "cancel", "locked", "dismiss", "denied", "timeout", "timed out" ];
+	private static readonly string[] UnavailableMarkers =
+	[
+		"was not provided by any .service files", "ServiceUnknown", "NameHasNoOwner", "No such service",
+		"autolaunch", "dbus-launch", "dbus-daemon", "DBUS_SESSION_BUS_ADDRESS",
+		"No session bus", "Cannot connect to", "Failed to connect to socket", "Connection refused",
+	];
+
+	private static bool ContainsAny( string text, string[] markers )
+		=> Array.Exists( markers, marker => text.Contains( marker, StringComparison.OrdinalIgnoreCase ) );
+
+	internal static bool IsServiceUnavailableError( string? message )
+		=> !string.IsNullOrWhiteSpace( message )
+			&& !ContainsAny( message, TransientMarkers )
+			&& ContainsAny( message, UnavailableMarkers );
 
 	// under Gate
 	private static bool EnsureLoaded()

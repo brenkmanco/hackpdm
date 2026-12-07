@@ -73,16 +73,6 @@ public static class WindowStateTracker
 		}
 	}
 
-	public static async Task FlushAllTrackedLayoutsAsync( CancellationToken ct = default )
-	{
-		if( UiDispatcher.Current.HasThreadAccess )
-			CaptureAllTrackedLayouts();
-		else
-			await UiDispatcher.Current.RunAsync( CaptureAllTrackedLayouts, ct ).ConfigureAwait( false );
-
-		await UIStorage.FlushAsync( ct ).ConfigureAwait( false );
-	}
-
 	internal static IDisposable RegisterLayoutCapture( Action capture )
 	{
 		ArgumentNullException.ThrowIfNull( capture );
@@ -150,25 +140,14 @@ public static class WindowStateTracker
 			if( Environment.TickCount64 < _suppressUntilTick )
 				return;
 
-			OverlappedPresenterState state = OverlappedPresenterState.Restored;
-			try
-			{
-				if( sender.Presenter is OverlappedPresenter overlapped )
-					state = overlapped.State;
-			}
-			catch
-			{
-			}
-
+			OverlappedPresenterState state = GetPresenterState( sender );
 			if( state == OverlappedPresenterState.Minimized )
 				return;
 
 			WindowConfigData cfg = GetOrCreateConfig( PresetKey );
 			if( state == OverlappedPresenterState.Maximized )
 			{
-				_lastMaximized = true;
-				cfg.IsMaximized = true;
-				cfg.HasSavedPosition = true;
+				MarkMaximized( cfg );
 				ScheduleSave();
 				return;
 			}
@@ -176,38 +155,23 @@ public static class WindowStateTracker
 			_lastMaximized = false;
 			cfg.IsMaximized = false;
 
-			double scale = WindowPresetService.GetDpiScale( _window );
-			var pos = sender.Position;
-			var px = X11WindowInterop.ClientSize( _window, sender.Size );
-			int dipW = px.Width > 0 ? WindowPresetPolicy.PhysicalToDip( px.Width, scale ) : 0;
-			int dipH = px.Height > 0 ? WindowPresetPolicy.PhysicalToDip( px.Height, scale ) : 0;
-			(int minW, int minH) = WindowPresetPolicy.MinimumDimensionsFor( PresetKey );
+			var (pos, dipW, dipH, minW, minH) = GetDipMetrics( sender );
 			bool validSize = dipW >= minW && dipH >= minH;
 
 			if( args.DidSizeChange && validSize && !MatchesProgrammaticSize( dipW, dipH ) )
 			{
 				_lastProgrammaticDipSize = null;
-				cfg.PositionAndSize = ( pos.X, pos.Y, dipW, dipH );
-				cfg.HasSavedSize = true;
-				cfg.HasSavedPosition = true;
-				_lastNormalBounds = ( pos.X, pos.Y, dipW, dipH );
-				_hasLastNormalBounds = true;
+				RecordBounds( cfg, pos.X, pos.Y, dipW, dipH, saveSize: true );
 			}
 			else if( args.DidPositionChange )
 			{
 				int keptW = cfg.PositionAndSize.z > 0 ? cfg.PositionAndSize.z : ( validSize ? dipW : 900 );
 				int keptH = cfg.PositionAndSize.w > 0 ? cfg.PositionAndSize.w : ( validSize ? dipH : 620 );
-				cfg.PositionAndSize = ( pos.X, pos.Y, keptW, keptH );
-				cfg.HasSavedPosition = true;
-				_lastNormalBounds = ( pos.X, pos.Y, keptW, keptH );
-				_hasLastNormalBounds = true;
+				RecordBounds( cfg, pos.X, pos.Y, keptW, keptH, saveSize: false );
 			}
 			else if( args.DidPresenterChange && validSize && !MatchesProgrammaticSize( dipW, dipH ) )
 			{
-				cfg.PositionAndSize = ( pos.X, pos.Y, dipW, dipH );
-				cfg.HasSavedPosition = true;
-				_lastNormalBounds = ( pos.X, pos.Y, dipW, dipH );
-				_hasLastNormalBounds = true;
+				RecordBounds( cfg, pos.X, pos.Y, dipW, dipH, saveSize: false );
 			}
 
 			ScheduleSave();
@@ -224,16 +188,7 @@ public static class WindowStateTracker
 			{
 				if( _window.AppWindow is { } appWindow )
 				{
-					OverlappedPresenterState state = OverlappedPresenterState.Restored;
-					try
-					{
-						if( appWindow.Presenter is OverlappedPresenter overlapped )
-							state = overlapped.State;
-					}
-					catch
-					{
-					}
-
+					OverlappedPresenterState state = GetPresenterState( appWindow );
 					if( state == OverlappedPresenterState.Minimized )
 					{
 						cfg.IsMaximized = _lastMaximized;
@@ -244,21 +199,13 @@ public static class WindowStateTracker
 
 					if( state == OverlappedPresenterState.Maximized )
 					{
-						_lastMaximized = true;
-						cfg.IsMaximized = true;
-						cfg.HasSavedPosition = true;
+						MarkMaximized( cfg );
 						if( save )
 							UIStorage.SaveSafe();
 						return;
 					}
 
-					double scale = WindowPresetService.GetDpiScale( _window );
-					var pos = appWindow.Position;
-					var px = X11WindowInterop.ClientSize( _window, appWindow.Size );
-					int dipW = px.Width > 0 ? WindowPresetPolicy.PhysicalToDip( px.Width, scale ) : 0;
-					int dipH = px.Height > 0 ? WindowPresetPolicy.PhysicalToDip( px.Height, scale ) : 0;
-					(int minW, int minH) = WindowPresetPolicy.MinimumDimensionsFor( PresetKey );
-
+					var (pos, dipW, dipH, minW, minH) = GetDipMetrics( appWindow );
 					WindowPresetPolicy.ApplyCapturedBounds(
 						cfg,
 						PresetKey,
@@ -287,6 +234,47 @@ public static class WindowStateTracker
 
 			if( save )
 				UIStorage.SaveSafe();
+		}
+
+		private static OverlappedPresenterState GetPresenterState( AppWindow appWindow )
+		{
+			try
+			{
+				if( appWindow.Presenter is OverlappedPresenter overlapped )
+					return overlapped.State;
+			}
+			catch
+			{
+			}
+			return OverlappedPresenterState.Restored;
+		}
+
+		private (Windows.Graphics.PointInt32 Pos, int DipW, int DipH, int MinW, int MinH) GetDipMetrics( AppWindow appWindow )
+		{
+			double scale = WindowPresetService.GetDpiScale( _window );
+			Windows.Graphics.PointInt32 pos = appWindow.Position;
+			Windows.Graphics.SizeInt32 px = X11WindowInterop.ClientSize( _window, appWindow.Size );
+			int dipW = px.Width > 0 ? WindowPresetPolicy.PhysicalToDip( px.Width, scale ) : 0;
+			int dipH = px.Height > 0 ? WindowPresetPolicy.PhysicalToDip( px.Height, scale ) : 0;
+			(int minW, int minH) = WindowPresetPolicy.MinimumDimensionsFor( PresetKey );
+			return ( pos, dipW, dipH, minW, minH );
+		}
+
+		private void MarkMaximized( WindowConfigData cfg )
+		{
+			_lastMaximized = true;
+			cfg.IsMaximized = true;
+			cfg.HasSavedPosition = true;
+		}
+
+		private void RecordBounds( WindowConfigData cfg, int x, int y, int width, int height, bool saveSize )
+		{
+			cfg.PositionAndSize = ( x, y, width, height );
+			cfg.HasSavedPosition = true;
+			if( saveSize )
+				cfg.HasSavedSize = true;
+			_lastNormalBounds = ( x, y, width, height );
+			_hasLastNormalBounds = true;
 		}
 
 		private static WindowConfigData GetOrCreateConfig( string key )

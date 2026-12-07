@@ -5,56 +5,48 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:tv="using:WinUI.TableView"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-	xmlns:conv="using:HackPDM.Common"
-	xmlns:controls="using:HackPDM.Common"
+	xmlns:common="using:HackPDM.Common"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	xmlns:rep="using:HackPDM.Core.Services"
-	xmlns:types="using:HackPDM.Common"
 	xmlns:ut="using:Uno.Themes"
 	xmlns:utu="using:Uno.Toolkit.UI"
 	Background="{ThemeResource BackgroundBrush}"
-	mc:Ignorable="d pp">
-
-
+	mc:Ignorable="d">
 
 	<Page.Resources>
-		<!--  Converter  -->
-		<conv:FileSizeConverter x:Key="FileSizeFormatter" />
-		<conv:LocalDateTimeConverter x:Key="LocalDateFormatter" />
-		<conv:TypeIconConverter x:Key="TypeIcon" />
-		<conv:StatusIconConverter x:Key="StatusIcon" />
-		<conv:FileStatusDescriptionConverter x:Key="StatusDescription" />
-		<conv:StatusRowBackgroundConverter x:Key="StatusRowBackground" />
-		<conv:StatusTextBrushConverter x:Key="StatusTextBrush" />
-		<!--  Icon Column Template  -->
-		<DataTemplate x:Key="IconCellTemplate" x:DataType="rep:EntryRow">
-			<Canvas
-				Width="28"
-				Height="22"
-				Margin="0,0,4,0"
-				VerticalAlignment="Center"
-				ToolTipService.ToolTip="{x:Bind Status, Converter={StaticResource StatusDescription}}">
-				<Image
-					Canvas.Left="0"
-					Canvas.Top="1"
-					Width="20"
-					Height="20"
-					Source="{x:Bind Type, Converter={StaticResource TypeIcon}}" />
-				<Image
-					Canvas.Left="10"
-					Canvas.Top="0"
-					Width="14"
-					Height="14"
-					Source="{x:Bind Status, Converter={StaticResource StatusIcon}}"
-					Stretch="UniformToFill" />
-			</Canvas>
-		</DataTemplate>
+		<Style
+			x:Key="FileManagerTableStyle"
+			BasedOn="{StaticResource CompactTableViewStyle}"
+			TargetType="common:EntryTableView">
+			<Setter Property="AutoGenerateColumns" Value="False" />
+			<Setter Property="IsReadOnly" Value="True" />
+			<Setter Property="SelectionMode" Value="Single" />
+			<Setter Property="SelectionUnit" Value="Row" />
+			<Setter Property="ShowDragRectangle" Value="False" />
+		</Style>
+		<Style
+			x:Key="ChangesCardBorderStyle"
+			BasedOn="{StaticResource HackPaneTintedStyle}"
+			TargetType="Border">
+			<Setter Property="Padding" Value="10" />
+			<Setter Property="CornerRadius" Value="12" />
+		</Style>
+		<Style
+			x:Key="GroupedSortColumnButtonStyle"
+			BasedOn="{StaticResource GroupedSortHeaderButtonStyle}"
+			TargetType="Button">
+			<Setter Property="HorizontalAlignment" Value="Stretch" />
+			<Setter Property="HorizontalContentAlignment" Value="Left" />
+		</Style>
+		<Style x:Key="SummaryStripTextStyle" TargetType="TextBlock">
+			<Setter Property="VerticalAlignment" Value="Center" />
+			<Setter Property="Foreground" Value="{ThemeResource OnSurfaceVariantBrush}" />
+		</Style>
+
 		<!--  Status Column Template  -->
 		<DataTemplate x:Key="StatusCellTemplate" x:DataType="rep:EntryRow">
 			<TextBlock
-				Padding="4,0,4,0"
-				VerticalAlignment="Center"
+				Style="{StaticResource EntryCellTextBlockStyle}"
 				FontWeight="SemiBold"
 				Foreground="{x:Bind Status, Converter={StaticResource StatusTextBrush}}"
 				Text="{x:Bind StatusText}"
@@ -63,68 +55,39 @@
 		<!--  Size Column Template  -->
 		<DataTemplate x:Key="SizeCellTemplate" x:DataType="rep:EntryRow">
 			<TextBlock
+				Style="{StaticResource EntryCellTextBlockStyle}"
 				Padding="5,0,5,0"
 				HorizontalAlignment="Right"
-				VerticalAlignment="Center"
 				Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}"
 				TextAlignment="Right" />
 		</DataTemplate>
 		<!--  Compiled Entry / Changes Cell Templates  -->
 		<DataTemplate x:Key="EntryNameCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock
-				Padding="4,0,4,0"
-				VerticalAlignment="Center"
-				Text="{x:Bind Name}"
-				TextTrimming="CharacterEllipsis" />
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Name}" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryTypeCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock
-				Padding="4,0,4,0"
-				VerticalAlignment="Center"
-				Text="{x:Bind Type}"
-				TextTrimming="CharacterEllipsis" />
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Type}" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryCheckoutCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock
-				Padding="4,0,4,0"
-				VerticalAlignment="Center"
-				Text="{x:Bind CheckoutText}"
-				TextTrimming="CharacterEllipsis" />
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind CheckoutText}" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryLocalDateCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock
-				Padding="4,0,4,0"
-				VerticalAlignment="Center"
-				Text="{x:Bind LocalDate, Converter={StaticResource LocalDateFormatter}}" />
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind LocalDate, Converter={StaticResource LocalDateFormatter}}" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryRemoteDateCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock
-				Padding="4,0,4,0"
-				VerticalAlignment="Center"
-				Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}" />
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryFullNameCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock
-				Padding="4,0,4,0"
-				VerticalAlignment="Center"
-				Text="{x:Bind FullName}"
-				TextTrimming="CharacterEllipsis" />
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind FullName}" />
 		</DataTemplate>
 		<DataTemplate x:Key="ChangesStatusCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock
-				Padding="4,0,4,0"
-				VerticalAlignment="Center"
-				Text="{x:Bind Status, Converter={StaticResource StatusDescription}}"
-				TextTrimming="CharacterEllipsis" />
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Status, Converter={StaticResource StatusDescription}}" />
 		</DataTemplate>
 		<DataTemplate x:Key="ChangesSizeCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock
-				Padding="4,0,4,0"
-				VerticalAlignment="Center"
-				Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}" />
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}" />
 		</DataTemplate>
 		<!--  Grouped Entry List Templates  -->
-		<DataTemplate x:Key="GroupHeaderTemplate" x:DataType="types:EntryGroupHeader">
+		<DataTemplate x:Key="GroupHeaderTemplate" x:DataType="common:EntryGroupHeader">
 			<Border
 				Margin="0,4,0,2"
 				Padding="10,6"
@@ -132,12 +95,7 @@
 				BorderBrush="{ThemeResource OutlineVariantBrush}"
 				BorderThickness="1"
 				CornerRadius="4">
-				<Grid ColumnSpacing="8">
-					<Grid.ColumnDefinitions>
-						<ColumnDefinition Width="Auto" />
-						<ColumnDefinition Width="*" />
-						<ColumnDefinition Width="Auto" />
-					</Grid.ColumnDefinitions>
+				<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
 					<FontIcon
 						Grid.Column="0"
 						VerticalAlignment="Center"
@@ -163,7 +121,7 @@
 				</Grid>
 			</Border>
 		</DataTemplate>
-		<controls:GroupedEntryColumnWidths x:Key="GroupedColWidths" />
+		<common:GroupedEntryColumnWidths x:Key="GroupedColWidths" />
 		<DataTemplate x:Key="GroupedEntryRowTemplate" x:DataType="rep:EntryRow">
 			<Grid
 				MinHeight="26"
@@ -180,78 +138,55 @@
 					<ColumnDefinition Width="{Binding LocalDate, Source={StaticResource GroupedColWidths}}" />
 					<ColumnDefinition Width="{Binding RemoteDate, Source={StaticResource GroupedColWidths}}" />
 				</Grid.ColumnDefinitions>
-				<Canvas
+				<ContentPresenter
 					Grid.Column="0"
-					Width="28"
-					Height="22"
-					VerticalAlignment="Center"
-					ToolTipService.ToolTip="{x:Bind Status, Converter={StaticResource StatusDescription}}">
-					<Image
-						Canvas.Left="0"
-						Canvas.Top="1"
-						Width="20"
-						Height="20"
-						Source="{x:Bind Type, Converter={StaticResource TypeIcon}}" />
-					<Image
-						Canvas.Left="10"
-						Canvas.Top="0"
-						Width="14"
-						Height="14"
-						Source="{x:Bind Status, Converter={StaticResource StatusIcon}}"
-						Stretch="UniformToFill" />
-				</Canvas>
+					Content="{x:Bind}"
+					ContentTemplate="{StaticResource IconCellTemplate}" />
 				<TextBlock
 					Grid.Column="1"
-					VerticalAlignment="Center"
-					Text="{x:Bind Name}"
-					TextTrimming="CharacterEllipsis" />
+					Style="{StaticResource CompactCellTextBlockStyle}"
+					Text="{x:Bind Name}" />
 				<TextBlock
 					Grid.Column="2"
-					VerticalAlignment="Center"
-					Text="{x:Bind Type}"
-					TextTrimming="CharacterEllipsis" />
+					Style="{StaticResource CompactCellTextBlockStyle}"
+					Text="{x:Bind Type}" />
 				<TextBlock
 					Grid.Column="3"
 					HorizontalAlignment="Right"
-					VerticalAlignment="Center"
+					Style="{StaticResource DetailCellTextBlockStyle}"
 					Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}"
 					TextAlignment="Right" />
 				<TextBlock
 					Grid.Column="4"
-					VerticalAlignment="Center"
+					Style="{StaticResource CompactCellTextBlockStyle}"
 					FontWeight="SemiBold"
 					Foreground="{x:Bind Status, Converter={StaticResource StatusTextBrush}}"
 					Text="{x:Bind StatusText}"
-					TextTrimming="CharacterEllipsis"
 					ToolTipService.ToolTip="{x:Bind Status, Converter={StaticResource StatusDescription}}" />
 				<TextBlock
 					Grid.Column="5"
-					VerticalAlignment="Center"
-					Text="{x:Bind CheckoutText}"
-					TextTrimming="CharacterEllipsis" />
+					Style="{StaticResource CompactCellTextBlockStyle}"
+					Text="{x:Bind CheckoutText}" />
 				<TextBlock
 					Grid.Column="6"
-					VerticalAlignment="Center"
-					Text="{x:Bind LocalDate, Converter={StaticResource LocalDateFormatter}}"
-					TextTrimming="CharacterEllipsis" />
+					Style="{StaticResource CompactCellTextBlockStyle}"
+					Text="{x:Bind LocalDate, Converter={StaticResource LocalDateFormatter}}" />
 				<TextBlock
 					Grid.Column="7"
-					VerticalAlignment="Center"
-					Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}"
-					TextTrimming="CharacterEllipsis" />
+					Style="{StaticResource CompactCellTextBlockStyle}"
+					Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}" />
 			</Grid>
 		</DataTemplate>
-		<controls:EntryGroupTemplateSelector
+		<common:EntryGroupTemplateSelector
 			x:Key="EntryGroupTemplateSelector"
 			EntryRowTemplate="{StaticResource GroupedEntryRowTemplate}"
 			GroupHeaderTemplate="{StaticResource GroupHeaderTemplate}" />
 		<!--
-			Material look for this screen, built from the Figma file "HackPDM — Uno Material Design"
-			(frames "File Manager — Light" / "— Dark"). Colors come from the active color preset (ThemePresets);
+			Material look for this screen. Colors come from the active color preset (ThemePresets);
 			pane corners and borders from the shape style (HackPanel* resources). Shared button, chip, tab, table and
 			tree styles are in Styles/HackControls.xaml.
 		-->
-		<!--  plain text on this page: Material body size (Penpot "Body medium"); keeps the theme's color  -->
+		<!--  plain text on this page: keeps the theme's color  -->
 		<Style TargetType="TextBlock">
 			<Setter Property="FontSize" Value="14" />
 			<Setter Property="FontWeight" Value="Normal" />
@@ -261,27 +196,15 @@
 	<Grid
 		Margin="12"
 		CornerRadius="{StaticResource HackPanelCornerRadius}"
+		RowDefinitions="Auto,*"
 		RowSpacing="12">
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="*" />
-		</Grid.RowDefinitions>
 
 		<!--  Top Header Area (Breadcrumb Bar + Optional Resume Banner)  -->
-		<Grid Grid.Row="0" RowSpacing="8">
-			<Grid.RowDefinitions>
-				<RowDefinition Height="Auto" />
-				<RowDefinition Height="Auto" />
-			</Grid.RowDefinitions>
+		<Grid Grid.Row="0" RowDefinitions="Auto,Auto" RowSpacing="8">
 
 			<!--  Top Folder Navigation & Breadcrumb Bar  -->
-			<Border pp:Id="fm.toolbar" Grid.Row="0" Style="{StaticResource HackToolbarStyle}">
-			<Grid ColumnSpacing="4">
-				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="Auto" />
-					<ColumnDefinition Width="*" />
-					<ColumnDefinition Width="Auto" />
-				</Grid.ColumnDefinitions>
+			<Border Grid.Row="0" Style="{StaticResource HackToolbarStyle}">
+			<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
 
 				<!--  Pane Toggle & Up Navigation (Figma: icon buttons)  -->
 				<StackPanel
@@ -318,7 +241,7 @@
 					VerticalAlignment="Center"
 					ItemsSource="{x:Bind BreadcrumbPath}">
 					<BreadcrumbBar.ItemTemplate>
-						<DataTemplate x:DataType="types:TreeData">
+						<DataTemplate x:DataType="common:TreeData">
 							<StackPanel
 								Padding="0,2"
 								Orientation="Horizontal"
@@ -404,16 +327,16 @@
 						ToolTipService.ToolTip="Rearrange or dock workspace panels">
 						<Button.Flyout>
 							<MenuFlyout>
-								<MenuFlyoutItem Click="PresetBalanced_Click" Text="Balanced (Folders Left · Details Bottom)" />
-								<MenuFlyoutItem Click="PresetRightInspector_Click" Text="Widescreen (Inspector Right)" />
-								<MenuFlyoutItem Click="PresetRightSidebar_Click" Text="Sidebar Right (Folders Right)" />
-								<MenuFlyoutItem Click="PresetFocusEntries_Click" Text="Focus Files (Maximize List)" />
+								<MenuFlyoutItem Click="ApplyPreset_Click" Tag="Balanced" Text="Balanced (Folders Left · Details Bottom)" />
+								<MenuFlyoutItem Click="ApplyPreset_Click" Tag="RightInspector" Text="Widescreen (Inspector Right)" />
+								<MenuFlyoutItem Click="ApplyPreset_Click" Tag="RightSidebar" Text="Sidebar Right (Folders Right)" />
+								<MenuFlyoutItem Click="ApplyPreset_Click" Tag="FocusEntries" Text="Focus Files (Maximize List)" />
 								<MenuFlyoutSeparator />
 								<ToggleMenuFlyoutItem x:Name="MenuShowFolders" Click="MenuTogglePane_Click" Text="Folders Panel" />
 								<ToggleMenuFlyoutItem x:Name="MenuShowDetails" Click="MenuTogglePane_Click" Text="Details Inspector" />
 								<ToggleMenuFlyoutItem x:Name="MenuShowPreview" Click="MenuTogglePane_Click" Text="Preview Panel" />
 								<MenuFlyoutSeparator />
-								<MenuFlyoutItem Click="PresetBalanced_Click" Text="Reset Default Layout" />
+								<MenuFlyoutItem Click="ApplyPreset_Click" Tag="Balanced" Text="Reset Default Layout" />
 							</MenuFlyout>
 						</Button.Flyout>
 					</Button>
@@ -472,24 +395,14 @@
 		<!--  Rearrangeable & Dockable Workspace Container  -->
 		<Grid x:Name="WorkspaceGrid" Grid.Row="1">
 			<!--  Folders Pane Card  -->
-			<Border pp:Id="fm.foldersPane"
+			<Border
 				x:Name="FoldersPaneCard"
 				Style="{StaticResource HackPaneTintedStyle}"
 				CornerRadius="{StaticResource HackPanelCornerRadius}">
-				<Grid>
-					<Grid.RowDefinitions>
-						<RowDefinition Height="Auto" />
-						<RowDefinition Height="Auto" />
-						<RowDefinition Height="*" />
-						<RowDefinition Height="Auto" />
-					</Grid.RowDefinitions>
+				<Grid RowDefinitions="Auto,Auto,*,Auto">
 
 					<!--  Folders Header (the title is the drag handle) + Tree and Dock Actions  -->
-					<Grid Grid.Row="0" Padding="16,12,8,4">
-						<Grid.ColumnDefinitions>
-							<ColumnDefinition Width="*" />
-							<ColumnDefinition Width="Auto" />
-						</Grid.ColumnDefinitions>
+					<Grid Grid.Row="0" Padding="16,12,8,4" ColumnDefinitions="*,Auto">
 						<Grid
 							x:Name="FoldersDragGrip"
 							Grid.Column="0"
@@ -497,10 +410,11 @@
 							PointerCanceled="PaneGrip_PointerCaptureLost"
 							PointerCaptureLost="PaneGrip_PointerCaptureLost"
 							PointerMoved="PaneGrip_PointerMoved"
-							PointerPressed="FoldersGrip_PointerPressed"
+							PointerPressed="PaneGrip_PointerPressed"
 							PointerReleased="PaneGrip_PointerReleased"
+							Tag="Folders"
 							ToolTipService.ToolTip="Drag to dock Folders Left or Right">
-							<TextBlock pp:Id="fm.foldersTitle"
+							<TextBlock
 								VerticalAlignment="Center"
 								Style="{StaticResource HackPaneTitleStyle}"
 								Text="Folders" />
@@ -516,28 +430,16 @@
 								ToolTipService.ToolTip="Show or hide tree branching guide lines">
 								<FontIcon FontSize="13" Glyph="&#xE8FD;" />
 								<ut:ControlExtensions.AlternateContent>
-									<FontIcon
-										FontSize="13"
-										Foreground="{ThemeResource PrimaryBrush}"
-										Glyph="&#xE8FD;" />
+									<FontIcon FontSize="13" Foreground="{ThemeResource PrimaryBrush}" Glyph="&#xE8FD;" />
 								</ut:ControlExtensions.AlternateContent>
 							</ToggleButton>
-							<Button
-								Click="ExpandAllFolders_Click"
-								Style="{StaticResource PaneIconButtonStyle}"
-								ToolTipService.ToolTip="Expand all folders">
+							<Button Click="ExpandAllFolders_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Expand all folders">
 								<FontIcon FontSize="14" Glyph="&#xE70D;" />
 							</Button>
-							<Button
-								Click="CollapseAllFolders_Click"
-								Style="{StaticResource PaneIconButtonStyle}"
-								ToolTipService.ToolTip="Collapse all folders">
+							<Button Click="CollapseAllFolders_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Collapse all folders">
 								<FontIcon FontSize="14" Glyph="&#xE70E;" />
 							</Button>
-							<Button
-								Click="Refresh_Click"
-								Style="{StaticResource PaneIconButtonStyle}"
-								ToolTipService.ToolTip="Refresh folder tree (F5)">
+							<Button Click="Refresh_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Refresh folder tree (F5)">
 								<FontIcon FontSize="14" Glyph="&#xE72C;" />
 							</Button>
 							<Button Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Dock options">
@@ -555,14 +457,7 @@
 					</Grid>
 
 					<!--  Quick Folder Filter (Figma: outlined text field with a search icon)  -->
-					<Grid
-						Grid.Row="1"
-						Margin="8,4,8,4"
-						ColumnSpacing="4">
-						<Grid.ColumnDefinitions>
-							<ColumnDefinition Width="*" />
-							<ColumnDefinition Width="Auto" />
-						</Grid.ColumnDefinitions>
+					<Grid Grid.Row="1" Margin="8,4,8,4" ColumnDefinitions="*,Auto" ColumnSpacing="4">
 						<TextBox
 							x:Name="FolderFilterBox"
 							Grid.Column="0"
@@ -592,80 +487,53 @@
 							Margin="8,0"
 							Padding="0,4"
 							VerticalAlignment="Stretch"
-							BorderThickness="0"
 							CanDragItems="False"
-							ScrollViewer.HorizontalScrollBarVisibility="Auto"
-							ScrollViewer.VerticalScrollBarVisibility="Auto"
+							Style="{StaticResource HackFolderTreeViewStyle}"
 							Visibility="Visible">
-								<TreeView.Resources>
-									<Thickness x:Key="TreeViewItemPresenterPadding">0,0,0,0</Thickness>
-									<Thickness x:Key="TreeViewItemPresenterMargin">0,0,0,0</Thickness>
-									<x:Double x:Key="TreeViewItemIndent">16</x:Double>
-									<x:Double x:Key="TreeViewItemMinHeight">32</x:Double>
-									<x:Double x:Key="TreeViewItemExpandCollapseChevronFontSize">11</x:Double>
-								</TreeView.Resources>
 							<TreeView.ContextFlyout>
 								<MenuFlyout>
-									<MenuFlyoutItem Text="Download Latest (All)"
-										Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
-									<MenuFlyoutSubItem x:Name="TreeDownload" Text="Download Options"
-										IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
-										<MenuFlyoutItem Text="All"
-										Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
-										<MenuFlyoutItem Text="Top Directory"
-										Command="{x:Bind ViewModel.GetLatestDirectoryTopCommand}" />
+									<MenuFlyoutItem Text="Download Latest (All)" Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
+									<MenuFlyoutSubItem x:Name="TreeDownload" Text="Download Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+										<MenuFlyoutItem Text="All" Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
+										<MenuFlyoutItem Text="Top Directory" Command="{x:Bind ViewModel.GetLatestDirectoryTopCommand}" />
 									</MenuFlyoutSubItem>
 									<MenuFlyoutSeparator />
-									<MenuFlyoutItem Text="Checkout"
-										Command="{x:Bind ViewModel.CheckoutDirectoryCommand}" />
-									<MenuFlyoutItem Text="Undo Checkout"
-										Command="{x:Bind ViewModel.UndoCheckoutDirectoryCommand}" />
+									<MenuFlyoutItem Text="Checkout" Command="{x:Bind ViewModel.CheckoutDirectoryCommand}" />
+									<MenuFlyoutItem Text="Undo Checkout" Command="{x:Bind ViewModel.UndoCheckoutDirectoryCommand}" />
 									<MenuFlyoutSeparator />
-									<MenuFlyoutItem Text="Commit"
-										Command="{x:Bind ViewModel.CommitDirectoryCommand}" />
+									<MenuFlyoutItem Text="Commit" Command="{x:Bind ViewModel.CommitDirectoryCommand}" />
 									<MenuFlyoutSeparator />
-									<MenuFlyoutSubItem Text="Delete"
-										IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
-										<MenuFlyoutItem Text="Local"
-										Command="{x:Bind ViewModel.LocalDeleteDirectoryCommand}" />
-										<MenuFlyoutItem Text="Logical"
-										Command="{x:Bind ViewModel.LogicalDeleteDirectoryCommand}" />
+									<MenuFlyoutSubItem Text="Delete" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+										<MenuFlyoutItem Text="Local" Command="{x:Bind ViewModel.LocalDeleteDirectoryCommand}" />
+										<MenuFlyoutItem Text="Logical" Command="{x:Bind ViewModel.LogicalDeleteDirectoryCommand}" />
 									</MenuFlyoutSubItem>
-									<MenuFlyoutItem Text="Restore All"
-										Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
-									<MenuFlyoutSubItem x:Name="TreeUndelete" Text="Restore Options"
-										IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
-										<MenuFlyoutItem Text="All"
-										Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
-										<MenuFlyoutItem Text="Top Directory"
-										Command="{x:Bind ViewModel.RestoreDirectoryCommand}" />
+									<MenuFlyoutItem Text="Restore All" Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
+									<MenuFlyoutSubItem x:Name="TreeUndelete" Text="Restore Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+										<MenuFlyoutItem Text="All" Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
+										<MenuFlyoutItem Text="Top Directory" Command="{x:Bind ViewModel.RestoreDirectoryCommand}" />
 									</MenuFlyoutSubItem>
 									<MenuFlyoutSeparator />
-									<MenuFlyoutItem Text="Open Directory"
-										Command="{x:Bind ViewModel.OpenDirectoryCommand}" />
+									<MenuFlyoutItem Text="Open Directory" Command="{x:Bind ViewModel.OpenDirectoryCommand}" />
 								</MenuFlyout>
 							</TreeView.ContextFlyout>
 							<TreeView.ItemTemplate>
-								<DataTemplate x:DataType="types:TreeData">
+								<DataTemplate x:DataType="common:TreeData">
 									<TreeViewItem
-										controls:RowSizing.BaseHeight="32"
-										Margin="0"
-										Padding="0"
-										HorizontalContentAlignment="Stretch"
-										VerticalContentAlignment="Stretch"
+										common:RowSizing.BaseHeight="32"
 										CornerRadius="16"
 										IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
 										Loaded="TreeViewItem_Loaded"
+										Style="{StaticResource HackFolderTreeViewItemStyle}"
 										ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
 										<StackPanel
 											VerticalAlignment="Stretch"
 											Orientation="Horizontal">
-											<controls:TreeBranchGuides
+											<common:TreeBranchGuides
 												VerticalAlignment="Stretch"
 												BranchRevision="{x:Bind BranchRevision, Mode=OneWay}"
 												IndentWidth="16"
 												NodeData="{x:Bind}" />
-											<controls:FolderIcon
+											<common:FolderIcon
 												Margin="0,0,6,0"
 												VerticalAlignment="Center"
 												IconSize="20"
@@ -763,22 +631,18 @@
 			</Border>
 
 			<!--  Splitter: Folders <-> Workspace  -->
-			<controls:PaneSplitter
+			<common:PaneSplitter
 				x:Name="FoldersSplitter"
 				DragCompleted="OnSplitterDragCompleted"
 				DragDelta="FoldersSplitter_DragDelta"
 				Orientation="Vertical" />
 			<!--  Primary File List Card  -->
-			<Border pp:Id="fm.fileList"
+			<Border
 				x:Name="EntriesPaneCard"
 				Style="{StaticResource HackPaneOutlinedStyle}"
 				BorderThickness="{StaticResource HackPanelBorderThickness}"
 				CornerRadius="{StaticResource HackPanelCornerRadius}">
-				<Grid>
-					<Grid.RowDefinitions>
-						<RowDefinition Height="*" />
-						<RowDefinition Height="Auto" />
-					</Grid.RowDefinitions>
+				<Grid RowDefinitions="*,Auto">
 
 					<!--  TabView for file lists + view-option chips (Figma: Tab strip / View options)  -->
 					<TabView
@@ -798,21 +662,21 @@
 									Content="Grouped"
 									IsChecked="{x:Bind ViewModel.IsGroupingEnabled, Mode=TwoWay}"
 									CanRemove="False"
-								Style="{StaticResource FilterChipStyle}"
+									Style="{StaticResource FilterChipStyle}"
 									ToolTipService.ToolTip="Group entries by status or property" />
 								<utu:Chip
 									x:Name="ShowInactive"
 									Content="Inactive"
 									IsChecked="{x:Bind ViewModel.ShowInactive, Mode=TwoWay}"
 									CanRemove="False"
-								Style="{StaticResource FilterChipStyle}"
+									Style="{StaticResource FilterChipStyle}"
 									ToolTipService.ToolTip="Show deleted/inactive files" />
 								<utu:Chip
 									x:Name="Anchor"
 									Checked="Anchor_Checked"
 									Content="Pin"
 									CanRemove="False"
-								Style="{StaticResource FilterChipStyle}"
+									Style="{StaticResource FilterChipStyle}"
 									ToolTipService.ToolTip="Keep window always on top"
 									Unchecked="Anchor_Checked" />
 								<Button
@@ -868,17 +732,14 @@
 							IsClosable="False">
 							<Grid HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
 								<!--  headers and widths come from the saved column settings (ApplyColumnSettings), matched by SortMemberPath  -->
-								<controls:EntryTableView
+								<common:EntryTableView
 									x:Name="OdooEntryList"
 									x:Load="{x:Bind ViewModel.IsFlatTableLoaded, Mode=OneWay}"
 									VerticalAlignment="Stretch"
 									VerticalContentAlignment="Stretch"
-									AutoGenerateColumns="False"
 									CanSortColumns="True"
-									IsReadOnly="True"
 									SelectionMode="Extended"
-									SelectionUnit="Row"
-									ShowDragRectangle="False">
+									Style="{StaticResource FileManagerTableStyle}">
 									<tv:TableView.Columns>
 										<tv:TableViewTemplateColumn
 											Width="38"
@@ -898,8 +759,7 @@
 									<tv:TableView.ContextFlyout>
 										<MenuFlyout>
 											<MenuFlyoutItem Text="Open" Command="{x:Bind ViewModel.OpenSelectedCommand}" />
-											<MenuFlyoutSubItem x:Name="EntryOpen" Text="Open Options"
-												IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+											<MenuFlyoutSubItem x:Name="EntryOpen" Text="Open Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 												<MenuFlyoutItem Text="Preview Latest Remote" Command="{x:Bind ViewModel.OpenSelectedLatestRemoteCommand}" />
 												<MenuFlyoutItem Text="Latest Local" Command="{x:Bind ViewModel.OpenSelectedLatestLocalCommand}" />
 												<MenuFlyoutItem Text="File Directory" Command="{x:Bind ViewModel.OpenSelectedFoldersCommand}" />
@@ -918,38 +778,29 @@
 											<MenuFlyoutItem Text="Upload Preview Image" Command="{x:Bind ViewModel.UploadPreviewImageCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Delete Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
-											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete Options"
-												IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 												<MenuFlyoutItem Text="Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
 												<MenuFlyoutItem Text="Logical" Command="{x:Bind ViewModel.LogicalDeleteSelectedCommand}" />
 												<MenuFlyoutItem Text="Permanent" Command="{x:Bind ViewModel.PermanentDeleteSelectedCommand}" />
 											</MenuFlyoutSubItem>
 										</MenuFlyout>
 									</tv:TableView.ContextFlyout>
-								</controls:EntryTableView>
+								</common:EntryTableView>
 
 								<!--  Grouped entry list (used on non-Windows targets where TableView.GroupDescriptions is unavailable)  -->
 								<Grid
 									x:Name="GroupedEntryContainer"
 									x:Load="{x:Bind ViewModel.IsGroupedListLoaded, Mode=OneWay}"
 									Background="{ThemeResource SurfaceBrush}"
+									RowDefinitions="Auto,Auto,*"
 									Visibility="Collapsed">
-									<Grid.RowDefinitions>
-										<RowDefinition Height="Auto" />
-										<RowDefinition Height="Auto" />
-										<RowDefinition Height="*" />
-									</Grid.RowDefinitions>
 									<Border
 										Grid.Row="0"
 										Padding="8,4"
 										Background="{ThemeResource HackSurfaceContainerLowBrush}"
 										BorderBrush="{ThemeResource OutlineVariantBrush}"
 										BorderThickness="0,0,0,1">
-										<Grid ColumnSpacing="8">
-											<Grid.ColumnDefinitions>
-												<ColumnDefinition Width="*" />
-												<ColumnDefinition Width="Auto" />
-											</Grid.ColumnDefinitions>
+										<Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
 											<StackPanel
 												Grid.Column="0"
 												VerticalAlignment="Center"
@@ -977,16 +828,10 @@
 														<MenuFlyout x:Name="GroupByToolbarFlyout" />
 													</Button.Flyout>
 												</Button>
-												<Button
-													Click="ExpandAllGroups_Click"
-													Style="{StaticResource PaneIconButtonStyle}"
-													ToolTipService.ToolTip="Expand all groups">
+												<Button Click="ExpandAllGroups_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Expand all groups">
 													<FontIcon FontSize="12" Glyph="&#xE70D;" />
 												</Button>
-												<Button
-													Click="CollapseAllGroups_Click"
-													Style="{StaticResource PaneIconButtonStyle}"
-													ToolTipService.ToolTip="Collapse all groups">
+												<Button Click="CollapseAllGroups_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Collapse all groups">
 													<FontIcon FontSize="12" Glyph="&#xE70E;" />
 												</Button>
 											</StackPanel>
@@ -997,7 +842,7 @@
 										Padding="14,3,6,3"
 										BorderBrush="{ThemeResource OutlineVariantBrush}"
 										BorderThickness="0,0,0,1">
-										<Grid controls:RowSizing.ScalesColumns="True" ColumnSpacing="8">
+										<Grid common:RowSizing.ScalesColumns="True" ColumnSpacing="8">
 											<Grid.ColumnDefinitions>
 												<ColumnDefinition Width="36" />
 												<ColumnDefinition Width="*" MinWidth="160" />
@@ -1008,13 +853,13 @@
 												<ColumnDefinition Width="140" />
 												<ColumnDefinition Width="140" />
 											</Grid.ColumnDefinitions>
-											<Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="GroupedSortColumn_Click" Content="Name" Style="{StaticResource GroupedSortHeaderButtonStyle}" Tag="Name" />
-											<Button Grid.Column="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="GroupedSortColumn_Click" Content="Type" Style="{StaticResource GroupedSortHeaderButtonStyle}" Tag="Type" />
-											<Button Grid.Column="3" HorizontalAlignment="Stretch" HorizontalContentAlignment="Right" Click="GroupedSortColumn_Click" Content="Size" Style="{StaticResource GroupedSortHeaderButtonStyle}" Tag="Size" />
-											<Button Grid.Column="4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="GroupedSortColumn_Click" Content="Status" Style="{StaticResource GroupedSortHeaderButtonStyle}" Tag="Status" />
-											<Button Grid.Column="5" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="GroupedSortColumn_Click" Content="Checkout" Style="{StaticResource GroupedSortHeaderButtonStyle}" Tag="Checkout" />
-											<Button Grid.Column="6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="GroupedSortColumn_Click" Content="Local Date" Style="{StaticResource GroupedSortHeaderButtonStyle}" Tag="LocalDate" />
-											<Button Grid.Column="7" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="GroupedSortColumn_Click" Content="Remote Date" Style="{StaticResource GroupedSortHeaderButtonStyle}" Tag="RemoteDate" />
+											<Button Grid.Column="1" Click="GroupedSortColumn_Click" Content="Name" Style="{StaticResource GroupedSortColumnButtonStyle}" Tag="Name" />
+											<Button Grid.Column="2" Click="GroupedSortColumn_Click" Content="Type" Style="{StaticResource GroupedSortColumnButtonStyle}" Tag="Type" />
+											<Button Grid.Column="3" HorizontalContentAlignment="Right" Click="GroupedSortColumn_Click" Content="Size" Style="{StaticResource GroupedSortColumnButtonStyle}" Tag="Size" />
+											<Button Grid.Column="4" Click="GroupedSortColumn_Click" Content="Status" Style="{StaticResource GroupedSortColumnButtonStyle}" Tag="Status" />
+											<Button Grid.Column="5" Click="GroupedSortColumn_Click" Content="Checkout" Style="{StaticResource GroupedSortColumnButtonStyle}" Tag="Checkout" />
+											<Button Grid.Column="6" Click="GroupedSortColumn_Click" Content="Local Date" Style="{StaticResource GroupedSortColumnButtonStyle}" Tag="LocalDate" />
+											<Button Grid.Column="7" Click="GroupedSortColumn_Click" Content="Remote Date" Style="{StaticResource GroupedSortColumnButtonStyle}" Tag="RemoteDate" />
 										</Grid>
 									</Border>
 									<ListView
@@ -1034,8 +879,8 @@
 												     virtualizing panel realize every item to fill the viewport (5 900 containers for 2 000 rows)  -->
 												<Setter Property="MinHeight" Value="26" />
 												<!--  26 and 14px text, resized by Settings → Accessibility (Text size, row spacing)  -->
-												<Setter Property="controls:RowSizing.BaseHeight" Value="26" />
-												<Setter Property="controls:RowSizing.BaseFontSize" Value="14" />
+												<Setter Property="common:RowSizing.BaseHeight" Value="26" />
+												<Setter Property="common:RowSizing.BaseFontSize" Value="14" />
 												<Setter Property="Template">
 													<Setter.Value>
 														<ControlTemplate TargetType="ListViewItem">
@@ -1166,24 +1011,11 @@
 									x:Name="ChangesTabContent"
 									Padding="8"
 									x:Load="{x:Bind ViewModel.IsChangesTabLoaded, Mode=OneWay}"
+									ColumnDefinitions="*,*"
 									ColumnSpacing="10">
-								<Grid.ColumnDefinitions>
-									<ColumnDefinition Width="*" />
-									<ColumnDefinition Width="*" />
-								</Grid.ColumnDefinitions>
 
-								<Border
-									Grid.Column="0"
-									Padding="10"
-									Background="{ThemeResource HackSurfaceContainerLowBrush}"
-									BorderBrush="{ThemeResource OutlineVariantBrush}"
-									BorderThickness="0"
-									CornerRadius="12">
-									<Grid RowSpacing="8">
-										<Grid.RowDefinitions>
-											<RowDefinition Height="Auto" />
-											<RowDefinition Height="*" />
-										</Grid.RowDefinitions>
+								<Border Grid.Column="0" Style="{StaticResource ChangesCardBorderStyle}">
+									<Grid RowDefinitions="Auto,*" RowSpacing="8">
 										<Grid ColumnDefinitions="*,Auto">
 											<TextBlock
 												VerticalAlignment="Center"
@@ -1195,37 +1027,23 @@
 												Content="Commit Folder"
 												Style="{StaticResource FilledTonalButtonStyle}" />
 										</Grid>
-										<controls:EntryTableView
+										<common:EntryTableView
 											x:Name="HackChangesList"
 											Grid.Row="1"
-											AutoGenerateColumns="False"
-											IsReadOnly="True"
 											ItemsSource="{x:Bind ViewModel.LocalChanges}"
-											SelectionMode="Single"
-											SelectionUnit="Row"
-											ShowDragRectangle="False">
+											Style="{StaticResource FileManagerTableStyle}">
 											<tv:TableView.Columns>
 												<tv:TableViewTemplateColumn Width="130" CellTemplate="{StaticResource EntryNameCellTemplate}" Header="File Name" />
 												<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ChangesStatusCellTemplate}" Header="Status" />
 												<tv:TableViewTemplateColumn Width="78" CellTemplate="{StaticResource ChangesSizeCellTemplate}" Header="Size" />
 												<tv:TableViewTemplateColumn Width="152" CellTemplate="{StaticResource EntryLocalDateCellTemplate}" Header="Local Date" />
 											</tv:TableView.Columns>
-										</controls:EntryTableView>
+										</common:EntryTableView>
 									</Grid>
 								</Border>
 
-								<Border
-									Grid.Column="1"
-									Padding="10"
-									Background="{ThemeResource HackSurfaceContainerLowBrush}"
-									BorderBrush="{ThemeResource OutlineVariantBrush}"
-									BorderThickness="0"
-									CornerRadius="12">
-									<Grid RowSpacing="8">
-										<Grid.RowDefinitions>
-											<RowDefinition Height="Auto" />
-											<RowDefinition Height="*" />
-										</Grid.RowDefinitions>
+								<Border Grid.Column="1" Style="{StaticResource ChangesCardBorderStyle}">
+									<Grid RowDefinitions="Auto,*" RowSpacing="8">
 										<Grid ColumnDefinitions="*,Auto">
 											<TextBlock
 												VerticalAlignment="Center"
@@ -1237,22 +1055,18 @@
 												Command="{x:Bind ViewModel.GetLatestDirectoryTopCommand}"
 												Content="Download Folder" />
 										</Grid>
-										<controls:EntryTableView
+										<common:EntryTableView
 											x:Name="OdooChangesList"
 											Grid.Row="1"
-											AutoGenerateColumns="False"
-											IsReadOnly="True"
 											ItemsSource="{x:Bind ViewModel.RemoteChanges}"
-											SelectionMode="Single"
-											SelectionUnit="Row"
-											ShowDragRectangle="False">
+											Style="{StaticResource FileManagerTableStyle}">
 											<tv:TableView.Columns>
 												<tv:TableViewTemplateColumn Width="130" CellTemplate="{StaticResource EntryNameCellTemplate}" Header="File Name" />
 												<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ChangesStatusCellTemplate}" Header="Status" />
 												<tv:TableViewTemplateColumn Width="78" CellTemplate="{StaticResource ChangesSizeCellTemplate}" Header="Size" />
 												<tv:TableViewTemplateColumn Width="152" CellTemplate="{StaticResource EntryRemoteDateCellTemplate}" Header="Remote Date" />
 											</tv:TableView.Columns>
-										</controls:EntryTableView>
+										</common:EntryTableView>
 									</Grid>
 								</Border>
 								</Grid>
@@ -1276,24 +1090,14 @@
 									VerticalAlignment="Center"
 									FontWeight="SemiBold"
 									Text="{x:Bind ViewModel.EntriesLabel, Mode=OneWay}" />
-								<TextBlock
-									VerticalAlignment="Center"
-									Foreground="{ThemeResource OnSurfaceVariantBrush}"
-									Text="{x:Bind ViewModel.EntriesLabelModified, Mode=OneWay}" />
-								<TextBlock
-									VerticalAlignment="Center"
-									Foreground="{ThemeResource OnSurfaceVariantBrush}"
-									Text="{x:Bind ViewModel.EntriesLabelLocal, Mode=OneWay}" />
-								<TextBlock
-									VerticalAlignment="Center"
-									Foreground="{ThemeResource OnSurfaceVariantBrush}"
-									Text="{x:Bind ViewModel.EntriesLabelRemote, Mode=OneWay}" />
+								<TextBlock Style="{StaticResource SummaryStripTextStyle}" Text="{x:Bind ViewModel.EntriesLabelModified, Mode=OneWay}" />
+								<TextBlock Style="{StaticResource SummaryStripTextStyle}" Text="{x:Bind ViewModel.EntriesLabelLocal, Mode=OneWay}" />
+								<TextBlock Style="{StaticResource SummaryStripTextStyle}" Text="{x:Bind ViewModel.EntriesLabelRemote, Mode=OneWay}" />
 							</StackPanel>
 							<TextBlock
 								Grid.Column="1"
 								HorizontalAlignment="Right"
-								VerticalAlignment="Center"
-								Foreground="{ThemeResource OnSurfaceVariantBrush}"
+								Style="{StaticResource SummaryStripTextStyle}"
 								Text="{x:Bind ViewModel.SelectionLabel, Mode=OneWay}"
 								TextTrimming="CharacterEllipsis" />
 						</Grid>
@@ -1302,7 +1106,7 @@
 			</Border>
 
 			<!--  Splitter: Entries <-> Details+Preview Inspector Host  -->
-			<controls:PaneSplitter
+			<common:PaneSplitter
 				x:Name="InspectorSplitter"
 				DragCompleted="OnSplitterDragCompleted"
 				DragDelta="InspectorSplitter_DragDelta"
@@ -1311,13 +1115,12 @@
 			<!--  Dockable Inspector Host (Details + Preview, horizontal when Bottom or vertical when Right)  -->
 			<Grid x:Name="DetailsAndPreviewHost">
 				<!--  Details Inspector Card  -->
-				<Border pp:Id="fm.details"
+				<Border
 					x:Name="DetailsPaneCard"
 					Style="{StaticResource HackPaneOutlinedStyle}"
 					BorderThickness="{StaticResource HackPanelBorderThickness}"
 					CornerRadius="{StaticResource HackPanelCornerRadius}">
 					<Grid>
-						<Grid>
 							<TabView
 								x:Name="VersionTabs"
 								x:Load="{x:Bind ViewModel.IsInspectorLoaded, Mode=OneWay}"
@@ -1330,7 +1133,7 @@
 								</TabView.Resources>
 								<!--  Drag handle for docking the Inspector (was the "Inspector" header row)  -->
 								<TabView.TabStripHeader>
-									<Grid
+									<Border
 										x:Name="DetailsDragGrip"
 										Padding="12,0,4,0"
 										VerticalAlignment="Stretch"
@@ -1338,31 +1141,17 @@
 										PointerCanceled="PaneGrip_PointerCaptureLost"
 										PointerCaptureLost="PaneGrip_PointerCaptureLost"
 										PointerMoved="PaneGrip_PointerMoved"
-										PointerPressed="DetailsGrip_PointerPressed"
+										PointerPressed="PaneGrip_PointerPressed"
 										PointerReleased="PaneGrip_PointerReleased"
+										Tag="Details"
 										ToolTipService.ToolTip="Drag to dock Inspector Bottom or Right">
-										<Grid
-											Width="8"
-											Height="12"
+										<FontIcon
 											VerticalAlignment="Center"
-											Opacity="0.6">
-											<Grid.ColumnDefinitions>
-												<ColumnDefinition Width="*" />
-												<ColumnDefinition Width="*" />
-											</Grid.ColumnDefinitions>
-											<Grid.RowDefinitions>
-												<RowDefinition Height="*" />
-												<RowDefinition Height="*" />
-												<RowDefinition Height="*" />
-											</Grid.RowDefinitions>
-											<Ellipse Grid.Row="0" Grid.Column="0" Width="2" Height="2" Fill="{ThemeResource OnSurfaceVariantBrush}" />
-											<Ellipse Grid.Row="0" Grid.Column="1" Width="2" Height="2" Fill="{ThemeResource OnSurfaceVariantBrush}" />
-											<Ellipse Grid.Row="1" Grid.Column="0" Width="2" Height="2" Fill="{ThemeResource OnSurfaceVariantBrush}" />
-											<Ellipse Grid.Row="1" Grid.Column="1" Width="2" Height="2" Fill="{ThemeResource OnSurfaceVariantBrush}" />
-											<Ellipse Grid.Row="2" Grid.Column="0" Width="2" Height="2" Fill="{ThemeResource OnSurfaceVariantBrush}" />
-											<Ellipse Grid.Row="2" Grid.Column="1" Width="2" Height="2" Fill="{ThemeResource OnSurfaceVariantBrush}" />
-										</Grid>
-									</Grid>
+											FontSize="12"
+											Foreground="{ThemeResource OnSurfaceVariantBrush}"
+											Glyph="&#xE76F;"
+											Opacity="0.6" />
+									</Border>
 								</TabView.TabStripHeader>
 								<TabView.TabStripFooter>
 									<StackPanel
@@ -1370,10 +1159,7 @@
 										HorizontalAlignment="Right"
 										VerticalAlignment="Center"
 										Orientation="Horizontal">
-										<Button
-											Click="ToggleInspectorDock_Click"
-											Style="{StaticResource PaneIconButtonStyle}"
-											ToolTipService.ToolTip="Switch Inspector between Bottom and Right dock">
+										<Button Click="ToggleInspectorDock_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Switch Inspector between Bottom and Right dock">
 											<FontIcon FontSize="13" Glyph="&#xE8A9;" />
 										</Button>
 										<Button Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Inspector dock options">
@@ -1388,25 +1174,18 @@
 												</MenuFlyout>
 											</Button.Flyout>
 										</Button>
-										<Button
-											Click="HideDetailsPane_Click"
-											Style="{StaticResource PaneIconButtonStyle}"
-											ToolTipService.ToolTip="Hide Inspector">
+										<Button Click="HideDetailsPane_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Hide Inspector">
 											<FontIcon FontSize="14" Glyph="&#xE711;" />
 										</Button>
 									</StackPanel>
 								</TabView.TabStripFooter>
 								<TabViewItem x:Name="HistoryTab" Header="History" IsClosable="False">
 									<Grid>
-									<controls:EntryTableView
+									<common:EntryTableView
 										x:Name="OdooHistory"
 										x:Load="{x:Bind ViewModel.IsHistoryTabLoaded, Mode=OneWay}"
-										AutoGenerateColumns="False"
-										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OHistories}"
-										SelectionMode="Single"
-										SelectionUnit="Row"
-										ShowDragRectangle="False">
+										Style="{StaticResource FileManagerTableStyle}">
 										<tv:TableView.Columns>
 											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource HistoryVersionCellTemplate}" Header="Version" />
 											<tv:TableViewTemplateColumn Width="135" CellTemplate="{StaticResource HistoryModUserCellTemplate}" Header="Mod User" />
@@ -1416,89 +1195,67 @@
 										</tv:TableView.Columns>
 										<tv:TableView.ContextFlyout>
 											<MenuFlyout>
-												<MenuFlyoutItem Text="Download (Conflict Check)"
-													Command="{x:Bind ViewModel.DownloadHistoryCommand}" />
-												<MenuFlyoutSubItem x:Name="HistoryDownload" Text="Download Options"
-													IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
-													<MenuFlyoutItem Text="Temporary"
-													Command="{x:Bind ViewModel.DownloadHistoryToTempCommand}" />
-													<MenuFlyoutItem Text="Overwrite"
-													Command="{x:Bind ViewModel.DownloadHistoryOverwriteCommand}" />
+												<MenuFlyoutItem Text="Download (Conflict Check)" Command="{x:Bind ViewModel.DownloadHistoryCommand}" />
+												<MenuFlyoutSubItem x:Name="HistoryDownload" Text="Download Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+													<MenuFlyoutItem Text="Temporary" Command="{x:Bind ViewModel.DownloadHistoryToTempCommand}" />
+													<MenuFlyoutItem Text="Overwrite" Command="{x:Bind ViewModel.DownloadHistoryOverwriteCommand}" />
 												</MenuFlyoutSubItem>
-												<MenuFlyoutSubItem Text="Open"
-													IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
-													<MenuFlyoutItem Text="Temporary"
-													Command="{x:Bind ViewModel.OpenHistoryFromTempCommand}" />
-													<MenuFlyoutItem Text="Overwrite"
-													Command="{x:Bind ViewModel.OpenHistoryOverwriteCommand}" />
+												<MenuFlyoutSubItem Text="Open" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+													<MenuFlyoutItem Text="Temporary" Command="{x:Bind ViewModel.OpenHistoryFromTempCommand}" />
+													<MenuFlyoutItem Text="Overwrite" Command="{x:Bind ViewModel.OpenHistoryOverwriteCommand}" />
 												</MenuFlyoutSubItem>
-												<MenuFlyoutItem Text="Move to Temporary"
-													Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
-												<MenuFlyoutSubItem x:Name="HistoryMove" Text="Move Options"
-													IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
-													<MenuFlyoutItem Text="Temporary"
-													Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
-													<MenuFlyoutItem Text="Overwrite"
-													Command="{x:Bind ViewModel.MoveHistoryToWorkingCommand}" />
+												<MenuFlyoutItem Text="Move to Temporary" Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
+												<MenuFlyoutSubItem x:Name="HistoryMove" Text="Move Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+													<MenuFlyoutItem Text="Temporary" Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
+													<MenuFlyoutItem Text="Overwrite" Command="{x:Bind ViewModel.MoveHistoryToWorkingCommand}" />
 												</MenuFlyoutSubItem>
 											</MenuFlyout>
 										</tv:TableView.ContextFlyout>
-									</controls:EntryTableView>
+									</common:EntryTableView>
 									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="ParentTab" Header="Where Used" IsClosable="False">
 									<Grid>
-									<controls:EntryTableView
+									<common:EntryTableView
 										x:Name="OdooParents"
 										x:Load="{x:Bind ViewModel.IsParentTabLoaded, Mode=OneWay}"
-										AutoGenerateColumns="False"
 										CanSortColumns="False"
-										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OParents}"
 										RowDetailsVisibilityMode="Collapsed"
-										SelectionMode="Single"
-										SelectionUnit="Row"
-										ShowDragRectangle="False">
+										Style="{StaticResource FileManagerTableStyle}">
 										<tv:TableView.Columns>
 											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource ParentVersionCellTemplate}" Header="Version" />
 											<tv:TableViewTemplateColumn Width="220" CellTemplate="{StaticResource ParentNameCellTemplate}" Header="Name" />
 											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ParentPathCellTemplate}" Header="Folder Path" />
 										</tv:TableView.Columns>
-									</controls:EntryTableView>
+									</common:EntryTableView>
 									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="ChildTab" Header="Dependents" IsClosable="False">
 									<Grid>
-									<controls:EntryTableView
+									<common:EntryTableView
 										x:Name="OdooChildren"
 										x:Load="{x:Bind ViewModel.IsChildTabLoaded, Mode=OneWay}"
-										AutoGenerateColumns="False"
-										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OChildren}"
 										RowDetailsVisibilityMode="Collapsed"
 										SelectionMode="Extended"
-										SelectionUnit="Row"
-										ShowDragRectangle="False">
+										Style="{StaticResource FileManagerTableStyle}">
 										<tv:TableView.Columns>
 											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource ChildVersionCellTemplate}" Header="Version" />
 											<tv:TableViewTemplateColumn Width="220" CellTemplate="{StaticResource ChildNameCellTemplate}" Header="Name" />
 											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ChildPathCellTemplate}" Header="Folder Path" />
 										</tv:TableView.Columns>
-									</controls:EntryTableView>
+									</common:EntryTableView>
 									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="PropertiesTab" Header="Properties" IsClosable="False">
 									<Grid>
-									<controls:EntryTableView
+									<common:EntryTableView
 										x:Name="OdooPropertiesTable"
 										x:Load="{x:Bind ViewModel.IsPropertiesTabLoaded, Mode=OneWay}"
-										AutoGenerateColumns="False"
-										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OProperties}"
 										RowDetailsVisibilityMode="Collapsed"
-										SelectionMode="Single"
-										SelectionUnit="Row"
-										ShowDragRectangle="False">
+										Style="{StaticResource FileManagerTableStyle}">
 										<tv:TableView.Columns>
 											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyVersionCellTemplate}" Header="Version" />
 											<tv:TableViewTemplateColumn Width="160" CellTemplate="{StaticResource PropertyNameCellTemplate}" Header="Property" />
@@ -1506,21 +1263,17 @@
 											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyTypeCellTemplate}" Header="Type" />
 											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource PropertyValueCellTemplate}" Header="Value" />
 										</tv:TableView.Columns>
-									</controls:EntryTableView>
+									</common:EntryTableView>
 									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="InfoTab" Header="Info" IsClosable="False">
 									<Grid>
-									<controls:EntryTableView
+									<common:EntryTableView
 										x:Name="OdooInfoTable"
 										x:Load="{x:Bind ViewModel.IsInfoTabLoaded, Mode=OneWay}"
-										AutoGenerateColumns="False"
-										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OVersions}"
 										RowDetailsVisibilityMode="Collapsed"
-										SelectionMode="Single"
-										SelectionUnit="Row"
-										ShowDragRectangle="False">
+										Style="{StaticResource FileManagerTableStyle}">
 										<tv:TableView.Columns>
 											<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource VersionIdCellTemplate}" Header="Version Id" />
 											<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource VersionFileSizeCellTemplate}" Header="File Size" />
@@ -1532,7 +1285,7 @@
 											<tv:TableViewTemplateColumn Width="180" CellTemplate="{StaticResource VersionChecksumCellTemplate}" Header="Checksum" />
 											<tv:TableViewTemplateColumn Width="260" CellTemplate="{StaticResource VersionOdooPathCellTemplate}" Header="Odoo Complete Path" />
 										</tv:TableView.Columns>
-									</controls:EntryTableView>
+									</common:EntryTableView>
 									</Grid>
 								</TabViewItem>
 							</TabView>
@@ -1542,36 +1295,27 @@
 								IsHitTestVisible="False"
 								IsIndeterminate="{x:Bind ViewModel.IsDetailsLoading, Mode=OneWay}"
 								Visibility="{x:Bind ViewModel.IsDetailsLoading, Mode=OneWay}" />
-						</Grid>
 					</Grid>
 				</Border>
 
 				<!--  Splitter: Details <-> Preview  -->
-				<controls:PaneSplitter
+				<common:PaneSplitter
 					x:Name="DetailsPreviewSplitter"
 					DragCompleted="OnSplitterDragCompleted"
 					DragDelta="DetailsPreviewSplitter_DragDelta"
 					Orientation="Vertical" />
 
 				<!--  Preview Card  -->
-				<Border pp:Id="fm.previewPane"
+				<Border
 					x:Name="PreviewPaneCard"
 					HorizontalAlignment="Stretch"
 					VerticalAlignment="Stretch"
 					Style="{StaticResource HackPaneTintedStyle}"
 					CornerRadius="{StaticResource HackPanelCornerRadius}">
-					<Grid>
-						<Grid.RowDefinitions>
-							<RowDefinition Height="Auto" />
-							<RowDefinition Height="*" />
-						</Grid.RowDefinitions>
+					<Grid RowDefinitions="Auto,*">
 
 						<!--  Preview Header (the title is the drag handle) + PiP + Dock Actions  -->
-						<Grid Grid.Row="0" Padding="16,12,8,0">
-							<Grid.ColumnDefinitions>
-								<ColumnDefinition Width="*" />
-								<ColumnDefinition Width="Auto" />
-							</Grid.ColumnDefinitions>
+						<Grid Grid.Row="0" Padding="16,12,8,0" ColumnDefinitions="*,Auto">
 							<Grid
 								x:Name="PreviewDragGrip"
 								Grid.Column="0"
@@ -1579,10 +1323,11 @@
 								PointerCanceled="PaneGrip_PointerCaptureLost"
 								PointerCaptureLost="PaneGrip_PointerCaptureLost"
 								PointerMoved="PaneGrip_PointerMoved"
-								PointerPressed="PreviewGrip_PointerPressed"
+								PointerPressed="PaneGrip_PointerPressed"
 								PointerReleased="PaneGrip_PointerReleased"
+								Tag="Preview"
 								ToolTipService.ToolTip="Drag to swap Preview position or dock">
-								<TextBlock pp:Id="fm.previewTitle"
+								<TextBlock
 									VerticalAlignment="Center"
 									Style="{StaticResource HackPaneTitleStyle}"
 									Text="Preview" />
@@ -1591,28 +1336,16 @@
 								Grid.Column="1"
 								VerticalAlignment="Center"
 								Orientation="Horizontal">
-								<Button
-									Command="{x:Bind ViewModel.UploadPreviewImageCommand}"
-									Style="{StaticResource PaneIconButtonStyle}"
-									ToolTipService.ToolTip="Upload custom preview image for selected committed file">
+								<Button Command="{x:Bind ViewModel.UploadPreviewImageCommand}" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Upload custom preview image for selected committed file">
 									<FontIcon FontSize="13" Glyph="&#xE898;" />
 								</Button>
-								<Button
-									Click="OnTogglePipClicked"
-									Style="{StaticResource PaneIconButtonStyle}"
-									ToolTipService.ToolTip="Pop preview into Picture-in-Picture window">
+								<Button Click="OnTogglePipClicked" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Pop preview into Picture-in-Picture window">
 									<FontIcon FontSize="13" Glyph="&#xE73F;" />
 								</Button>
-								<Button
-									Click="SwapPreviewPlacement_Click"
-									Style="{StaticResource PaneIconButtonStyle}"
-									ToolTipService.ToolTip="Swap Preview and Details positions">
+								<Button Click="SwapPreviewPlacement_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Swap Preview and Details positions">
 									<FontIcon FontSize="13" Glyph="&#xE8AB;" />
 								</Button>
-								<Button
-									Click="HidePreviewPane_Click"
-									Style="{StaticResource PaneIconButtonStyle}"
-									ToolTipService.ToolTip="Hide Preview panel">
+								<Button Click="HidePreviewPane_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Hide Preview panel">
 									<FontIcon FontSize="14" Glyph="&#xE711;" />
 								</Button>
 							</StackPanel>
@@ -1670,17 +1403,10 @@
 		<Grid
 			x:Name="DockDropOverlay"
 			Grid.Row="1"
+			ColumnDefinitions="*,*,*"
 			IsHitTestVisible="False"
+			RowDefinitions="*,*"
 			Visibility="Collapsed">
-			<Grid.ColumnDefinitions>
-				<ColumnDefinition Width="*" />
-				<ColumnDefinition Width="*" />
-				<ColumnDefinition Width="*" />
-			</Grid.ColumnDefinitions>
-			<Grid.RowDefinitions>
-				<RowDefinition Height="*" />
-				<RowDefinition Height="*" />
-			</Grid.RowDefinitions>
 			<Grid.Resources>
 				<Style TargetType="Border">
 					<Setter Property="Margin" Value="8" />

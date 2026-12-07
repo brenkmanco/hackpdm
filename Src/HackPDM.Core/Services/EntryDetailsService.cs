@@ -74,19 +74,33 @@ public sealed class EntryDetailsService( IPdmOperationLock? operationLock = null
 		return versions ?? [];
 	}
 
-	public async Task<List<ParentRow>> GetParentsAsync( EntryRow entry, CancellationToken token = default )
-		=> [ .. ( await GetRelatedVersionsAsync( entry, nameof( HpVersion.parent_ids ), token ).ConfigureAwait( false ) )
-			.Select( v => new ParentRow { Version = v.id ?? 0, Name = v.name, BasePath = v.WinPathway } )
-			.OrderByDescending( r => r.Version ) ];
+	public Task<List<ParentRow>> GetParentsAsync( EntryRow entry, CancellationToken token = default )
+		=> GetRelatedRowsAsync(
+			entry,
+			nameof( HpVersion.parent_ids ),
+			static v => new ParentRow { Version = v.id ?? 0, Name = v.name, BasePath = v.WinPathway },
+			static r => r.Version,
+			token );
 
-	public async Task<List<ChildrenRow>> GetChildrenAsync( EntryRow entry, CancellationToken token = default )
-	{
-		if( entry.Id is null )
-			return [];
-		return [ .. ( await GetRelatedVersionsAsync( entry, nameof( HpVersion.child_ids ), token ).ConfigureAwait( false ) )
-			.Select( static v => new ChildrenRow { Version = v.id ?? 0, Name = v.name, BasePath = v.WinPathway ?? "" } )
-			.OrderByDescending( static r => r.Version ) ];
-	}
+	public Task<List<ChildrenRow>> GetChildrenAsync( EntryRow entry, CancellationToken token = default )
+		=> entry.Id is null
+			? Task.FromResult<List<ChildrenRow>>( [] )
+			: GetRelatedRowsAsync(
+				entry,
+				nameof( HpVersion.child_ids ),
+				static v => new ChildrenRow { Version = v.id ?? 0, Name = v.name, BasePath = v.WinPathway ?? "" },
+				static r => r.Version,
+				token );
+
+	private static async Task<List<TRow>> GetRelatedRowsAsync<TRow>(
+		EntryRow entry,
+		string relation,
+		Func<HpVersion, TRow> map,
+		Func<TRow, int> orderKey,
+		CancellationToken token )
+		=> [ .. ( await GetRelatedVersionsAsync( entry, relation, token ).ConfigureAwait( false ) )
+			.Select( map )
+			.OrderByDescending( orderKey ) ];
 
 	public async Task<List<PropertiesRow>> GetPropertiesAsync( EntryRow entry, CancellationToken token = default )
 	{

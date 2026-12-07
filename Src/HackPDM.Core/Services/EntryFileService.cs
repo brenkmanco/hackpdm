@@ -61,10 +61,8 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 
 			switch( target )
 			{
-				case EntryOpenTarget.Local when entry.FullName is not null:
-					string? localTarget = hasRemoteId ? PwaPaths.ToAbsolute( entry.FullName ) : entry.FullName;
-					if( localTarget is not null )
-						localPaths.Add( localTarget );
+				case EntryOpenTarget.Local when ResolveEntryLocalPath( entry ) is { } localTarget:
+					localPaths.Add( localTarget );
 					break;
 				case EntryOpenTarget.Remote:
 					remoteIds.Add( entry.Id ?? 0 );
@@ -118,9 +116,7 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 		{
 			try
 			{
-				string? path = entry.Id is not ( null or 0 )
-					? PwaPaths.ToAbsolute( entry.FullName )
-					: entry.FullName;
+				string? path = ResolveEntryLocalPath( entry );
 				if( path is null )
 					continue;
 
@@ -216,31 +212,25 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 		}
 	}
 
+	private static string? ResolveEntryLocalPath( EntryRow entry )
+		=> entry.FullName is null
+			? null
+			: entry.Id is not ( null or 0 )
+				? PwaPaths.ToAbsolute( entry.FullName )
+				: entry.FullName;
+
 	private static string? ResolveWorkingDirectory( HpVersion version )
 	{
-		if( version.windows_complete_name is { Length: > 0 } full )
+		if( version.windows_complete_name is not { Length: > 0 }
+			&& version.WinPathway is { Length: > 0 } wp
+			&& Path.IsPathFullyQualified( wp ) )
 		{
-			string? abs = PwaPaths.ToAbsolute( full );
-			return abs is not null && Path.GetDirectoryName( abs ) is { Length: > 0 } dir ? dir : null;
+			string vault = PwaPaths.Vault;
+			return !string.IsNullOrWhiteSpace( vault ) && PwaPaths.IsInsideDirectory( wp, vault, allowRoot: true )
+				? Path.TrimEndingDirectorySeparator( Path.GetFullPath( wp ) )
+				: null;
 		}
-		string vault = PwaPaths.Vault;
-		if( string.IsNullOrWhiteSpace( vault ) )
-			return null;
-		if( version.WinPathway is { Length: > 0 } wp )
-		{
-			if( Path.IsPathFullyQualified( wp ) )
-				return PwaPaths.IsInsideDirectory( wp, vault, allowRoot: true )
-					? Path.TrimEndingDirectorySeparator( Path.GetFullPath( wp ) )
-					: null;
-			string rel = wp
-				.Replace( '\\', Path.DirectorySeparatorChar )
-				.Replace( '/', Path.DirectorySeparatorChar )
-				.TrimStart( Path.DirectorySeparatorChar );
-			if( Path.IsPathRooted( rel ) || PwaPaths.ContainsTraversalSegment( rel ) )
-				return null;
-			return PwaPaths.ResolveRelativeInRoot( vault, rel, matchExistingCase: true, allowRoot: true );
-		}
-		return PwaPaths.ResolveRelativeInRoot( vault, "", matchExistingCase: true, allowRoot: true );
+		return version.LocalDirectory();
 	}
 
 	public async Task<HpVersion?> GetVersionAsync( int versionId )

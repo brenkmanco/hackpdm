@@ -18,13 +18,11 @@ namespace HackPDM.Settings;
 
 /// <summary>View model for <see cref="OdooFileTypeManagerView"/>: registered file types, ignore filters, debounced search, and cancellable refresh.</summary>
 [Bindable]
-public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDisposable
+public sealed partial class OdooFileTypeManagerViewModel : OperationLockViewModelBase
 {
 	private const int FilterDebounceMs = 180;
 
 	private readonly LoginSession? _session;
-	private readonly IPdmOperationLock? _operationLock;
-	private bool _attached;
 	private List<FileTypeRow> _allTypes = [];
 	private List<FileTypeEntryFilterRow> _allFilters = [];
 	private CancellationTokenSource? _refreshCts;
@@ -32,11 +30,8 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 	private CancellationTokenSource? _filterDebounceCts;
 
 	public OdooFileTypeManagerViewModel( LoginSession? session = null, IPdmOperationLock? operationLock = null )
-	{
-		_session = session;
-		_operationLock = operationLock;
-		IsOperationLocked = _operationLock?.IsLocked ?? false;
-	}
+		: base( operationLock, attachImmediately: false )
+		=> _session = session;
 
 	public RangeObservableCollection<FileTypeRow> FilteredTypes { get; } = [];
 	public RangeObservableCollection<FileTypeEntryFilterRow> FilteredEntryFilters { get; } = [];
@@ -51,40 +46,9 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 	[NotifyCanExecuteChangedFor( nameof( RefreshCommand ) )]
 	public partial bool IsRefreshing { get; set; }
 
-	[ObservableProperty]
-	[NotifyCanExecuteChangedFor( nameof( RefreshCommand ) )]
-	public partial bool IsOperationLocked { get; private set; }
+	protected override void OnOperationLockChanged() => RefreshCommand.NotifyCanExecuteChanged();
 
 	private bool CanRefresh() => !IsRefreshing && !IsOperationLocked;
-
-	public void Attach()
-	{
-		if( _attached )
-			return;
-		if( _operationLock is not null )
-			_operationLock.StateChanged += OnOperationLockStateChanged;
-		_attached = true;
-		IsOperationLocked = _operationLock?.IsLocked ?? false;
-	}
-
-	public void Detach()
-	{
-		if( !_attached )
-			return;
-		if( _operationLock is not null )
-			_operationLock.StateChanged -= OnOperationLockStateChanged;
-		_attached = false;
-	}
-
-	private void OnOperationLockStateChanged()
-	{
-		if( _attached )
-			UiDispatcher.RunOrPost( () =>
-			{
-				if( _attached )
-					IsOperationLocked = _operationLock?.IsLocked ?? false;
-			} );
-	}
 
 	partial void OnFilterQueryChanged( string value )
 	{
@@ -203,10 +167,11 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 		CtsHelper.CancelAndDispose( ref _filterDebounceCts );
 	}
 
-	public void Dispose()
+	protected override void Dispose( bool disposing )
 	{
-		Detach();
-		CancelPendingOperations();
+		base.Dispose( disposing );
+		if( disposing )
+			CancelPendingOperations();
 	}
 
 	private async Task DebounceApplyFilterAsync( string rawQuery, CancellationToken token )

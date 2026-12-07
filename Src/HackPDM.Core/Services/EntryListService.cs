@@ -79,7 +79,7 @@ public sealed class EntryListService : IEntryListService
 		HashSet<string> matchedLocalPaths = new( PwaPaths.PathComparer );
 		HackFile?[]? resolvedLocals = null;
 		string? folderRelPath = localFolder is not null && ( remote is { Count: > 0 } || localFilesByPath.Count > 0 )
-			? BuildRelativeFolderPath( localFolder )
+			? PwaPaths.ToTreeFolderPath( localFolder )
 			: null;
 
 		if( remote is { Count: > 0 } )
@@ -183,44 +183,38 @@ public sealed class EntryListService : IEntryListService
 		return files;
 	}
 
-	private static string? BuildRelativeFolderPath( string folderPath )
-	{
-		try { return Path.Combine( [ PwaPaths.Root, .. PwaPaths.LocalSegments( folderPath ) ?? [] ] ); }
-		catch { return null; }
-	}
-
 	private HackFile CreateHackFileFromInfo( FileInfo fileInfo, string? relativeFolder, bool computeChecksum )
 	{
+		HackFile hack;
 		if( !computeChecksum || !fileInfo.Exists )
 		{
-			HackFile unhashed = new( fileInfo, computeChecksum: false );
-			if( relativeFolder is not null )
-				unhashed.RelativePath = relativeFolder;
-			return unhashed;
+			hack = new( fileInfo, computeChecksum: false );
 		}
-
-		long length = fileInfo.Length;
-		long ticks = fileInfo.LastWriteTimeUtc.Ticks;
-		string path = fileInfo.FullName;
-		if( _checksumCache.TryGetValue( path, out CachedChecksum cached )
-			&& cached.Length == length
-			&& cached.LastWriteUtcTicks == ticks )
+		else
 		{
-			HackFile reused = new( fileInfo, computeChecksum: false ) { Checksum = cached.Sha1 };
-			if( relativeFolder is not null )
-				reused.RelativePath = relativeFolder;
-			return reused;
+			long length = fileInfo.Length;
+			long ticks = fileInfo.LastWriteTimeUtc.Ticks;
+			string path = fileInfo.FullName;
+			if( _checksumCache.TryGetValue( path, out CachedChecksum cached )
+				&& cached.Length == length
+				&& cached.LastWriteUtcTicks == ticks )
+			{
+				hack = new( fileInfo, computeChecksum: false ) { Checksum = cached.Sha1 };
+			}
+			else
+			{
+				hack = new( fileInfo, computeChecksum: true );
+				if( hack.Checksum is { } sha1 )
+				{
+					if( _checksumCache.Count >= MaxCachedChecksums )
+						_checksumCache.Clear();
+					_checksumCache[ path ] = new CachedChecksum( length, ticks, sha1 );
+				}
+			}
 		}
 
-		HackFile hack = new( fileInfo, computeChecksum: true );
 		if( relativeFolder is not null )
 			hack.RelativePath = relativeFolder;
-		if( hack.Checksum is { } sha1 )
-		{
-			if( _checksumCache.Count >= MaxCachedChecksums )
-				_checksumCache.Clear();
-			_checksumCache[ path ] = new CachedChecksum( length, ticks, sha1 );
-		}
 		return hack;
 	}
 

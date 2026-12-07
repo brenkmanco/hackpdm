@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Services;
@@ -34,18 +35,10 @@ public static class DownloadOperations
 			{
 				_processed += processed;
 				_skipped += skipped;
-				long now = Environment.TickCount64;
-				if( _processed + _skipped >= itemThreshold || now - _lastFlushTick >= intervalMs )
-				{
-					flushProcessed = _processed;
-					flushSkipped = _skipped;
-					_processed = 0;
-					_skipped = 0;
-					_lastFlushTick = now;
-				}
+				if( _processed + _skipped >= itemThreshold || Environment.TickCount64 - _lastFlushTick >= intervalMs )
+					DrainLocked( out flushProcessed, out flushSkipped );
 			}
-			if( flushProcessed != 0 || flushSkipped != 0 )
-				target( flushProcessed, flushSkipped );
+			EmitIfNonZero( flushProcessed, flushSkipped );
 		}
 
 		public void Flush()
@@ -55,15 +48,23 @@ public static class DownloadOperations
 			int flushProcessed;
 			int flushSkipped;
 			lock( _gate )
-			{
-				flushProcessed = _processed;
-				flushSkipped = _skipped;
-				_processed = 0;
-				_skipped = 0;
-				_lastFlushTick = Environment.TickCount64;
-			}
-			if( flushProcessed != 0 || flushSkipped != 0 )
-				target( flushProcessed, flushSkipped );
+				DrainLocked( out flushProcessed, out flushSkipped );
+			EmitIfNonZero( flushProcessed, flushSkipped );
+		}
+
+		private void DrainLocked( out int processed, out int skipped )
+		{
+			processed = _processed;
+			skipped = _skipped;
+			_processed = 0;
+			_skipped = 0;
+			_lastFlushTick = Environment.TickCount64;
+		}
+
+		private void EmitIfNonZero( int processed, int skipped )
+		{
+			if( processed != 0 || skipped != 0 )
+				target!( processed, skipped );
 		}
 	}
 
@@ -133,32 +134,29 @@ public static class DownloadOperations
 		return all.Length == 0 ? null : all;
 	}
 
-	private static bool TryReadMemoryPressure( out double loadRatio, out long freeBytes )
+	private static int GetMemoryPressureTier()
 	{
 		GCMemoryInfo mem = GC.GetGCMemoryInfo();
 		long total = mem.TotalAvailableMemoryBytes;
 		if( total <= 0 )
-		{
-			loadRatio = 0;
-			freeBytes = long.MaxValue;
-			return false;
-		}
-		freeBytes = Math.Max( 0, total - mem.MemoryLoadBytes );
-		loadRatio = (double)mem.MemoryLoadBytes / total;
-		return true;
+			return 0;
+		long free = Math.Max( 0, total - mem.MemoryLoadBytes );
+		double loadRatio = (double)mem.MemoryLoadBytes / total;
+		if( free < HalfGiB || ( loadRatio >= 0.92 && free < 2 * OneGiB ) )
+			return 3;
+		if( free < OneGiB || ( loadRatio >= 0.88 && free < 3 * OneGiB ) )
+			return 2;
+		return free < 2 * OneGiB ? 1 : 0;
 	}
 
 	public static long EffectiveBatchBytes( long? requestedMaxBytes = null )
 	{
 		long cap = requestedMaxBytes ?? MaxBatchBytes;
-		if( !TryReadMemoryPressure( out double loadRatio, out long free ) )
-			return cap;
-
-		long ramCap = ( loadRatio, free ) switch
+		long ramCap = GetMemoryPressureTier() switch
 		{
-			( _, < HalfGiB ) or ( >= 0.92, < 2 * OneGiB ) => 2L * 1024 * 1024,
-			( _, < OneGiB ) or ( >= 0.88, < 3 * OneGiB ) => 4L * 1024 * 1024,
-			( _, < 2 * OneGiB ) => 8L * 1024 * 1024,
+			3 => 2L * 1024 * 1024,
+			2 => 4L * 1024 * 1024,
+			1 => 8L * 1024 * 1024,
 			_ => cap,
 		};
 		return Math.Min( cap, ramCap );
@@ -167,18 +165,16 @@ public static class DownloadOperations
 	public static int EffectiveConcurrency( int requestedConcurrency )
 	{
 		int capped = Math.Max( 1, requestedConcurrency );
-		if( !TryReadMemoryPressure( out double loadRatio, out long free ) )
-			return capped;
-		if( free < HalfGiB || ( loadRatio >= 0.92 && free < 2 * OneGiB ) )
-			return 1;
-		if( free < OneGiB || ( loadRatio >= 0.88 && free < 3 * OneGiB ) )
-			return Math.Min( capped, 2 );
-		return capped;
+		return GetMemoryPressureTier() switch
+		{
+			3 => 1,
+			2 => Math.Min( capped, 2 ),
+			_ => capped,
+		};
 	}
 
 	private static bool IsMemoryPressureHigh()
-		=> TryReadMemoryPressure( out double loadRatio, out long free )
-			&& ( free < HalfGiB || ( loadRatio >= 0.92 && free < 2 * OneGiB ) );
+		=> GetMemoryPressureTier() >= 3;
 
 	public static int ContentsTimeoutMs( long fileBytes, int attempt = 1 )
 	{
@@ -294,6 +290,13 @@ public static class DownloadOperations
 			? Checksums.EmptySha1
 			: ( !string.IsNullOrEmpty( version.checksum ) && version.checksum != "False" ? version.checksum : null );
 
+	private static bool RecordSkipped( DownloadSummary summary, DeltaProgressCoalescer progress )
+	{
+		summary.AddSkipped();
+		progress.Report( 0, 1 );
+		return false;
+	}
+
 	private static bool TryClassifyVersion(
 		HpVersion version,
 		DownloadSummary summary,
@@ -305,9 +308,7 @@ public static class DownloadOperations
 		if( ExpectedChecksum( version ) is not { } expectedChecksum )
 		{
 			log?.Invoke( StatusMessage.ERROR, $"Checksum not found for version: {version.name}" );
-			summary.AddSkipped();
-			progress.Report( 0, 1 );
-			return false;
+			return RecordSkipped( summary, progress );
 		}
 
 		string? localPath = ResolveLocalPath( version );
@@ -317,18 +318,12 @@ public static class DownloadOperations
 			if( version.id is int badId and > 0 )
 				summary.FailedIds.Add( badId );
 			summary.Failed.Enqueue( $"{DisplayPath( version )}: invalid or unsafe local path" );
-			summary.AddSkipped();
-			progress.Report( 0, 1 );
-			return false;
+			return RecordSkipped( summary, progress );
 		}
 		string? localChecksum = Checksums.OfFile( localPath );
 
 		if( localChecksum is { Length: > 0 } && string.Equals( localChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) )
-		{
-			summary.AddSkipped();
-			progress.Report( 0, 1 );
-			return false;
-		}
+			return RecordSkipped( summary, progress );
 
 		if( localChecksum is not null )
 		{
@@ -348,7 +343,7 @@ public static class DownloadOperations
 	{
 		List<HpVersion> verified = [];
 		HashSet<string> knownChecksumsByPath = await FetchVaultChecksumsAsync( candidateList, cToken, log ).ConfigureAwait( false );
-		foreach( var (version, localChecksum) in candidateList )
+		foreach( (HpVersion version, string localChecksum) in candidateList )
 		{
 			cToken.ThrowIfCancellationRequested();
 			string key = $"{version.windows_complete_name}\0{localChecksum}";
@@ -359,8 +354,7 @@ public static class DownloadOperations
 					StatusMessage.WARNING,
 					$"Kept local changes to {shown}: the local file is not a version from the vault, so it was not overwritten (commit it, or delete the local copy to get the vault's)" );
 				summary.KeptLocalChanges.Enqueue( shown );
-				summary.AddSkipped();
-				progress.Report( 0, 1 );
+				RecordSkipped( summary, progress );
 				continue;
 			}
 
@@ -398,16 +392,12 @@ public static class DownloadOperations
 			} );
 
 		List<HpVersion> result = new( versions.Count );
-		for( int i = 0; i < directDownloads.Length; i++ )
+		List<(HpVersion Version, string LocalChecksum)> changedLocalCandidates = [];
+		for( int i = 0; i < versions.Count; i++ )
 		{
 			if( directDownloads[ i ] is { } v )
 				result.Add( v );
-		}
-
-		List<(HpVersion Version, string LocalChecksum)> changedLocalCandidates = [];
-		for( int i = 0; i < changedCandidates.Length; i++ )
-		{
-			if( changedCandidates[ i ] is { } c )
+			else if( changedCandidates[ i ] is { } c )
 				changedLocalCandidates.Add( c );
 		}
 
@@ -433,23 +423,9 @@ public static class DownloadOperations
 		=> Path.Combine( version.WinPathway ?? "", version.name ?? $"version {version.id}" );
 
 	private static string? ResolveLocalPath( HpVersion version )
-	{
-		if( version.windows_complete_name is { Length: > 0 } complete )
-			return PwaPaths.ToAbsolute( complete );
-		if( !LocalFileWriter.IsSingleSafeFileName( version.name ) || version.WinPathway is null )
-			return null;
-		string vault = PwaPaths.Vault;
-		if( string.IsNullOrWhiteSpace( vault ) )
-			return null;
-		string relDir = version.WinPathway
-			.Replace( '\\', Path.DirectorySeparatorChar )
-			.Replace( '/', Path.DirectorySeparatorChar )
-			.TrimStart( Path.DirectorySeparatorChar );
-		if( Path.IsPathRooted( relDir ) || PwaPaths.ContainsTraversalSegment( relDir ) )
-			return null;
-		string combined = relDir.Length == 0 ? version.name : Path.Combine( relDir, version.name );
-		return PwaPaths.ResolveRelativeInRoot( vault, combined, matchExistingCase: true, allowRoot: false );
-	}
+		=> version.windows_complete_name is { Length: > 0 } complete
+			? PwaPaths.ToAbsolute( complete )
+			: PwaPaths.ResolveVaultSubpath( version.WinPathway, version.name, allowRoot: false );
 
 	private static Task<HashSet<string>> FetchVaultChecksumsAsync(
 		List<(HpVersion Version, string LocalChecksum)> candidates,
@@ -545,8 +521,8 @@ public static class DownloadOperations
 				{
 					summary.AddDownloaded();
 					onVersionCompleted?.Invoke( large.id!.Value, large.file_size ?? 0 );
+					progress.Report( 1, 0 );
 				}
-				progress.Report( 1, 0 );
 			}
 		}
 
@@ -636,7 +612,6 @@ public static class DownloadOperations
 					{
 						pending.Remove( id );
 						Fail( requested, "could not write the file locally" );
-						progress.Report( 1, 0 );
 						continue;
 					}
 
@@ -649,10 +624,7 @@ public static class DownloadOperations
 		}
 
 		foreach( HpVersion version in pending.Values )
-		{
 			Fail( version, lastError.GetValueOrDefault( version.id ?? 0, "unknown error" ) );
-			progress.Report( 1, 0 );
-		}
 
 		void Fail( HpVersion version, string reason )
 		{
@@ -661,6 +633,7 @@ public static class DownloadOperations
 			string name = DisplayPath( version );
 			summary.Failed.Enqueue( $"{name}: {reason}" );
 			log?.Invoke( StatusMessage.ERROR, $"Failed to download {name} after {MaxAttempts} attempt(s): {reason}" );
+			progress.Report( 1, 0 );
 		}
 	}
 
@@ -693,7 +666,7 @@ public static class DownloadOperations
 			if( await LocalFileWriter.WriteFromFileAsync( version.ToHackFile( contentsInFile: true ), temp.Value! ).ConfigureAwait( false ) )
 				return null;
 		}
-		FileOps.TryDelete( temp.Value );
+		AtomicFileStore.TryDelete( temp.Value );
 		return "could not write the file locally";
 	}
 }

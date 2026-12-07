@@ -114,23 +114,30 @@ public static class OdooEndpoint
 		return authority.Contains( '@' );
 	}
 
-	public static string? InsecureReason( string? url, bool allowPlainHttp )
+	internal static string? ValidateSafeUri( string? url, out Uri? uri )
 	{
+		uri = null;
 		if( string.IsNullOrWhiteSpace( url ) )
 			return "the Odoo server address is not set";
-		if( !Uri.TryCreate( url, UriKind.Absolute, out Uri? uri ) )
+		if( !Uri.TryCreate( url, UriKind.Absolute, out Uri? parsed ) )
 			return $"'{url}' is not a valid server address";
-		if( uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps )
+		if( parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps )
 			return $"'{url}' must start with https://";
-		if( !string.IsNullOrEmpty( uri.UserInfo ) || HasAtInAuthority( url ) )
+		if( !string.IsNullOrEmpty( parsed.UserInfo ) || HasAtInAuthority( url ) )
 			return $"'{url}' must not include credentials in the server address";
-		if( !string.IsNullOrEmpty( uri.Query ) || !string.IsNullOrEmpty( uri.Fragment ) )
+		if( !string.IsNullOrEmpty( parsed.Query ) || !string.IsNullOrEmpty( parsed.Fragment ) )
 			return $"'{url}' must not include query parameters or fragments";
-		if( string.IsNullOrEmpty( uri.Host ) || uri.Port <= 0 )
+		if( string.IsNullOrEmpty( parsed.Host ) || parsed.Port <= 0 )
 			return $"'{url}' is not a valid server address";
-		if( uri.Scheme == Uri.UriSchemeHttps )
-			return null;
-		if( uri.IsLoopback || allowPlainHttp )
+		uri = parsed;
+		return null;
+	}
+
+	public static string? InsecureReason( string? url, bool allowPlainHttp )
+	{
+		if( ValidateSafeUri( url, out Uri? uri ) is { } error )
+			return error;
+		if( uri!.Scheme == Uri.UriSchemeHttps || uri.IsLoopback || allowPlainHttp )
 			return null;
 		return $"refusing to send the password unencrypted to {uri.Host}: connect with HTTPS, "
 			+ "or turn off \"Use HTTPS\" in the Odoo settings if this network is trusted";
@@ -145,16 +152,8 @@ public static class OdooConnection
 	public static (string Host, int Port)? ResolveEndpoint( string? address, string? portText, bool useHttps )
 	{
 		string url = OdooEndpoint.BuildUrl( address, portText, useHttps );
-		if( string.IsNullOrEmpty( url )
-			|| !Uri.TryCreate( url, UriKind.Absolute, out Uri? uri )
-			|| ( uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps )
-			|| !string.IsNullOrEmpty( uri.UserInfo )
-			|| OdooEndpoint.HasAtInAuthority( url )
-			|| !string.IsNullOrEmpty( uri.Query )
-			|| !string.IsNullOrEmpty( uri.Fragment )
-			|| string.IsNullOrEmpty( uri.Host )
-			|| Uri.CheckHostName( uri.Host ) == UriHostNameType.Unknown
-			|| uri.Port <= 0 )
+		if( OdooEndpoint.ValidateSafeUri( url, out Uri? uri ) is not null
+			|| Uri.CheckHostName( uri!.Host ) == UriHostNameType.Unknown )
 			return null;
 		return ( uri.Host, uri.Port );
 	}

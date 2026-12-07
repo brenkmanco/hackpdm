@@ -219,13 +219,12 @@ public static class CheckoutOperations
 						SetLocalReadOnly( localPath, true );
 						return false;
 					}
-					SetLocalReadOnly( localPath, false );
-					log?.Invoke( StatusMessage.WARNING, $"Kept uncommitted local changes to {entry.name} writable after failing to revert." );
-					return true;
 				}
 
 				SetLocalReadOnly( localPath, false );
-				log?.Invoke( StatusMessage.WARNING, $"Kept uncommitted local changes to {entry.name} writable after releasing checkout." );
+				log?.Invoke( StatusMessage.WARNING, revertLocalChanges
+					? $"Kept uncommitted local changes to {entry.name} writable after failing to revert."
+					: $"Kept uncommitted local changes to {entry.name} writable after releasing checkout." );
 				return true;
 			}
 		}

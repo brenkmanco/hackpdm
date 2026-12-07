@@ -158,39 +158,28 @@ public sealed partial class HackFileManagerView : Page
 
 		OdooDirectoryTree.ItemsSource = _treeItems;
 
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
+		if( !await YieldIfActiveAsync() )
 			return;
 
 		ViewModel.IsFlatTableLoaded = true;
-		if( OdooEntryList is null )
-			_ = FindName( nameof( OdooEntryList ) );
+		EnsureFound( OdooEntryList, nameof( OdooEntryList ) );
 
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
+		if( !await YieldIfActiveAsync() )
 			return;
 
 		ViewModel.IsGroupedListLoaded = true;
-		if( GroupedEntryContainer is null )
-			_ = FindName( nameof( GroupedEntryContainer ) );
+		EnsureFound( GroupedEntryContainer, nameof( GroupedEntryContainer ) );
 
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
+		if( !await YieldIfActiveAsync() )
 			return;
 
-		ViewModel.IsInspectorLoaded = true;
-		if( VersionTabs is null )
-			_ = FindName( nameof( VersionTabs ) );
-		if( PreviewWell is null )
-			_ = FindName( nameof( PreviewWell ) );
+		EnsureInspectorLoaded();
 
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
+		if( !await YieldIfActiveAsync() )
 			return;
 
 		ViewModel.IsHistoryTabLoaded = true;
-		if( OdooHistory is null )
-			_ = FindName( nameof( OdooHistory ) );
+		EnsureFound( OdooHistory, nameof( OdooHistory ) );
 
 		EnsureControllers();
 
@@ -214,21 +203,18 @@ public sealed partial class HackFileManagerView : Page
 			versionTabs.SelectionChanged += VersionTabs_SelectionChanged;
 		}
 
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
+		if( !await YieldIfActiveAsync() )
 			return;
 
 		_groupedController!.Initialize();
 		_groupedController.OnGroupingChanged();
 
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
+		if( !await YieldIfActiveAsync() )
 			return;
 
 		_layoutManager!.ApplyWorkspaceLayout();
 
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
+		if( !await YieldIfActiveAsync() )
 			return;
 
 		WireEvents();
@@ -239,8 +225,29 @@ public sealed partial class HackFileManagerView : Page
 		TreeBranchGuides.RefreshTree( OdooDirectoryTree, showLines: AppComposition.Theme.ShowTreeBranchLines );
 
 		ViewModel.IsTreeLoading = true;
-		var pendingLocate = ViewModel.Activate();
+		(IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate = ViewModel.Activate();
 		await LoadTreeAfterLayoutAsync( pendingLocate );
+	}
+
+	private async Task<bool> YieldIfActiveAsync()
+	{
+		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
+		return !_left;
+	}
+
+	private void EnsureFound( object? element, string xamlName )
+	{
+		if( element is null )
+			_ = FindName( xamlName );
+	}
+
+	private void EnsureInspectorLoaded()
+	{
+		if( ViewModel.IsInspectorLoaded && VersionTabs is not null && PreviewWell is not null )
+			return;
+		ViewModel.IsInspectorLoaded = true;
+		EnsureFound( VersionTabs, nameof( VersionTabs ) );
+		EnsureFound( PreviewWell, nameof( PreviewWell ) );
 	}
 
 	private void EnsureLayoutAndPreviewControllers()
@@ -280,14 +287,7 @@ public sealed partial class HackFileManagerView : Page
 
 	private void EnsureControllers()
 	{
-		if( !ViewModel.IsInspectorLoaded )
-		{
-			ViewModel.IsInspectorLoaded = true;
-			if( VersionTabs is null )
-				_ = FindName( nameof( VersionTabs ) );
-			if( PreviewWell is null )
-				_ = FindName( nameof( PreviewWell ) );
-		}
+		EnsureInspectorLoaded();
 		EnsureLayoutAndPreviewControllers();
 
 		_columnManager ??= new EntryListColumnManager( () => _left, ViewModel.ScheduleSettingsSave );
@@ -364,8 +364,7 @@ public sealed partial class HackFileManagerView : Page
 		GroupedEntryList.DoubleTapped += ( _, e ) => _groupedController?.HandleGroupedDoubleTapped( e );
 		GroupedEntryList.RightTapped += ( _, e ) => _groupedController?.HandleGroupedRightTapped( e );
 
-		OdooHistory.SelectionChanged += ( _, _ ) => { if( !OdooHistory.IsUpdatingSelection ) _previewController?.SyncHistorySelection(); };
-		OdooHistory.SelectionBatchCompleted += ( _, _ ) => _previewController?.SyncHistorySelection();
+		WireTableSelection( OdooHistory, () => _previewController?.SyncHistorySelection() );
 		OnRowDoubleTapped( OdooHistory, () => ExecuteIfAllowed( ViewModel.DownloadHistoryWithDependenciesCommand ) );
 		EnsureDetailTablesWired();
 		KeyDown += HackFileManagerView_KeyDown;
@@ -387,8 +386,8 @@ public sealed partial class HackFileManagerView : Page
 			if( _left )
 				return;
 			await ViewModel.LoadDirectoryTreeAsync();
-			if( pendingLocate is var (segments, fileName, notifyOnFailure) && !_left && _treeController is not null )
-				await _treeController.OnLocateRequestedAsync( segments, fileName, notifyOnFailure );
+			if( pendingLocate is { } loc && !_left && _treeController is not null )
+				await _treeController.OnLocateRequestedAsync( loc.Segments, loc.FileName, loc.NotifyOnFailure );
 		}
 		catch( OperationCanceledException ) { }
 		catch( ObjectDisposedException ) { }
@@ -510,64 +509,64 @@ public sealed partial class HackFileManagerView : Page
 		}
 	}
 
+	private static void WireTableSelection( EntryTableView table, Action sync )
+	{
+		table.SelectionChanged += ( _, _ ) => { if( !table.IsUpdatingSelection ) sync(); };
+		table.SelectionBatchCompleted += ( _, _ ) => sync();
+	}
+
 	private void EnsureDetailTabLoaded( TabViewItem? tab )
 	{
 		switch( tab?.Name )
 		{
 			case nameof( HistoryTab ):
 				ViewModel.IsHistoryTabLoaded = true;
-				if( OdooHistory is null )
-					_ = FindName( nameof( OdooHistory ) );
+				EnsureFound( OdooHistory, nameof( OdooHistory ) );
 				break;
 			case nameof( ParentTab ):
 				ViewModel.IsParentTabLoaded = true;
-				if( OdooParents is null )
-					_ = FindName( nameof( OdooParents ) );
+				EnsureFound( OdooParents, nameof( OdooParents ) );
 				break;
 			case nameof( ChildTab ):
 				ViewModel.IsChildTabLoaded = true;
-				if( OdooChildren is null )
-					_ = FindName( nameof( OdooChildren ) );
+				EnsureFound( OdooChildren, nameof( OdooChildren ) );
 				break;
 			case nameof( PropertiesTab ):
 				ViewModel.IsPropertiesTabLoaded = true;
-				if( OdooPropertiesTable is null )
-					_ = FindName( nameof( OdooPropertiesTable ) );
+				EnsureFound( OdooPropertiesTable, nameof( OdooPropertiesTable ) );
 				break;
 			case nameof( InfoTab ):
 				ViewModel.IsInfoTabLoaded = true;
-				if( OdooInfoTable is null )
-					_ = FindName( nameof( OdooInfoTable ) );
+				EnsureFound( OdooInfoTable, nameof( OdooInfoTable ) );
 				break;
 		}
 	}
 
 	private void EnsureDetailTablesWired()
 	{
-		if( !_parentsTableWired )
-		{
-			if( OdooParents is null && ViewModel.IsParentTabLoaded )
-				_ = FindName( nameof( OdooParents ) );
-			if( OdooParents is { } parents )
-			{
-				_parentsTableWired = true;
-				parents.SelectionChanged += ( _, _ ) => { if( !parents.IsUpdatingSelection ) _previewController?.SyncParentSelection(); };
-				parents.SelectionBatchCompleted += ( _, _ ) => _previewController?.SyncParentSelection();
-				parents.DoubleTapped += OdooParents_DoubleTapped;
-			}
-		}
-		if( !_childrenTableWired )
-		{
-			if( OdooChildren is null && ViewModel.IsChildTabLoaded )
-				_ = FindName( nameof( OdooChildren ) );
-			if( OdooChildren is { } children )
-			{
-				_childrenTableWired = true;
-				children.SelectionChanged += ( _, _ ) => { if( !children.IsUpdatingSelection ) _previewController?.SyncChildrenSelection(); };
-				children.SelectionBatchCompleted += ( _, _ ) => _previewController?.SyncChildrenSelection();
-				children.DoubleTapped += OdooChildren_DoubleTapped;
-			}
-		}
+		WireDetailTable( ref _parentsTableWired, ViewModel.IsParentTabLoaded, () => OdooParents, nameof( OdooParents ),
+			() => _previewController?.SyncParentSelection(), OdooParents_DoubleTapped );
+		WireDetailTable( ref _childrenTableWired, ViewModel.IsChildTabLoaded, () => OdooChildren, nameof( OdooChildren ),
+			() => _previewController?.SyncChildrenSelection(), OdooChildren_DoubleTapped );
+	}
+
+	private void WireDetailTable(
+		ref bool wired,
+		bool isLoaded,
+		Func<EntryTableView?> getTable,
+		string name,
+		Action sync,
+		DoubleTappedEventHandler onDoubleTap )
+	{
+		if( wired )
+			return;
+		if( getTable() is null && isLoaded )
+			_ = FindName( name );
+		if( getTable() is not { } table )
+			return;
+		wired = true;
+		WireTableSelection( table, sync );
+		table.DoubleTapped += onDoubleTap;
 	}
 
 	private void VersionTabs_SelectionChanged( object sender, SelectionChangedEventArgs e )
@@ -730,7 +729,7 @@ public sealed partial class HackFileManagerView : Page
 	{
 		try
 		{
-			var (page, window) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>( presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: _leaveCts.Token );
+			(OdooFileTypeManagerView page, Window window) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>( presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: _leaveCts.Token );
 			window.Title = "File Types & Filters";
 			page.StoreWindowInstance( window );
 		}
@@ -750,10 +749,11 @@ public sealed partial class HackFileManagerView : Page
 	private void OnSplitterDragCompleted() => _layoutManager?.OnSplitterDragCompleted();
 
 	private void ToggleFolderPane_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ShowFoldersPane = ToggleFolderPaneButton.IsChecked == true );
-	private void PresetBalanced_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ApplyPreset( WorkspaceLayoutPreset.Balanced ) );
-	private void PresetRightInspector_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ApplyPreset( WorkspaceLayoutPreset.RightInspector ) );
-	private void PresetRightSidebar_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ApplyPreset( WorkspaceLayoutPreset.RightSidebar ) );
-	private void PresetFocusEntries_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ApplyPreset( WorkspaceLayoutPreset.FocusEntries ) );
+	private void ApplyPreset_Click( object sender, RoutedEventArgs e )
+	{
+		if( sender is FrameworkElement { Tag: string name } && Enum.TryParse( name, out WorkspaceLayoutPreset preset ) )
+			_layoutManager?.UpdateLayout( l => l.ApplyPreset( preset ) );
+	}
 	private void MenuTogglePane_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => (l.ShowFoldersPane, l.ShowDetailsPane, l.ShowPreviewPane) = (MenuShowFolders.IsChecked, MenuShowDetails.IsChecked, MenuShowPreview.IsChecked) );
 	private void DockFoldersLeft_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => (l.FoldersDock, l.ShowFoldersPane) = (FolderDockSide.Left, true) );
 	private void DockFoldersRight_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => (l.FoldersDock, l.ShowFoldersPane) = (FolderDockSide.Right, true) );
@@ -765,9 +765,11 @@ public sealed partial class HackFileManagerView : Page
 	private void HideDetailsPane_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ShowDetailsPane = false );
 	private void HidePreviewPane_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ShowPreviewPane = false );
 
-	private void FoldersGrip_PointerPressed( object sender, PointerRoutedEventArgs e ) => _layoutManager?.StartPaneDrag( "Folders", FoldersDragGrip, e );
-	private void DetailsGrip_PointerPressed( object sender, PointerRoutedEventArgs e ) => _layoutManager?.StartPaneDrag( "Details", DetailsDragGrip, e );
-	private void PreviewGrip_PointerPressed( object sender, PointerRoutedEventArgs e ) => _layoutManager?.StartPaneDrag( "Preview", PreviewDragGrip, e );
+	private void PaneGrip_PointerPressed( object sender, PointerRoutedEventArgs e )
+	{
+		if( sender is FrameworkElement { Tag: string paneTag } grip )
+			_layoutManager?.StartPaneDrag( paneTag, grip, e );
+	}
 	private void PaneGrip_PointerMoved( object sender, PointerRoutedEventArgs e ) => _layoutManager?.OnPointerMoved( e );
 	private void PaneGrip_PointerCaptureLost( object sender, PointerRoutedEventArgs e ) => _layoutManager?.OnPointerCaptureLost();
 	private void PaneGrip_PointerReleased( object sender, PointerRoutedEventArgs e ) => _layoutManager?.OnPointerReleased( sender );
@@ -783,11 +785,7 @@ public sealed partial class HackFileManagerView : Page
 	{
 		get
 		{
-			if( HistoryTab is null )
-			{
-				ViewModel.IsInspectorLoaded = true;
-				_ = FindName( nameof( VersionTabs ) );
-			}
+			EnsureInspectorLoaded();
 			return HistoryTab!;
 		}
 	}
@@ -796,11 +794,7 @@ public sealed partial class HackFileManagerView : Page
 		get => VersionTabs?.SelectedItem as TabViewItem;
 		set
 		{
-			if( VersionTabs is null )
-			{
-				ViewModel.IsInspectorLoaded = true;
-				_ = FindName( nameof( VersionTabs ) );
-			}
+			EnsureInspectorLoaded();
 			if( VersionTabs is not null )
 				VersionTabs.SelectedItem = value;
 		}

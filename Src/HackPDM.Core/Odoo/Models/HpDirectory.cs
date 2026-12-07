@@ -5,7 +5,13 @@ namespace HackPDM.Core.Odoo.Models;
 public sealed class HpDirectory : HpRecord<HpDirectory>, IOdooModel<HpDirectory>
 {
 	public static string ModelName => "hp.directory";
-	public static string[] AllFields { get; } = [ nameof( name ), nameof( parent_path ), nameof( parent_id ), nameof( default_cat ), nameof( deleted ), nameof( sandboxed ) ];
+	public static OdooFieldMap<HpDirectory> FieldMap { get; } = new(
+		OdooField<HpDirectory>.String( nameof( name ), static ( r, v ) => r.name = v, static r => r.name ),
+		OdooField<HpDirectory>.String( nameof( parent_path ), static ( r, v ) => r.parent_path = v, static r => r.parent_path ),
+		OdooField<HpDirectory>.Many2One( nameof( parent_id ), static ( r, v ) => r.parent_id = v, static r => r.parent_id ),
+		OdooField<HpDirectory>.Many2One( nameof( default_cat ), static ( r, v ) => r.default_cat = v, static r => r.default_cat ),
+		OdooField<HpDirectory>.Bool( nameof( deleted ), static ( r, v ) => r.deleted = v, static r => r.deleted ),
+		OdooField<HpDirectory>.Bool( nameof( sandboxed ), static ( r, v ) => r.sandboxed = v, static r => r.sandboxed ) );
 
 	public string? name { get; set; }
 	public string? parent_path { get; set; }
@@ -13,30 +19,6 @@ public sealed class HpDirectory : HpRecord<HpDirectory>, IOdooModel<HpDirectory>
 	public Many2One? default_cat { get; set; }
 	public bool? deleted { get; set; }
 	public bool? sandboxed { get; set; }
-
-	public override bool TrySetField( string field, object? value )
-	{
-		switch( field )
-		{
-			case nameof( name ): name = OdooValues.ReadString( value ); return true;
-			case nameof( parent_path ): parent_path = OdooValues.ReadString( value ); return true;
-			case nameof( parent_id ): parent_id = OdooValues.ReadMany2One( value ); return true;
-			case nameof( default_cat ): default_cat = OdooValues.ReadMany2One( value ); return true;
-			case nameof( deleted ): deleted = OdooValues.ReadBool( value ); return true;
-			case nameof( sandboxed ): sandboxed = OdooValues.ReadBool( value ); return true;
-			default: return false;
-		}
-	}
-
-	public override Dictionary<string, object?> ToOdoo() => new()
-	{
-		[ nameof( name ) ] = name,
-		[ nameof( parent_path ) ] = parent_path,
-		[ nameof( parent_id ) ] = parent_id?.id,
-		[ nameof( default_cat ) ] = default_cat?.id,
-		[ nameof( deleted ) ] = OdooValues.OutBool( deleted ),
-		[ nameof( sandboxed ) ] = OdooValues.OutBool( sandboxed ),
-	};
 
 	public static async Task<Result<LastAvailableDirectory>> LastAvailableDirectory( IReadOnlyList<string> paths, CancellationToken token = default )
 	{

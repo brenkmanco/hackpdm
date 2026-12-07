@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,7 +35,7 @@ internal sealed class GroupedEntryListController(
 {
 	private const int GroupedInitialSeedCount = 3;
 	private const int GroupedSliceSize = 3;
-	private const long GroupedSliceBudgetMs = 3;
+	private const int GroupedSliceBudgetMs = 3;
 
 	private readonly RangeObservableCollection<object> _groupedItems = [];
 	private List<EntryGroupHeader> _groups = [];
@@ -152,7 +151,7 @@ internal sealed class GroupedEntryListController(
 
 		try
 		{
-			var (groups, flat) = await Task.Run( () =>
+			(List<EntryGroupHeader> groups, List<object> flat) = await Task.Run( () =>
 			{
 				token.ThrowIfCancellationRequested();
 				List<EntryGroupHeader> built = EntryListGrouping.BuildGroups(
@@ -190,111 +189,56 @@ internal sealed class GroupedEntryListController(
 	{
 		int selectionVersionAtStart = _groupedUserSelectionVersion;
 		HashSet<EntryRow> previousSelection = [ .. ( selectionToKeep ?? viewModel.SelectedEntries ) ];
-		List<EntryRow> restored = [];
 
-		if( flatItems.Count <= GroupedInitialSeedCount )
-		{
-			_syncingGroupedSelection = true;
-			try
-			{
-				_groupedItems.ReplaceAll( flatItems );
-			}
-			finally
-			{
-				_syncingGroupedSelection = false;
-			}
-		}
-		else
-		{
-			_syncingGroupedSelection = true;
-			try
-			{
-				List<object> seed = new( GroupedInitialSeedCount );
-				for( int i = 0; i < GroupedInitialSeedCount; i++ )
-					seed.Add( flatItems[ i ] );
-				_groupedItems.ReplaceAll( seed );
-			}
-			finally
-			{
-				_syncingGroupedSelection = false;
-			}
+		bool completed = await _groupedItems.ReplaceSlicedAsync(
+			flatItems,
+			GroupedInitialSeedCount,
+			GroupedSliceSize,
+			GroupedSliceBudgetMs,
+			shouldContinue: () => !isLeft() && viewModel.ActiveGroupKey is not null,
+			setUpdateGuard: guard => _syncingGroupedSelection = guard,
+			token: token );
 
-			await UiDispatcher.YieldSliceAsync( token );
-			for( int offset = GroupedInitialSeedCount; offset < flatItems.Count; )
-			{
-				token.ThrowIfCancellationRequested();
-				if( isLeft() || viewModel.ActiveGroupKey is null )
-					return;
-				Stopwatch sw = Stopwatch.StartNew();
-				int added = 0;
-				_syncingGroupedSelection = true;
-				try
-				{
-					while( offset < flatItems.Count && added < GroupedSliceSize )
-					{
-						_groupedItems.Add( flatItems[ offset++ ] );
-						added++;
-						if( sw.ElapsedMilliseconds >= GroupedSliceBudgetMs )
-							break;
-					}
-				}
-				finally
-				{
-					_syncingGroupedSelection = false;
-				}
-				if( offset < flatItems.Count )
-					await UiDispatcher.YieldSliceAsync( token );
-			}
-		}
-
-		if( isLeft() || token.IsCancellationRequested )
+		if( !completed || isLeft() || token.IsCancellationRequested )
 			return;
 
 		// Preserve selection made by the user (or explicit selection call) while slices were still appending.
 		if( selectionToKeep is null && _groupedUserSelectionVersion != selectionVersionAtStart )
 			previousSelection = [ .. viewModel.SelectedEntries ];
 
-		_syncingGroupedSelection = true;
-		try
-		{
-			ApplyGroupedSelectionIndices( previousSelection, restored );
-			viewModel.SelectedEntries = restored;
-		}
-		finally
-		{
-			_syncingGroupedSelection = false;
-		}
-
-		bool selectionChanged = previousSelection.Count != restored.Count || !previousSelection.SetEquals( restored );
-		if( selectionChanged )
-			_ = viewModel.ShowEntryDetailsAsync( restored.Count == 1 ? restored[ 0 ] : null );
+		RestoreGroupedSelectionAndDetails( previousSelection );
 	}
 
 	private void ApplyGroupedFlatList( IReadOnlyList<object> flatItems, IReadOnlyCollection<EntryRow>? selectionToKeep = null )
 	{
 		HashSet<EntryRow> previousSelection = [ .. ( selectionToKeep ?? viewModel.SelectedEntries ) ];
-		_syncingGroupedSelection = true;
+		WithSyncingGroupedSelection( () => _groupedItems.ReplaceAll( flatItems ) );
+		RestoreGroupedSelectionAndDetails( previousSelection );
+	}
+
+	private void RestoreGroupedSelectionAndDetails( HashSet<EntryRow> previousSelection )
+	{
 		List<EntryRow> restored = [];
-		try
+		WithSyncingGroupedSelection( () =>
 		{
-			_groupedItems.ReplaceAll( flatItems );
 			ApplyGroupedSelectionIndices( previousSelection, restored );
 			viewModel.SelectedEntries = restored;
+		} );
+
+		if( previousSelection.Count != restored.Count || !previousSelection.SetEquals( restored ) )
+			_ = viewModel.ShowEntryDetailsAsync( restored.Count == 1 ? restored[ 0 ] : null );
+	}
+
+	private void WithSyncingGroupedSelection( Action action )
+	{
+		_syncingGroupedSelection = true;
+		try
+		{
+			action();
 		}
 		finally
 		{
 			_syncingGroupedSelection = false;
-		}
-
-		bool selectionChanged = previousSelection.Count != restored.Count || !previousSelection.SetEquals( restored );
-		if( restored.Count != 1 )
-		{
-			if( selectionChanged )
-				_ = viewModel.ShowEntryDetailsAsync( null );
-		}
-		else if( selectionChanged )
-		{
-			_ = viewModel.ShowEntryDetailsAsync( restored[ 0 ] );
 		}
 	}
 
@@ -340,18 +284,13 @@ internal sealed class GroupedEntryListController(
 				await pending;
 #endif
 			HashSet<EntryRow> targetSet = [ .. rows ];
-			_syncingGroupedSelection = true;
 			List<EntryRow> selected = new( rows.Count );
-			try
+			WithSyncingGroupedSelection( () =>
 			{
 				ApplyGroupedSelectionIndices( targetSet, selected );
 				_groupedUserSelectionVersion++;
 				viewModel.SelectedEntries = selected.Count > 0 ? selected : rows;
-			}
-			finally
-			{
-				_syncingGroupedSelection = false;
-			}
+			} );
 		}
 		else
 		{
@@ -403,21 +342,13 @@ internal sealed class GroupedEntryListController(
 			}
 			else
 			{
-				_syncingGroupedSelection = true;
 				List<EntryRow> selected = new( rows.Count );
-				try
-				{
-					ApplyGroupedSelectionIndices( targetSet, selected );
-				}
-				finally
-				{
-					_syncingGroupedSelection = false;
-				}
+				WithSyncingGroupedSelection( () => ApplyGroupedSelectionIndices( targetSet, selected ) );
 				_groupedUserSelectionVersion++;
 				viewModel.SelectedEntries = selected;
 			}
 
-			if( viewModel.SelectedEntries is [ var single ] )
+			if( viewModel.SelectedEntries is [ EntryRow single ] )
 				_ = viewModel.ShowEntryDetailsAsync( single );
 			else if( !expandedAny )
 				_ = viewModel.ShowEntryDetailsAsync( null );
@@ -541,40 +472,24 @@ internal sealed class GroupedEntryListController(
 				break;
 			}
 		}
-		if( hasAddedHeader )
-		{
-			_syncingGroupedSelection = true;
-			try
-			{
-				List<EntryGroupHeader> headers = groupedList.SelectedItems.ExtractSelected<EntryGroupHeader>();
-				foreach( EntryGroupHeader header in headers )
-					groupedList.SelectedItems.Remove( header );
-				for( int i = 0; i < e.RemovedItems.Count; i++ )
-				{
-					if( e.RemovedItems[ i ] is EntryRow removedRow && !groupedList.SelectedItems.Contains( removedRow ) )
-						groupedList.SelectedItems.Add( removedRow );
-				}
-			}
-			finally
-			{
-				_syncingGroupedSelection = false;
-			}
-			return;
-		}
-
 		List<EntryGroupHeader> selectedHeaders = groupedList.SelectedItems.ExtractSelected<EntryGroupHeader>();
-		if( selectedHeaders.Count > 0 )
+		if( hasAddedHeader || selectedHeaders.Count > 0 )
 		{
-			_syncingGroupedSelection = true;
-			try
+			WithSyncingGroupedSelection( () =>
 			{
 				foreach( EntryGroupHeader header in selectedHeaders )
 					groupedList.SelectedItems.Remove( header );
-			}
-			finally
-			{
-				_syncingGroupedSelection = false;
-			}
+				if( hasAddedHeader )
+				{
+					for( int i = 0; i < e.RemovedItems.Count; i++ )
+					{
+						if( e.RemovedItems[ i ] is EntryRow removedRow && !groupedList.SelectedItems.Contains( removedRow ) )
+							groupedList.SelectedItems.Add( removedRow );
+					}
+				}
+			} );
+			if( hasAddedHeader )
+				return;
 		}
 		List<EntryRow> selectedRows = groupedList.SelectedItems.ExtractSelected<EntryRow>();
 		_groupedUserSelectionVersion++;
@@ -587,16 +502,11 @@ internal sealed class GroupedEntryListController(
 		if( FindGroupedEntryRow( e.OriginalSource as DependencyObject ) is { } row
 			&& !groupedList.SelectedItems.Contains( row ) )
 		{
-			_syncingGroupedSelection = true;
-			try
+			WithSyncingGroupedSelection( () =>
 			{
 				groupedList.SelectedItems.Clear();
 				groupedList.SelectedItems.Add( row );
-			}
-			finally
-			{
-				_syncingGroupedSelection = false;
-			}
+			} );
 			_groupedUserSelectionVersion++;
 			viewModel.SelectedEntries = new[] { row };
 			_ = viewModel.ShowEntryDetailsAsync( row );
@@ -613,23 +523,17 @@ internal sealed class GroupedEntryListController(
 			openSelectedEntries();
 	}
 
-	public void ExpandAllGroups()
-	{
-		_groupDefaultCollapsed = false;
-		_collapsedGroupKeys.Clear();
-		_expandedGroupKeys.Clear();
-		foreach( EntryGroupHeader group in _groups )
-			group.IsExpanded = true;
-		RefreshGroupedFlatList();
-	}
+	public void ExpandAllGroups() => SetAllGroupsExpanded( true );
 
-	public void CollapseAllGroups()
+	public void CollapseAllGroups() => SetAllGroupsExpanded( false );
+
+	private void SetAllGroupsExpanded( bool expanded )
 	{
-		_groupDefaultCollapsed = true;
+		_groupDefaultCollapsed = !expanded;
 		_collapsedGroupKeys.Clear();
 		_expandedGroupKeys.Clear();
 		foreach( EntryGroupHeader group in _groups )
-			group.IsExpanded = false;
+			group.IsExpanded = expanded;
 		RefreshGroupedFlatList();
 	}
 

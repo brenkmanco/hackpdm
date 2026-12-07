@@ -7,6 +7,49 @@ using System.Text.Json;
 
 namespace HackPDM.Core.Odoo;
 
+public sealed class JsonRpcRequest
+{
+	public string Version { get; set; } = "2.0";
+	public string Method { get; set; } = "call";
+	public JsonRpcParams Params { get; set; } = new();
+}
+
+public sealed class JsonRpcParams
+{
+	public string? Service { get; set; }
+	public string? Method { get; set; }
+	public List<object?>? Args { get; set; }
+}
+
+public sealed class JsonRpcResponse
+{
+	public string? Version { get; set; }
+	public string? ID { get; set; }
+	public JsonElement? Result { get; set; }
+	public JsonRpcError? Error { get; set; }
+}
+
+public sealed class JsonRpcError
+{
+	public JsonElement? Code { get; set; }
+	public string? Message { get; set; }
+	public JsonRpcData? Data { get; set; }
+
+	public string Describe()
+		=> !string.IsNullOrEmpty( Data?.Message )
+			? ( string.IsNullOrEmpty( Data?.Name ) ? Data!.Message! : $"{Data!.Name}: {Data.Message}" )
+			: Message ?? "unknown error";
+}
+
+public sealed class JsonRpcData
+{
+	public string? Name { get; set; }
+	public string? Debug { get; set; }
+	public string? Message { get; set; }
+	public List<object?>? Args { get; set; }
+	public Dictionary<string, JsonElement>? Context { get; set; }
+}
+
 /// <summary>HTTP transport for Odoo JSON-RPC with connection pooling and HTTP/1.0 Werkzeug fallback.</summary>
 public static class OdooTransport
 {
@@ -308,9 +351,7 @@ public static class OdooTransport
 		if( root.ValueKind != JsonValueKind.Object )
 			throw new JsonException( $"Expected JSON-RPC response object, got {root.ValueKind}." );
 
-		JsonRpcResponse response = new();
-		if( root.TryGetProperty( "jsonrpc", out JsonElement ver ) && ver.ValueKind == JsonValueKind.String )
-			response.Version = ver.GetString();
+		JsonRpcResponse response = new() { Version = OptionalString( root, "jsonrpc" ) };
 		if( root.TryGetProperty( "id", out JsonElement id ) )
 		{
 			response.ID = id.ValueKind switch
@@ -329,11 +370,9 @@ public static class OdooTransport
 
 	private static JsonRpcError ParseError( JsonElement err )
 	{
-		JsonRpcError error = new();
+		JsonRpcError error = new() { Message = OptionalString( err, "message" ) };
 		if( err.TryGetProperty( "code", out JsonElement code ) )
 			error.Code = code.Clone();
-		if( err.TryGetProperty( "message", out JsonElement msg ) && msg.ValueKind == JsonValueKind.String )
-			error.Message = msg.GetString();
 		if( err.TryGetProperty( "data", out JsonElement data ) && data.ValueKind == JsonValueKind.Object )
 			error.Data = ParseErrorData( data );
 		return error;
@@ -341,13 +380,12 @@ public static class OdooTransport
 
 	private static JsonRpcData ParseErrorData( JsonElement data )
 	{
-		JsonRpcData parsed = new();
-		if( data.TryGetProperty( "name", out JsonElement name ) && name.ValueKind == JsonValueKind.String )
-			parsed.Name = name.GetString();
-		if( data.TryGetProperty( "debug", out JsonElement debug ) && debug.ValueKind == JsonValueKind.String )
-			parsed.Debug = debug.GetString();
-		if( data.TryGetProperty( "message", out JsonElement msg ) && msg.ValueKind == JsonValueKind.String )
-			parsed.Message = msg.GetString();
+		JsonRpcData parsed = new()
+		{
+			Name = OptionalString( data, "name" ),
+			Debug = OptionalString( data, "debug" ),
+			Message = OptionalString( data, "message" ),
+		};
 		if( data.TryGetProperty( "arguments", out JsonElement args ) && args.ValueKind == JsonValueKind.Array )
 		{
 			List<object?> list = new( args.GetArrayLength() );
@@ -364,4 +402,9 @@ public static class OdooTransport
 		}
 		return parsed;
 	}
+
+	private static string? OptionalString( JsonElement obj, string property )
+		=> obj.TryGetProperty( property, out JsonElement el ) && el.ValueKind == JsonValueKind.String
+			? el.GetString()
+			: null;
 }

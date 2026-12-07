@@ -19,7 +19,6 @@
    - [2.7 Dependency Graph Load & Layout](#27-dependency-graph-load--layout)
    - [2.8 Client Auto-Update](#28-client-auto-update)
    - [2.9 Automation Bridge RPC](#29-automation-bridge-rpc)
-   - [2.10 Penpot Design Sync](#210-penpot-design-sync)
 3. [Desktop Client (`Src/HackPDM`)](#3-desktop-client-srchackpdm)
    - [3.1 Entry, Composition, Project & Manifests](#31-entry-composition-project--manifests)
    - [3.2 Shell (`Src/HackPDM/Shell/`)](#32-shell-srchackpdmshell)
@@ -52,39 +51,33 @@
    - [6.1 Production Deployment, Reverse Proxies & Odoo Scripts (`Odoo/deploy/`, `Odoo/config/`, `Odoo/ci/`, `Odoo/*.sh`)](#61-production-deployment-reverse-proxies--odoo-scripts-odoodeploy-odooconfig-odooci-odoosh)
    - [6.2 Installer, Linux Packaging & GitHub Actions Workflows](#62-installer-linux-packaging--github-actions-workflows)
    - [6.3 Root Build, Workspace Config & Repository Documentation](#63-root-build-workspace-config--repository-documentation)
-7. [Design Sync Tool (`tools/WyrmpdmSync` & `design/`)](#7-design-sync-tool-toolswyrmpdmsync--design)
-   - [7.1 CLI, Penpot Client & Transit Codecs (`tools/WyrmpdmSync/Penpot/`)](#71-cli-penpot-client--transit-codecs-toolswyrmpdmsyncpenpot)
-   - [7.2 Sync Engine & Design Manifest (`tools/WyrmpdmSync/Sync/`, `design/`)](#72-sync-engine--design-manifest-toolswyrmpdmsyncsync-design)
-8. [Automated Test Suites](#8-automated-test-suites)
-   - [8.1 Unit, Characterization, Compatibility, Client & Integration Tests (`Src/HackPDM.Tests/`)](#81-unit-characterization-compatibility-client--integration-tests-srchackpdmtests)
-   - [8.2 Live Desktop Smoke Runner (`Src/HackPDM.SmokeTests/`)](#82-live-desktop-smoke-runner-srchackpdmsmoketests)
-   - [8.3 Design Sync Tests (`tools/WyrmpdmSync.Tests/`)](#83-design-sync-tests-toolswyrmpdmsynctests)
-   - [8.4 Odoo Server Unit & Security Tests (`Odoo/addons/hackpdm/tests/`)](#84-odoo-server-unit--security-tests-odooaddonshackpdmtests)
-   - [8.5 End-to-End Docker, Security & Client Suites (`tests/e2e/`)](#85-end-to-end-docker-security--client-suites-testse2e)
-9. [Cross-Layer Dependency Matrix](#9-cross-layer-dependency-matrix)
-   - [9.1 Desktop Client (`Src/HackPDM`) ↔ Core Library (`Src/HackPDM.Core`) & OS APIs](#91-desktop-client-srchackpdm--core-library-srchackpdmcore--os-apis)
-   - [9.2 Core Library & Tooling ↔ Odoo 16.0 Backend (`Odoo/addons/hackpdm`)](#92-core-library--tooling--odoo-160-backend-odooaddonshackpdm)
-   - [9.3 Penpot Sync (`tools/WyrmpdmSync`) ↔ Core, UI & Penpot](#93-penpot-sync-toolswyrmpdmsync--core-ui--penpot)
+7. [Automated Test Suites](#7-automated-test-suites)
+   - [7.1 Unit, Characterization, Compatibility, Client & Integration Tests (`Src/HackPDM.Tests/`)](#71-unit-characterization-compatibility-client--integration-tests-srchackpdmtests)
+   - [7.2 Live Desktop Smoke Runner (`Src/HackPDM.SmokeTests/`)](#72-live-desktop-smoke-runner-srchackpdmsmoketests)
+   - [7.3 Odoo Server Unit & Security Tests (`Odoo/addons/hackpdm/tests/`)](#73-odoo-server-unit--security-tests-odooaddonshackpdmtests)
+   - [7.4 End-to-End Docker, Security & Client Suites (`tests/e2e/`)](#74-end-to-end-docker-security--client-suites-testse2e)
+8. [Cross-Layer Dependency Matrix](#8-cross-layer-dependency-matrix)
+   - [8.1 Desktop Client (`Src/HackPDM`) ↔ Core Library (`Src/HackPDM.Core`) & OS APIs](#81-desktop-client-srchackpdm--core-library-srchackpdmcore--os-apis)
+   - [8.2 Core Library & Tooling ↔ Odoo 16.0 Backend (`Odoo/addons/hackpdm`)](#82-core-library--tooling--odoo-160-backend-odooaddonshackpdm)
 
 ---
 
 ## 1. High-Level System Overview ("What Happens Where")
 
-WyrmPDM / HackPDM is a cross-platform engineering Product Data Management (PDM) suite built around an **Uno Platform (.NET 10 / WinUI 3 / Skia X11 / macOS)** desktop client (`Src/HackPDM`), a UI-agnostic **Core Engine** (`Src/HackPDM.Core`), and an **Odoo 16.0** server addon (`Odoo/addons/hackpdm`). Supporting sidecars handle CAD dependency/property extraction (SolidWorks Document Manager COM or cross-platform OLE2/ZIP binary parser), local IPC automation (`AutomationBridgeServer`), SHA-256-verified client updates, bidirectional Penpot UI/token sync (`tools/WyrmpdmSync`), container/reverse-proxy production deployment, installers, and multi-tier automated test suites.
+WyrmPDM / HackPDM is a cross-platform engineering Product Data Management (PDM) suite built around an **Uno Platform (.NET 10 / WinUI 3 / Skia X11 / macOS)** desktop client (`Src/HackPDM`), a UI-agnostic **Core Engine** (`Src/HackPDM.Core`), and an **Odoo 16.0** server addon (`Odoo/addons/hackpdm`). Supporting sidecars handle CAD dependency/property extraction (SolidWorks Document Manager COM or cross-platform OLE2/ZIP binary parser), local IPC automation (`AutomationBridgeServer`), SHA-256-verified client updates, container/reverse-proxy production deployment, installers, and multi-tier automated test suites.
 
 ### Subsystem Boundary Table
 
 | Subsystem | Root Location | Primary Runtime / Stack | Core Responsibilities | Primary Upstream Callers | Primary Downstream Callees |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Desktop UI Client** | `Src/HackPDM` | C# / .NET 10 (`Uno.Sdk` 6.7.30: WinUI 3 + Uno Skia Desktop) | Windowing, left-rail navigation shell, Material themes, File Manager, Dependency Graph canvas, Search, Profile/Login, Settings, Status/Progress drawer, UI automation hooks | OS launcher (`Program.Main` / WinUI `Main`), `AutomationHost` | `AppComposition`, `Src/HackPDM.Core` services/models, `UIStorage` / `AppSettingsStore` |
-| **Core Engine** | `Src/HackPDM.Core` | C# / .NET 10 class library (`AllowUnsafeBlocks=true`) | Reflection-free Odoo JSON-RPC transport, PDM workflows (checkout, staged commit, resumable download, delete/restore), vault path/checksum/status resolution, local file watcher, Sugiyama graph layout + BGRA rasterizer, OS credential stores, redacted rolling logger | `Src/HackPDM`, `Src/HackPDM.Tests`, `Src/HackPDM.SmokeTests`, `tools/WyrmpdmSync` | Odoo `/jsonrpc` (`OdooRpc`), local vault filesystem (`PwaPaths`, `LocalFileWriter`), OS keyrings, `SolidWorks` readers |
+| **Core Engine** | `Src/HackPDM.Core` | C# / .NET 10 class library (`AllowUnsafeBlocks=true`) | Reflection-free Odoo JSON-RPC transport, PDM workflows (checkout, staged commit, resumable download, delete/restore), vault path/checksum/status resolution, local file watcher, Sugiyama graph layout + BGRA rasterizer, OS credential stores, redacted rolling logger | `Src/HackPDM`, `Src/HackPDM.Tests`, `Src/HackPDM.SmokeTests` | Odoo `/jsonrpc` (`OdooRpc`), local vault filesystem (`PwaPaths`, `LocalFileWriter`), OS keyrings, `SolidWorks` readers |
 | **Odoo 16.0 Backend** | `Odoo/addons/hackpdm` (+ `hackpdm_test`) | Python 3 / Odoo 16.0 ORM & PostgreSQL 15 | 17 `hp.*` domain models (`hp.entry`, `hp.version`, `hp.directory`, `hp.pdm.commit`, `hp.upload`, `hp.record.staged`, `hp.settings`, etc.), 3-tier RBAC groups/ACLs/rules, `hp.domain.guard` + `res.users` anti-oracle guards, `FOR UPDATE` commit serialization, chunked spool uploads, daily GC cron | `OdooRpc` from `HackPDM.Core`, Odoo web/cron, `tests/e2e`, `publish_client_release.py` | PostgreSQL, Odoo `ir.attachment` / filestore |
 | **SolidWorks Reader** | `Src/HackPDM.Core/SolidWorks` | C# (.NET + Windows COM / cross-platform binary parser) | Extract SolidWorks custom properties, configurations, PNG thumbnails, and assembly/drawing references (Windows COM `SWDocMgr` or cross-platform OLE2/ZIP `SwFileReader`) | `CommitStaging`, `DependencyScanner`, `EntryDetailsService`, `SolidWorksUtil` | `SolidWorks.Interop.swdocumentmgr.dll` (Windows), `SwStreamStore` / `OlePropertySet` / `ConfigHeaderReader` |
 | **Automation Bridge** | `Src/HackPDM.Core/Automation` & `Src/HackPDM/Automation` | Named pipe / Unix domain socket NDJSON-RPC 2.0 server | Exposes **87** commands (`4` built-ins + `51` `core.*` + `32` `ui.*`), live XAML visual-tree inspection/PNG capture, ViewModel reflection, bounded event stream, and in-process plugins behind `AutomationRegistry` policy | External E2E drivers (`tests/e2e/harness/client_driver.py`), local automation clients, unit tests | `AutomationRegistry`, `CoreAutomationCommands`, `UiAutomationCommands`, `UiInspector`, `ViewModelAutomation` |
 | **Updater & Releases** | `Src/HackPDM/Login/HackUpdater.cs`, `Src/HackPDM.Core/Pdm/ClientUpdate.cs`, `Odoo/deploy/publish_client_release.py` | C# + Python 3 | Enforces `hp.settings` `client_version` compatibility, checks `client_latest_version` or GitHub Releases, downloads & SHA-256 verifies installers, publishes release metadata to Odoo | `ProfileManagerViewModel`, `AboutUpdatesViewModel`, CI release workflows | Odoo `hp.settings`, GitHub Releases API, OS installer launcher |
-| **Penpot Design Sync** | `tools/WyrmpdmSync` + `design/` | C# CLI + Penpot Transit/JSON API | Bidirectional 3-way sync between Penpot design file and `ThemePresets.cs`, XAML styles (`HackControls.xaml`, `App.xaml`), and marked `pp:Id` XAML views via `design/penpot-sync.json` | Developers / designers via `wyrmpdm-sync` CLI | Penpot HTTPS API (`PenpotClient`), `HackPDM.Core.Theming`, `Src/HackPDM` XAML files |
-| **Deploy, Packaging & CI** | `Odoo/deploy`, `Odoo/ci`, `Odoo/config`, `docker-compose.yaml`, `installer/`, `packaging/`, `.github/workflows/` | Docker Compose, Caddy/Nginx, Bash, Inno Setup 6.3+, GitHub Actions | Production container & bare-metal stacks, TLS reverse proxies, DB/filestore backup & restore, healthchecks, Windows Inno Setup & Linux desktop packaging, CI build/test/rollout | Operators, GitHub Actions events/tags | Docker/Odoo/Postgres services, `dotnet publish`, `ISCC.exe`, `publish_client_release.py` |
-| **Automated Test Suites** | `Src/HackPDM.Tests`, `Src/HackPDM.SmokeTests`, `Odoo/addons/hackpdm/tests`, `tests/e2e`, `tools/WyrmpdmSync.Tests` | xUnit v2, Python `unittest` harness, Odoo `TransactionCase`, in-app smoke runner | Unit/characterization/linked-client/mock-Odoo/integration tests, Sync CLI tests, Odoo RBAC/attack/transfer tests, full ephemeral-Docker + live-client E2E & security suites | `dotnet test`, `odoo --test-tags /hackpdm`, `tests/e2e/run_e2e.py`, `--smoke` / `HACKPDM_SMOKE_TEST=1` | `HackPDM.Core`, `HackPDM`, `WyrmpdmSync`, ephemeral Odoo container, `AutomationBridgeServer` |
+| **Deploy, Packaging & CI** | `Odoo/deploy`, `Odoo/ci`, `Odoo/config`, `installer/`, `packaging/`, `.github/workflows/` | Docker Compose, Caddy/Nginx, Bash, Inno Setup 6.3+, GitHub Actions | Production container & bare-metal stacks, TLS reverse proxies, DB/filestore backup & restore, healthchecks, Windows Inno Setup & Linux desktop packaging, CI build/test/rollout | Operators, GitHub Actions events/tags | Docker/Odoo/Postgres services, `dotnet publish`, `ISCC.exe`, `publish_client_release.py` |
+| **Automated Test Suites** | `Src/HackPDM.Tests`, `Src/HackPDM.SmokeTests`, `Odoo/addons/hackpdm/tests`, `tests/e2e` | xUnit v2, Python `unittest` harness, Odoo `TransactionCase`, in-app smoke runner | Unit/characterization/linked-client/mock-Odoo/integration tests, Odoo RBAC/attack/transfer tests, full ephemeral-Docker + live-client E2E & security suites | `dotnet test`, `odoo --test-tags /hackpdm`, `tests/e2e/run_e2e.py`, `--smoke` / `HACKPDM_SMOKE_TEST=1` | `HackPDM.Core`, `HackPDM`, ephemeral Odoo container, `AutomationBridgeServer` |
 
 ### System Architecture Diagram
 
@@ -104,9 +97,6 @@ flowchart LR
     Odoo -->|"ORM + PostgreSQL 15"| PG["PostgreSQL + Odoo Filestore"]
     Odoo -->|"hp.settings client_version / download_url"| Updater["Client Updater (HackUpdater + ClientUpdate)"]
     Updater -->|"HTTPS + SHA-256 Verify"| Releases["GitHub Releases / Update Server"]
-
-    SyncCLI["WyrmpdmSync CLI (tools/WyrmpdmSync)"] <-->|"Penpot Transit API"| Penpot["Penpot Design File"]
-    SyncCLI <-->|"3-Way Sync (Tokens, Styles, Views)"| UI
 
     CI["CI/CD & Packaging (.github/workflows, installer/, packaging/)"] -->|"Builds & Publishes"| Releases
     CI -->|"publish_client_release.py (/xmlrpc/2)"| Odoo
@@ -186,15 +176,6 @@ flowchart LR
 1. `AutomationHost.Initialize` (`Src/HackPDM/Automation/AutomationHost.cs`) reads `AutomationOptions.FromEnvironment` (`HACKPDM_AUTOMATION`, `HACKPDM_AUTOMATION_TOKEN`, `HACKPDM_AUTOMATION_READONLY`, `HACKPDM_AUTOMATION_NO_DESTRUCTIVE`, `HACKPDM_AUTOMATION_DENY`), registers **87** commands (`4` built-ins + `51` `CoreAutomationCommands` + `32` `UiAutomationCommands`), hooks `AutomationEventHub` (`2000`-event capacity), loads `IAutomationPlugin`s, and starts `AutomationBridgeServer` after `HomePage.Loaded` when `BridgeEnabled` is true.
 2. External clients (such as `tests/e2e/harness/client_driver.py`) read the `0600` `bridge-<pid>.json` discovery file, connect over named pipe / Unix domain socket, authenticate with `initialize` + token, and send NDJSON-RPC 2.0 requests (`commands.list`, `commands.invoke`, `$/cancelRequest`, `events.subscribe`).
 3. `AutomationRegistry` enforces `ReadOnly`/`AllowDestructive`/`Denied`/`RequiresUi`/`RequiresLogin` gates, dispatches `core.*`/`odoo.*`/`pdm.*` commands to Core services (inside `AutomationDialogScope`) and `ui.*`/`nav.*`/`vm.*`/`file_manager.*` commands onto `UiThread` (`UiInspector`, `ViewModelAutomation`).
-
-### 2.10 Penpot Design Sync
-
-1. Developers or designers run `wyrmpdm-sync <whoami|init|fetch|status|pull|push>` (`tools/WyrmpdmSync/Program.cs`), authenticating with `PENPOT_TOKEN` or `design/.penpot-token`.
-2. `PenpotClient` fetches (`get-file`) or mutates (`update-file`) the Penpot file (`3db45ae8-1dfd-81ce-8009-0028caf8f15e` on `https://design.penpot.app` or local `docker-compose.yaml`) via `application/transit+json` (`Transit`, `TransitWriter`, `PenpotFile`, `ChangeBuilder`, `ShapeFactory`, `ShapeTree`).
-3. `SyncManifest` (`design/penpot-sync.json`) tracks 3-way `(penpot, code, synced)` baselines (`ThreeWay`):
-   - **Tokens**: `TokenSync` syncs 90 color tokens + 16 shape tokens with `Src/HackPDM.Core/Theming/ThemePresets.cs` (`ThemePresetsSource`).
-   - **Components**: `ComponentSync` syncs 19 component links with `Src/HackPDM/Styles/HackControls.xaml` and `Src/HackPDM/App.xaml` (`XamlStyles`).
-   - **Layouts**: `LayoutSync` / `LayoutCreate` syncs 10 Penpot frame links across 8 `pp:Id`-annotated XAML views (`XamlView`).
 
 ---
 
@@ -754,9 +735,9 @@ Multi-targeted `Uno.Sdk` 6.7.30 application (`net10.0-windows10.0.26100.0` WinUI
 ### 3.12 Styles & Bundled Assets (`Src/HackPDM/Styles/`, `Src/HackPDM/Assets/`)
 
 - **Name**: `Src/HackPDM/Styles/HackControls.xaml` (`ResourceDictionary`)
-  - **Purpose**: Central Penpot/Material component style library defining surfaces, toolbars, banners, chips, buttons, tabs, tables, trees, and navigation rail styles.
-  - **Responsibilities**: Defines `HackPaneTintedStyle`, `HackPaneOutlinedStyle`, `HackToolbarStyle`, `HackPaneTitleStyle`, `HackCaptionStyle`, `HackBanner{Info,Warning,Error}Style`, `HackOutlinedComboBoxStyle`, `PaneIconButtonStyle`, `PaneIconToggleButtonStyle`, `AssistChipButtonStyle`, `GroupedBarTextButtonStyle`, `GroupedSortHeaderButtonStyle`, `HackSecondaryTabForegroundSelectedBrush`, `TabView*`/`TableViewHeader*`/`TreeViewItem*` overrides, and `HackNavRailItemStyle` (directly synced by `WyrmpdmSync`).
-  - **Callers**: `App.xaml`, all XAML views, `tools/WyrmpdmSync/Sync/XamlStyles.cs`.
+  - **Purpose**: Central Material component style library defining surfaces, toolbars, banners, chips, buttons, tabs, tables, trees, and navigation rail styles.
+  - **Responsibilities**: Defines `HackPaneTintedStyle`, `HackPaneOutlinedStyle`, `HackToolbarStyle`, `HackPaneTitleStyle`, `HackCaptionStyle`, `HackBanner{Info,Warning,Error}Style`, `HackOutlinedComboBoxStyle`, `PaneIconButtonStyle`, `PaneIconToggleButtonStyle`, `AssistChipButtonStyle`, `GroupedBarTextButtonStyle`, `GroupedSortHeaderButtonStyle`, `HackSecondaryTabForegroundSelectedBrush`, `TabView*`/`TableViewHeader*`/`TreeViewItem*` overrides, and `HackNavRailItemStyle`.
+  - **Callers**: `App.xaml`, all XAML views.
   - **Callees**: Theme brush keys (`SurfaceBrush`, `HackSurfaceContainer*Brush`, `OutlineVariantBrush`, `PrimaryBrush`, etc.), `NavRailItem`, Uno Material `ToolkitResources`.
 
 - **Name**: Root App Branding & Bundled Assets (`Src/HackPDM/Assets/`) — 12 root files + 579 subfolder icons
@@ -777,7 +758,7 @@ UI-framework-agnostic .NET 10 class library (`AllowUnsafeBlocks=true`) containin
 - **Name**: `Src/HackPDM.Core/HackPDM.Core.csproj`
   - **Purpose**: Defines the UI-independent .NET 10 library build, NuGet dependencies, friend assemblies, and SolidWorks COM interop reference.
   - **Responsibilities**: Declares `TargetFramework=net10.0`, `AllowUnsafeBlocks=true`, `InternalsVisibleTo` (`HackPDM`, `HackPDM.Tests`), NuGet packages (`Meziantou.Framework.Win32.CredentialManager` 1.7.15, `System.IO.Hashing` 10.0.12, `System.Security.Cryptography.ProtectedData` 10.0.12), and reference to `lib/SolidWorks.Interop.swdocumentmgr.dll`.
-  - **Callers**: `Src/HackPDM/HackPDM.csproj`, `Src/HackPDM.Tests/HackPDM.Tests.csproj`, `tools/WyrmpdmSync/WyrmpdmSync.csproj`, `HackPDM.sln`.
+  - **Callers**: `Src/HackPDM/HackPDM.csproj`, `Src/HackPDM.Tests/HackPDM.Tests.csproj`, `HackPDM.sln`.
   - **Callees**: .NET 10 SDK, NuGet packages, `Src/HackPDM.Core/lib/SolidWorks.Interop.swdocumentmgr.dll`.
 
 - **Name**: `Src/HackPDM.Core/lib/SolidWorks.Interop.swdocumentmgr.dll`
@@ -1395,13 +1376,13 @@ UI-framework-agnostic .NET 10 class library (`AllowUnsafeBlocks=true`) containin
 - **Name**: `Src/HackPDM.Core/Theming/MaterialRoles.cs` (`MaterialRoles`)
   - **Purpose**: Canonical registry of all 30 Material 3 color role names, packed ARGB `Scheme(...)` constructor, and WinUI/Uno `AppBrushes` / `FluentBrushes` key mappings.
   - **Responsibilities**: Defines role constants (`Primary` .. `OutlineVariant`), maps each role to `Hack<Role>Brush` and Uno/WinUI brush keys, and validates role names.
-  - **Callers**: `ThemePresets`, `ThemeSettings`, `GraphTheme`, `Src/HackPDM/Themes/*`, `ThemePresetsSource.cs`, `StyleValues.cs`, `LayoutCreate.cs`, `ThemePresetsTests`, `M3_1ThemeLogicTests`, `GraphThemeTests`.
+  - **Callers**: `ThemePresets`, `ThemeSettings`, `GraphTheme`, `Src/HackPDM/Themes/*`, `ThemePresetsTests`, `M3_1ThemeLogicTests`, `GraphThemeTests`.
   - **Callees**: None.
 
 - **Name**: `Src/HackPDM.Core/Theming/ThemePresets.cs` (`PaletteName`, `FormName`, `AppPalette`, `AppForm`, `ThemePresets`)
   - **Purpose**: Single source of truth for built-in palettes (`Dark`, `Light`, `NavyBlue`), layout forms (`Compact`, `Default`, `Modern`, `Fancy`), and color contrast/blending math.
-  - **Responsibilities**: Stores 30-color `MaterialRoles.Scheme` dictionaries and form metrics; implements WCAG `Contrast`, `HighContrastText`, and `Blend` utilities; source text is directly synced by `WyrmpdmSync`.
-  - **Callers**: `ThemeSettings`, `GraphTheme`, `Src/HackPDM/Themes/*`, `App.xaml.cs`, `ThemePresetsSource.cs`, `SyncManifest.cs`, `TokenSync.cs`, `ThemePresetsTests`, `UiSettingsTests`, `GraphThemeTests`, `M3_1ThemeLogicTests`, `WyrmpdmSync.Tests`.
+  - **Responsibilities**: Stores 30-color `MaterialRoles.Scheme` dictionaries and form metrics; implements WCAG `Contrast`, `HighContrastText`, and `Blend` utilities.
+  - **Callers**: `ThemeSettings`, `GraphTheme`, `Src/HackPDM/Themes/*`, `App.xaml.cs`, `ThemePresetsTests`, `UiSettingsTests`, `GraphThemeTests`, `M3_1ThemeLogicTests`.
   - **Callees**: `MaterialRoles`.
 
 - **Name**: `Src/HackPDM.Core/Theming/ThemeSettings.cs` (`SafeEnumJsonConverter<TEnum>`, `AppThemeMode`, `ThemeSettings`, `ArgbColor`, `ThemeColorKey`, `ThemeColorCatalog`)
@@ -1653,13 +1634,12 @@ Server-side Python 3 / Odoo 16.0 PDM domain models, security groups/ACLs/record 
 
 | Name | Purpose | Responsibilities | Callers | Callees |
 | :--- | :--- | :--- | :--- | :--- |
-| `HackPDM.sln` | Visual Studio / `dotnet` solution file | Registers `HackPDM`, `HackPDM.Core`, `HackPDM.Tests`, `tools/WyrmpdmSync`, and `tools/WyrmpdmSync.Tests` | `dotnet` CLI, Visual Studio, `.agents/environment.json` | All 5 `.csproj` files |
+| `HackPDM.sln` | Visual Studio / `dotnet` solution file | Registers `HackPDM`, `HackPDM.Core`, and `HackPDM.Tests` | `dotnet` CLI, Visual Studio, `.agents/environment.json` | All 3 `.csproj` files |
 | `global.json` | Pins .NET SDK (`10.0.103`) & `Uno.Sdk` (`6.7.30`) | Guarantees reproducible .NET 10 / Uno SDK builds across local & CI | `dotnet` CLI, GitHub Actions workflows | .NET SDK 10.0.103, Uno.Sdk 6.7.30 |
-| `Directory.Build.props` | Shared MSBuild version & C# 14 properties | Sets `LangVersion=14`, default `HackPdmVersion=1.1.0`, `AssemblyVersion`/`FileVersion`/`InformationalVersion`/`ApplicationDisplayVersion` | MSBuild / all `.csproj` projects | `Src/*/*.csproj`, `tools/*/*.csproj` |
-| `docker-compose.yaml` | Local self-hosted Penpot 2.18 design stack | Runs Penpot frontend (`:9001`), backend, admin, MCP, exporter, Postgres 15, Valkey, Mailpit (`:8025`) for design sync | Designers/devs (`docker compose up`) | Penpot 2.18 images, `tools/WyrmpdmSync` |
+| `Directory.Build.props` | Shared MSBuild version & C# 14 properties | Sets `LangVersion=14`, default `HackPdmVersion=1.1.0`, `AssemblyVersion`/`FileVersion`/`InformationalVersion`/`ApplicationDisplayVersion` | MSBuild / all `.csproj` projects | `Src/*/*.csproj` |
 | `.editorconfig` | Repository-wide C# / XAML formatting & analyzer rules | Enforces tab indentation, CRLF for C#, naming, style rules, and analyzer severities | IDE / Roslyn analyzers / `dotnet build` | All `.cs`/`.xaml` files |
 | `.gitattributes` | Git line-ending and binary-file handling rules | Marks `* text=auto` and binary attributes for `.psd`, `.xcf`, `.ico`, `.png`, `.jpg`, `.gif`, `.SLDPRT`, `.SLDASM`, `.dll` | Git checkout/diff/merge | Repo files |
-| `.gitignore` | Git ignore rules for build/IDE/secret artifacts | Excludes `bin/`, `obj/`, `.vs/`, `TestResults/`, `design/.penpot-token`, `design/.cache/`, credentials, and local logs | Git CLI / IDE | Working tree |
+| `.gitignore` | Git ignore rules for build/IDE/secret artifacts | Excludes `bin/`, `obj/`, `.vs/`, `TestResults/`, credentials, and local logs | Git CLI / IDE | Working tree |
 | `LICENSE` | Repository open-source software license | Declares legal licensing terms; bundled in Windows installer | Legal / `installer/HackPDM.iss` / `AboutUpdatesView` | None |
 | `.agents/environment.json` | Linux agent sandbox bootstrap script | Installs .NET SDK (`global.json`), restores `HackPDM.sln`, configures PG 15, clones Odoo 16.0, builds `uv` `odoo-venv` | Coding agent sandbox init | `global.json`, `HackPDM.sln`, Odoo 16.0 |
 | `.junie/mcp/mcp.json` | JetBrains Junie MCP server configuration | Registers `UnoApp` (`uno.devserver`) and `UnoDocs` (`mcp.platform.uno/v1`) MCP endpoints | JetBrains Junie | `uno.devserver`, `mcp.platform.uno` |
@@ -1667,10 +1647,9 @@ Server-side Python 3 / Odoo 16.0 PDM domain models, security groups/ACLs/record 
 | `.vscode/settings.json` | VS Code workspace settings | Sets `python.languageServer: "None"` to avoid conflicts with `Odoo/pyrightconfig.json` | VS Code | `Odoo/pyrightconfig.json` |
 | `.vscode/launch.json` | VS Code debugger launch configuration template | Placeholder launch configuration file for workspace debugging | VS Code Debugger | None |
 | `.vscode/tasks.json` | VS Code workspace tasks template | Placeholder task configuration file for IDE builds/tasks | VS Code Tasks | None |
-| `README.md` | Top-level project overview & documentation index | Summarizes WyrmPDM architecture, quickstart, build/test commands, and links to all repository docs | Engineers, operators, contributors | `CODEBASE_MAP.md`, `ARCHITECTURE.md`, `API.md`, `ROADMAP.md`, `docs/*` |
-| `ARCHITECTURE.md` | System architecture & design guide | Explains desktop client, `HackPDM.Core`, Odoo 16.0 backend, `WyrmpdmSync`, and key data flows | Engineers, architects | `CODEBASE_MAP.md`, `Src/*`, `Odoo/*`, `tools/WyrmpdmSync` |
+| `README.md` | Top-level project overview & documentation index | Summarizes WyrmPDM architecture, quickstart, build/test commands, and links to all repository docs | Engineers, operators, contributors | `CODEBASE_MAP.md`, `ARCHITECTURE.md`, `API.md`, `docs/*` |
+| `ARCHITECTURE.md` | System architecture & design guide | Explains desktop client, `HackPDM.Core`, Odoo 16.0 backend, and key data flows | Engineers, architects | `CODEBASE_MAP.md`, `Src/*`, `Odoo/*` |
 | `API.md` | Odoo JSON-RPC & model API specification | Documents all 17 `hp.*` models, custom RPC signatures, 3-tier RBAC ACL/rule matrices, chunked transfers, `hp.settings`, and retry semantics | Client devs, integrators, security reviewers | `Odoo/addons/hackpdm/`, `Src/HackPDM.Core/Odoo/` |
-| `ROADMAP.md` | Penpot design sync & UI modernization roadmap | Tracks Penpot cloud sync milestones, linked views vs `pp:Id` anchors, and remaining UI/settings backlog | UI devs, designers | `design/penpot-sync.json`, `tools/WyrmpdmSync`, `Src/HackPDM/` |
 | `CODEBASE_MAP.md` | Comprehensive codebase map (this document) | Maps name, purpose, responsibilities, callers, and callees for every file and end-to-end flow in the repository | Engineers, agents, reviewers | All repository subsystems |
 | `docs/ADMIN_RUNBOOK.md` | Production administrator & security operations runbook | Covers RBAC provisioning, `hp.settings` policy keys, migrations, backup/restore, healthchecks, logrotate, filestore GC, and client log/credential paths | System/PDM administrators | `Odoo/addons/hackpdm/`, `Odoo/deploy/*`, `AppDataPaths` |
 | `docs/AUTOMATION.md` | Automation Bridge IPC & command reference | Documents env/token configuration, UDS/pipe NDJSON-RPC 2.0 protocol, event hub, dialog scopes, and all 87 commands | Test engineers, plugin/automation authors | `Src/HackPDM.Core/Automation/`, `Src/HackPDM/Automation/` |
@@ -1681,169 +1660,9 @@ Server-side Python 3 / Odoo 16.0 PDM domain models, security groups/ACLs/record 
 
 ---
 
-## 7. Design Sync Tool (`tools/WyrmpdmSync` & `design/`)
+## 7. Automated Test Suites
 
-Bidirectional CLI tool (`wyrmpdm-sync`) synchronizing Penpot design tokens, library colors, components, and view layer trees with `ThemePresets.cs`, XAML resource styles, and `pp:Id`-anchored XAML views via `design/penpot-sync.json`.
-
-### 7.1 CLI, Penpot Client & Transit Codecs (`tools/WyrmpdmSync/Penpot/`)
-
-- **Name**: `tools/WyrmpdmSync/WyrmpdmSync.csproj` (`wyrmpdm-sync`, `net10.0`)
-  - **Purpose**: Executable CLI project referencing `HackPDM.Core`.
-  - **Responsibilities**: Links `Src/HackPDM.Core/HackPDM.Core.csproj` directly so palette/form/role definitions are never duplicated, and exposes internals to `WyrmpdmSync.Tests`.
-  - **Callers**: `dotnet run --project tools/WyrmpdmSync`, `tools/WyrmpdmSync.Tests/WyrmpdmSync.Tests.csproj`, `HackPDM.sln`.
-  - **Callees**: `Src/HackPDM.Core/HackPDM.Core.csproj`.
-
-- **Name**: `tools/WyrmpdmSync/Program.cs` (`Cli`, `XamlFiles`, `XamlViews`)
-  - **Purpose**: CLI dispatcher implementing `whoami`, `init`, `fetch`, `status`, `pull`, and `push` commands.
-  - **Responsibilities**: Parses `--file <id>`, `--cached`, `--all`, `--dry-run`, `--prefer penpot|code` (`DefaultFileId = 3db45ae8-1dfd-81ce-8009-0028caf8f15e`); coordinates token, component style, Dark/Light theme drift, and view layout sync; returns exit `2` on `status` diffs and `1` if `push` skips all changes.
-  - **Callers**: Developer CLI (`wyrmpdm-sync <command>`).
-  - **Callees**: `RepoPaths`, `PenpotClient`, `PenpotFile`, `ChangeBuilder`, `SyncManifest`, `ThemePresetsSource`, `TokenSync`, `ComponentSync`, `LayoutSync`, `LayoutCreate`, `XamlStyles`, `XamlView`.
-
-- **Name**: `tools/WyrmpdmSync/RepoPaths.cs` (`RepoPaths`, `SyncException`)
-  - **Purpose**: Locates repository root (`HackPDM.sln`), design artifact paths (`penpot-sync.json`, `.penpot-token`, `.cache/penpot-file.json`), and user-facing error exception.
-  - **Responsibilities**: Resolves normalized forward-slash repo-relative paths stored in `design/penpot-sync.json`.
-  - **Callers**: `Cli`, `PenpotClient`, `ThemePresetsSource`, `WyrmpdmSync.Tests`.
-  - **Callees**: `System.IO`.
-
-- **Name**: `tools/WyrmpdmSync/Penpot/PenpotClient.cs` (`PenpotClient`)
-  - **Purpose**: Authenticated HTTP client for Penpot's `/api/main/methods/*` RPC API using Transit and JSON payloads.
-  - **Responsibilities**: Reads `PENPOT_TOKEN` or `design/.penpot-token` without leaking secrets; implements `GetProfileAsync` (`get-profile`), `GetFileAsync` (`get-file` via `application/transit+json`), and `UpdateFileAsync` (`update-file` via `TransitWriter` with optimistic `revn`/`vern`).
-  - **Callers**: `Cli`, `BasicsTests`.
-  - **Callees**: `RepoPaths`, `PenpotFile`, `Transit`, `TransitWriter`, `HttpClient`.
-
-- **Name**: `tools/WyrmpdmSync/Penpot/PenpotFile.cs` (`PenpotToken`, `PenpotTokenSet`, `PenpotLibraryColor`, `PenpotComponent`, `PenpotPage`, `PenpotFile`)
-  - **Purpose**: Parses decoded Penpot `get-file` payloads into pages, shapes, tokens, sets, library colors, active themes/sets, and component variants.
-  - **Responsibilities**: Lazily decodes `fdata/objects-map` Transit strings, discovers token sets recursively, excludes deleted components, and resolves `MainShape`/`FindShape`.
-  - **Callers**: `Cli`, `ChangeBuilder`, `TokenSync`, `ComponentSync`, `LayoutSync`, `LayoutCreate`, `Fakes`, `TransitTests`.
-  - **Callees**: `Transit`.
-
-- **Name**: `tools/WyrmpdmSync/Penpot/Transit.cs` (`Transit`)
-  - **Purpose**: Decodes Penpot Transit-JSON responses (including bounded 1936-entry string key cache) into `System.Text.Json.Nodes`.
-  - **Responsibilities**: Converts keywords (`~:`), UUIDs (`~u`), instants (`~m`), numbers, booleans, sets/lists, `ordered-map`/`cmap`, and tagged records while matching writer cache indexing.
-  - **Callers**: `PenpotClient`, `PenpotFile`, `TransitTests`.
-  - **Callees**: `System.Text.Json.Nodes`, `RepoPaths` (`SyncException`).
-
-- **Name**: `tools/WyrmpdmSync/Penpot/TransitWriter.cs` (`TransitWriter`)
-  - **Purpose**: Encodes change batches back into Penpot Transit-JSON so Clojure keywords, UUIDs, sets, and tagged records survive `update-file`.
-  - **Responsibilities**: Converts camelCase keys to kebab-case, emits `~u`/`~:`/`~#set`/`~#tag` tokens, and leaves text `content` trees as plain strings.
-  - **Callers**: `PenpotClient`, `TransitTests`, `LayoutSyncTests`.
-  - **Callees**: `System.Text.Json.Nodes`.
-
-- **Name**: `tools/WyrmpdmSync/Penpot/ShapeTree.cs` (`ShapeTree`)
-  - **Purpose**: Walks and queries Penpot page `objects` maps in visual flex order and extracts/updates plain single-run text content.
-  - **Responsibilities**: Reverses bottom-first `shapes` arrays for visual order, resolves/builds `"#n"` disambiguated layer paths, and reads/updates single-run text.
-  - **Callers**: `LayoutSync`, `LayoutCreate`, `ElementValues`, `StyleValues`, `ChangeBuilder`, `LayoutSyncTests`.
-  - **Callees**: `System.Text.Json.Nodes`.
-
-- **Name**: `tools/WyrmpdmSync/Penpot/ShapeFactory.cs` (`ShapeFactory`, `NewLayer`)
-  - **Purpose**: Constructs new Penpot frame, text-template clone, and linked component-copy object trees for `push`.
-  - **Responsibilities**: Populates geometry (`selrect`/`points`/`matrix`), flex/grid frames, cloned text shapes, component instances, and ordered `add-obj` batches.
-  - **Callers**: `LayoutCreate`, `LayoutSyncTests`.
-  - **Callees**: `System.Text.Json.Nodes`.
-
-- **Name**: `tools/WyrmpdmSync/Penpot/ChangeBuilder.cs` (`ChangeSet`, `ChangeBuilder`)
-  - **Purpose**: Translates pending token and component pushes into atomic Penpot `update-file` operation batches.
-  - **Responsibilities**: Generates `set-token-set`, `set-token`, `set-tokens-status`, `mod-color`, and `mod-obj` updates on token-bound shapes, component main instances, untouched copies, and detached styled view layers.
-  - **Callers**: `Cli`, `LayoutSync.PushChanges`, `ChangeBuilderTests`, `ComponentSyncTests`, `LayoutSyncTests`.
-  - **Callees**: `PenpotFile`, `ShapeTree`, `TokenSync`, `ComponentSync`, `LayoutSync`, `StyleValues`, `ElementValues`, `Hex`.
-
-### 7.2 Sync Engine & Design Manifest (`tools/WyrmpdmSync/Sync/`, `design/`)
-
-- **Name**: `tools/WyrmpdmSync/Sync/SyncManifest.cs` (`SyncManifest`, `PenpotTarget`, `TokenLink`, `ColorLink`, `ShapeLink`)
-  - **Purpose**: Serialization model for `design/penpot-sync.json` (`version: 1`) mapping Penpot targets, token baselines, components, and view frames.
-  - **Responsibilities**: Loads/validates/saves deterministically sorted manifest JSON and resolves `TokenLink` Penpot set names from `ThemePresets`.
-  - **Callers**: `Cli`, `TokenSync`, `ComponentSync`, `LayoutSync`, `LayoutCreate`, `TokenSyncTests`, `Fakes`.
-  - **Callees**: `HackPDM.Core.Theming`, `Hex`, `ThemePresetsSource`.
-
-- **Name**: `tools/WyrmpdmSync/Sync/ThreeWay.cs` (`SyncState`, `ThreeWay`)
-  - **Purpose**: Pure three-way diff classifier comparing `(penpot, code, synced)` baselines.
-  - **Responsibilities**: Classifies values into `InSync`, `ChangedInPenpot`, `ChangedInCode`, `Conflict`, `Unlinked`, `MissingInPenpot`, `MissingInCode`.
-  - **Callers**: `TokenSync`, `ComponentSync`, `LayoutSync`, `BasicsTests`.
-  - **Callees**: None.
-
-- **Name**: `tools/WyrmpdmSync/Sync/Hex.cs` (`Hex`)
-  - **Purpose**: Canonical Penpot `#RRGGBB` / `#RRGGBBAA` hex color codec and parser to packed `0xAARRGGBB` ints.
-  - **Responsibilities**: Converts `#RGB`/`#RRGGBB`/`#RRGGBBAA` <-> `uint` ARGB.
-  - **Callers**: `ColorLink`, `ThemePresetsSource`, `StyleValues`, `ChangeBuilder`, `LayoutCreate`, `BasicsTests`, `TokenSyncTests`.
-  - **Callees**: None.
-
-- **Name**: `tools/WyrmpdmSync/Sync/ThemePresetsSource.cs` (`SourceLiteral`, `ThemePresetsSource`, `Number`)
-  - **Purpose**: Regex-anchored in-place source reader and editor for `Src/HackPDM.Core/Theming/ThemePresets.cs`.
-  - **Responsibilities**: Parses 30 hex color literals per `PaletteName` and 4 form properties per `FormName` directly from disk source text and applies offset edits.
-  - **Callers**: `Cli`, `TokenSync`, `StyleValues`, `ElementValues`, `LayoutCreate`, `TokenSyncTests`, `ChangeBuilderTests`, `Fakes`.
-  - **Callees**: `HackPDM.Core.Theming`, `RepoPaths`, `Hex`.
-
-- **Name**: `tools/WyrmpdmSync/Sync/TokenSync.cs` (`TokenReport`, `Prefer`, `TokenSync`)
-  - **Purpose**: Links, compares, pulls, and pushes `ThemePresets.cs` palette colors and shape form tokens against Penpot tokens.
-  - **Responsibilities**: Matches tokens by ID/case-insensitive name, creates missing links on `init`, computes 3-way diffs, and applies pulled values to `ThemePresetsSource`.
-  - **Callers**: `Cli`, `TokenSyncTests`, `ChangeBuilderTests`, `Fakes`.
-  - **Callees**: `HackPDM.Core.Theming`, `SyncManifest`, `PenpotFile`, `ThemePresetsSource`, `ThreeWay`.
-
-- **Name**: `tools/WyrmpdmSync/Sync/ComponentLink.cs` (`ComponentLink`, `ComponentMap`)
-  - **Purpose**: Manifest model linking Penpot component variants to XAML style keys (`HackControls.xaml` / `App.xaml` or null-file Uno Material references) and default component map.
-  - **Responsibilities**: Defines `ComponentMap.Defaults` (13 synced styles across `HackControls.xaml` & `App.xaml` + 6 Uno Material reference entries).
-  - **Callers**: `ComponentSync`, `ChangeBuilder`, `LayoutCreate`, `SyncManifest`.
-  - **Callees**: `XamlStyles`.
-
-- **Name**: `tools/WyrmpdmSync/Sync/StyleValues.cs` (`StyleValues`)
-  - **Purpose**: Translates component style properties (`Background`, `BorderBrush`, `Padding`, `CornerRadius`, pull-only `Width`/`Height`/`RowHeight`/`FontSize`) between XAML and Penpot.
-  - **Responsibilities**: Maps `{ThemeResource Hack*Brush}` <-> Material roles, normalizes thicknesses <-> Penpot `p1..p4`, and reads corner radii/row heights/font sizes.
-  - **Callers**: `ComponentSync`, `ElementValues`, `ChangeBuilder`, `LayoutSync`, `LayoutCreate`, `ComponentSyncTests`.
-  - **Callees**: `HackPDM.Core.Theming`, `ShapeTree`, `ThemePresetsSource`, `Hex`.
-
-- **Name**: `tools/WyrmpdmSync/Sync/ComponentSync.cs` (`ComponentReport`, `ComponentSync`)
-  - **Purpose**: Links Penpot components to XAML styles, compares against Light variant, applies pulled setters, and reports Dark/Light variant drift.
-  - **Responsibilities**: Populates default component links, resolves variants, detects non-source theme drift (`FindThemeDrift`), and updates XAML setter literals.
-  - **Callers**: `Cli`, `ChangeBuilder`, `LayoutCreate`, `ComponentSyncTests`.
-  - **Callees**: `ComponentLink`, `ComponentMap`, `StyleValues`, `XamlStyles`, `PenpotFile`, `ThreeWay`.
-
-- **Name**: `tools/WyrmpdmSync/Sync/XamlStyles.cs` (`XamlStyles`)
-  - **Purpose**: Source-preserving parser and offset editor for `<Style x:Key="…">` and `<Setter Property="…" Value="…" />` in XAML resource files.
-  - **Responsibilities**: Masks XML comments while computing exact `SourceLiteral` offsets and edits setter values in `HackControls.xaml` and `App.xaml`.
-  - **Callers**: `Cli`, `ComponentLink`, `ComponentSync`, `ComponentSyncTests`.
-  - **Callees**: `ThemePresetsSource` (`SourceLiteral`), `RepoPaths` (`SyncException`).
-
-- **Name**: `tools/WyrmpdmSync/Sync/LayoutLink.cs` (`FrameLink`, `ElementLink`)
-  - **Purpose**: Manifest schema linking XAML view files to Penpot Light/Dark frames and `pp:Id` anchored elements to shape IDs/paths.
-  - **Responsibilities**: Persists layer paths, Light/Dark shape GUIDs, baseline values, and `children: true` container sync flags.
-  - **Callers**: `SyncManifest`, `LayoutSync`, `LayoutCreate`, `Cli`.
-  - **Callees**: None.
-
-- **Name**: `tools/WyrmpdmSync/Sync/ElementValues.cs` (`ElementValues`)
-  - **Purpose**: Translates view-element properties (`Padding`, `Spacing`, `RowSpacing`, `ColumnSpacing`, `CornerRadius`, `Width`, `Height`, `Background`, `BorderBrush`, `Text`, `Style`) between XAML and Penpot shapes.
-  - **Responsibilities**: Maps text per control tag (`TextBlock.Text`, `NavRailItem.Label`, `Button`/`Chip.Content`), skips `{x:Bind}` wiring, marks `Width`/`Height`/`Style` pull-only, and inspects flex gaps.
-  - **Callers**: `LayoutSync`, `LayoutCreate`, `ChangeBuilder`, `LayoutSyncTests`.
-  - **Callees**: `StyleValues`, `ShapeTree`, `XamlView`, `ThemePresetsSource`.
-
-- **Name**: `tools/WyrmpdmSync/Sync/LayoutSync.cs` (`ElementReport`, `FrameContext`, `LayoutSync`)
-  - **Purpose**: Resolves frame links, compares anchored view elements, generates XAML pull edits and Light+Dark Penpot push changes, and detects Dark/detached-frame drift.
-  - **Responsibilities**: Links element paths to Light/Dark shape GUIDs, generates `SetAttribute` edits, updates Light+Dark twin shapes, and reports Dark/detached drift.
-  - **Callers**: `Cli`, `LayoutCreate`, `ChangeBuilder`, `LayoutSyncTests`.
-  - **Callees**: `LayoutLink`, `ElementValues`, `StyleValues`, `ChangeBuilder`, `ShapeTree`, `XamlView`, `PenpotFile`, `ThreeWay`.
-
-- **Name**: `tools/WyrmpdmSync/Sync/LayoutCreate.cs` (`LayoutCreate`, `NewXaml`, `NewLayer`)
-  - **Purpose**: Bidirectional element creation inside `children: true` synced containers when layers are added in Penpot or marked XAML elements are added in code.
-  - **Responsibilities**: Converts new Penpot components/text/icons/frames/grids into `pp:Id`-anchored XAML (`FromPenpot`) and builds Light+Dark Penpot nodes (`FromCode`).
-  - **Callers**: `Cli`, `LayoutSyncTests`.
-  - **Callees**: `LayoutSync`, `ShapeFactory`, `ShapeTree`, `ElementValues`, `StyleValues`, `ComponentSync`, `MaterialRoles`, `XamlView`, `Hex`.
-
-- **Name**: `tools/WyrmpdmSync/Sync/XamlView.cs` (`XamlAttribute`, `XamlElement`, `XamlView`)
-  - **Purpose**: Offset-accurate XAML view parser and editor tracking `pp:Id` anchors, element trees, attributes, and `urn:wyrmpdm:penpot-sync` namespace declarations.
-  - **Responsibilities**: Validates unique `pp:Id` anchors, ignores XML comments, and edits attributes/elements/namespaces in place without reformatting.
-  - **Callers**: `Cli`, `LayoutSync`, `LayoutCreate`, `ElementValues`, `LayoutSyncTests`.
-  - **Callees**: `ThemePresetsSource` (`SourceLiteral`), `RepoPaths` (`SyncException`).
-
-- **Name**: `design/penpot-sync.json` & `design/README.md`
-  - **Purpose**: Committed Penpot 3-way sync state manifest (`penpot-sync.json`, `version: 1`) and design-sync contributor guide (`design/README.md`).
-  - **Responsibilities**: `penpot-sync.json` stores 90 color token links, 16 shape token links, 19 component links, and 10 frame links across 8 views; `design/README.md` documents `wyrmpdm-sync` CLI workflow, manifest layout, `pp:Id` conventions, and Penpot setup.
-  - **Callers**: `tools/WyrmpdmSync` (`SyncManifest`, `Cli`), UI developers/designers.
-  - **Callees**: `ThemePresets.cs`, `HackControls.xaml`, `App.xaml`, 8 `pp:Id`-anchored views in `Src/HackPDM/`.
-
----
-
-## 8. Automated Test Suites
-
-### 8.1 Unit, Characterization, Compatibility, Client & Integration Tests (`Src/HackPDM.Tests/`)
+### 7.1 Unit, Characterization, Compatibility, Client & Integration Tests (`Src/HackPDM.Tests/`)
 
 - **Name**: `Src/HackPDM.Tests/HackPDM.Tests.csproj`
   - **Purpose**: xUnit v2 (`2.9.3`) test assembly (`net10.0`) testing `HackPDM.Core` plus 24 pure-logic client files linked from `Src/HackPDM/` under `LinkedClient/`.
@@ -1927,7 +1746,7 @@ Bidirectional CLI tool (`wyrmpdm-sync`) synchronizing Penpot design tokens, libr
 | `Src/HackPDM.Tests/Operations/RpcAndWorkflowProductionTests.cs` | Comprehensive offline production contract suite (42 `[Fact]`) | Tests `OdooRpc`, `OdooTransport`, `HpPDMCommit` recovery, staging, transfer, workflows, watcher, `ClientUpdate` | `dotnet test` | `MockOdooServer`, Core `Odoo`/`Pdm`/`Services` |
 | `Src/HackPDM.Tests/Operations/RpcConnectionReuseTests.cs` | Offline HTTP/1.0 delayed-FIN socket close test | Verifies `JsonRpcRequest.SendJsonAsync` handles Werkzeug connection closes cleanly | `dotnet test` | `JsonRpc`, `OdooTransport`, `MockOdooServer` |
 
-### 8.2 Live Desktop Smoke Runner (`Src/HackPDM.SmokeTests/`)
+### 7.2 Live Desktop Smoke Runner (`Src/HackPDM.SmokeTests/`)
 
 - **Name**: `Src/HackPDM.SmokeTests/SmokeTestRunner.cs` (`SmokeTestRunner`)
   - **Purpose**: Drives the real WinUI/Uno desktop client end-to-end against a live Odoo server when `HACKPDM_SMOKE_TEST=1` (compiled into `HackPDM` when `-p:EnableSmokeTests=true`).
@@ -1935,22 +1754,7 @@ Bidirectional CLI tool (`wyrmpdm-sync`) synchronizing Penpot design tokens, libr
   - **Callers**: `Src/HackPDM/HackPDM.csproj` (`EnableSmokeTests=true`), `HackApp`, `ThemeService`, `odoo-integration.yml`, `run_local_smoke.sh`.
   - **Callees**: `HackPDM.*` UI pages/ViewModels/controllers and `HackPDM.Core.*` services/models.
 
-### 8.3 Design Sync Tests (`tools/WyrmpdmSync.Tests/`)
-
-- **Trigger / Runner**: `dotnet test tools/WyrmpdmSync.Tests` (completely offline, no `PENPOT_TOKEN` required).
-
-| Name | Purpose | Responsibilities | Callers | Callees |
-| :--- | :--- | :--- | :--- | :--- |
-| `tools/WyrmpdmSync.Tests/WyrmpdmSync.Tests.csproj` | xUnit v2 (`2.9.3`) test project for `WyrmpdmSync` | Configures xUnit and references `WyrmpdmSync.csproj` | `dotnet test`, `HackPDM.sln` | `tools/WyrmpdmSync/WyrmpdmSync.csproj` |
-| `tools/WyrmpdmSync.Tests/Fakes.cs` | Deterministic test fixture helpers | Loads live `ThemePresets.cs` in memory and constructs fake `PenpotFile` & `SyncManifest` objects | `WyrmpdmSync.Tests` | `ThemePresetsSource`, `PenpotFile`, `SyncManifest` |
-| `tools/WyrmpdmSync.Tests/BasicsTests.cs` | Tests core `WyrmpdmSync` primitives & client | Tests `Hex`, `ThreeWay`, `PenpotClient` auth/error token redaction, `RepoPaths.Find` | `dotnet test` | `Hex`, `ThreeWay`, `PenpotClient`, `RepoPaths` |
-| `tools/WyrmpdmSync.Tests/TransitTests.cs` | Tests Transit codecs & `objects-map` decoding | Tests `Transit.Decode`, `TransitWriter.Encode`, key-cache stability, `PenpotFile` `objects-map` | `dotnet test` | `Transit`, `TransitWriter`, `PenpotFile` |
-| `tools/WyrmpdmSync.Tests/TokenSyncTests.cs` | Tests palette/shape token 3-way sync | Tests `ThemePresetsSource`, `TokenSync` case-insensitive linking, diffs, and `SyncManifest` round-trips | `dotnet test` | `ThemePresetsSource`, `TokenSync`, `SyncManifest` |
-| `tools/WyrmpdmSync.Tests/ChangeBuilderTests.cs` | Tests Penpot token batch generation | Tests `ChangeBuilder.ForTokens` token-set creation, library colors, bound shape repainting | `dotnet test` | `ChangeBuilder`, `PenpotFile`, `TokenSync` |
-| `tools/WyrmpdmSync.Tests/ComponentSyncTests.cs` | Tests XAML style <-> Penpot component sync | Tests `XamlStyles`, `StyleValues`, `ComponentSync`, `ChangeBuilder.ForComponents` | `dotnet test` | `XamlStyles`, `StyleValues`, `ComponentSync`, `ChangeBuilder` |
-| `tools/WyrmpdmSync.Tests/LayoutSyncTests.cs` | Tests view <-> frame sync & creation | Tests `XamlView`, `ShapeTree`, `ElementValues`, `LayoutSync`, `LayoutCreate`, `ShapeFactory`, `TransitWriter` | `dotnet test` | `XamlView`, `ShapeTree`, `ElementValues`, `LayoutSync`, `LayoutCreate`, `ShapeFactory` |
-
-### 8.4 Odoo Server Unit & Security Tests (`Odoo/addons/hackpdm/tests/`)
+### 7.3 Odoo Server Unit & Security Tests (`Odoo/addons/hackpdm/tests/`)
 
 - **Trigger / Runner**: `odoo --test-enable --test-tags /hackpdm` (run in `Odoo/ci/run_local_smoke.sh` and `.github/workflows/odoo-integration.yml`).
 
@@ -1964,7 +1768,7 @@ Bidirectional CLI tool (`wyrmpdm-sync`) synchronizing Penpot design tokens, libr
 | `Odoo/addons/hackpdm/tests/test_transfer.py` | Tests chunked upload/download & spool GC (`TestTransfer`) | Verifies >8 MiB chunked transfers, non-indexed attachments, SHA-1 dedup, idempotent chunk retries, savepoint spool preservation, `_gc_uploads` `SKIP LOCKED` | Odoo `/hackpdm` runner | `hp.upload`, `hp.version`, `hp.pdm.commit`, `ir.attachment` |
 | `Odoo/addons/hackpdm/tests/test_dependency_graph.py` | Tests `hp.entry.dependency_graph` traversal (`TestDependencyGraph`) | Verifies `children`/`parents`/`both` traversal, cycle handling, `max_depth`, `max_nodes` fairness, bad-arg rejection | Odoo `/hackpdm` runner | `hp.entry`, `hp.version` |
 
-### 8.5 End-to-End Docker, Security & Client Suites (`tests/e2e/`)
+### 7.4 End-to-End Docker, Security & Client Suites (`tests/e2e/`)
 
 - **Trigger / Runner**: `python3 tests/e2e/run_e2e.py [--suite all|security|client|self-check] [--tier 1,2,3,4]` (ephemeral `e2e_*` Docker PostgreSQL 15 + Odoo 16.0 stack + real `net10.0-desktop` client via Automation Bridge).
 
@@ -1998,9 +1802,9 @@ Bidirectional CLI tool (`wyrmpdm-sync`) synchronizing Penpot design tokens, libr
 
 ---
 
-## 9. Cross-Layer Dependency Matrix
+## 8. Cross-Layer Dependency Matrix
 
-### 9.1 Desktop Client (`Src/HackPDM`) ↔ Core Library (`Src/HackPDM.Core`) & OS APIs
+### 8.1 Desktop Client (`Src/HackPDM`) ↔ Core Library (`Src/HackPDM.Core`) & OS APIs
 
 | Desktop Client Surface (`Src/HackPDM`) | Core / Platform Target | Direction & Contract |
 | :--- | :--- | :--- |
@@ -2020,7 +1824,7 @@ Bidirectional CLI tool (`wyrmpdm-sync`) synchronizing Penpot design tokens, libr
 | `AutomationHost`, `UiAutomationCommands*`, `UiInspector*`, `ViewModelAutomation`, `MessageBox`, `DialogService` | `AutomationOptions`, `AutomationRegistry`, `AutomationBridgeServer`, `CoreAutomationCommands`, `AutomationPluginLoader`, `AutomationDialogScope`, `PngEncoder` | Bidirectional: Expose 87 Core + UI commands, live events, screenshots, and `AsyncLocal` dialog auto-answering |
 | `FilePickerService`, `WindowHelper`, `MessageBox`, `AccessibilityService`, `X11WindowInterop` | WinRT Pickers / `AppWindow` / `user32.dll` / Linux `libX11.so.6` | UI -> OS: Native file pickers, Win32 fallback dialogs/DPI/icons, Linux X11 render-child sync and screen geometry |
 
-### 9.2 Core Library & Tooling ↔ Odoo 16.0 Backend (`Odoo/addons/hackpdm`)
+### 8.2 Core Library & Tooling ↔ Odoo 16.0 Backend (`Odoo/addons/hackpdm`)
 
 | Core / Tooling Caller | Odoo Endpoint / Model & Method | Direction & Purpose |
 | :--- | :--- | :--- |
@@ -2037,14 +1841,3 @@ Bidirectional CLI tool (`wyrmpdm-sync`) synchronizing Penpot design tokens, libr
 | `ContentTransfer`, `VersionFileService`, `EntryDetailsService` | `hp.version`: `read`, `read_contents` (`<= 8 MiB`), `write` (`preview_image`); `hp.version.property.read` | Inline/chunked binary downloads, property inspection, and preview upload |
 | `ContentTransfer`, `CommitStaging`, `HpPDMCommit` | `hp.upload`: `upload_begin`, `upload_chunk`, `upload_finish`; `hp.record.staged.create`; `hp.pdm.commit`: `create`, `start_commit`, `clear_commit`, `read` | Chunked spool upload (`> 4 MiB`), multi-model staging, atomic commit execution & transit-error polling |
 | `hp.release.review` / `hp.version` (Admin RPC / Odoo Web / E2E) | `hp.release.review.reviewer_decision`, `hp.version.cleanup_filestore`, `hp.common.model` (`smart_read`, `fast_read`) | Admin release approval/rejection, orphan filestore GC, and guarded read RPCs |
-
-### 9.3 Penpot Sync (`tools/WyrmpdmSync`) ↔ Core, UI & Penpot
-
-| Source / Side A | Interface / Mechanism | Side B / Target | Purpose / Notes |
-| :--- | :--- | :--- | :--- |
-| `tools/WyrmpdmSync/WyrmpdmSync.csproj` | `<ProjectReference>` | `Src/HackPDM.Core/HackPDM.Core.csproj` (`HackPDM.Core.Theming`) | Consumes `MaterialRoles`, `PaletteName`, `FormName`, `AppForm`, `ThemePresets` directly |
-| `ThemePresetsSource` (`TokenSync`) | Regex offset reader & in-place editor | `Src/HackPDM.Core/Theming/ThemePresets.cs` | Syncs 30 ARGB color literals per palette (`Dark`, `Light`, `NavyBlue`) & 4 form metrics per form |
-| `XamlStyles` (`ComponentSync`) | Offset-preserving `<Style>` / `<Setter>` editor | `Src/HackPDM/Styles/HackControls.xaml`, `Src/HackPDM/App.xaml` (`CompactTableView*`) | Syncs component setters (`Background`, `BorderBrush`, `Padding`, `CornerRadius`, pull-only `Width`/`Height`/`RowHeight`/`FontSize`) |
-| `XamlView` (`LayoutSync`, `LayoutCreate`) | `pp:Id` (`urn:wyrmpdm:penpot-sync`) offset editor | 8 `pp:Id`-anchored XAML views in `Src/HackPDM/` | Two-way property sync and `children: true` container element creation |
-| `SyncManifest`, `RepoPaths`, `Cli` | JSON manifest & git-ignored token/cache | `design/penpot-sync.json`, `design/.penpot-token`, `design/.cache/penpot-file.json` | Persists 3-way baselines (90 colors, 16 shapes, 19 components, 10 frames) |
-| `PenpotClient`, `Transit`, `TransitWriter`, `ChangeBuilder` | HTTPS POST `/api/main/methods/{get-profile,get-file,update-file}` (`application/transit+json`) | Penpot (`design.penpot.app` or local `docker-compose.yaml`) | Pulls file/tokens/shapes with Transit IDs and pushes atomic `update-file` batches |

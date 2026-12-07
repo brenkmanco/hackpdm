@@ -5,20 +5,10 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	Background="Transparent"
-	mc:Ignorable="d pp">
-	<!--  Local folders form, shown inside ConfigurationView's "Local Folders" card (Penpot: "Configuration — Light").  -->
-	<Grid ColumnSpacing="12" RowSpacing="12">
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-		</Grid.RowDefinitions>
-		<Grid.ColumnDefinitions>
-			<ColumnDefinition Width="*" />
-			<ColumnDefinition Width="Auto" />
-		</Grid.ColumnDefinitions>
+	mc:Ignorable="d">
+	<!--  Local folders form, shown inside ConfigurationView's "Local Folders" card.  -->
+	<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto" RowSpacing="12">
 
 		<TextBox
 			Grid.Row="0"
@@ -27,7 +17,6 @@
 			Style="{StaticResource OutlinedTextBoxStyle}"
 			Text="{x:Bind ViewModel.PwaPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 		<Button
-			pp:Id="config.browsePwa"
 			Grid.Row="0"
 			Grid.Column="1"
 			VerticalAlignment="Center"
@@ -42,7 +31,6 @@
 			Style="{StaticResource OutlinedTextBoxStyle}"
 			Text="{x:Bind ViewModel.TempFolderPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 		<Button
-			pp:Id="config.browseTemp"
 			Grid.Row="1"
 			Grid.Column="1"
 			VerticalAlignment="Center"
@@ -51,7 +39,6 @@
 			Style="{StaticResource OutlinedButtonStyle}" />
 
 		<Button
-			pp:Id="config.foldersSave"
 			Grid.Row="2"
 			Grid.ColumnSpan="2"
 			Margin="0,4,0,0"

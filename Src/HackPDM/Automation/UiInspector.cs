@@ -3,9 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json.Nodes;
 using System.Threading;
+using System.Threading.Tasks;
 
+using HackPDM.Common;
 using HackPDM.Core.Automation;
 using HackPDM.Core.Services;
 
@@ -13,6 +16,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 using Windows.Foundation;
 
@@ -122,6 +126,26 @@ internal static partial class UiInspector
 		}
 	}
 
+	private static IEnumerable<UIElement> TargetSubtrees( UIElement windowRoot, string? rootId )
+	{
+		UIElement start = rootId is { } id ? Resolve( id ) : windowRoot;
+		return rootId is null ? RootsWithPopups( start ) : [ start ];
+	}
+
+	private static bool IsCompositeControl( DependencyObject node )
+		=> node is TextBox or PasswordBox or ComboBox or ButtonBase or ToggleSwitch or NumberBox or Slider or AutoSuggestBox;
+
+	private static bool ShouldIncludeInSnapshot( FrameworkElement fe, UiQuery q, IReadOnlyList<string> actions )
+		=> !q.InteractiveOnly || actions.Count > 0 || ( q.IncludeText && fe is TextBlock { Text.Length: > 0 } ) || IsLandmark( fe );
+
+	private static JsonObject? CollapseWrapper( string typeName, JsonArray children )
+		=> children.Count switch
+		{
+			0 => null,
+			1 => children[ 0 ]!.DeepClone() as JsonObject,
+			_ => new JsonObject { [ "type" ] = typeName, [ "children" ] = children },
+		};
+
 	// ------------------------------------------------------------------ snapshot / find
 
 	public static JsonObject Snapshot( UiQuery query, bool nested )
@@ -130,25 +154,21 @@ internal static partial class UiInspector
 		int budget = query.MaxNodes;
 		foreach( var (windowId, window, root) in Roots( query.WindowId ) )
 		{
-			UIElement start = query.RootId is { } rootId ? Resolve( rootId ) : root;
 			JsonObject win = DescribeWindow( windowId, window );
-			if( nested )
+			JsonArray list = [];
+			foreach( UIElement r in TargetSubtrees( root, query.RootId ) )
 			{
-				JsonArray children = [];
-				foreach( UIElement r in query.RootId is null ? RootsWithPopups( start ) : [ start ] )
+				if( nested )
 				{
 					if( Nest( r, root, query, 0, ref budget ) is { } node )
-						children.Add( node );
+						list.Add( node );
 				}
-				win[ "tree" ] = children;
+				else
+				{
+					Flatten( r, root, query, 0, [], list, ref budget );
+				}
 			}
-			else
-			{
-				JsonArray elements = [];
-				foreach( UIElement r in query.RootId is null ? RootsWithPopups( start ) : [ start ] )
-					Flatten( r, root, query, 0, [], elements, ref budget );
-				win[ "elements" ] = elements;
-			}
+			win[ nested ? "tree" : "elements" ] = list;
 			windows.Add( win );
 			if( query.RootId is not null )
 				break;
@@ -161,8 +181,7 @@ internal static partial class UiInspector
 		List<FrameworkElement> found = [];
 		foreach( var (_, _, root) in Roots( query.WindowId ) )
 		{
-			UIElement start = query.RootId is { } rootId ? Resolve( rootId ) : root;
-			foreach( UIElement r in query.RootId is null ? RootsWithPopups( start ) : [ start ] )
+			foreach( UIElement r in TargetSubtrees( root, query.RootId ) )
 			{
 				foreach( FrameworkElement fe in Descendants( r, query.IncludeHidden ) )
 				{
@@ -237,8 +256,7 @@ internal static partial class UiInspector
 		if( node is FrameworkElement fe )
 		{
 			IReadOnlyList<string> actions = ActionsOf( fe );
-			bool isText = q.IncludeText && fe is TextBlock { Text.Length: > 0 };
-			if( !q.InteractiveOnly || actions.Count > 0 || isText || IsLandmark( fe ) )
+			if( ShouldIncludeInSnapshot( fe, q, actions ) )
 			{
 				JsonObject json = Describe( fe, windowRoot, actions );
 				json[ "depth" ] = depth;
@@ -255,7 +273,7 @@ internal static partial class UiInspector
 		}
 
 		// do not descend into the parts of controls that are already described as a whole
-		if( node is not ( TextBox or PasswordBox or ComboBox or ButtonBase or ToggleSwitch or NumberBox or Slider or AutoSuggestBox ) )
+		if( !IsCompositeControl( node ) )
 		{
 			foreach( DependencyObject child in ChildrenOf( node ) )
 				Flatten( child, windowRoot, q, depth + 1, path, output, ref budget );
@@ -271,7 +289,7 @@ internal static partial class UiInspector
 		if( node is UIElement ui && !q.IncludeHidden && ui.Visibility != Visibility.Visible )
 			return null;
 		JsonArray children = [];
-		if( node is not ( TextBox or PasswordBox or ComboBox or ButtonBase or ToggleSwitch or NumberBox or Slider or AutoSuggestBox ) )
+		if( !IsCompositeControl( node ) )
 		{
 			foreach( DependencyObject child in ChildrenOf( node ) )
 			{
@@ -280,20 +298,11 @@ internal static partial class UiInspector
 			}
 		}
 		if( node is not FrameworkElement fe )
-			return children.Count switch { 0 => null, 1 => children[ 0 ]!.DeepClone() as JsonObject, _ => new JsonObject { [ "type" ] = node.GetType().Name, [ "children" ] = children } };
+			return CollapseWrapper( node.GetType().Name, children );
 
 		IReadOnlyList<string> actions = ActionsOf( fe );
-		bool keep = !q.InteractiveOnly || actions.Count > 0 || ( q.IncludeText && fe is TextBlock { Text.Length: > 0 } ) || IsLandmark( fe );
-		if( !keep )
-		{
-			// collapse uninteresting wrappers
-			return children.Count switch
-			{
-				0 => null,
-				1 => children[ 0 ]!.DeepClone() as JsonObject,
-				_ => new JsonObject { [ "type" ] = fe.GetType().Name, [ "children" ] = children },
-			};
-		}
+		if( !ShouldIncludeInSnapshot( fe, q, actions ) )
+			return CollapseWrapper( fe.GetType().Name, children );
 		budget--;
 		JsonObject json = Describe( fe, windowRoot, actions );
 		if( children.Count > 0 )
@@ -458,18 +467,12 @@ internal static partial class UiInspector
 				actions.Add( "select" );
 				actions.Add( "expand" );
 				break;
-			case ListViewBase:
-				actions.Add( "select" );
-				break;
-			case Selector:
+			case Selector or TreeView:
 				actions.Add( "select" );
 				break;
 			case Expander:
 				actions.Add( "expand" );
 				actions.Add( "collapse" );
-				break;
-			case TreeView:
-				actions.Add( "select" );
 				break;
 			case TreeViewItem:
 				actions.Add( "invoke" );
@@ -485,6 +488,33 @@ internal static partial class UiInspector
 		if( !enabled && actions.Count > 0 )
 			return [ "disabled" ];
 		return actions;
+	}
+
+	// ------------------------------------------------------------------ capture
+
+	/// <summary>Captures premultiplied BGRA pixel data for <paramref name="element"/> on the UI thread.</summary>
+	public static async Task<(byte[] Bgra, int Width, int Height)> CapturePixelsAsync( UIElement element )
+	{
+		await UiDispatcher.YieldSliceAsync();
+		RenderTargetBitmap bitmap = new();
+		await bitmap.RenderAsync( element );
+		await UiDispatcher.YieldSliceAsync();
+		var pixels = await bitmap.GetPixelsAsync();
+		await UiDispatcher.YieldSliceAsync();
+		byte[] bgra = WindowsRuntimeBufferExtensions.ToArray( pixels );
+		int width = bitmap.PixelWidth;
+		int height = bitmap.PixelHeight;
+		if( width <= 0 || height <= 0 || bgra.Length < (long)width * height * 4 )
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, "captured element has empty bounds (0x0)" );
+		return (bgra, width, height);
+	}
+
+	/// <summary>Renders <paramref name="element"/> on the UI thread and encodes PNG bytes on a background thread.</summary>
+	public static async Task<(byte[] Png, int Width, int Height)> CaptureAsync( UIElement element, CancellationToken token = default )
+	{
+		(byte[] bgra, int width, int height) = await CapturePixelsAsync( element );
+		byte[] png = await Task.Run( () => Core.Automation.PngEncoder.FromBgra( bgra, width, height ), token ).ConfigureAwait( false );
+		return (png, width, height);
 	}
 
 	private static string Truncate( string s, int max ) => s.Length <= max ? s : s[ ..max ] + "…";

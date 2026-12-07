@@ -85,48 +85,27 @@ internal sealed class EntryDetailTabController : IDisposable
 		}
 	}
 
-	public async Task LoadForSelectionAsync( EntryRow? entry )
-	{
-		if( _isDisposed() )
-			return;
+	public Task LoadForSelectionAsync( EntryRow? entry )
+		=> LoadDetailsAsync( entry, clearFirst: false, "Loading details" );
 
-		CancellationTokenSource nextDetails = CtsHelper.Replace( ref _detailsCancellation );
-		CancellationTokenSource? linkedDetails = CtsHelper.TryLink( nextDetails.Token, _pageCancellation );
-		if( linkedDetails is null )
-			return;
-		using CancellationTokenSource detailsGuard = linkedDetails;
+	public Task LoadSelectedDetailTabAsync( EntryRow? entry )
+		=> LoadDetailsAsync( entry, clearFirst: true, "Switching detail tab" );
 
-		if( entry is null )
-		{
-			_setIsDetailsLoading( false );
-			return;
-		}
-
-		_setIsDetailsLoading( true );
-		try
-		{
-			await LoadDetailTabCoreAsync( entry, linkedDetails.Token );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "FileManager", $"Loading details for '{entry.Name}' failed: {ex.Message}", ex );
-		}
-	}
-
-	public async Task LoadSelectedDetailTabAsync( EntryRow? entry )
+	private async Task LoadDetailsAsync( EntryRow? entry, bool clearFirst, string actionLabel )
 	{
 		if( _isDisposed() )
 			return;
 
 		// S3-03: clear existing detail collections before replacing CTS so collection Reset doesn't race.
-		ClearDetails();
+		if( clearFirst )
+			ClearDetails();
+
 		CancellationTokenSource nextDetails = CtsHelper.Replace( ref _detailsCancellation );
 		CancellationTokenSource? linkedDetails = CtsHelper.TryLink( nextDetails.Token, _pageCancellation );
 		if( linkedDetails is null )
 			return;
 		using CancellationTokenSource detailsGuard = linkedDetails;
+		CancellationToken token = linkedDetails.Token;
 
 		if( entry is null )
 		{
@@ -137,28 +116,14 @@ internal sealed class EntryDetailTabController : IDisposable
 		_setIsDetailsLoading( true );
 		try
 		{
-			await LoadDetailTabCoreAsync( entry, linkedDetails.Token );
+			if( _getSelectedTab() is { } tab && _detailTabs.TryGetValue( tab, out Func<EntryRow, CancellationToken, Task>? fill ) )
+				await fill( entry, token );
 		}
 		catch( OperationCanceledException ) { }
 		catch( ObjectDisposedException ) { }
 		catch( Exception ex )
 		{
-			HackLogger.Warn( "FileManager", $"Switching detail tab for '{entry.Name}' failed: {ex.Message}", ex );
-		}
-	}
-
-	private async Task LoadDetailTabCoreAsync( EntryRow entry, CancellationToken token )
-	{
-		try
-		{
-			if( _getSelectedTab() is { } tab && _detailTabs.TryGetValue( tab, out var fill ) )
-				await fill( entry, token );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception e )
-		{
-			HackLogger.Warn( "FileManager", $"Loading {_getSelectedTab()} for '{entry.Name}' failed: {e.Message}", e );
+			HackLogger.Warn( "FileManager", $"{actionLabel} ({_getSelectedTab()}) for '{entry.Name}' failed: {ex.Message}", ex );
 		}
 		finally
 		{

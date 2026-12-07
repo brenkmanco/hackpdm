@@ -100,13 +100,10 @@ internal static partial class UiAutomationCommands
 				if( !onFileManager )
 					await UiThread.RunAsync( () => AppComposition.Navigation.NavigateTo( NavigatePageMenu.HackFileManager ), token );
 
-				bool treeReady = await UiThread.WaitUntilAsync( () =>
-				{
-					object? content = HackApp.HomePage?.ContentFrame.Content;
-					if( content is NotLoggedInView )
-						throw new AutomationException( AutomationErrorCodes.NotLoggedIn, "not signed in to Odoo; call session.login first" );
-					return content is HackFileManagerView view && view.ViewModel.IsTreeLoaded && !view.ViewModel.IsTreeLoading;
-				}, Remaining(), token );
+				bool treeReady = await WaitForFileManagerAsync(
+					static view => view.ViewModel.IsTreeLoaded && !view.ViewModel.IsTreeLoading,
+					Remaining(),
+					token );
 				if( !treeReady )
 					throw new TimeoutException( $"timed out waiting for file manager tree to load ({timeout.TotalMilliseconds:0} ms)" );
 
@@ -117,17 +114,12 @@ internal static partial class UiAutomationCommands
 				}, token );
 				await located.WaitAsync( Remaining(), token );
 
-				bool loaded = await UiThread.WaitUntilAsync( () =>
-				{
-					object? content = HackApp.HomePage?.ContentFrame.Content;
-					if( content is NotLoggedInView )
-						throw new AutomationException( AutomationErrorCodes.NotLoggedIn, "not signed in to Odoo; call session.login first" );
-					if( content is not HackFileManagerView view )
-						return false;
-					if( view.TreeSelectionTask is { IsCompleted: false } )
-						return false;
-					return view.ViewModel.IsListLoaded && !view.ViewModel.IsEntriesLoading;
-				}, Remaining(), token );
+				bool loaded = await WaitForFileManagerAsync(
+					static view => view.TreeSelectionTask is not { IsCompleted: false }
+						&& view.ViewModel.IsListLoaded
+						&& !view.ViewModel.IsEntriesLoading,
+					Remaining(),
+					token );
 				if( !loaded )
 					throw new TimeoutException( $"timed out waiting for folder '{expectedTreePath}' entries to load ({timeout.TotalMilliseconds:0} ms)" );
 
@@ -207,8 +199,7 @@ internal static partial class UiAutomationCommands
 			( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
 			{
 				RequireFileManager();
-				JsonElement parameter = a.TryGet( "parameter", out JsonElement p ) ? p : default;
-				return ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( nameof( HackFileManagerViewModel ) ), a.RequiredString( "action" ), parameter, wait: true );
+				return ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( nameof( HackFileManagerViewModel ) ), a.RequiredString( "action" ), OptionalJson( a, "parameter" ), wait: true );
 			} ) );
 
 		r.Register(
@@ -224,10 +215,19 @@ internal static partial class UiAutomationCommands
 			}, token ) );
 	}
 
+	private static Task<bool> WaitForFileManagerAsync( Func<HackFileManagerView, bool> predicate, TimeSpan timeout, CancellationToken token )
+		=> UiThread.WaitUntilAsync( () =>
+		{
+			object? content = HackApp.HomePage?.ContentFrame.Content;
+			if( content is NotLoggedInView )
+				throw new AutomationException( AutomationErrorCodes.NotLoggedIn, "not signed in to Odoo; call session.login first" );
+			return content is HackFileManagerView view && predicate( view );
+		}, timeout, token );
+
 	private static async Task<IReadOnlyList<string>> SegmentsOfDirectoryAsync( int directoryId, CancellationToken token )
 	{
 		Result<IReadOnlyList<OdooRow>> rows = await OdooRpc.ReadAsync( Core.Odoo.Models.HpDirectory.ModelName, [ directoryId ], [ "complete_name" ], token: token );
-		string? complete = rows.Ok && rows.Value is [ var row, .. ] ? OdooValues.ReadString( row.GetValueOrDefault( "complete_name" ) ) : null;
+		string? complete = rows.Ok && rows.Value is [ OdooRow row, .. ] ? OdooValues.ReadString( row.GetValueOrDefault( "complete_name" ) ) : null;
 		if( complete is null )
 			throw new AutomationException( AutomationErrorCodes.NotFound, $"hp.directory {directoryId} not found{( rows.Ok ? "" : $": {rows.Error}" )}" );
 		return PwaPaths.SegmentsBelowRoot( complete );

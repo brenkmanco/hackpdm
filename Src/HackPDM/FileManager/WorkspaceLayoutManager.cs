@@ -39,6 +39,9 @@ internal sealed class WorkspaceLayoutControls
 /// </summary>
 internal sealed class WorkspaceLayoutManager( WorkspaceLayoutControls controls, Action? scheduleSave = null )
 {
+	private const double DropZoneActiveOpacity = 0.95;
+	private const double DropZoneInactiveOpacity = 0.25;
+
 	private ColumnDefinition? _foldersCol;
 	private ColumnDefinition? _inspectorRightCol;
 	private RowDefinition? _inspectorBottomRow;
@@ -356,10 +359,10 @@ internal sealed class WorkspaceLayoutManager( WorkspaceLayoutControls controls, 
 
 	private void UpdateDropZoneHighlights( string? activeZone )
 	{
-		controls.ZoneLeft.Opacity = activeZone == nameof( FolderDockSide.Left ) ? 0.95 : 0.25;
-		controls.ZoneRight.Opacity = activeZone == nameof( FolderDockSide.Right ) ? 0.95 : 0.25;
-		controls.ZoneBottom.Opacity = activeZone == nameof( DetailsDockPosition.Bottom ) ? 0.95 : 0.25;
-		controls.ZoneSwapPreview.Opacity = activeZone == "SwapPreview" ? 0.95 : 0.25;
+		controls.ZoneLeft.Opacity = activeZone == nameof( FolderDockSide.Left ) ? DropZoneActiveOpacity : DropZoneInactiveOpacity;
+		controls.ZoneRight.Opacity = activeZone == nameof( FolderDockSide.Right ) ? DropZoneActiveOpacity : DropZoneInactiveOpacity;
+		controls.ZoneBottom.Opacity = activeZone == nameof( DetailsDockPosition.Bottom ) ? DropZoneActiveOpacity : DropZoneInactiveOpacity;
+		controls.ZoneSwapPreview.Opacity = activeZone == "SwapPreview" ? DropZoneActiveOpacity : DropZoneInactiveOpacity;
 	}
 
 	private void SaveLayout()

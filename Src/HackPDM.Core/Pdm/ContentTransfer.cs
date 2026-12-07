@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Services;
@@ -52,8 +53,8 @@ public static class ContentTransfer
 
 		long size = stream.Length;
 		stream.Position = 0;
-		string sha1 = IsValidSha1Hex( precomputedSha1 )
-			? precomputedSha1!.Trim().ToLowerInvariant()
+		string sha1 = precomputedSha1 is not null && Checksums.IsHexDigest( precomputedSha1.AsSpan().Trim(), 40 )
+			? precomputedSha1.Trim().ToLowerInvariant()
 			: Convert.ToHexStringLower( await SHA1.HashDataAsync( stream, token ).ConfigureAwait( false ) );
 
 		Result<OdooRow> begun;
@@ -82,21 +83,6 @@ public static class ContentTransfer
 				return Result<int>.Success( id );
 		}
 		return Result<int>.Fail( "the file arrived damaged twice (did it change while it was being sent?)" );
-	}
-
-	private static bool IsValidSha1Hex( string? value )
-	{
-		if( value is null )
-			return false;
-		ReadOnlySpan<char> span = value.AsSpan().Trim();
-		if( span.Length != 40 )
-			return false;
-		for( int i = 0; i < span.Length; i++ )
-		{
-			if( !Uri.IsHexDigit( span[ i ] ) )
-				return false;
-		}
-		return true;
 	}
 
 	private static async Task<Result<bool>> SendChunksAsync(
@@ -292,14 +278,14 @@ public static class ContentTransfer
 		}
 		catch
 		{
-			FileOps.TryDelete( temp );
+			AtomicFileStore.TryDelete( temp );
 			throw;
 		}
 
 		string? error = got.Ok ? Mismatch( version, got.Value ) : got.Error;
 		if( error is null )
 			return Result<string>.Success( temp );
-		FileOps.TryDelete( temp );
+		AtomicFileStore.TryDelete( temp );
 		return Result<string>.Fail( error );
 	}
 

@@ -456,36 +456,55 @@ public sealed partial class EntryTableView : TableView
 
 	protected override void OnPointerCaptureLost( PointerRoutedEventArgs e )
 	{
-		_expectedSelectionAfterRelease = null;
-		SetHoveredRow( null );
-		base.OnPointerReleased( e );
+		ResetPointerInteraction( e );
 		base.OnPointerCaptureLost( e );
 	}
 
 	protected override void OnPointerCanceled( PointerRoutedEventArgs e )
 	{
+		ResetPointerInteraction( e );
+		base.OnPointerCanceled( e );
+	}
+
+	private void ResetPointerInteraction( PointerRoutedEventArgs e )
+	{
 		_expectedSelectionAfterRelease = null;
 		SetHoveredRow( null );
 		base.OnPointerReleased( e );
-		base.OnPointerCanceled( e );
 	}
 
 	protected override void PrepareContainerForItemOverride( DependencyObject element, object item )
 	{
 		base.PrepareContainerForItemOverride( element, item );
 		if( element is TableViewRow row )
-		{
-			_realizedRows.Add( row );
-			UpdateRowHighlight( row, item );
+			AttachRealizedRow( row, item, applyStyle: true );
+	}
+
+	private void AttachRealizedRow( TableViewRow row, object? item, bool applyStyle )
+	{
+		_realizedRows.Add( row );
+		UpdateRowHighlight( row, item );
 #if !WINDOWS
-			if( row.TableView is null )
-				TrySetRowTableView( row, this );
-			if( ItemContainerStyle is { } style && !ReferenceEquals( row.Style, style ) )
-				row.Style = style;
-			_repairRetryCounts.Remove( row );
-			EnsureRowCellsSoon( row );
+		if( row.TableView is null )
+			TrySetRowTableView( row, this );
+		if( applyStyle && ItemContainerStyle is { } style && !ReferenceEquals( row.Style, style ) )
+			row.Style = style;
+		_repairRetryCounts.Remove( row );
+		EnsureRowCellsSoon( row );
+#else
+		_ = applyStyle;
 #endif
-		}
+	}
+
+	private void DetachRealizedRow( TableViewRow row )
+	{
+		_realizedRows.Remove( row );
+#if !WINDOWS
+		_repairRetryCounts.Remove( row );
+#endif
+		if( ReferenceEquals( _hoveredRow, row ) )
+			_hoveredRow = null;
+		ResetRowHighlight( row );
 	}
 
 #if !WINDOWS
@@ -505,11 +524,8 @@ public sealed partial class EntryTableView : TableView
 			_repairRetryCounts.Remove( row );
 			return;
 		}
-		if( _pendingCellRepairSet.Add( row ) )
-		{
-			_pendingCellRepairs.Enqueue( row );
+		if( EnqueueCellRepair( row ) )
 			ScheduleCellRepairDrain();
-		}
 	}
 
 	private void RepairAllRowCellsSoon()
@@ -517,14 +533,25 @@ public sealed partial class EntryTableView : TableView
 		bool added = false;
 		foreach( TableViewRow row in _realizedRows )
 		{
-			if( _pendingCellRepairSet.Add( row ) )
-			{
-				_pendingCellRepairs.Enqueue( row );
+			if( EnqueueCellRepair( row ) )
 				added = true;
-			}
 		}
 		if( added )
 			ScheduleCellRepairDrain();
+	}
+
+	private bool EnqueueCellRepair( TableViewRow row )
+	{
+		if( !_pendingCellRepairSet.Add( row ) )
+			return false;
+		_pendingCellRepairs.Enqueue( row );
+		return true;
+	}
+
+	private void EnqueueRetryRows( List<TableViewRow> retryRows )
+	{
+		foreach( TableViewRow retryRow in retryRows )
+			_ = EnqueueCellRepair( retryRow );
 	}
 
 	private void ScheduleCellRepairDrain( bool forceLowPriority = false )
@@ -557,13 +584,7 @@ public sealed partial class EntryTableView : TableView
 			{
 				ScheduleCellRepairDrain( forceLowPriority: retryRows is { Count: > 0 } );
 				if( retryRows is { Count: > 0 } )
-				{
-					foreach( TableViewRow retryRow in retryRows )
-					{
-						if( _pendingCellRepairSet.Add( retryRow ) )
-							_pendingCellRepairs.Enqueue( retryRow );
-					}
-				}
+					EnqueueRetryRows( retryRows );
 				return;
 			}
 
@@ -607,17 +628,8 @@ public sealed partial class EntryTableView : TableView
 
 		if( retryRows is { Count: > 0 } )
 		{
-			bool enqueued = false;
-			foreach( TableViewRow retryRow in retryRows )
-			{
-				if( _pendingCellRepairSet.Add( retryRow ) )
-				{
-					_pendingCellRepairs.Enqueue( retryRow );
-					enqueued = true;
-				}
-			}
-			if( enqueued )
-				ScheduleCellRepairDrain( forceLowPriority: true );
+			EnqueueRetryRows( retryRows );
+			ScheduleCellRepairDrain( forceLowPriority: true );
 		}
 	}
 
@@ -742,15 +754,7 @@ public sealed partial class EntryTableView : TableView
 	protected override void ClearContainerForItemOverride( DependencyObject element, object item )
 	{
 		if( element is TableViewRow row )
-		{
-			_realizedRows.Remove( row );
-#if !WINDOWS
-			_repairRetryCounts.Remove( row );
-#endif
-			if( ReferenceEquals( _hoveredRow, row ) )
-				_hoveredRow = null;
-			ResetRowHighlight( row );
-		}
+			DetachRealizedRow( row );
 		base.ClearContainerForItemOverride( element, item );
 	}
 
@@ -761,24 +765,11 @@ public sealed partial class EntryTableView : TableView
 
 		if( args.InRecycleQueue )
 		{
-			_realizedRows.Remove( row );
-#if !WINDOWS
-			_repairRetryCounts.Remove( row );
-#endif
-			if( ReferenceEquals( _hoveredRow, row ) )
-				_hoveredRow = null;
-			ResetRowHighlight( row );
+			DetachRealizedRow( row );
 			return;
 		}
 
-		_realizedRows.Add( row );
-		UpdateRowHighlight( row, args.Item );
-#if !WINDOWS
-		if( row.TableView is null )
-			TrySetRowTableView( row, this );
-		_repairRetryCounts.Remove( row );
-		EnsureRowCellsSoon( row );
-#endif
+		AttachRealizedRow( row, args.Item, applyStyle: false );
 	}
 
 	private bool ApplyExtendedSelection( object item, int index, bool ctrl, bool shift )

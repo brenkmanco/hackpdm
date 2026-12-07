@@ -77,7 +77,7 @@ internal sealed class PreviewPipController(
 	{
 		if( _pipWindow is null )
 			return;
-		string title = viewModel.SelectedEntries is [ var single ] && !string.IsNullOrWhiteSpace( single.Name )
+		string title = viewModel.SelectedEntries is [ EntryRow single ] && !string.IsNullOrWhiteSpace( single.Name )
 			? $"Preview — {single.Name}"
 			: "Preview";
 		_pipWindow.SetPreview( getPreviewImage()?.Source, viewModel.PreviewStatusText, title );
@@ -109,13 +109,8 @@ internal sealed class PreviewPipController(
 
 	public void ReturnPreviewToPage()
 	{
-		if( _pipWindow is null )
+		if( DetachPip() is not { } pip )
 			return;
-
-		PipWindow pip = _pipWindow;
-		_pipWindow = null;
-		pip.ReturnRequested -= OnPipReturnRequested;
-		pip.Closed -= OnPipWindowClosed;
 		try
 		{
 			pip.Close();
@@ -123,6 +118,16 @@ internal sealed class PreviewPipController(
 		catch
 		{
 		}
+	}
+
+	private PipWindow? DetachPip()
+	{
+		if( _pipWindow is not { } pip )
+			return null;
+		_pipWindow = null;
+		pip.ReturnRequested -= OnPipReturnRequested;
+		pip.Closed -= OnPipWindowClosed;
+		return pip;
 	}
 
 	public void SyncHistorySelection()
@@ -141,7 +146,7 @@ internal sealed class PreviewPipController(
 		if( viewModel.IsClearingDetails || getParentsTable() is not { } parentsTable )
 			return;
 		ParentRow? row = parentsTable.SelectedItem as ParentRow;
-		_ = viewModel.PreviewVersionAsync( row?.Version, ResolveLocalVaultPath( row?.BasePath, row?.Name ) );
+		PreviewRelatedRow( row?.Version, row?.BasePath, row?.Name );
 	}
 
 	public void SyncChildrenSelection()
@@ -150,8 +155,11 @@ internal sealed class PreviewPipController(
 			return;
 		ChildrenRow? row = childrenTable.SelectedItem as ChildrenRow
 			?? ( childrenTable.SelectedItems.Count == 1 ? childrenTable.SelectedItems[ 0 ] as ChildrenRow : null );
-		_ = viewModel.PreviewVersionAsync( row?.Version, ResolveLocalVaultPath( row?.BasePath, row?.Name ) );
+		PreviewRelatedRow( row?.Version, row?.BasePath, row?.Name );
 	}
+
+	private void PreviewRelatedRow( int? version, string? basePath, string? name )
+		=> _ = viewModel.PreviewVersionAsync( version, ResolveLocalVaultPath( basePath, name ) );
 
 	public void Dispose()
 	{
@@ -172,13 +180,5 @@ internal sealed class PreviewPipController(
 
 	private void OnPipReturnRequested( object? sender, EventArgs e ) => ReturnPreviewToPage();
 
-	private void OnPipWindowClosed( object sender, WindowEventArgs args )
-	{
-		if( _pipWindow is { } pip )
-		{
-			_pipWindow = null;
-			pip.ReturnRequested -= OnPipReturnRequested;
-			pip.Closed -= OnPipWindowClosed;
-		}
-	}
+	private void OnPipWindowClosed( object sender, WindowEventArgs args ) => DetachPip();
 }

@@ -206,4 +206,5 @@ public static class GraphThemes
 			"slddrw" or "drw" or "idw" or "dwg" or "dxf" => NodeKind.Drawing,
 			"pdf" => NodeKind.Pdf,
 			_ => NodeKind.Other,
-		};}
+		};
+}

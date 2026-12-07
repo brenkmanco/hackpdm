@@ -81,22 +81,17 @@ internal static class ViewModelAutomation
 			if( ViewModelDiscoveryPolicy.ShouldSkipSubtreeByTypeHierarchy( current.GetType() ) )
 				continue;
 
-			if( current is Frame frame )
+			object? innerContent = current switch
 			{
-				if( frame.Content is DependencyObject frameContent )
-					stack.Push( frameContent );
-				continue;
-			}
-			if( current is ScrollViewer scrollViewer )
+				Frame frame => frame.Content,
+				ScrollViewer scrollViewer => scrollViewer.Content,
+				ContentPresenter presenter => presenter.Content,
+				_ => null,
+			};
+			if( current is Frame or ScrollViewer or ContentPresenter )
 			{
-				if( scrollViewer.Content is DependencyObject svContent )
-					stack.Push( svContent );
-				continue;
-			}
-			if( current is ContentPresenter presenter )
-			{
-				if( presenter.Content is DependencyObject cpContent )
-					stack.Push( cpContent );
+				if( innerContent is DependencyObject contentNode )
+					stack.Push( contentNode );
 				continue;
 			}
 

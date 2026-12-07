@@ -37,7 +37,7 @@ internal sealed class AppSettingsBackend
 	private JsonFileSettingsProvider? _settings;
 	private Task<JsonFileSettingsProvider>? _preloadTask;
 	private AppUiConfig? _globalData;
-	private (long Seq, AppUiConfig Snapshot)? _pendingUiConfig;
+	private (long Seq, JsonElement Snapshot)? _pendingUiConfig;
 	private long _latestSaveSeq;
 	private long _lastWrittenSeq;
 	private Task? _scheduledWorkerTask;
@@ -209,8 +209,8 @@ internal sealed class AppSettingsBackend
 
 	internal void SaveUiConfig( AppUiConfig config )
 	{
-		long seq = SnapshotOnOwnerThread( config, cancelDebounce: true );
-		DrainPendingToDiskSync( seq );
+		_ = SnapshotOnOwnerThread( config, cancelDebounce: true );
+		DrainPendingToDiskSync();
 	}
 
 	internal void FlushUiConfig( AppUiConfig config ) => SaveUiConfig( config );
@@ -220,14 +220,14 @@ internal sealed class AppSettingsBackend
 
 	internal async Task FlushUiConfigAsync( AppUiConfig config, CancellationToken ct = default )
 	{
-		long seq = await SnapshotOnOwnerThreadAsync( config, cancelDebounce: true, ct ).ConfigureAwait( false );
-		await Task.Run( () => DrainPendingToDiskAsync( seq, ct ), ct ).ConfigureAwait( false );
+		_ = await SnapshotOnOwnerThreadAsync( config, cancelDebounce: true, ct ).ConfigureAwait( false );
+		await Task.Run( () => DrainPendingToDiskAsync( ct ), ct ).ConfigureAwait( false );
 	}
 
 	internal Task BeginFlushFromUiThread( AppUiConfig config, CancellationToken ct = default )
 	{
-		long seq = SnapshotLocked( config, cancelDebounce: true );
-		return Task.Run( () => DrainPendingToDiskAsync( seq, ct ), ct );
+		_ = SnapshotLocked( config, cancelDebounce: true );
+		return Task.Run( () => DrainPendingToDiskAsync( ct ), ct );
 	}
 
 	internal void QueueSaveUiConfig( AppUiConfig config )
@@ -254,8 +254,7 @@ internal sealed class AppSettingsBackend
 
 	private void EnqueueOnUiThread( AppUiConfig config )
 	{
-		CancellationTokenSource? newCts = null;
-		AppUiConfig snapshot = CloneUiConfig( config );
+		JsonElement snapshot = JsonSerializer.SerializeToElement( config, AppUiConfig.JsonOptions );
 		lock( _saveGate )
 		{
 			long seq = ++_latestSaveSeq;
@@ -263,7 +262,7 @@ internal sealed class AppSettingsBackend
 			config.IsLoadedFromFile = true;
 			if( _scheduledWorkerTask is null || _scheduledWorkerTask.IsCompleted )
 			{
-				newCts = new CancellationTokenSource();
+				CancellationTokenSource newCts = new();
 				_debounceCts = newCts;
 				_scheduledWorkerTask = Task.Run( () => RunDebouncedWorkerAsync( newCts ) );
 			}
@@ -283,7 +282,7 @@ internal sealed class AppSettingsBackend
 				.GetResult();
 			return seq;
 		}
-		catch( Exception e ) when( e is InvalidOperationException )
+		catch( InvalidOperationException )
 		{
 			// Dispatcher unavailable (e.g. shutting down): fall back to locked snapshot.
 			return SnapshotLocked( config, cancelDebounce );
@@ -310,7 +309,7 @@ internal sealed class AppSettingsBackend
 	private long SnapshotLocked( AppUiConfig config, bool cancelDebounce )
 	{
 		CancellationTokenSource? debounceToCancel = null;
-		AppUiConfig snapshot = CloneUiConfig( config );
+		JsonElement snapshot = JsonSerializer.SerializeToElement( config, AppUiConfig.JsonOptions );
 		long seq;
 		lock( _saveGate )
 		{
@@ -358,23 +357,8 @@ internal sealed class AppSettingsBackend
 				await _writeSemaphore.WaitAsync().ConfigureAwait( false );
 				try
 				{
-					(long Seq, AppUiConfig Snapshot)? work;
-					lock( _saveGate )
-					{
-						work = _pendingUiConfig;
-						_pendingUiConfig = null;
-					}
-					if( work is { Seq: var seq, Snapshot: var snapshot } )
-					{
-						if( seq > Volatile.Read( ref _lastWrittenSeq ) )
-						{
-							JsonElement element = JsonSerializer.SerializeToElement( snapshot, AppUiConfig.JsonOptions );
-							JsonFileSettingsProvider settings = GetOrOpen();
-							WriteUiConfigLocked( settings, element );
-							Volatile.Write( ref _lastWrittenSeq, seq );
-						}
+					if( TryDrainPendingLocked() )
 						continue;
-					}
 					lock( _saveGate )
 					{
 						if( _pendingUiConfig is null )
@@ -398,12 +382,12 @@ internal sealed class AppSettingsBackend
 		}
 	}
 
-	private void DrainPendingToDiskSync( long targetSeq )
+	private void DrainPendingToDiskSync()
 	{
 		_writeSemaphore.Wait();
 		try
 		{
-			DrainPendingLocked( targetSeq );
+			_ = TryDrainPendingLocked();
 		}
 		finally
 		{
@@ -411,12 +395,12 @@ internal sealed class AppSettingsBackend
 		}
 	}
 
-	private async Task DrainPendingToDiskAsync( long targetSeq, CancellationToken ct )
+	private async Task DrainPendingToDiskAsync( CancellationToken ct )
 	{
 		await _writeSemaphore.WaitAsync( ct ).ConfigureAwait( false );
 		try
 		{
-			DrainPendingLocked( targetSeq );
+			_ = TryDrainPendingLocked();
 		}
 		finally
 		{
@@ -424,134 +408,22 @@ internal sealed class AppSettingsBackend
 		}
 	}
 
-	private void DrainPendingLocked( long targetSeq )
+	private bool TryDrainPendingLocked()
 	{
-		(long Seq, AppUiConfig Snapshot)? work;
+		(long Seq, JsonElement Snapshot)? work;
 		lock( _saveGate )
 		{
 			work = _pendingUiConfig;
 			_pendingUiConfig = null;
 		}
-		if( work is { Seq: var seq, Snapshot: var snapshot } && seq > Volatile.Read( ref _lastWrittenSeq ) )
+		if( work is not { Seq: var seq, Snapshot: var snapshot } )
+			return false;
+		if( seq > Volatile.Read( ref _lastWrittenSeq ) )
 		{
-			JsonElement element = JsonSerializer.SerializeToElement( snapshot, AppUiConfig.JsonOptions );
-			JsonFileSettingsProvider settings = GetOrOpen();
-			WriteUiConfigLocked( settings, element );
+			WriteUiConfigLocked( GetOrOpen(), snapshot );
 			Volatile.Write( ref _lastWrittenSeq, seq );
 		}
-		_ = targetSeq;
-	}
-
-	private static AppUiConfig CloneUiConfig( AppUiConfig src )
-	{
-		Dictionary<string, WindowConfigData> clonedWindows = new( src.Win.PresetWindowConfig.Count, src.Win.PresetWindowConfig.Comparer );
-		foreach( var (k, v) in src.Win.PresetWindowConfig )
-		{
-			if( v is null )
-				continue;
-			clonedWindows[ k ] = new WindowConfigData
-			{
-				Title = v.Title,
-				PositionAndSize = v.PositionAndSize,
-				HasSavedPosition = v.HasSavedPosition,
-				HasSavedSize = v.HasSavedSize,
-				IsMaximized = v.IsMaximized,
-				WindowKind = v.WindowKind,
-			};
-		}
-
-		Dictionary<string, OdooEntryColumnID?> clonedColumns = new( src.ColumnsSettings.Columns.Count, src.ColumnsSettings.Columns.Comparer );
-		foreach( var (k, v) in src.ColumnsSettings.Columns )
-		{
-			clonedColumns[ k ] = v is null
-				? null
-				: new OdooEntryColumnID
-				{
-					BindingPath = v.BindingPath,
-					Column = new OdooEntryColumn
-					{
-						DisplayIndex = v.Column.DisplayIndex,
-						Header = v.Column.Header,
-						Width = v.Column.Width,
-						AutoSize = v.Column.AutoSize,
-					},
-				};
-		}
-
-		return new AppUiConfig
-		{
-			IsLoadedFromFile = true,
-			Win = new WindowSettingsData { PresetWindowConfig = clonedWindows },
-			EColors = new ColorSettingsData
-			{
-				White = src.EColors.White,
-				Black = src.EColors.Black,
-				LightGray = src.EColors.LightGray,
-				Gray = src.EColors.Gray,
-				MustardYellow = src.EColors.MustardYellow,
-				DarkGray = src.EColors.DarkGray,
-				DarkRed = src.EColors.DarkRed,
-				DarkBlue = src.EColors.DarkBlue,
-				DarkOliveGreen = src.EColors.DarkOliveGreen,
-				OrangeEntry = src.EColors.OrangeEntry,
-				BlueEntry = src.EColors.BlueEntry,
-			},
-			ColumnsSettings = new OdooEntryColumns
-			{
-				RowHeight = src.ColumnsSettings.RowHeight,
-				FontSize = src.ColumnsSettings.FontSize,
-				GroupingEnabled = src.ColumnsSettings.GroupingEnabled,
-				GroupCollapsed = src.ColumnsSettings.GroupCollapsed,
-				GroupBy = new GroupByField
-				{
-					FieldName = src.ColumnsSettings.GroupBy.FieldName,
-					SortDirection = src.ColumnsSettings.GroupBy.SortDirection,
-				},
-				Columns = clonedColumns,
-			},
-			Theme = new ThemeSettings
-			{
-				Mode = src.Theme.Mode,
-				Palette = src.Theme.Palette,
-				Form = src.Theme.Form,
-				ShowTreeBranchLines = src.Theme.ShowTreeBranchLines,
-				Light = new Dictionary<string, string>( src.Theme.Light ?? [], StringComparer.Ordinal ),
-				Dark = new Dictionary<string, string>( src.Theme.Dark ?? [], StringComparer.Ordinal ),
-			},
-			WorkspaceLayout = new WorkspaceLayoutSettings
-			{
-				ShowFoldersPane = src.WorkspaceLayout.ShowFoldersPane,
-				FoldersDock = src.WorkspaceLayout.FoldersDock,
-				FoldersPaneWidth = src.WorkspaceLayout.FoldersPaneWidth,
-				ShowDetailsPane = src.WorkspaceLayout.ShowDetailsPane,
-				DetailsDock = src.WorkspaceLayout.DetailsDock,
-				DetailsPaneHeight = src.WorkspaceLayout.DetailsPaneHeight,
-				DetailsRightWidth = src.WorkspaceLayout.DetailsRightWidth,
-				ShowPreviewPane = src.WorkspaceLayout.ShowPreviewPane,
-				PreviewPlacement = src.WorkspaceLayout.PreviewPlacement,
-				PreviewPaneSize = src.WorkspaceLayout.PreviewPaneSize,
-				ShowGraphFoldersPane = src.WorkspaceLayout.ShowGraphFoldersPane,
-				ShowGraphFilesPane = src.WorkspaceLayout.ShowGraphFilesPane,
-				GraphFoldersWidth = src.WorkspaceLayout.GraphFoldersWidth,
-				GraphFilesWidth = src.WorkspaceLayout.GraphFilesWidth,
-				GraphMaxDepth = src.WorkspaceLayout.GraphMaxDepth,
-				GraphMaxBreadth = src.WorkspaceLayout.GraphMaxBreadth,
-				GraphMaxBranchDepth = src.WorkspaceLayout.GraphMaxBranchDepth,
-				SearchDock = src.WorkspaceLayout.SearchDock,
-				SearchDrawerWidth = src.WorkspaceLayout.SearchDrawerWidth,
-				StatusDrawerHeight = src.WorkspaceLayout.StatusDrawerHeight,
-				StatusTopSplitRatio = src.WorkspaceLayout.StatusTopSplitRatio,
-				StatusLeftSplitRatio = src.WorkspaceLayout.StatusLeftSplitRatio,
-				SearchMinimalMode = src.WorkspaceLayout.SearchMinimalMode,
-				StatusMinimalMode = src.WorkspaceLayout.StatusMinimalMode,
-			},
-			Accessibility = new AccessibilitySettings
-			{
-				HighContrastText = src.Accessibility.HighContrastText,
-				ComfortableRowSpacing = src.Accessibility.ComfortableRowSpacing,
-				TextSize = src.Accessibility.TextSize,
-			},
-		};
+		return true;
 	}
 
 	private void WriteUiConfigLocked( JsonFileSettingsProvider settings, JsonElement element )
@@ -572,40 +444,33 @@ internal sealed class AppSettingsBackend
 		{
 			try
 			{
-				if( string.Equals( prop.Name, "WindowSettings", StringComparison.OrdinalIgnoreCase ) )
-				{
-					if( prop.Value.Deserialize<WindowSettingsData>( AppUiConfig.JsonOptions ) is { } win )
-						recovered.Win = win;
-				}
-				else if( string.Equals( prop.Name, "OdooEntryColors", StringComparison.OrdinalIgnoreCase ) )
-				{
-					if( prop.Value.Deserialize<ColorSettingsData>( AppUiConfig.JsonOptions ) is { } colors )
-						recovered.EColors = colors;
-				}
-				else if( string.Equals( prop.Name, "ColumnSettings", StringComparison.OrdinalIgnoreCase ) )
-				{
-					if( prop.Value.Deserialize<OdooEntryColumns>( AppUiConfig.JsonOptions ) is { } cols )
-						recovered.ColumnsSettings = cols;
-				}
-				else if( string.Equals( prop.Name, nameof( AppUiConfig.Theme ), StringComparison.OrdinalIgnoreCase ) )
-				{
-					if( prop.Value.Deserialize<ThemeSettings>( AppUiConfig.JsonOptions ) is { } theme )
-						recovered.Theme = theme;
-				}
-				else if( string.Equals( prop.Name, nameof( AppUiConfig.WorkspaceLayout ), StringComparison.OrdinalIgnoreCase ) )
-				{
-					if( prop.Value.Deserialize<WorkspaceLayoutSettings>( AppUiConfig.JsonOptions ) is { } layout )
-						recovered.WorkspaceLayout = layout;
-				}
-				else if( string.Equals( prop.Name, nameof( AppUiConfig.Accessibility ), StringComparison.OrdinalIgnoreCase ) )
-				{
-					if( prop.Value.Deserialize<AccessibilitySettings>( AppUiConfig.JsonOptions ) is { } acc )
-						recovered.Accessibility = acc;
-				}
+				if( TrySection<WindowSettingsData>( prop, "WindowSettings", out WindowSettingsData? win ) )
+					recovered.Win = win!;
+				else if( TrySection<ColorSettingsData>( prop, "OdooEntryColors", out ColorSettingsData? colors ) )
+					recovered.EColors = colors!;
+				else if( TrySection<OdooEntryColumns>( prop, "ColumnSettings", out OdooEntryColumns? cols ) )
+					recovered.ColumnsSettings = cols!;
+				else if( TrySection<ThemeSettings>( prop, nameof( AppUiConfig.Theme ), out ThemeSettings? theme ) )
+					recovered.Theme = theme!;
+				else if( TrySection<WorkspaceLayoutSettings>( prop, nameof( AppUiConfig.WorkspaceLayout ), out WorkspaceLayoutSettings? layout ) )
+					recovered.WorkspaceLayout = layout!;
+				else if( TrySection<AccessibilitySettings>( prop, nameof( AppUiConfig.Accessibility ), out AccessibilitySettings? acc ) )
+					recovered.Accessibility = acc!;
 			}
 			catch( Exception ex ) when( ex is JsonException or NotSupportedException )
 			{
 				HackLogger.Warn( "Settings", $"Resetting corrupt {UiConfigKey} section '{prop.Name}' to defaults: {ex.Message}", ex );
+			}
+
+			static bool TrySection<T>( JsonProperty property, string name, out T? value ) where T : class
+			{
+				if( string.Equals( property.Name, name, StringComparison.OrdinalIgnoreCase ) )
+				{
+					value = property.Value.Deserialize<T>( AppUiConfig.JsonOptions );
+					return value is not null;
+				}
+				value = null;
+				return false;
 			}
 		}
 		return recovered;

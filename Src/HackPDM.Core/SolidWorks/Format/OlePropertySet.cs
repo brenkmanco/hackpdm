@@ -26,15 +26,15 @@ public static class OlePropertySet
 	/// <exception cref="ArgumentException">A VT_DATE value is not a valid OLE Automation date.</exception>
 	public static List<(string Name, ushort VarType, object? Value)> ReadUserDefined( byte[] stream )
 	{
-		var result = new List<(string, ushort, object?)>();
-		var data = stream.AsSpan();
+		List<(string, ushort, object?)> result = [];
+		ReadOnlySpan<byte> data = stream.AsSpan();
 		if( data.Length < 28 || BinaryPrimitives.ReadUInt16LittleEndian( data ) != 0xFFFE )
 			return result;
 
 		uint sections = BinaryPrimitives.ReadUInt32LittleEndian( data[ 24.. ] );
 		for( int s = 0; s < sections && 28 + s * 20 + 20 <= data.Length; s++ )
 		{
-			var fmtid = new Guid( data.Slice( 28 + s * 20, 16 ) );
+			Guid fmtid = new( data.Slice( 28 + s * 20, 16 ) );
 			if( fmtid != UserDefined )
 				continue;
 			uint rawStart = BinaryPrimitives.ReadUInt32LittleEndian( data[ ( 28 + s * 20 + 16 ).. ] );
@@ -50,7 +50,7 @@ public static class OlePropertySet
 			return;
 		uint count = BinaryPrimitives.ReadUInt32LittleEndian( data[ ( start + 4 ).. ] );
 		int initialCap = (int)Math.Min( count, 4096 );
-		var offsets = new Dictionary<uint, int>( initialCap );
+		Dictionary<uint, int> offsets = new( initialCap );
 		for( int i = 0; i < count && start + 8 + i * 8 + 8 <= data.Length; i++ )
 		{
 			uint pid = BinaryPrimitives.ReadUInt32LittleEndian( data[ ( start + 8 + i * 8 ).. ] );
@@ -63,18 +63,18 @@ public static class OlePropertySet
 		int codePage = 1252;
 		if( offsets.TryGetValue( PidCodePage, out int cpAt ) && cpAt + 6 <= data.Length )
 			codePage = BinaryPrimitives.ReadUInt16LittleEndian( data[ ( cpAt + 4 ).. ] );
-		var encoding = EncodingFor( codePage );
+		Encoding encoding = EncodingFor( codePage );
 
 		if( !offsets.TryGetValue( PidDictionary, out int dictAt ) )
 			return;
-		var dictEntries = ReadDictionary( data, dictAt, codePage, encoding );
+		List<(uint Pid, string Name)> dictEntries = ReadDictionary( data, dictAt, codePage, encoding );
 		result.EnsureCapacity( result.Count + dictEntries.Count );
 		for( int i = 0; i < dictEntries.Count; i++ )
 		{
-			var (pid, name) = dictEntries[ i ];
+			(uint pid, string name) = dictEntries[ i ];
 			if( pid is PidDictionary or PidCodePage || !offsets.TryGetValue( pid, out int valueAt ) )
 				continue;
-			var (type, value) = ReadValue( data, valueAt, codePage, encoding );
+			(ushort type, object? value) = ReadValue( data, valueAt, codePage, encoding );
 			result.Add( ( name, type, value ) );
 		}
 	}
@@ -84,7 +84,7 @@ public static class OlePropertySet
 		if( at + 4 > data.Length )
 			return [];
 		uint count = BinaryPrimitives.ReadUInt32LittleEndian( data[ at.. ] );
-		var names = new List<(uint, string)>( (int)Math.Min( count, 4096 ) );
+		List<(uint, string)> names = new( (int)Math.Min( count, 4096 ) );
 		int pos = at + 4;
 		for( int i = 0; i < count && pos + 8 <= data.Length; i++ )
 		{
@@ -107,7 +107,7 @@ public static class OlePropertySet
 		if( at + 4 > data.Length )
 			return ( 0, null );
 		ushort type = BinaryPrimitives.ReadUInt16LittleEndian( data[ at.. ] );
-		var v = data[ ( at + 4 ).. ];
+		ReadOnlySpan<byte> v = data[ ( at + 4 ).. ];
 		try
 		{
 			object? value = type switch

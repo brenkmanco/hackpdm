@@ -147,11 +147,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 				_trailingOverflowNeeded = false;
 				if( !_disposed )
 				{
-					if( _flushArmed )
-					{
-						_flushArmed = false;
-						_flush.Change( Timeout.Infinite, Timeout.Infinite );
-					}
+					DisarmFlushLocked();
 					_burstSettle.Change( Timeout.Infinite, Timeout.Infinite );
 				}
 			}
@@ -247,7 +243,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			};
 			watcher.Created += ( _, e ) =>
 			{
-				if( Volatile.Read( ref _suspendCount ) > 0 || Volatile.Read( ref _watchGeneration ) != generation )
+				if( ShouldIgnoreEvent( generation ) )
 					return;
 				bool isDir = Directory.Exists( e.FullPath );
 				Add( e.FullPath, LocalChangeKind.Created, isDir, generation );
@@ -256,20 +252,20 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			};
 			watcher.Changed += ( _, e ) =>
 			{
-				if( Volatile.Read( ref _suspendCount ) > 0 || Volatile.Read( ref _watchGeneration ) != generation )
+				if( ShouldIgnoreEvent( generation ) )
 					return;
 				if( !Directory.Exists( e.FullPath ) )
 					Add( e.FullPath, LocalChangeKind.Updated, isDirectory: false, generation );
 			};
 			watcher.Deleted += ( _, e ) =>
 			{
-				if( Volatile.Read( ref _suspendCount ) > 0 || Volatile.Read( ref _watchGeneration ) != generation )
+				if( ShouldIgnoreEvent( generation ) )
 					return;
 				Add( e.FullPath, LocalChangeKind.Deleted, isDirectory: false, generation );
 			};
 			watcher.Renamed += ( _, e ) =>
 			{
-				if( Volatile.Read( ref _suspendCount ) > 0 || Volatile.Read( ref _watchGeneration ) != generation )
+				if( ShouldIgnoreEvent( generation ) )
 					return;
 				bool isDir = Directory.Exists( e.FullPath );
 				Add( e.OldFullPath, LocalChangeKind.Deleted, isDir, generation );
@@ -306,27 +302,9 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			}
 			if( !suspended && !_disposed )
 			{
-				_batcher.Clear();
-				if( _flushArmed )
-				{
-					_flushArmed = false;
-					_flush.Change( Timeout.Infinite, Timeout.Infinite );
-				}
-				_burstActive = true;
 				_consecutiveOverflows = Math.Min( _consecutiveOverflows + 1, 4 );
 				recoveryDelayMs = Math.Min( 3000, 1000 * ( 1 << Math.Min( _consecutiveOverflows - 1, 2 ) ) );
-				long now = Environment.TickCount64;
-				if( now - _lastOverflowEmitTick >= OverflowCooldownMs )
-				{
-					_lastOverflowEmitTick = now;
-					_trailingOverflowNeeded = false;
-					emitOverflowNow = true;
-				}
-				else
-				{
-					_trailingOverflowNeeded = true;
-				}
-				_burstSettle.Change( Math.Max( BurstSettleMs, recoveryDelayMs + 250 ), Timeout.Infinite );
+				EnterBurstLocked( Math.Max( BurstSettleMs, recoveryDelayMs + 250 ), out emitOverflowNow );
 			}
 		}
 
@@ -390,9 +368,20 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			|| name.EndsWith( ".swp", StringComparison.OrdinalIgnoreCase );
 	}
 
+	private bool ShouldIgnoreEvent( long generation )
+		=> Volatile.Read( ref _suspendCount ) > 0 || Volatile.Read( ref _watchGeneration ) != generation;
+
+	private void DisarmFlushLocked()
+	{
+		if( !_flushArmed )
+			return;
+		_flushArmed = false;
+		_flush.Change( Timeout.Infinite, Timeout.Infinite );
+	}
+
 	private void AddContentsOfNewFolder( string path, long generation )
 	{
-		if( Volatile.Read( ref _suspendCount ) > 0 || Volatile.Read( ref _watchGeneration ) != generation )
+		if( ShouldIgnoreEvent( generation ) )
 			return;
 		try
 		{
@@ -402,9 +391,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			int scanned = 0;
 			foreach( FileSystemInfo entry in dir.EnumerateFileSystemInfos( "*", NewFolderScanOptions ) )
 			{
-				if( Volatile.Read( ref _suspendCount ) > 0
-					|| Volatile.Read( ref _watchGeneration ) != generation
-					|| scanned++ >= MaxScannedInNewFolder )
+				if( ShouldIgnoreEvent( generation ) || scanned++ >= MaxScannedInNewFolder )
 					break;
 				Add( entry.FullName, LocalChangeKind.Created, ( entry.Attributes & FileAttributes.Directory ) != 0, generation );
 			}
@@ -437,27 +424,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			}
 			_batcher.Add( path, kind, DateTime.UtcNow, isDirectory );
 			if( _batcher.PendingCount >= MaxPendingChanges )
-			{
-				_batcher.Clear();
-				if( _flushArmed )
-				{
-					_flushArmed = false;
-					_flush.Change( Timeout.Infinite, Timeout.Infinite );
-				}
-				_burstActive = true;
-				long now = Environment.TickCount64;
-				if( now - _lastOverflowEmitTick >= OverflowCooldownMs )
-				{
-					_lastOverflowEmitTick = now;
-					_trailingOverflowNeeded = false;
-					emitOverflowNow = true;
-				}
-				else
-				{
-					_trailingOverflowNeeded = true;
-				}
-				_burstSettle.Change( BurstSettleMs, Timeout.Infinite );
-			}
+				EnterBurstLocked( BurstSettleMs, out emitOverflowNow );
 			else if( !_flushArmed )
 			{
 				_flushArmed = true;
@@ -467,6 +434,26 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 
 		if( emitOverflowNow )
 			Overflowed?.Invoke();
+	}
+
+	private void EnterBurstLocked( int settleMs, out bool emitOverflowNow )
+	{
+		_batcher.Clear();
+		DisarmFlushLocked();
+		_burstActive = true;
+		long now = Environment.TickCount64;
+		if( now - _lastOverflowEmitTick >= OverflowCooldownMs )
+		{
+			_lastOverflowEmitTick = now;
+			_trailingOverflowNeeded = false;
+			emitOverflowNow = true;
+		}
+		else
+		{
+			_trailingOverflowNeeded = true;
+			emitOverflowNow = false;
+		}
+		_burstSettle.Change( settleMs, Timeout.Infinite );
 	}
 
 	private void EndBurst()
@@ -500,10 +487,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 					return;
 				due = _batcher.TakeDue( DateTime.UtcNow );
 				if( _batcher.PendingCount == 0 )
-				{
-					_flushArmed = false;
-					_flush.Change( Timeout.Infinite, Timeout.Infinite );
-				}
+					DisarmFlushLocked();
 				_consecutiveOverflows = 0;
 			}
 			if( due.Count > 0 )

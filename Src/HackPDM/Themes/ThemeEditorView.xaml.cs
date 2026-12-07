@@ -56,9 +56,7 @@ public sealed partial class ThemeEditorView : Page
 			int nextColorIndex = ViewModel.DisplayedColors.Count;
 			while( nextColorIndex < ViewModel.Colors.Count )
 			{
-				await System.Threading.Tasks.Task.Delay( 16, token );
-				await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-				if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+				if( !await WaitPhaseAsync( delayMs: 16 ) )
 					return;
 				int batchEnd = Math.Min( nextColorIndex + 3, ViewModel.Colors.Count );
 				for( ; nextColorIndex < batchEnd; nextColorIndex++ )
@@ -71,74 +69,52 @@ public sealed partial class ThemeEditorView : Page
 				}
 			}
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 16 ) )
 				return;
 			ViewModel.IsPickerLoaded = true;
-			ShowInPicker( ArgbColor.TryParse( ViewModel.SelectedColor?.Hex, out var c ) ? c : null );
+			ShowInPicker( ArgbColor.TryParse( ViewModel.SelectedColor?.Hex, out ArgbColor c ) ? c : null );
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 16 ) )
 				return;
 			ViewModel.IsPreviewTopLoaded = true;
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 16 ) )
 				return;
 			ViewModel.IsPreviewButtonsLoaded = true;
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 16 ) )
 				return;
 			ViewModel.IsPreviewMiddleLoaded = true;
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 16 ) )
 				return;
 			ViewModel.IsPreviewInputs2Loaded = true;
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 16 ) )
 				return;
 			ViewModel.IsPreviewNavLoaded = true;
 			FillNavigationSamples();
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 16 ) )
 				return;
 			ViewModel.IsPreviewListsLoaded = true;
 			FillListSample();
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 16 ) )
 				return;
 			ViewModel.IsPreviewTreeLoaded = true;
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 0 ) )
 				return;
 			FillTreeSample();
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 16 ) )
 				return;
 			ViewModel.IsPreviewTableLoaded = true;
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 0 ) )
 				return;
 			FillTableSample();
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
+			if( !await WaitPhaseAsync( delayMs: 16 ) )
 				return;
 			ViewModel.IsPreviewStatusLoaded = true;
 		}
@@ -146,6 +122,14 @@ public sealed partial class ThemeEditorView : Page
 		catch( Exception ex )
 		{
 			HackLogger.Warn( "ThemeEditor", $"Phased theme preview load failed: {ex.Message}", ex );
+		}
+
+		async System.Threading.Tasks.Task<bool> WaitPhaseAsync( int delayMs )
+		{
+			if( delayMs > 0 )
+				await System.Threading.Tasks.Task.Delay( delayMs, token );
+			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
+			return !_unloaded && IsLoaded && !token.IsCancellationRequested;
 		}
 	}
 

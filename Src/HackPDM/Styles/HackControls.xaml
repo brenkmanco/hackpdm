@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-	Shared HackPDM styles, matching the Components page of the Figma file "HackPDM — Uno Material Design".
-	Merged in App.xaml after the Material theme, so every page can use them.
+	Shared HackPDM styles. Merged in App.xaml after the Material theme, so every page can use them.
 
 	Colors: brushes below that carry a "set by ThemeService" note are recolored from the active preset at startup
 	and whenever the preset or a Theme Editor color changes (MaterialRoles.AppBrushes); their XAML colors are
@@ -19,7 +18,7 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:common="using:HackPDM.Common">
 
-	<!--  ===== Panes (Figma: Pane card) =====  -->
+	<!--  ===== Panes & Cards =====  -->
 	<!--  Tinted pane: folders, preview, side panels. No border.  -->
 	<Style x:Key="HackPaneTintedStyle" TargetType="Border">
 		<Setter Property="Background" Value="{ThemeResource HackSurfaceContainerLowBrush}" />
@@ -28,6 +27,13 @@
 	<Style x:Key="HackPaneOutlinedStyle" TargetType="Border">
 		<Setter Property="Background" Value="{ThemeResource SurfaceBrush}" />
 		<Setter Property="BorderBrush" Value="{StaticResource HackPanelStrokeBrush}" />
+	</Style>
+	<!--  Standard settings/gallery card padding on an outlined pane.  -->
+	<Style
+		x:Key="HackSettingsCardStyle"
+		BasedOn="{StaticResource HackPaneOutlinedStyle}"
+		TargetType="Border">
+		<Setter Property="Padding" Value="20" />
 	</Style>
 	<!--  Toolbar strip across the top of a page.  -->
 	<Style x:Key="HackToolbarStyle" TargetType="Border">
@@ -49,26 +55,52 @@
 		TargetType="TextBlock">
 		<Setter Property="Foreground" Value="{ThemeResource OnSurfaceVariantBrush}" />
 	</Style>
+	<!--  Shared table cell text styles.  -->
+	<Style
+		x:Key="DetailCellTextBlockStyle"
+		BasedOn="{StaticResource BodyMedium}"
+		TargetType="TextBlock">
+		<Setter Property="VerticalAlignment" Value="Center" />
+	</Style>
+	<Style
+		x:Key="CompactCellTextBlockStyle"
+		BasedOn="{StaticResource DetailCellTextBlockStyle}"
+		TargetType="TextBlock">
+		<Setter Property="TextTrimming" Value="CharacterEllipsis" />
+	</Style>
+	<Style
+		x:Key="EntryCellTextBlockStyle"
+		BasedOn="{StaticResource CompactCellTextBlockStyle}"
+		TargetType="TextBlock">
+		<Setter Property="Padding" Value="4,0,4,0" />
+	</Style>
 
-	<!--  ===== Banners (Figma: Banner) =====  -->
-	<Style x:Key="HackBannerInfoStyle" TargetType="Border">
+	<!--  ===== Banners =====  -->
+	<Style x:Key="HackBannerBaseStyle" TargetType="Border">
+		<Setter Property="Padding" Value="16,8" />
+		<Setter Property="CornerRadius" Value="12" />
+	</Style>
+	<Style
+		x:Key="HackBannerInfoStyle"
+		BasedOn="{StaticResource HackBannerBaseStyle}"
+		TargetType="Border">
 		<Setter Property="Background" Value="{ThemeResource SecondaryContainerBrush}" />
-		<Setter Property="Padding" Value="16,8" />
-		<Setter Property="CornerRadius" Value="12" />
 	</Style>
-	<Style x:Key="HackBannerWarningStyle" TargetType="Border">
+	<Style
+		x:Key="HackBannerWarningStyle"
+		BasedOn="{StaticResource HackBannerBaseStyle}"
+		TargetType="Border">
 		<Setter Property="Background" Value="{ThemeResource TertiaryContainerBrush}" />
-		<Setter Property="Padding" Value="16,8" />
-		<Setter Property="CornerRadius" Value="12" />
 	</Style>
-	<Style x:Key="HackBannerErrorStyle" TargetType="Border">
+	<Style
+		x:Key="HackBannerErrorStyle"
+		BasedOn="{StaticResource HackBannerBaseStyle}"
+		TargetType="Border">
 		<Setter Property="Background" Value="{ThemeResource ErrorContainerBrush}" />
-		<Setter Property="Padding" Value="16,8" />
-		<Setter Property="CornerRadius" Value="12" />
 	</Style>
 
 	<!--
-		===== Outlined select (Penpot: Text field, Kind=Select) =====
+		===== Outlined select =====
 		A ComboBox drawn like OutlinedTextBoxStyle: 56px outlined box, the Header as a small label inside at the top,
 		the selected item (or PlaceholderText) below it, a chevron on the right; Primary border when focused.
 		Uno Material has no outlined ComboBox and its style doesn't show Header. The template keeps WinUI's part names
@@ -155,11 +187,10 @@
 							BorderBrush="{TemplateBinding BorderBrush}"
 							BorderThickness="{TemplateBinding BorderThickness}"
 							CornerRadius="{TemplateBinding CornerRadius}" />
-						<Grid Padding="{TemplateBinding Padding}" ColumnSpacing="12">
-							<Grid.ColumnDefinitions>
-								<ColumnDefinition Width="*" />
-								<ColumnDefinition Width="Auto" />
-							</Grid.ColumnDefinitions>
+						<Grid
+							Padding="{TemplateBinding Padding}"
+							ColumnDefinitions="*,Auto"
+							ColumnSpacing="12">
 							<StackPanel VerticalAlignment="Center">
 								<ContentPresenter
 									x:Name="HeaderContentPresenter"
@@ -217,7 +248,7 @@
 		</Setter>
 	</Style>
 
-	<!--  ===== Buttons (Figma: Icon button, Chip) =====  -->
+	<!--  ===== Buttons & Chips =====  -->
 	<!--  32px icon buttons in pane headers and tab strips.  -->
 	<Style
 		x:Key="PaneIconButtonStyle"
@@ -276,7 +307,7 @@
 		<Setter Property="Foreground" Value="{ThemeResource OnSurfaceVariantBrush}" />
 	</Style>
 
-	<!--  ===== Tabs (Figma: Tab) — transparent strip, label color marks the selected tab, Primary underline =====  -->
+	<!--  ===== Tabs — transparent strip, label color marks the selected tab, Primary underline =====  -->
 	<SolidColorBrush x:Key="TabViewBackground" Color="Transparent" />
 	<SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent" />
 	<SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
@@ -303,11 +334,11 @@
 	<x:Double x:Key="TabViewItemMinHeight">48</x:Double>
 	<Thickness x:Key="TabViewTopHeaderPadding">8,0,0,0</Thickness>
 
-	<!--  ===== Tables (Figma: File table/Header) — header on Surface Container Low, On Surface Variant labels; set by ThemeService =====  -->
+	<!--  ===== Tables — header on Surface Container Low, On Surface Variant labels; set by ThemeService =====  -->
 	<SolidColorBrush x:Key="TableViewHeaderRowBackground" Color="Gray" />
 	<SolidColorBrush x:Key="TableViewHeaderForeground" Color="Gray" />
 
-	<!--  ===== Trees (Figma: Folder tree/Item) — the selected item is a Secondary Container pill; set by ThemeService =====  -->
+	<!--  ===== Trees — the selected item is a Secondary Container pill; set by ThemeService =====  -->
 	<SolidColorBrush x:Key="TreeViewItemBackgroundSelected" Color="Gray" />
 	<SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPointerOver" Color="Gray" />
 	<SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPressed" Color="Gray" />
@@ -315,9 +346,25 @@
 	<SolidColorBrush x:Key="TreeViewItemForegroundSelectedPointerOver" Color="Gray" />
 	<SolidColorBrush x:Key="TreeViewItemForegroundSelectedPressed" Color="Gray" />
 	<SolidColorBrush x:Key="TreeViewItemSelectionIndicatorForeground" Color="Transparent" />
+	<Thickness x:Key="TreeViewItemPresenterPadding">0,0,0,0</Thickness>
+	<Thickness x:Key="TreeViewItemPresenterMargin">0,0,0,0</Thickness>
+	<x:Double x:Key="TreeViewItemIndent">16</x:Double>
+	<x:Double x:Key="TreeViewItemMinHeight">32</x:Double>
+	<x:Double x:Key="TreeViewItemExpandCollapseChevronFontSize">11</x:Double>
+	<Style x:Key="HackFolderTreeViewStyle" TargetType="TreeView">
+		<Setter Property="BorderThickness" Value="0" />
+		<Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto" />
+		<Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
+	</Style>
+	<Style x:Key="HackFolderTreeViewItemStyle" TargetType="TreeViewItem">
+		<Setter Property="Margin" Value="0" />
+		<Setter Property="Padding" Value="0" />
+		<Setter Property="HorizontalContentAlignment" Value="Stretch" />
+		<Setter Property="VerticalContentAlignment" Value="Stretch" />
+	</Style>
 
 	<!--
-		===== Navigation rail item (Penpot: Navigation rail) =====
+		===== Navigation rail item =====
 		Icon in a 56x32 indicator pill, label under it. Selected: Secondary container pill, label in OnSurface.
 	-->
 	<Style x:Key="HackNavRailItemStyle" TargetType="common:NavRailItem">

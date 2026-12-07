@@ -211,7 +211,27 @@ public sealed class HackFile
 		HasRemoteVersion = entry.LatestId is not ( null or 0 );
 	}
 
-	public HackFile( string? fullPath ) => AssignFrom( GetFromPath( fullPath ) );
+	public HackFile( string? fullPath )
+	{
+		if( GetFromPath( fullPath ) is not { } hack )
+			return;
+		Info = hack.Info;
+		FullPath = hack.FullPath;
+		Name = hack.Name;
+		DirectoryName = hack.DirectoryName;
+		RelativePath = hack.RelativePath;
+		TypeExt = hack.TypeExt;
+		OverwriteDate = hack.OverwriteDate;
+		ModifiedDate = hack.ModifiedDate;
+		Checksum = hack.Checksum;
+		HpEntryId = hack.HpEntryId;
+		HasRemoteEntry = hack.HasRemoteEntry;
+		HpVersionId = hack.HpVersionId;
+		HasRemoteVersion = hack.HasRemoteVersion;
+		Owner = hack.Owner;
+		FileContents = hack.FileContents;
+		FileSize = hack.FileSize;
+	}
 
 	public void SetModifiedDate( DateTime date ) => OverwriteDate = date;
 	public string? GetChecksum() => Checksum ??= Checksums.OfFile( FullPath );
@@ -251,26 +271,6 @@ public sealed class HackFile
 		}
 	}
 
-	private void AssignFrom( HackFile? hack )
-	{
-		Info = hack?.Info;
-		FullPath = hack?.FullPath;
-		Name = hack?.Name;
-		DirectoryName = hack?.DirectoryName;
-		RelativePath = hack?.RelativePath;
-		TypeExt = hack?.TypeExt;
-		OverwriteDate = hack?.OverwriteDate ?? default;
-		ModifiedDate = hack?.ModifiedDate ?? default;
-		Checksum = hack?.Checksum;
-		HpEntryId = hack?.HpEntryId;
-		HasRemoteEntry = hack?.HasRemoteEntry;
-		HpVersionId = hack?.HpVersionId;
-		HasRemoteVersion = hack?.HasRemoteVersion;
-		Owner = hack?.Owner;
-		FileContents = hack?.FileContents;
-		FileSize = hack?.FileSize;
-	}
-
 	public static HackFile? GetFromPath(
 		string? path,
 		string? directory = null,
@@ -306,7 +306,7 @@ public sealed class HackFile
 			};
 		}
 
-		hack.RelativePath = Path.Combine( [ PwaPaths.Root, .. PwaPaths.LocalSegments( hack.DirectoryName ) ?? [] ] );
+		hack.RelativePath = PwaPaths.ToTreeFolderPath( hack.DirectoryName );
 		return hack;
 	}
 

@@ -200,6 +200,31 @@ public static class PwaPaths
 		return ResolveExistingSegmentsCaseInsensitive( rootDirectory, relativePath, resolved, allowRoot );
 	}
 
+	internal static string? ResolveVaultSubpath( string? directory, string? fileName = null, bool allowRoot = false )
+	{
+		string vault = Vault;
+		if( string.IsNullOrWhiteSpace( vault ) || directory is null )
+			return null;
+		string rel = directory
+			.Replace( '\\', Path.DirectorySeparatorChar )
+			.Replace( '/', Path.DirectorySeparatorChar )
+			.TrimStart( Path.DirectorySeparatorChar );
+		if( Path.IsPathRooted( rel ) )
+			return null;
+		if( fileName is not null )
+		{
+			if( !LocalFileWriter.IsSingleSafeFileName( fileName ) )
+				return null;
+			rel = rel.Length == 0 ? fileName : Path.Combine( rel, fileName );
+		}
+		return ContainsTraversalSegment( rel )
+			? null
+			: ResolveRelativeInRoot( vault, rel, matchExistingCase: true, allowRoot: allowRoot );
+	}
+
+	internal static string ToTreeFolderPath( string? localFolderPath )
+		=> Path.Combine( [ Root, .. LocalSegments( localFolderPath ) ?? [] ] );
+
 	private static string? ResolveExistingSegmentsCaseInsensitive( string rootDirectory, string relativePath, string exactTarget, bool allowRoot )
 	{
 		if( Path.Exists( exactTarget ) )

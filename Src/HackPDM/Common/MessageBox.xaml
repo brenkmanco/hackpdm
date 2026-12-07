@@ -20,18 +20,11 @@
 				TargetType="Button" />
 		</ResourceDictionary>
 	</Page.Resources>
-	<Grid x:Name="RootGrid" Padding="24" ColumnSpacing="8" RowSpacing="16">
-		<Grid.ColumnDefinitions>
-			<ColumnDefinition Width="*" />
-			<ColumnDefinition Width="*" />
-			<ColumnDefinition Width="*" />
-			<ColumnDefinition Width="*" />
-		</Grid.ColumnDefinitions>
-		<Grid.RowDefinitions>
-			<RowDefinition Height="*" />
-			<RowDefinition Height="2*" />
-			<RowDefinition Height="2*" />
-			<RowDefinition Height="Auto" />
-		</Grid.RowDefinitions>
-	</Grid>
+	<Grid
+		x:Name="RootGrid"
+		Padding="24"
+		ColumnDefinitions="*,*,*,*"
+		ColumnSpacing="8"
+		RowDefinitions="*,2*,2*,Auto"
+		RowSpacing="16" />
 </Page>

@@ -79,18 +79,8 @@ public sealed class Vector4IntJsonConverter : JsonConverter<Vector4<int>>
 		if( reader.TokenType == JsonTokenType.StartObject )
 		{
 			int x = 0, y = 0, z = 0, w = 0;
-			while( reader.Read() && reader.TokenType != JsonTokenType.EndObject )
+			while( TryReadIntProperty( ref reader, out string? prop, out int val ) )
 			{
-				if( reader.TokenType != JsonTokenType.PropertyName )
-					continue;
-				string? prop = reader.GetString();
-				if( !reader.Read() )
-					break;
-				int val = 0;
-				if( reader.TokenType == JsonTokenType.Number )
-					reader.TryGetInt32( out val );
-				else
-					reader.Skip();
 				switch( prop?.ToLowerInvariant() )
 				{
 					case "x": x = val; break;
@@ -104,6 +94,26 @@ public sealed class Vector4IntJsonConverter : JsonConverter<Vector4<int>>
 
 		reader.Skip();
 		return default;
+	}
+
+	internal static bool TryReadIntProperty( ref Utf8JsonReader reader, out string? name, out int value )
+	{
+		value = 0;
+		while( reader.Read() && reader.TokenType != JsonTokenType.EndObject )
+		{
+			if( reader.TokenType != JsonTokenType.PropertyName )
+				continue;
+			name = reader.GetString();
+			if( !reader.Read() )
+				break;
+			if( reader.TokenType == JsonTokenType.Number )
+				reader.TryGetInt32( out value );
+			else
+				reader.Skip();
+			return true;
+		}
+		name = null;
+		return false;
 	}
 
 	public override void Write( Utf8JsonWriter writer, Vector4<int> value, JsonSerializerOptions options )
@@ -128,18 +138,9 @@ public sealed class ArgbColorJsonConverter : JsonConverter<ArgbColor>
 		if( reader.TokenType == JsonTokenType.StartObject )
 		{
 			byte a = 255, r = 0, g = 0, b = 0;
-			while( reader.Read() && reader.TokenType != JsonTokenType.EndObject )
+			while( Vector4IntJsonConverter.TryReadIntProperty( ref reader, out string? prop, out int rawVal ) )
 			{
-				if( reader.TokenType != JsonTokenType.PropertyName )
-					continue;
-				string? prop = reader.GetString();
-				if( !reader.Read() )
-					break;
-				byte val = 0;
-				if( reader.TokenType == JsonTokenType.Number )
-					reader.TryGetByte( out val );
-				else
-					reader.Skip();
+				byte val = (uint)rawVal <= byte.MaxValue ? (byte)rawVal : (byte)0;
 				switch( prop )
 				{
 					case "A" or "a": a = val; break;
@@ -159,14 +160,9 @@ public sealed class ArgbColorJsonConverter : JsonConverter<ArgbColor>
 		=> writer.WriteStringValue( value.ToString() );
 }
 
-internal sealed class EntrySortDirectionJsonConverter() : SafeEnumJsonConverter<EntrySortDirection>( EntrySortDirection.Ascending );
 internal sealed class WindowKindJsonConverter() : SafeEnumJsonConverter<WindowKind>( WindowKind.Overlapped );
-internal sealed class FolderDockSideJsonConverter() : SafeEnumJsonConverter<FolderDockSide>( FolderDockSide.Left );
-internal sealed class DetailsDockPositionJsonConverter() : SafeEnumJsonConverter<DetailsDockPosition>( DetailsDockPosition.Bottom );
-internal sealed class PreviewDockPlacementJsonConverter() : SafeEnumJsonConverter<PreviewDockPlacement>( PreviewDockPlacement.AfterDetails );
-internal sealed class WorkspaceLayoutPresetJsonConverter() : SafeEnumJsonConverter<WorkspaceLayoutPreset>( WorkspaceLayoutPreset.Balanced );
 
-[JsonConverter( typeof( EntrySortDirectionJsonConverter ) )]
+[JsonConverter( typeof( SafeEnumJsonConverter<EntrySortDirection> ) )]
 public enum EntrySortDirection
 {
 	Ascending,
@@ -182,16 +178,16 @@ public enum WindowKind
 	Overlapped = 3,
 }
 
-[JsonConverter( typeof( FolderDockSideJsonConverter ) )]
+[JsonConverter( typeof( SafeEnumJsonConverter<FolderDockSide> ) )]
 public enum FolderDockSide { Left, Right }
 
-[JsonConverter( typeof( DetailsDockPositionJsonConverter ) )]
+[JsonConverter( typeof( SafeEnumJsonConverter<DetailsDockPosition> ) )]
 public enum DetailsDockPosition { Bottom, Right }
 
-[JsonConverter( typeof( PreviewDockPlacementJsonConverter ) )]
+[JsonConverter( typeof( SafeEnumJsonConverter<PreviewDockPlacement> ) )]
 public enum PreviewDockPlacement { AfterDetails, BeforeDetails }
 
-[JsonConverter( typeof( WorkspaceLayoutPresetJsonConverter ) )]
+[JsonConverter( typeof( SafeEnumJsonConverter<WorkspaceLayoutPreset> ) )]
 public enum WorkspaceLayoutPreset { Balanced, RightInspector, RightSidebar, FocusEntries }
 
 /// <summary>Canonical keys for <see cref="WindowSettingsData.PresetWindowConfig"/>.</summary>
@@ -248,7 +244,7 @@ public sealed class OdooEntryColumnID
 [Bindable( true )]
 public sealed class OdooEntryColumns
 {
-	/// <summary>Entry list row height; the default is the Penpot table row (36px, 14px text).</summary>
+	/// <summary>Entry list row height (36px, 14px text).</summary>
 	public double RowHeight { get; set; } = 36;
 	public double FontSize { get; set; } = 14;
 	public bool GroupingEnabled { get; set; } = true;

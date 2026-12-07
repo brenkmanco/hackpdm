@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
@@ -87,11 +88,94 @@ public sealed class One2Many : MultiRecord
 	public static implicit operator One2Many( int[] ids ) => new( ids );
 }
 
+/// <summary>Zero-reflection descriptor for a single Odoo model field.</summary>
+public readonly struct OdooField<T>( string name, Action<T, object?> read, Func<T, object?> write )
+{
+	public string Name { get; } = name;
+	public Action<T, object?> Read { get; } = read;
+	public Func<T, object?> Write { get; } = write;
+
+	public static OdooField<T> String( string name, Action<T, string?> set, Func<T, string?> get )
+		=> new( name, ( r, v ) => set( r, OdooValues.ReadString( v ) ), r => get( r ) );
+
+	public static OdooField<T> Bool( string name, Action<T, bool?> set, Func<T, bool?> get )
+		=> new( name, ( r, v ) => set( r, OdooValues.ReadBool( v ) ), r => OdooValues.OutBool( get( r ) ) );
+
+	public static OdooField<T> Int( string name, Action<T, int?> set, Func<T, int?> get )
+		=> new( name, ( r, v ) => set( r, OdooValues.ReadInt( v ) ), r => get( r ) );
+
+	public static OdooField<T> Float( string name, Action<T, float?> set, Func<T, float?> get )
+		=> new( name, ( r, v ) => set( r, OdooValues.ReadFloat( v ) ), r => OdooValues.OutFloat( get( r ) ) );
+
+	public static OdooField<T> DateTime( string name, Action<T, DateTime?> set, Func<T, DateTime?> get )
+		=> new( name, ( r, v ) => set( r, OdooValues.ReadDateTime( v ) ), r => OdooValues.OutDateTime( get( r ) ) );
+
+	public static OdooField<T> Many2One( string name, Action<T, Many2One?> set, Func<T, Many2One?> get )
+		=> new( name, ( r, v ) => set( r, OdooValues.ReadMany2One( v ) ), r => get( r )?.id );
+
+	public static OdooField<T> One2Many( string name, Action<T, One2Many?> set, Func<T, One2Many?> get )
+		=> new( name, ( r, v ) => set( r, OdooValues.ReadOne2Many( v ) ), r => OdooValues.OutX2Many( get( r ) ) );
+
+	public static OdooField<T> Many2Many( string name, Action<T, Many2Many?> set, Func<T, Many2Many?> get )
+		=> new( name, ( r, v ) => set( r, OdooValues.ReadMany2Many( v ) ), r => OdooValues.OutX2Many( get( r ) ) );
+
+	public static OdooField<T> Bytes( string name, Action<T, byte[]?> set, Func<T, byte[]?> get )
+		=> new( name, ( r, v ) => set( r, OdooValues.ReadBytes( v ) ), r => OdooValues.OutBytes( get( r ) ) );
+
+	public static OdooField<T> JsonObject( string name, Action<T, Dictionary<string, object?>?> set, Func<T, Dictionary<string, object?>?> get )
+		=> new( name, ( r, v ) => set( r, OdooValues.ReadJsonObject( v ) ), r => get( r ) );
+}
+
+/// <summary>Zero-reflection field table driving <see cref="HpRecord{T}.TrySetField"/>, <see cref="HpRecord{T}.ToOdoo()"/>, and <see cref="HpRecord{T}.AllFields"/>.</summary>
+public sealed class OdooFieldMap<T>
+{
+	private readonly OdooField<T>[] _fields;
+	private readonly FrozenDictionary<string, Action<T, object?>> _setters;
+
+	public OdooFieldMap( params OdooField<T>[] fields )
+		: this( null, fields )
+	{
+	}
+
+	public OdooFieldMap( string[]? allFields, params OdooField<T>[] fields )
+	{
+		_fields = fields;
+		AllFields = allFields ?? [ .. fields.Select( static f => f.Name ) ];
+		_setters = fields.ToFrozenDictionary( static f => f.Name, static f => f.Read, StringComparer.Ordinal );
+	}
+
+	public string[] AllFields { get; }
+
+	public bool TrySet( T record, string field, object? value )
+	{
+		if( _setters.TryGetValue( field, out Action<T, object?>? setter ) )
+		{
+			setter( record, value );
+			return true;
+		}
+		return false;
+	}
+
+	public Dictionary<string, object?> ToOdoo( T record, string[]? excludedFields = null )
+	{
+		Dictionary<string, object?> values = new( _fields.Length );
+		for( int i = 0; i < _fields.Length; i++ )
+		{
+			OdooField<T> field = _fields[ i ];
+			if( excludedFields is { Length: > 0 } && Array.IndexOf( excludedFields, field.Name ) >= 0 )
+				continue;
+			values[ field.Name ] = field.Write( record );
+		}
+		return values;
+	}
+}
+
 /// <summary>Static schema contract implemented by every Odoo model (zero reflection).</summary>
 public interface IOdooModel<TSelf> where TSelf : HpRecord<TSelf>, IOdooModel<TSelf>, new()
 {
 	static abstract string ModelName { get; }
-	static abstract string[] AllFields { get; }
+	static abstract OdooFieldMap<TSelf> FieldMap { get; }
+	static virtual string[] AllFields => TSelf.FieldMap.AllFields;
 }
 
 /// <summary>Common non-generic base for all Odoo model records.</summary>
@@ -118,8 +202,18 @@ public abstract class HpRecordBase
 public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooModel<T>, new()
 {
 	public static string[]? UsualExcludedFields { get; set; }
+	public static string[] AllFields => T.FieldMap.AllFields;
 
 	public override string HpModel => T.ModelName;
+
+	public override bool TrySetField( string field, object? value )
+		=> T.FieldMap.TrySet( (T)this, field, value );
+
+	public override Dictionary<string, object?> ToOdoo()
+		=> T.FieldMap.ToOdoo( (T)this );
+
+	protected override Dictionary<string, object?> ToOdoo( string[]? excludedFields )
+		=> T.FieldMap.ToOdoo( (T)this, excludedFields );
 
 	public static string[] GetFields(
 		string[]? excluded = null,
@@ -253,7 +347,7 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 			OdooRpc.BulkTimeout,
 			token );
 
-	private static T[]? NullIfEmpty( Result<T[]> result )
+	private static TResult[]? NullIfEmpty<TResult>( Result<TResult[]> result )
 		=> result.Value is { Length: > 0 } records ? records : null;
 
 	public static ValueTask<T?> GetRecordByIdAsync(
@@ -335,7 +429,7 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 			relatedFieldName,
 			new( excludedFields, includedFields, insertFields ),
 			token: token ).ConfigureAwait( false );
-		return related.Value is { Length: > 0 } records ? records : null;
+		return NullIfEmpty( related );
 	}
 }
 

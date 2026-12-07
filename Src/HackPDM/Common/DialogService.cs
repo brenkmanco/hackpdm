@@ -298,14 +298,7 @@ public sealed class DialogService : IDialogService
 				if( token.IsCancellationRequested || !ReferenceEquals( _window, window ) )
 					return;
 
-				page.HostWindow = window;
-				page.SetHostMode( isDocked: false );
-				ConfigureDetachedPopups( page );
-				page.SetMinimalMode( minimal );
-				if( minimal )
-					ApplyMinimalSize( window, activeKey );
-				if( window.Content is Frame frame )
-					frame.Content = page;
+				AttachPageToWindow( page, window, minimal, activeKey, attachFrameContent: true );
 				WindowHelper.RegisterPageWindow( page, window );
 
 				await UiDispatcher.YieldSliceAsync( token );
@@ -384,14 +377,21 @@ public sealed class DialogService : IDialogService
 			bool minimal = getMinimal();
 			string activeKey = minimal ? minimalPresetKey : presetKey;
 			Window window = WindowHelper.CreateWindowForExistingPage( page, presetName: activeKey );
+			AttachPageToWindow( page, window, minimal, activeKey, attachFrameContent: false );
+			_window = window;
+			window.Closed += OnClosed;
+		}
+
+		private void AttachPageToWindow( TPage page, Window window, bool minimal, string activeKey, bool attachFrameContent )
+		{
 			page.HostWindow = window;
 			page.SetHostMode( isDocked: false );
 			ConfigureDetachedPopups( page );
 			page.SetMinimalMode( minimal );
 			if( minimal )
 				ApplyMinimalSize( window, activeKey );
-			_window = window;
-			window.Closed += OnClosed;
+			if( attachFrameContent && window.Content is Frame frame )
+				frame.Content = page;
 		}
 
 		public void SetMinimal( bool minimal )

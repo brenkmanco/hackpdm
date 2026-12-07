@@ -13,11 +13,7 @@
         <MicaBackdrop />
     </Window.SystemBackdrop>
 
-    <Grid Background="{ThemeResource BackgroundBrush}">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
+    <Grid Background="{ThemeResource BackgroundBrush}" RowDefinitions="Auto,*">
 
         <!--  CompactOverlay titlebar drag strip (visible on Windows when extending into titlebar)  -->
         <Grid

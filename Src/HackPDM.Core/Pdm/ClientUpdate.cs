@@ -130,7 +130,7 @@ public static class ClientUpdate
 		if( string.IsNullOrWhiteSpace( source ) )
 			return Result<string>.Fail( "the server does not say where to download the client (hp.settings client_download_url)" );
 		string expected = ( sha256 ?? "" ).Trim().ToLowerInvariant();
-		if( !IsValidSha256Hex( expected.AsSpan() ) )
+		if( !Checksums.IsHexDigest( expected.AsSpan(), 64 ) )
 			return Result<string>.Fail( "the server gives no valid SHA-256 for the installer (hp.settings client_download_sha256), so it cannot be checked" );
 
 		source = source.Trim();
@@ -198,7 +198,7 @@ public static class ClientUpdate
 
 	private static void CleanupFailedDownload( string partialPath, string? autoCreatedDirectory )
 	{
-		FileOps.TryDelete( partialPath );
+		AtomicFileStore.TryDelete( partialPath );
 		if( autoCreatedDirectory is not null )
 		{
 			try
@@ -230,18 +230,6 @@ public static class ClientUpdate
 		}
 	}
 
-	private static bool IsValidSha256Hex( ReadOnlySpan<char> hex )
-	{
-		if( hex.Length != 64 )
-			return false;
-		for( int i = 0; i < hex.Length; i++ )
-		{
-			if( !Uri.IsHexDigit( hex[ i ] ) )
-				return false;
-		}
-		return true;
-	}
-
 	public static string? ParseSha256File( string? content )
 	{
 		if( string.IsNullOrWhiteSpace( content ) )
@@ -249,7 +237,7 @@ public static class ClientUpdate
 		ReadOnlySpan<char> span = content.AsSpan().TrimStart();
 		int end = span.IndexOfAny( WhitespaceChars );
 		ReadOnlySpan<char> token = end >= 0 ? span[ ..end ] : span;
-		return IsValidSha256Hex( token ) ? token.ToString().ToLowerInvariant() : null;
+		return Checksums.IsHexDigest( token, 64 ) ? token.ToString().ToLowerInvariant() : null;
 	}
 
 	public static string GetPlatformAssetSuffix()

@@ -6,13 +6,10 @@ namespace HackPDM.Core.Services;
 
 public sealed partial class PdmWorkflowService
 {
-	public Task CheckoutAsync( IReadOnlyList<int> entryIds )
-		=> CheckoutAsync( entryIds, includeDependencies: false, CancellationToken.None );
-
 	public Task CheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token )
 		=> CheckoutAsync( entryIds, includeDependencies: false, token );
 
-	public Task CheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default )
+	public Task CheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies = false, CancellationToken token = default )
 		=> ChangeCheckoutAsync( entryIds, checkout: true, includeDependencies, revertLocalChanges: false, preExpandedIds: null, token );
 
 	public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds )
@@ -24,12 +21,9 @@ public sealed partial class PdmWorkflowService
 	public async Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
-		if( entryIds is null or { Count: < 1 } )
-		{
-			_operationLock.ThrowIfLockedByOther( "Checkout" );
+		if( !HasItemsOrThrowIfLocked( entryIds, "Checkout" ) )
 			return;
-		}
-		using IDisposable operationLease = AcquireOperationLock( "Checkout" );
+		using IDisposable operationLease = _operationLock.AcquireOrThrow( "Checkout" );
 		IReadOnlyList<int>? expanded = await GetLatestCoreAsync(
 			entryIds,
 			preExpandedIds: null,
@@ -129,7 +123,7 @@ public sealed partial class PdmWorkflowService
 		return new CheckoutPlan( selected, dependencyIds, modifiedPaths );
 	}
 
-	private async Task ChangeCheckoutAsync(
+	private Task ChangeCheckoutAsync(
 		IReadOnlyList<int> entryIds,
 		bool checkout,
 		bool includeDependencies,
@@ -139,31 +133,25 @@ public sealed partial class PdmWorkflowService
 	{
 		externalToken.ThrowIfCancellationRequested();
 		string opName = checkout ? "Checkout" : "Undo Checkout";
-		if( entryIds is null or { Count: < 1 } )
-		{
-			_operationLock.ThrowIfLockedByOther( opName );
-			return;
-		}
-		using IDisposable operationLease = AcquireOperationLock( opName );
+		if( !HasItemsOrThrowIfLocked( entryIds, opName ) )
+			return Task.CompletedTask;
 
 		string opTitle = checkout ? "Checkout Files" : "UnCheckout Files";
-		CancellationTokenSource cancellation = reporter.BeginOperation();
-		using CancellationTokenRegistration extReg = LinkExternalCancellation( externalToken, cancellation );
-		using IDisposable? watcherPause = localFiles?.Suspend();
-		try
-		{
-			int me = OdooDefaults.Instance.OdooId;
-			bool completed = await AsyncHelper.AsyncRunner( async () =>
+		return RunWorkflowAsync(
+			opName,
+			opTitle,
+			async ( token, _ ) =>
 			{
+				int me = OdooDefaults.Instance.OdooId;
 				IReadOnlyList<int> ids = preExpandedIds
 					?? ( includeDependencies
-						? await PdmDependencyQueries.ExpandWithDependenciesAsync( entryIds, Log, cancellation.Token ).ConfigureAwait( false )
+						? await PdmDependencyQueries.ExpandWithDependenciesAsync( entryIds, Log, token ).ConfigureAwait( false )
 						: entryIds );
 				Result<List<HpEntry>> entriesResult = await PdmDependencyQueries.SearchEntriesByIdChunksAsync(
 					ids,
 					checkout ? null : OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.Equal, me ),
 					new( Excluded: HeavyEntryFields ),
-					cancellation.Token ).ConfigureAwait( false );
+					token ).ConfigureAwait( false );
 				if( !entriesResult.Ok )
 				{
 					string message = $"Could not fetch entries to {( checkout ? "check out" : "undo check out of" )}: {entriesResult.Error}";
@@ -178,7 +166,7 @@ public sealed partial class PdmWorkflowService
 						ids,
 						OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.NotEqual, me ).And( nameof( HpEntry.checkout_user ), Operators.NotEqual, false ),
 						FieldSelection.Only( nameof( HpEntry.id ), nameof( HpEntry.name ), nameof( HpEntry.checkout_user ) ),
-						cancellation.Token ).ConfigureAwait( false );
+						token ).ConfigureAwait( false );
 					if( !othersResult.Ok )
 					{
 						string message = $"Could not check who has entries checked out: {othersResult.Error}";
@@ -197,7 +185,7 @@ public sealed partial class PdmWorkflowService
 				string completionNotice = "Completed!";
 				if( checkout )
 				{
-					await CheckoutOperations.CheckOutEntriesAsync( entryArray, Log, OnCheckoutProgress, cancellation.Token ).ConfigureAwait( false );
+					await CheckoutOperations.CheckOutEntriesAsync( entryArray, Log, OnCheckoutProgress, token ).ConfigureAwait( false );
 				}
 				else
 				{
@@ -208,30 +196,18 @@ public sealed partial class PdmWorkflowService
 						OnCheckoutProgress,
 						verifyLocalChanges: true,
 						revertLocalChanges: revertLocalChanges,
-						token: cancellation.Token ).ConfigureAwait( false );
+						token: token ).ConfigureAwait( false );
 					if( uncheckoutSummary.KeptModifiedCount > 0 )
 						completionNotice = $"Completed! ({uncheckoutSummary.KeptModifiedCount} file(s) with local edits kept writable.)";
 				}
 				reporter.Complete();
 				await reporter.NotifyAsync( completionNotice ).ConfigureAwait( false );
-			}, opTitle, cancellation ).ConfigureAwait( false );
-			if( !completed )
-			{
-				if( !externalToken.IsCancellationRequested )
-					await reporter.NotifyAsync( checkout ? "Cancelled Checkout" : "Cancelled UnCheckout" ).ConfigureAwait( false );
-				externalToken.ThrowIfCancellationRequested();
-			}
-		}
-		catch( OperationCanceledException )
-		{
-			if( !externalToken.IsCancellationRequested )
-				await reporter.NotifyAsync( checkout ? "Cancelled Checkout" : "Cancelled UnCheckout" ).ConfigureAwait( false );
-			externalToken.ThrowIfCancellationRequested();
-		}
-		finally
-		{
-			reporter.Complete();
-		}
+			},
+			suspendWatcher: true,
+			onCancelledAsync: ext => ext.IsCancellationRequested
+				? Task.CompletedTask
+				: reporter.NotifyAsync( checkout ? "Cancelled Checkout" : "Cancelled UnCheckout" ),
+			externalToken: externalToken );
 	}
 
 	private void OnCheckoutProgress( int processed, int total )

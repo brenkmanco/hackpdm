@@ -59,13 +59,13 @@ public static class GraphLayout
 		Dictionary<int, int> layer = GraphLayerAssigner.AssignLayers( nodes, roots, rootSet, childrenOf, parentsOf, direction );
 
 		// Global column X grid shared across all components so Layer k aligns vertically
-		var sizes = nodes.ToDictionary( p => p.Key, p => BoxSize( p.Value.Size, options ) );
+		Dictionary<int, (double Width, double Height)> sizes = nodes.ToDictionary( p => p.Key, p => BoxSize( p.Value.Size, options ) );
 		List<int> distinctLayers = [ .. layer.Values.Distinct().Order() ];
 		Dictionary<int, int> layerToCol = distinctLayers.Select( ( l, idx ) => (l, idx) ).ToDictionary( p => p.l, p => p.idx );
 		int globalColCount = distinctLayers.Count;
 
 		double[] colWidth = new double[ globalColCount ];
-		foreach( var (id, l) in layer )
+		foreach( (int id, int l) in layer )
 		{
 			int c = layerToCol[ l ];
 			double w = sizes[ id ].Width;
@@ -124,21 +124,21 @@ public static class GraphLayout
 			{
 				int id = compNodes[ 0 ];
 				int c = layerToCol[ layer[ id ] ];
-				var (w, h) = sizes[ id ];
+				(double w, double h) = sizes[ id ];
 				double x = colLeft[ c ] + ( colWidth[ c ] - w ) / 2.0;
 				NodeBox box = new( nodes[ id ], layer[ id ], x, cursorY, w, h, rootSet.Contains( id ) );
 				allBoxes.Add( box );
 				boxesById[ id ] = box;
 				cursorY += h;
-				if( box.X + box.Width + options.Margin > maxX ) maxX = box.X + box.Width + options.Margin;
-				if( box.Y + box.Height + options.Margin > maxY ) maxY = box.Y + box.Height + options.Margin;
+				maxX = Math.Max( maxX, box.X + box.Width + options.Margin );
+				maxY = Math.Max( maxY, box.Y + box.Height + options.Margin );
 				continue;
 			}
 
 			List<GraphEdge> compEdges = compEdgeBuckets[ compIndex ] ?? [];
 
 			// Stages 3-6 for this component
-			var (compBoxes, compRoutes, compHeight, compMaxX, compMaxY) = LayoutComponent(
+			(List<NodeBox> compBoxes, List<EdgeRoute> compRoutes, double compHeight, double compMaxX, double compMaxY) = LayoutComponent(
 				compNodes, compEdges, nodes, sizes, layer, layerToCol, colLeft, colRight, colWidth,
 				rootSet, rootOrder, direction, options, cursorY, maxDummyNodes );
 
@@ -151,8 +151,8 @@ public static class GraphLayout
 			allRoutes.AddRange( compRoutes );
 
 			cursorY += compHeight;
-			if( compMaxX + options.Margin > maxX ) maxX = compMaxX + options.Margin;
-			if( compMaxY + options.Margin > maxY ) maxY = compMaxY + options.Margin;
+			maxX = Math.Max( maxX, compMaxX + options.Margin );
+			maxY = Math.Max( maxY, compMaxY + options.Margin );
 		}
 
 		double finalHeight = Math.Max( cursorY + options.Margin, maxY );
@@ -177,8 +177,16 @@ public static class GraphLayout
 		int maxDummyNodes )
 	{
 		// Local dense column index range spanned by this component
-		int minGlobalCol = compNodes.Min( id => globalLayerToCol[ layer[ id ] ] );
-		int maxGlobalCol = compNodes.Max( id => globalLayerToCol[ layer[ id ] ] );
+		int minGlobalCol = int.MaxValue;
+		int maxGlobalCol = int.MinValue;
+		for( int i = 0; i < compNodes.Count; i++ )
+		{
+			int gc = globalLayerToCol[ layer[ compNodes[ i ] ] ];
+			if( gc < minGlobalCol )
+				minGlobalCol = gc;
+			if( gc > maxGlobalCol )
+				maxGlobalCol = gc;
+		}
 		int numCols = maxGlobalCol - minGlobalCol + 1;
 		int rootLocalCol = globalLayerToCol.TryGetValue( 0, out int gZero )
 			? Math.Clamp( gZero - minGlobalCol, 0, numCols - 1 )
@@ -254,7 +262,7 @@ public static class GraphLayout
 		{
 			int id = realIds[ v ];
 			int gc = minGlobalCol + vertCol[ v ];
-			var (w, h) = sizes[ id ];
+			(double w, double h) = sizes[ id ];
 			double x = globalColLeft[ gc ] + ( globalColWidth[ gc ] - w ) / 2.0;
 			double y = centerY[ v ] - h / 2.0;
 			NodeBox box = new( allNodes[ id ], layer[ id ], x, y, w, h, rootSet.Contains( id ) );

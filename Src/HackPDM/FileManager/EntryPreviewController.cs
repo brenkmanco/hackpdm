@@ -29,7 +29,59 @@ internal sealed class EntryPreviewController(
 	private CancellationTokenSource? _previewCancellation;
 	private int _previewVersionGeneration;
 
-	public async Task LoadEntryPreviewAsync( EntryRow? entry )
+	public Task LoadEntryPreviewAsync( EntryRow? entry )
+		=> LoadPreviewCoreAsync(
+			entry is not null,
+			async token =>
+			{
+				byte[]? image = entry!.LatestId is int versionId
+					? await details.GetPreviewImageAsync( versionId, token )
+					: null;
+				token.ThrowIfCancellationRequested();
+
+				string? localPath = null;
+				if( image is not { Length: > 0 } )
+				{
+					localPath = await Task.Run( () => entry.LocalFile is { Exists: true } local ? local.FullName : null, token );
+					token.ThrowIfCancellationRequested();
+					if( localPath is not null )
+					{
+						image = await details.GetLocalPreviewImageAsync( localPath, token );
+						token.ThrowIfCancellationRequested();
+					}
+				}
+
+				return image is { Length: > 0 }
+					? new EntryPreview( image, null )
+					: entry.Status is FileStatus.Lo
+						? new EntryPreview( null, localPath )
+						: null;
+			},
+			$"'{entry?.Name}'" );
+
+	public Task PreviewVersionAsync( int? versionId, string? localPath = null )
+		=> LoadPreviewCoreAsync(
+			versionId is > 0 || !string.IsNullOrEmpty( localPath ),
+			async token =>
+			{
+				byte[]? bytes = versionId is > 0
+					? await details.GetPreviewImageAsync( versionId.Value, token )
+					: null;
+				token.ThrowIfCancellationRequested();
+				if( bytes is not { Length: > 0 }
+					&& !string.IsNullOrEmpty( localPath )
+					&& await Task.Run( () => File.Exists( localPath ), token ) )
+				{
+					bytes = await details.GetLocalPreviewImageAsync( localPath, token );
+				}
+				return bytes is { Length: > 0 } ? new EntryPreview( bytes, null ) : null;
+			},
+			$"version {versionId}" );
+
+	private async Task LoadPreviewCoreAsync(
+		bool hasTarget,
+		Func<CancellationToken, Task<EntryPreview?>> fetchPreview,
+		string errorContext )
 	{
 		if( isDisposed() )
 			return;
@@ -43,7 +95,7 @@ internal sealed class EntryPreviewController(
 		int generation = Interlocked.Increment( ref _previewVersionGeneration );
 
 		setPreview( null );
-		if( entry is null )
+		if( !hasTarget )
 		{
 			setIsPreviewLoading( false );
 			return;
@@ -53,28 +105,7 @@ internal sealed class EntryPreviewController(
 		try
 		{
 			token.ThrowIfCancellationRequested();
-			byte[]? image = entry.LatestId is int versionId
-				? await details.GetPreviewImageAsync( versionId, token )
-				: null;
-			token.ThrowIfCancellationRequested();
-
-			string? localPath = null;
-			if( image is not { Length: > 0 } )
-			{
-				localPath = await Task.Run( () => entry.LocalFile is { Exists: true } local ? local.FullName : null, token );
-				token.ThrowIfCancellationRequested();
-				if( localPath is not null )
-				{
-					image = await details.GetLocalPreviewImageAsync( localPath, token );
-					token.ThrowIfCancellationRequested();
-				}
-			}
-
-			EntryPreview? preview = image is { Length: > 0 }
-				? new EntryPreview( image, null )
-				: entry.Status is FileStatus.Lo
-					? new EntryPreview( null, localPath )
-					: null;
+			EntryPreview? preview = await fetchPreview( token );
 			if( !token.IsCancellationRequested
 				&& !isDisposed()
 				&& generation == Volatile.Read( ref _previewVersionGeneration )
@@ -87,7 +118,7 @@ internal sealed class EntryPreviewController(
 		catch( ObjectDisposedException ) { }
 		catch( Exception e )
 		{
-			HackLogger.Warn( "FileManager", $"Loading preview for '{entry.Name}' failed: {e.Message}", e );
+			HackLogger.Warn( "FileManager", $"Loading preview for {errorContext} failed: {e.Message}", e );
 		}
 		finally
 		{
@@ -97,55 +128,12 @@ internal sealed class EntryPreviewController(
 		}
 	}
 
-	public async Task PreviewVersionAsync( int? versionId, string? localPath = null )
-	{
-		if( isDisposed() )
-			return;
-		CancellationTokenSource nextPreview = CtsHelper.Replace( ref _previewCancellation );
-		CancellationTokenSource? linkedPreview = CtsHelper.TryLink( nextPreview.Token, pageCancellation );
-		if( linkedPreview is null )
-			return;
-		using CancellationTokenSource previewGuard = linkedPreview;
-		CancellationToken token = linkedPreview.Token;
-		int generation = Interlocked.Increment( ref _previewVersionGeneration );
-
-		setPreview( null );
-		if( versionId is null or 0 && string.IsNullOrEmpty( localPath ) )
-		{
-			setIsPreviewLoading( false );
-			return;
-		}
-
-		setIsPreviewLoading( true );
-		try
-		{
-			token.ThrowIfCancellationRequested();
-			byte[]? bytes = versionId is > 0
-				? await details.GetPreviewImageAsync( versionId.Value, token )
-				: null;
-			token.ThrowIfCancellationRequested();
-			if( bytes is not { Length: > 0 }
-				&& !string.IsNullOrEmpty( localPath )
-				&& await Task.Run( () => File.Exists( localPath ), token ) )
-			{
-				bytes = await details.GetLocalPreviewImageAsync( localPath, token );
-			}
-
-			if( !isDisposed() && !token.IsCancellationRequested && generation == Volatile.Read( ref _previewVersionGeneration ) )
-				setPreview( bytes is { Length: > 0 } ? new EntryPreview( bytes, null ) : null );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception e )
-		{
-			HackLogger.Warn( "FileManager", $"Loading preview for version {versionId} failed: {e.Message}", e );
-		}
-		finally
-		{
-			if( !isDisposed() && generation == Volatile.Read( ref _previewVersionGeneration ) )
-				setIsPreviewLoading( false );
-		}
-	}
+	private Task ShowOperationBusyAsync()
+		=> dialogs.ShowMessageAsync(
+			operationLock.FormatBusyMessage( "Upload Preview Image" ),
+			"Operation In Progress",
+			MessageBoxButtons.OK,
+			MessageBoxIcon.Information );
 
 	public async Task UploadPreviewImageAsync( EntryRow? entry, HistoryRow? selectedHistory )
 	{
@@ -153,11 +141,7 @@ internal sealed class EntryPreviewController(
 			return;
 		if( operationLock.IsLocked && !operationLock.IsHeldByCurrentFlow )
 		{
-			await dialogs.ShowMessageAsync(
-				operationLock.FormatBusyMessage( "Upload Preview Image" ),
-				"Operation In Progress",
-				MessageBoxButtons.OK,
-				MessageBoxIcon.Information );
+			await ShowOperationBusyAsync();
 			return;
 		}
 
@@ -201,11 +185,7 @@ internal sealed class EntryPreviewController(
 		{
 			if( lease is null )
 			{
-				await dialogs.ShowMessageAsync(
-					operationLock.FormatBusyMessage( "Upload Preview Image" ),
-					"Operation In Progress",
-					MessageBoxButtons.OK,
-					MessageBoxIcon.Information );
+				await ShowOperationBusyAsync();
 				return;
 			}
 			try { result = await details.UploadPreviewImageAsync( versionId, bytes, CancellationToken.None ); }

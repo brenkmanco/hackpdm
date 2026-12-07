@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace HackPDM.Core.Graph;
 
 /// <summary>What <see cref="LinkRaster.Render"/> draws.</summary>
@@ -101,12 +103,17 @@ public static class LinkRaster
 		return new LinkRasterImage( w, h, bgra );
 	}
 
+	[MethodImpl( MethodImplOptions.AggressiveInlining )]
+	private static (int A, int R, int G, int B) UnpackPremul( uint color )
+	{
+		int a = (int)( color >> 24 );
+		return (a, (int)( ( color >> 16 ) & 0xFF ) * a / 255, (int)( ( color >> 8 ) & 0xFF ) * a / 255, (int)( color & 0xFF ) * a / 255);
+	}
+
 	/// <summary>Draws one-pixel grid lines at multiples of the spacing, under what is already drawn.</summary>
 	private static void GridUnder( byte[] bgra, int w, int h, LinkRasterRequest q )
 	{
-		uint c = q.GridColor;
-		int a = (int)( c >> 24 );
-		int r = (int)( ( c >> 16 ) & 0xFF ) * a / 255, g = (int)( ( c >> 8 ) & 0xFF ) * a / 255, b = (int)( c & 0xFF ) * a / 255;
+		(int a, int r, int g, int b) = UnpackPremul( q.GridColor );
 		void Under( int o )
 		{
 			// destination over: the grid shows only where the links leave room
@@ -141,10 +148,9 @@ public static class LinkRaster
 	{
 		int left = Math.Max( 0, (int)Math.Floor( x0 ) ), top = Math.Max( 0, (int)Math.Floor( y0 ) );
 		int right = Math.Min( w, Math.Max( left + 1, (int)Math.Ceiling( x1 ) ) ), bottom = Math.Min( h, Math.Max( top + 1, (int)Math.Ceiling( y1 ) ) );
-		int a = (int)( color >> 24 );
+		(int a, int r, int g, int b) = UnpackPremul( color );
 		if( a == 0 || left >= right || top >= bottom )
 			return;
-		int r = (int)( ( color >> 16 ) & 0xFF ) * a / 255, g = (int)( ( color >> 8 ) & 0xFF ) * a / 255, b = (int)( color & 0xFF ) * a / 255;
 		int keep = 255 - a;
 		for( int y = top; y < bottom; y++ )
 		{
@@ -308,33 +314,40 @@ public static class LinkRaster
 			}
 			double dx = x1 - x0;
 			double gradient = dx < 1e-9 ? 0 : ( y1 - y0 ) / dx;
-			int limit = ( steep ? height : width ) - 1;
+			int xLimit = ( steep ? height : width ) - 1;
+			int yLimit = steep ? width : height;
 			int start = (int)Math.Round( x0 ), end = (int)Math.Round( x1 );
-			if( end < 0 || start > limit )
+			if( end < 0 || start > xLimit )
 				return;
 			start = Math.Max( start, 0 );
-			end = Math.Min( end, limit );
+			end = Math.Min( end, xLimit );
 			double y = y0 + gradient * ( start - x0 );
 			for( int x = start; x <= end; x++, y += gradient )
 			{
 				int yi = (int)Math.Floor( y );
 				double f = y - yi;
-				Plot( steep, x, yi, ( 1 - f ) * intensity );
-				Plot( steep, x, yi + 1, f * intensity );
+				if( (uint)yi < (uint)yLimit )
+				{
+					int add = (int)( ( 1 - f ) * intensity * 255 );
+					if( add > 0 )
+					{
+						int idx = steep ? x * width + yi : yi * width + x;
+						int cur = coverage[ idx ];
+						coverage[ idx ] = (byte)( cur + add * ( 255 - cur ) / 255 );
+					}
+				}
+				int yi1 = yi + 1;
+				if( (uint)yi1 < (uint)yLimit )
+				{
+					int add = (int)( f * intensity * 255 );
+					if( add > 0 )
+					{
+						int idx = steep ? x * width + yi1 : yi1 * width + x;
+						int cur = coverage[ idx ];
+						coverage[ idx ] = (byte)( cur + add * ( 255 - cur ) / 255 );
+					}
+				}
 			}
-		}
-
-		private void Plot( bool steep, int a, int b, double c )
-		{
-			int px = steep ? b : a, py = steep ? a : b;
-			if( (uint)px >= (uint)width || (uint)py >= (uint)height )
-				return;
-			int add = (int)( c * 255 );
-			if( add <= 0 )
-				return;
-			int i = py * width + px;
-			int cur = coverage[ i ];
-			coverage[ i ] = (byte)( cur + add * ( 255 - cur ) / 255 );
 		}
 	}
 }

@@ -115,35 +115,22 @@ public static partial class WindowPresetService
 
 	public static void ResizeWindow( Window window, int widthDip, int heightDip )
 	{
-		if( window.AppWindow is not { } appWindow )
-			return;
-		if( IsWindowMaximized( appWindow ) )
+		if( window.AppWindow is not { } appWindow || IsWindowMaximized( appWindow ) )
 			return;
 
 		int clampedDipW = Math.Max( 200, widthDip );
 		int clampedDipH = Math.Max( 150, heightDip );
-
-		double scale = GetDpiScale( window );
-		int physW = WindowPresetPolicy.DipToPhysical( clampedDipW, scale );
-		int physH = WindowPresetPolicy.DipToPhysical( clampedDipH, scale );
-		var current = appWindow.Position;
-		ResolvedWindowBounds bounds = FitToWorkArea(
+		Windows.Graphics.PointInt32 current = appWindow.Position;
+		ResolvedWindowBounds bounds = ComputeBoundsAndRecordProgrammatic(
+			window,
 			appWindow,
-			current,
+			clampedDipW,
+			clampedDipH,
 			current.X,
 			current.Y,
-			hasSavedPosition: false,
-			physW,
-			physH );
+			hasSavedPosition: false );
 
-		int finalDipW = WindowPresetPolicy.PhysicalToDip( bounds.Width, scale );
-		int finalDipH = WindowPresetPolicy.PhysicalToDip( bounds.Height, scale );
-		WindowStateTracker.BeginProgrammaticChange( window, ( finalDipW, finalDipH ) );
-
-		if( bounds.X != current.X || bounds.Y != current.Y )
-			appWindow.Move( new Windows.Graphics.PointInt32 { X = bounds.X, Y = bounds.Y } );
-		appWindow.Resize( new Windows.Graphics.SizeInt32 { Width = bounds.Width, Height = bounds.Height } );
-		X11WindowInterop.TryResize( window, bounds.Width, bounds.Height );
+		ApplyBounds( window, appWindow, bounds, current );
 	}
 
 	/// <returns>Whether the window was asked to grow.</returns>
@@ -195,22 +182,15 @@ public static partial class WindowPresetService
 			}
 		}
 
-		double scale = GetDpiScale( window );
-		int physW = WindowPresetPolicy.DipToPhysical( preset.Width, scale );
-		int physH = WindowPresetPolicy.DipToPhysical( preset.Height, scale );
-		var current = appWindow.Position;
-		ResolvedWindowBounds bounds = FitToWorkArea(
+		Windows.Graphics.PointInt32 current = appWindow.Position;
+		ResolvedWindowBounds bounds = ComputeBoundsAndRecordProgrammatic(
+			window,
 			appWindow,
-			current,
+			preset.Width,
+			preset.Height,
 			preset.X,
 			preset.Y,
-			preset.HasSavedPosition,
-			physW,
-			physH );
-
-		int finalDipW = WindowPresetPolicy.PhysicalToDip( bounds.Width, scale );
-		int finalDipH = WindowPresetPolicy.PhysicalToDip( bounds.Height, scale );
-		WindowStateTracker.BeginProgrammaticChange( window, ( finalDipW, finalDipH ) );
+			preset.HasSavedPosition );
 
 		if( preset.IsMaximized && appWindow.Presenter is OverlappedPresenter { IsMaximizable: true } maxPresenter )
 		{
@@ -223,11 +203,7 @@ public static partial class WindowPresetService
 			catch { }
 		}
 
-		if( bounds.X != current.X || bounds.Y != current.Y )
-			appWindow.Move( new Windows.Graphics.PointInt32 { X = bounds.X, Y = bounds.Y } );
-		appWindow.Resize( new Windows.Graphics.SizeInt32 { Width = bounds.Width, Height = bounds.Height } );
-		X11WindowInterop.TryResize( window, bounds.Width, bounds.Height );
-
+		ApplyBounds( window, appWindow, bounds, current );
 		return new Windows.Graphics.SizeInt32 { Width = bounds.Width, Height = bounds.Height };
 	}
 
@@ -246,24 +222,16 @@ public static partial class WindowPresetService
 
 		if( !preset.IsMaximized )
 		{
-			double scale = GetDpiScale( window );
-			int physW = WindowPresetPolicy.DipToPhysical( preset.Width, scale );
-			int physH = WindowPresetPolicy.DipToPhysical( preset.Height, scale );
-			var current = appWindow.Position;
-			ResolvedWindowBounds bounds = FitToWorkArea(
+			ResolvedWindowBounds bounds = ComputeBoundsAndRecordProgrammatic(
+				window,
 				appWindow,
-				current,
+				preset.Width,
+				preset.Height,
 				preset.X,
 				preset.Y,
-				preset.HasSavedPosition,
-				physW,
-				physH );
+				preset.HasSavedPosition );
 
-			int finalDipW = WindowPresetPolicy.PhysicalToDip( bounds.Width, scale );
-			int finalDipH = WindowPresetPolicy.PhysicalToDip( bounds.Height, scale );
-			WindowStateTracker.BeginProgrammaticChange( window, ( finalDipW, finalDipH ) );
-
-			var actualSize = X11WindowInterop.ClientSize( window, appWindow.Size );
+			Windows.Graphics.SizeInt32 actualSize = X11WindowInterop.ClientSize( window, appWindow.Size );
 			if( actualSize.Width != bounds.Width || actualSize.Height != bounds.Height )
 				X11WindowInterop.TryResize( window, bounds.Width, bounds.Height );
 			return;
@@ -281,6 +249,42 @@ public static partial class WindowPresetService
 			{
 			}
 		}
+	}
+
+	private static ResolvedWindowBounds ComputeBoundsAndRecordProgrammatic(
+		Window window,
+		AppWindow appWindow,
+		int dipWidth,
+		int dipHeight,
+		int desiredX,
+		int desiredY,
+		bool hasSavedPosition )
+	{
+		double scale = GetDpiScale( window );
+		int physW = WindowPresetPolicy.DipToPhysical( dipWidth, scale );
+		int physH = WindowPresetPolicy.DipToPhysical( dipHeight, scale );
+		Windows.Graphics.PointInt32 current = appWindow.Position;
+		ResolvedWindowBounds bounds = FitToWorkArea(
+			appWindow,
+			current,
+			desiredX,
+			desiredY,
+			hasSavedPosition,
+			physW,
+			physH );
+
+		int finalDipW = WindowPresetPolicy.PhysicalToDip( bounds.Width, scale );
+		int finalDipH = WindowPresetPolicy.PhysicalToDip( bounds.Height, scale );
+		WindowStateTracker.BeginProgrammaticChange( window, ( finalDipW, finalDipH ) );
+		return bounds;
+	}
+
+	private static void ApplyBounds( Window window, AppWindow appWindow, ResolvedWindowBounds bounds, Windows.Graphics.PointInt32 current )
+	{
+		if( bounds.X != current.X || bounds.Y != current.Y )
+			appWindow.Move( new Windows.Graphics.PointInt32 { X = bounds.X, Y = bounds.Y } );
+		appWindow.Resize( new Windows.Graphics.SizeInt32 { Width = bounds.Width, Height = bounds.Height } );
+		X11WindowInterop.TryResize( window, bounds.Width, bounds.Height );
 	}
 
 	public static bool SwitchMainWindowPage( Window window, string pagePresetKey, int minWidthDip = 0, int minHeightDip = 0 )

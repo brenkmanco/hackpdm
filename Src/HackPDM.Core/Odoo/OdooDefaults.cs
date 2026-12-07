@@ -150,23 +150,9 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 		string? credentialTarget,
 		List<KeyValuePair<string, object?>> batch )
 	{
-		if( address is not null )
-		{
-			_address = address;
-			_url = null;
-			batch.Add( new( nameof( OdooAddress ), address ) );
-		}
-		if( port is not null )
-		{
-			_port = port;
-			_url = null;
-			batch.Add( new( nameof( OdooPort ), port ) );
-		}
-		if( db is not null )
-		{
-			_db = db;
-			batch.Add( new( nameof( OdooDb ), db ) );
-		}
+		SetBatch( ref _address, address, nameof( OdooAddress ), batch, clearUrl: true );
+		SetBatch( ref _port, port, nameof( OdooPort ), batch, clearUrl: true );
+		SetBatch( ref _db, db, nameof( OdooDb ), batch, clearUrl: false );
 		if( useHttps is bool https )
 		{
 			_useHttps = https;
@@ -183,6 +169,16 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 			_credentialTarget = credentialTarget;
 			batch.Add( new( nameof( OdooCredentialTarget ), credentialTarget ) );
 		}
+	}
+
+	private void SetBatch( ref string? field, string? value, string key, List<KeyValuePair<string, object?>> batch, bool clearUrl )
+	{
+		if( value is null )
+			return;
+		field = value;
+		if( clearUrl )
+			_url = null;
+		batch.Add( new( key, value ) );
 	}
 }
 
@@ -223,11 +219,9 @@ public sealed record OdooLookupCache
 	public FrozenDictionary<string, HpCategory> NameToCategory { get; init; } = FrozenDictionary<string, HpCategory>.Empty;
 	internal string? SettingsError { get; init; }
 
-	public static Task<OdooLookupCache> LoadAsync() => LoadAsync( progress: null, CancellationToken.None );
-
 	public static Task<OdooLookupCache> LoadAsync( CancellationToken token ) => LoadAsync( progress: null, token );
 
-	public static async Task<OdooLookupCache> LoadAsync( IProgress<string>? progress, CancellationToken token = default )
+	public static async Task<OdooLookupCache> LoadAsync( IProgress<string>? progress = null, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
 		string machine = Environment.MachineName.ToLowerInvariant();
@@ -485,11 +479,9 @@ public sealed class OdooDefaults
 		}
 	}
 
-	public Task InitializeAsync() => InitializeAsync( progress: null, CancellationToken.None );
-
 	public Task InitializeAsync( CancellationToken token ) => InitializeAsync( progress: null, token );
 
-	public async Task InitializeAsync( IProgress<string>? progress, CancellationToken token = default )
+	public async Task InitializeAsync( IProgress<string>? progress = null, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
 		progress?.Report( "Signing in to Odoo…" );

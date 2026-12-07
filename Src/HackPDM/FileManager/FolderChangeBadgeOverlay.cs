@@ -48,14 +48,14 @@ internal sealed class FolderChangeBadgeOverlay
 		}
 
 		long now = Environment.TickCount64;
-		(long Tick, LocalChangeKind Kind)? recent = _recentBadges.TryGetValue( node, out var prev ) ? prev : null;
+		(long Tick, LocalChangeKind Kind)? recent = _recentBadges.TryGetValue( node, out (long Tick, LocalChangeKind Kind) prev ) ? prev : null;
 		if( !FolderBadgePolicy.ShouldShowBadge( now, recent, kind, ref _badgeWindowStartTick, ref _badgesInWindow ) )
 			return;
 
 		_recentBadges[ node ] = (now, kind);
 
 		RemoveBadges( panel );
-		var (text, brush) = kind switch
+		(string text, SolidColorBrush brush) = kind switch
 		{
 			LocalChangeKind.Created => ("( + ) created", CreatedBadgeBrush),
 			LocalChangeKind.Deleted => ("( - ) deleted", DeletedBadgeBrush),
@@ -98,14 +98,8 @@ internal sealed class FolderChangeBadgeOverlay
 	{
 		for( int i = _activeBadgeStoryboards.Count - 1; i >= 0; i-- )
 		{
-			var (story, trackedPanel, badge, completed) = _activeBadgeStoryboards[ i ];
-			if( ReferenceEquals( trackedPanel, panel ) )
-			{
-				story.Completed -= completed;
-				story.Stop();
-				panel.Children.Remove( badge );
-				_activeBadgeStoryboards.RemoveAt( i );
-			}
+			if( ReferenceEquals( _activeBadgeStoryboards[ i ].Panel, panel ) )
+				StopBadgeAt( i, removeFromList: true );
 		}
 		for( int i = panel.Children.Count - 1; i >= 0; i-- )
 		{
@@ -117,14 +111,19 @@ internal sealed class FolderChangeBadgeOverlay
 	public void StopAll()
 	{
 		for( int i = _activeBadgeStoryboards.Count - 1; i >= 0; i-- )
-		{
-			var (story, panel, badge, completed) = _activeBadgeStoryboards[ i ];
-			story.Completed -= completed;
-			story.Stop();
-			panel.Children.Remove( badge );
-		}
+			StopBadgeAt( i, removeFromList: false );
 		_activeBadgeStoryboards.Clear();
 		_recentBadges.Clear();
+	}
+
+	private void StopBadgeAt( int index, bool removeFromList )
+	{
+		(Storyboard story, Panel panel, TextBlock badge, EventHandler<object> completed) = _activeBadgeStoryboards[ index ];
+		story.Completed -= completed;
+		story.Stop();
+		panel.Children.Remove( badge );
+		if( removeFromList )
+			_activeBadgeStoryboards.RemoveAt( index );
 	}
 
 	private static TreeViewNode? VisibleNodeFor( TreeView tree, string treePath )

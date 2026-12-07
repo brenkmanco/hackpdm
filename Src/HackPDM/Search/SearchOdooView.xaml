@@ -7,18 +7,32 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:common="using:HackPDM.Common"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:pp="urn:wyrmpdm:penpot-sync"
     xmlns:rep="using:HackPDM.Core.Services"
     Background="{ThemeResource BackgroundBrush}"
-    mc:Ignorable="d pp">
+    mc:Ignorable="d">
 
     <Page.Resources>
-        <common:OperatorConverter x:Key="OperationConverter" />
-        <!--
-            Material look for this screen, built from the Penpot frames "Search — Light" / "— Dark" (full view) and
-            "Search bar — Light" / "— Dark" (minimal bar). Elements marked pp:Id are kept in step with those frames
-            by tools/WyrmpdmSync (see design/README.md).
-        -->
+        <Style x:Key="SearchCellTextStyle" BasedOn="{StaticResource CompactCellTextBlockStyle}" TargetType="TextBlock">
+            <Setter Property="Padding" Value="6,0" />
+        </Style>
+        <DataTemplate x:Key="OperatorItemTemplate" x:DataType="rep:OperatorsRow">
+            <TextBlock Text="{x:Bind OpRepr}" />
+        </DataTemplate>
+        <DataTemplate x:Key="PropNameCellTemplate" x:DataType="rep:SearchPropertiesRow">
+            <TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Name}" />
+        </DataTemplate>
+        <DataTemplate x:Key="PropComparerCellTemplate" x:DataType="rep:SearchPropertiesRow">
+            <TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Comparer, Converter={StaticResource OperationConverter}}" />
+        </DataTemplate>
+        <DataTemplate x:Key="PropValueCellTemplate" x:DataType="rep:SearchPropertiesRow">
+            <TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="ResultNameCellTemplate" x:DataType="rep:SearchRow">
+            <TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Name}" />
+        </DataTemplate>
+        <DataTemplate x:Key="ResultDirectoryCellTemplate" x:DataType="rep:SearchRow">
+            <TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Directory}" />
+        </DataTemplate>
     </Page.Resources>
 
     <Grid>
@@ -28,56 +42,34 @@
             x:Load="{x:Bind IsFullMode, Mode=OneWay}"
             Loaded="FullSearchRoot_Loaded"
             Margin="16"
+            RowDefinitions="Auto,Auto,*,Auto"
             RowSpacing="12">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
 
             <!--  Query & Property Builder Card  -->
             <Border
                 x:Name="QueryBuilderCard"
                 x:Load="{x:Bind IsQueryLoaded, Mode=OneWay}"
-                pp:Id="search.query"
                 Grid.Row="0"
                 Padding="16"
                 CornerRadius="{StaticResource HackPanelCornerRadius}"
                 Loaded="QueryBuilderCard_Loaded"
                 Style="{StaticResource HackPaneTintedStyle}">
-                <Grid x:Name="QueryLayoutGrid" ColumnSpacing="20" RowSpacing="10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="1.15*" />
-                    </Grid.ColumnDefinitions>
+                <Grid x:Name="QueryLayoutGrid" ColumnDefinitions="*,Auto,1.15*" ColumnSpacing="20" RowSpacing="10">
 
                     <StackPanel x:Name="FilenameSection" Grid.Column="0" Spacing="10">
                         <TextBlock
-                            pp:Id="search.filenameTitle"
                             Style="{StaticResource TitleSmall}"
                             Text="Filename &amp; Scope" />
-                        <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="136" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="96" />
-                            </Grid.ColumnDefinitions>
+                        <Grid ColumnDefinitions="136,*,96" ColumnSpacing="8">
                             <ComboBox
                                 Header="Match"
                                 Grid.Column="0"
                                 Style="{StaticResource HackOutlinedComboBoxStyle}"
                                 HorizontalAlignment="Stretch"
                                 IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+                                ItemTemplate="{StaticResource OperatorItemTemplate}"
                                 ItemsSource="{x:Bind ViewModel.OperatorList}"
-                                SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}">
-                                <ComboBox.ItemTemplate>
-                                    <DataTemplate x:DataType="rep:OperatorsRow">
-                                        <TextBlock Text="{x:Bind OpRepr}" />
-                                    </DataTemplate>
-                                </ComboBox.ItemTemplate>
-                            </ComboBox>
+                                SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}" />
                             <TextBox
                                 Grid.Column="1"
                                 Header="Filename"
@@ -121,17 +113,10 @@
 
                     <StackPanel x:Name="PropertySection" Grid.Column="2" SizeChanged="PropertySection_SizeChanged" Spacing="10">
                         <TextBlock
-                            pp:Id="search.propertyTitle"
                             Style="{StaticResource TitleSmall}"
                             Text="Property Filter Builder" />
                         <!--  One row when wide; two rows (Property, then the rest) in the narrow drawer: see UpdateResponsiveLayout  -->
-                        <Grid x:Name="PropertyRuleGrid" ColumnSpacing="8" RowSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="124" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                        <Grid x:Name="PropertyRuleGrid" ColumnDefinitions="*,124,*,Auto" ColumnSpacing="8" RowSpacing="8">
 
                             <ComboBox
                                 x:Name="PropertyCombo"
@@ -157,14 +142,9 @@
                                 Style="{StaticResource HackOutlinedComboBoxStyle}"
                                 HorizontalAlignment="Stretch"
                                 IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+                                ItemTemplate="{StaticResource OperatorItemTemplate}"
                                 ItemsSource="{x:Bind ViewModel.OperatorList}"
-                                SelectedItem="{x:Bind ViewModel.SelectedPropertyOperator, Mode=TwoWay}">
-                                <ComboBox.ItemTemplate>
-                                    <DataTemplate x:DataType="rep:OperatorsRow">
-                                        <TextBlock Text="{x:Bind OpRepr}" />
-                                    </DataTemplate>
-                                </ComboBox.ItemTemplate>
-                            </ComboBox>
+                                SelectedItem="{x:Bind ViewModel.SelectedPropertyOperator, Mode=TwoWay}" />
 
                             <TextBox
                                 x:Name="PropertyValueBox"
@@ -179,7 +159,6 @@
 
                             <Button
                                 x:Name="AddRuleButton"
-                                pp:Id="search.addRule"
                                 Grid.Column="3"
                                 MinWidth="84"
                                 VerticalAlignment="Bottom"
@@ -212,7 +191,6 @@
             <Border
                 x:Name="RulesCard"
                 x:Load="{x:Bind IsRulesLoaded, Mode=OneWay}"
-                pp:Id="search.rules"
                 Grid.Row="1"
                 Padding="8,0,8,8"
                 BorderThickness="{StaticResource HackPanelBorderThickness}"
@@ -231,41 +209,9 @@
                     SelectionUnit="Row"
                     ShowDragRectangle="False">
                     <tv:TableView.Columns>
-                        <tv:TableViewTemplateColumn Width="2*" Header="Property Name" SortMemberPath="Name">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:SearchPropertiesRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind Name}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
-
-                        <tv:TableViewTemplateColumn Width="1*" Header="Comparer" SortMemberPath="Comparer">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:SearchPropertiesRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind Comparer, Converter={StaticResource OperationConverter}}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
-
-                        <tv:TableViewTemplateColumn Width="2*" Header="Value" SortMemberPath="Value">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:SearchPropertiesRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind Value}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
+                        <tv:TableViewTemplateColumn Width="2*" CellTemplate="{StaticResource PropNameCellTemplate}" Header="Property Name" SortMemberPath="Name" />
+                        <tv:TableViewTemplateColumn Width="1*" CellTemplate="{StaticResource PropComparerCellTemplate}" Header="Comparer" SortMemberPath="Comparer" />
+                        <tv:TableViewTemplateColumn Width="2*" CellTemplate="{StaticResource PropValueCellTemplate}" Header="Value" SortMemberPath="Value" />
                     </tv:TableView.Columns>
                 </common:EntryTableView>
             </Border>
@@ -274,7 +220,6 @@
             <Border
                 x:Name="ResultsCard"
                 x:Load="{x:Bind IsResultsLoaded, Mode=OneWay}"
-                pp:Id="search.results"
                 Grid.Row="2"
                 Padding="8,0,8,8"
                 BorderThickness="{StaticResource HackPanelBorderThickness}"
@@ -293,62 +238,25 @@
                     ShowDragRectangle="False">
 
                     <tv:TableView.Columns>
-                        <tv:TableViewTemplateColumn Width="320" Header="File Name" SortMemberPath="Name">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:SearchRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind Name}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
-                        <tv:TableViewTemplateColumn Width="*" Header="File Path" SortMemberPath="Directory">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:SearchRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind Directory}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
+                        <tv:TableViewTemplateColumn Width="320" CellTemplate="{StaticResource ResultNameCellTemplate}" Header="File Name" SortMemberPath="Name" />
+                        <tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ResultDirectoryCellTemplate}" Header="File Path" SortMemberPath="Directory" />
                     </tv:TableView.Columns>
                     <tv:TableView.ContextFlyout>
                         <MenuFlyout>
-                            <MenuFlyoutItem
-                                Click="LocateSelected_Click"
-                                Text="Show in File Manager" />
+                            <MenuFlyoutItem Click="LocateSelected_Click" Text="Show in File Manager" />
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutSubItem
-                                IsEnabled="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}"
-                                Text="Checkout">
-                                <MenuFlyoutItem
-                                    Command="{x:Bind ViewModel.CheckoutCommand}"
-                                    Text="Checkout" />
-                                <MenuFlyoutItem
-                                    Command="{x:Bind ViewModel.CheckoutAndOpenCommand}"
-                                    Text="Checkout and Open" />
+                            <MenuFlyoutSubItem IsEnabled="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}" Text="Checkout">
+                                <MenuFlyoutItem Command="{x:Bind ViewModel.CheckoutCommand}" Text="Checkout" />
+                                <MenuFlyoutItem Command="{x:Bind ViewModel.CheckoutAndOpenCommand}" Text="Checkout and Open" />
                             </MenuFlyoutSubItem>
-                            <MenuFlyoutItem
-                                Command="{x:Bind ViewModel.UndoCheckoutCommand}"
-                                Text="Undo Checkout" />
-                            <MenuFlyoutItem
-                                Command="{x:Bind ViewModel.OpenCommand}"
-                                Text="Open" />
+                            <MenuFlyoutItem Command="{x:Bind ViewModel.UndoCheckoutCommand}" Text="Undo Checkout" />
+                            <MenuFlyoutItem Command="{x:Bind ViewModel.OpenCommand}" Text="Open" />
                         </MenuFlyout>
                     </tv:TableView.ContextFlyout>
                 </common:EntryTableView>
             </Border>
 
-            <Grid Grid.Row="3" Margin="0,4,0,0" ColumnSpacing="12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
+            <Grid Grid.Row="3" Margin="0,4,0,0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
 
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button
@@ -392,7 +300,6 @@
 
                 <Button
                     x:Name="btnSearch"
-                    pp:Id="search.search"
                     Grid.Column="2"
                     MinWidth="200"
                     Command="{x:Bind ViewModel.SearchCommand}"
@@ -406,7 +313,6 @@
             x:Name="MinimalSearchRoot"
             x:Load="{x:Bind IsMinimalMode, Mode=OneWay}"
             Loaded="MinimalSearchRoot_Loaded"
-            pp:Id="search.bar"
             Margin="12"
             VerticalAlignment="Center"
             Style="{StaticResource HackToolbarStyle}">
@@ -428,15 +334,10 @@
                     Header="Match"
                     Style="{StaticResource HackOutlinedComboBoxStyle}"
                     IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+                    ItemTemplate="{StaticResource OperatorItemTemplate}"
                     ItemsSource="{x:Bind ViewModel.OperatorList}"
                     SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}"
-                    ToolTipService.ToolTip="Filename match operator">
-                    <ComboBox.ItemTemplate>
-                        <DataTemplate x:DataType="rep:OperatorsRow">
-                            <TextBlock Text="{x:Bind OpRepr}" />
-                        </DataTemplate>
-                    </ComboBox.ItemTemplate>
-                </ComboBox>
+                    ToolTipService.ToolTip="Filename match operator" />
 
                 <TextBox
                     Grid.Column="1"

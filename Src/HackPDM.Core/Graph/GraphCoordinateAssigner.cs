@@ -36,41 +36,38 @@ internal static class GraphCoordinateAssigner
 		// Mark Type-1 conflicts (non-inner segment crossing a dummy-to-dummy inner segment)
 		HashSet<(int Left, int Right)> type1Conflicts = MarkType1Conflicts( columns, isDummy, rightAdj, pos );
 
-		// Compute the 4 Brandes–Köpf directional layouts
-		double[][] layouts =
-		[
-			ComputeBkLayout( columns, vertCount, leftAdj, rightAdj, pos, type1Conflicts, Sep, leftToRight: true, topToBottom: true ),
-			ComputeBkLayout( columns, vertCount, leftAdj, rightAdj, pos, type1Conflicts, Sep, leftToRight: false, topToBottom: true ),
-			ComputeBkLayout( columns, vertCount, leftAdj, rightAdj, pos, type1Conflicts, Sep, leftToRight: true, topToBottom: false ),
-			ComputeBkLayout( columns, vertCount, leftAdj, rightAdj, pos, type1Conflicts, Sep, leftToRight: false, topToBottom: false ),
-		];
-
-		// Normalize each layout to start at top = 0 and find the tightest (minimum-height) one
+		// Compute and normalize the 4 Brandes-Köpf directional layouts
+		double[][] layouts = new double[ 4 ][];
 		double[] heights = new double[ 4 ];
-		int smallestIdx = 0;
+		double minHeight = double.PositiveInfinity;
 		for( int k = 0; k < 4; k++ )
 		{
-			double[] yk = layouts[ k ];
+			bool leftToRight = ( k & 1 ) == 0;
+			bool topToBottom = k < 2;
+			double[] yk = ComputeBkLayout( columns, vertCount, leftAdj, rightAdj, pos, type1Conflicts, Sep, leftToRight, topToBottom );
 			double minT = double.PositiveInfinity;
 			double maxB = double.NegativeInfinity;
 			for( int v = 0; v < vertCount; v++ )
 			{
 				double half = vertHeight[ v ] / 2.0;
-				if( yk[ v ] - half < minT ) minT = yk[ v ] - half;
-				if( yk[ v ] + half > maxB ) maxB = yk[ v ] + half;
+				if( yk[ v ] - half < minT )
+					minT = yk[ v ] - half;
+				if( yk[ v ] + half > maxB )
+					maxB = yk[ v ] + half;
 			}
 			for( int v = 0; v < vertCount; v++ )
 				yk[ v ] -= minT;
-			heights[ k ] = maxB - minT;
-			if( heights[ k ] < heights[ smallestIdx ] )
-				smallestIdx = k;
+			double h = maxB - minT;
+			heights[ k ] = h;
+			if( h < minHeight )
+				minHeight = h;
+			layouts[ k ] = yk;
 		}
 
 		// Align UL/UR (bottom-up layouts) to the bottom of the tightest layout
-		double targetHeight = heights[ smallestIdx ];
 		for( int k = 2; k < 4; k++ )
 		{
-			double shift = targetHeight - heights[ k ];
+			double shift = minHeight - heights[ k ];
 			double[] yk = layouts[ k ];
 			for( int v = 0; v < vertCount; v++ )
 				yk[ v ] += shift;
@@ -211,34 +208,26 @@ internal static class GraphCoordinateAssigner
 			for( int i = iStart; i != iEnd; i += iStep )
 			{
 				int v = col[ i ];
+				if( align[ v ] != v )
+					continue;
 				List<int> neighbors = leftToRight ? leftAdj[ v ] : rightAdj[ v ];
 				int d = neighbors.Count;
 				if( d == 0 )
 					continue;
 
-				int m1 = ( d - 1 ) / 2;
-				int m2 = d / 2;
-				int first = topToBottom ? m1 : m2;
-				int second = topToBottom ? m2 : m1;
-
-				for( int attempt = 0; attempt < 2; attempt++ )
+				int step = topToBottom ? 1 : -1;
+				int start = topToBottom ? ( d - 1 ) / 2 : d / 2;
+				int count = ( d & 1 ) == 1 ? 1 : 2;
+				for( int a = 0; a < count; a++ )
 				{
-					int m = attempt == 0 ? first : second;
-					if( attempt == 1 && first == second )
-						break;
-					int u = neighbors[ m ];
-					var conflictEdge = leftToRight ? (u, v) : (v, u);
-					if( align[ v ] == v && !type1Conflicts.Contains( conflictEdge ) )
+					int u = neighbors[ start + a * step ];
+					if( !type1Conflicts.Contains( leftToRight ? (u, v) : (v, u) ) && ( topToBottom ? r < pos[ u ] : r > pos[ u ] ) )
 					{
-						bool orderOk = topToBottom ? r < pos[ u ] : r > pos[ u ];
-						if( orderOk )
-						{
-							align[ u ] = v;
-							root[ v ] = root[ u ];
-							align[ v ] = root[ v ];
-							r = pos[ u ];
-							break;
-						}
+						align[ u ] = v;
+						root[ v ] = root[ u ];
+						align[ v ] = root[ v ];
+						r = pos[ u ];
+						break;
 					}
 				}
 			}
@@ -301,7 +290,7 @@ internal static class GraphCoordinateAssigner
 			double ya = blockY[ a ];
 			for( int j = 0; j < outs.Count; j++ )
 			{
-				var (b, w) = outs[ j ];
+				(int b, double w) = outs[ j ];
 				if( ya + w > blockY[ b ] )
 					blockY[ b ] = ya + w;
 			}
@@ -315,7 +304,7 @@ internal static class GraphCoordinateAssigner
 			double limit = double.PositiveInfinity;
 			for( int j = 0; j < outs.Count; j++ )
 			{
-				var (b, w) = outs[ j ];
+				(int b, double w) = outs[ j ];
 				if( blockY[ b ] - w < limit )
 					limit = blockY[ b ] - w;
 			}
@@ -406,16 +395,9 @@ internal static class GraphCoordinateAssigner
 
 				double? rightMid = useRight && rightAdj[ v ].Count > 0 ? ExtremalMidpoint( rightAdj[ v ], y ) : null;
 				double? leftMid = useLeft && leftAdj[ v ].Count > 0 ? ExtremalMidpoint( leftAdj[ v ], y ) : null;
-
-				double target;
-				if( rightMid is { } rm && leftMid is { } lm )
-					target = ( rm + lm ) / 2.0;
-				else if( rightMid is { } rOnly )
-					target = rOnly;
-				else if( leftMid is { } lOnly )
-					target = lOnly;
-				else
+				if( ( rightMid ?? leftMid ) is not { } fallback )
 					continue;
+				double target = rightMid is { } rm && leftMid is { } lm ? ( rm + lm ) / 2.0 : fallback;
 
 				double lo = i > 0 ? y[ col[ i - 1 ] ] + sep( col[ i - 1 ], v ) : double.NegativeInfinity;
 				double hi = i + 1 < col.Count ? y[ col[ i + 1 ] ] - sep( v, col[ i + 1 ] ) : double.PositiveInfinity;
@@ -424,26 +406,18 @@ internal static class GraphCoordinateAssigner
 			}
 		}
 
-		if( direction == GraphDirection.Parents )
+		// Sweep inward from outer columns toward the root column, then center the root column once
+		int mid = direction switch
 		{
-			for( int c = 1; c < columns.Length; c++ )
-				CenterColumn( c, useRight: false, useLeft: true );
-		}
-		else if( direction == GraphDirection.Children )
-		{
-			for( int c = columns.Length - 2; c >= 0; c-- )
-				CenterColumn( c, useRight: true, useLeft: false );
-		}
-		else
-		{
-			// Both: sweep inward from right and left toward the layer-0 root column, then center the root column once
-			int mid = Math.Clamp( rootLocalCol, 0, columns.Length - 1 );
-			for( int c = columns.Length - 2; c > mid; c-- )
-				CenterColumn( c, useRight: true, useLeft: false );
-			for( int c = 1; c < mid; c++ )
-				CenterColumn( c, useRight: false, useLeft: true );
-			CenterColumn( mid, useRight: mid + 1 < columns.Length, useLeft: mid > 0 );
-		}
+			GraphDirection.Parents => columns.Length - 1,
+			GraphDirection.Children => 0,
+			_ => Math.Clamp( rootLocalCol, 0, columns.Length - 1 ),
+		};
+		for( int c = columns.Length - 2; c > mid; c-- )
+			CenterColumn( c, useRight: true, useLeft: false );
+		for( int c = 1; c < mid; c++ )
+			CenterColumn( c, useRight: false, useLeft: true );
+		CenterColumn( mid, useRight: mid + 1 < columns.Length, useLeft: mid > 0 );
 	}
 
 	private static double ExtremalMidpoint( List<int> neighbors, double[] y )

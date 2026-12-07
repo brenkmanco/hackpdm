@@ -5,12 +5,16 @@ namespace HackPDM.Core.Odoo.Models;
 public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 {
 	public static string ModelName => "hp.pdm.commit";
-	public static string[] AllFields { get; } =
-	[
-		nameof( name ), nameof( committed_at ), nameof( commit_finished_at ),
-		nameof( committed ), nameof( errored ), nameof( message_exception ),
-		nameof( commit_summary ), nameof( node_by ), nameof( staged_ids ),
-	];
+	public static OdooFieldMap<HpPDMCommit> FieldMap { get; } = new(
+		OdooField<HpPDMCommit>.String( nameof( name ), static ( r, v ) => r.name = v, static r => r.name ),
+		OdooField<HpPDMCommit>.DateTime( nameof( committed_at ), static ( r, v ) => r.committed_at = v, static r => r.committed_at ),
+		OdooField<HpPDMCommit>.DateTime( nameof( commit_finished_at ), static ( r, v ) => r.commit_finished_at = v, static r => r.commit_finished_at ),
+		OdooField<HpPDMCommit>.Bool( nameof( committed ), static ( r, v ) => r.committed = v, static r => r.committed ),
+		OdooField<HpPDMCommit>.Bool( nameof( errored ), static ( r, v ) => r.errored = v, static r => r.errored ),
+		OdooField<HpPDMCommit>.String( nameof( message_exception ), static ( r, v ) => r.message_exception = v, static r => r.message_exception ),
+		OdooField<HpPDMCommit>.String( nameof( commit_summary ), static ( r, v ) => r.commit_summary = v, static r => r.commit_summary ),
+		OdooField<HpPDMCommit>.Many2One( nameof( node_by ), static ( r, v ) => r.node_by = v, static r => r.node_by ),
+		OdooField<HpPDMCommit>.One2Many( nameof( staged_ids ), static ( r, v ) => r.staged_ids = v, static r => r.staged_ids ) );
 
 	public static int CommitTimeoutMs { get; set; } = 15 * 60_000;
 
@@ -23,36 +27,6 @@ public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 	public string? commit_summary { get; set; }
 	public Many2One? node_by { get; set; }
 	public One2Many? staged_ids { get; set; }
-
-	public override bool TrySetField( string field, object? value )
-	{
-		switch( field )
-		{
-			case nameof( name ): name = OdooValues.ReadString( value ); return true;
-			case nameof( committed_at ): committed_at = OdooValues.ReadDateTime( value ); return true;
-			case nameof( commit_finished_at ): commit_finished_at = OdooValues.ReadDateTime( value ); return true;
-			case nameof( committed ): committed = OdooValues.ReadBool( value ); return true;
-			case nameof( errored ): errored = OdooValues.ReadBool( value ); return true;
-			case nameof( message_exception ): message_exception = OdooValues.ReadString( value ); return true;
-			case nameof( commit_summary ): commit_summary = OdooValues.ReadString( value ); return true;
-			case nameof( node_by ): node_by = OdooValues.ReadMany2One( value ); return true;
-			case nameof( staged_ids ): staged_ids = OdooValues.ReadOne2Many( value ); return true;
-			default: return false;
-		}
-	}
-
-	public override Dictionary<string, object?> ToOdoo() => new()
-	{
-		[ nameof( name ) ] = name,
-		[ nameof( committed_at ) ] = OdooValues.OutDateTime( committed_at ),
-		[ nameof( commit_finished_at ) ] = OdooValues.OutDateTime( commit_finished_at ),
-		[ nameof( committed ) ] = OdooValues.OutBool( committed ),
-		[ nameof( errored ) ] = OdooValues.OutBool( errored ),
-		[ nameof( message_exception ) ] = message_exception,
-		[ nameof( commit_summary ) ] = commit_summary,
-		[ nameof( node_by ) ] = node_by?.id,
-		[ nameof( staged_ids ) ] = OdooValues.OutX2Many( staged_ids ),
-	};
 
 	public async Task<(bool Committed, string? Error)> ServerCommit( CancellationToken token = default )
 	{

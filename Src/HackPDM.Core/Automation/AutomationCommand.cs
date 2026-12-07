@@ -228,39 +228,31 @@ public sealed class AutomationArgs
 	public bool Bool( string name, bool fallback ) => Bool( name ) ?? fallback;
 
 	public IReadOnlyList<int> IntList( string name, bool required = false )
-	{
-		if( !TryGet( name, out JsonElement v ) )
-			return required ? throw Missing( name ) : [];
-		if( v.ValueKind == JsonValueKind.Number && v.TryGetInt32( out int single ) )
-			return [ single ];
-		if( v.ValueKind != JsonValueKind.Array )
-			throw Invalid( name, "an array of integers" );
-		List<int> ids = new( v.GetArrayLength() );
-		foreach( JsonElement item in v.EnumerateArray() )
-		{
-			if( item.ValueKind != JsonValueKind.Number || !item.TryGetInt32( out int id ) )
-				throw Invalid( name, "an array of integers" );
-			ids.Add( id );
-		}
-		if( required && ids.Count == 0 )
-			throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"'{name}' must not be empty" );
-		return ids;
-	}
+		=> ReadList( name, required, JsonValueKind.Number, "an array of integers", static e => e.ValueKind == JsonValueKind.Number && e.TryGetInt32( out int id ) ? (true, id) : (false, 0) );
 
 	public IReadOnlyList<string> StringList( string name, bool required = false )
+		=> ReadList( name, required, JsonValueKind.String, "an array of strings", static e => e.ValueKind == JsonValueKind.String ? (true, e.GetString()!) : (false, "") );
+
+	private IReadOnlyList<T> ReadList<T>( string name, bool required, JsonValueKind singleKind, string expected, Func<JsonElement, (bool Ok, T Value)> tryRead )
 	{
 		if( !TryGet( name, out JsonElement v ) )
 			return required ? throw Missing( name ) : [];
-		if( v.ValueKind == JsonValueKind.String )
-			return [ v.GetString()! ];
+		if( v.ValueKind == singleKind )
+		{
+			(bool ok, T single) = tryRead( v );
+			if( !ok )
+				throw Invalid( name, expected );
+			return [ single ];
+		}
 		if( v.ValueKind != JsonValueKind.Array )
-			throw Invalid( name, "an array of strings" );
-		List<string> items = new( v.GetArrayLength() );
+			throw Invalid( name, expected );
+		List<T> items = new( v.GetArrayLength() );
 		foreach( JsonElement item in v.EnumerateArray() )
 		{
-			if( item.ValueKind != JsonValueKind.String )
-				throw Invalid( name, "an array of strings" );
-			items.Add( item.GetString()! );
+			(bool ok, T parsed) = tryRead( item );
+			if( !ok )
+				throw Invalid( name, expected );
+			items.Add( parsed );
 		}
 		if( required && items.Count == 0 )
 			throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"'{name}' must not be empty" );

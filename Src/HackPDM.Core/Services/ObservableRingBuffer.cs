@@ -1,6 +1,4 @@
-using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
 
@@ -98,30 +96,18 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 			{
 				// Capacity reached: evict oldest first so Count stays consistent during Remove and Add events.
 				int removedIndex = NewestFirst ? _count - 1 : 0;
-				int slot = NewestFirst ? ( _head == 0 ? _buffer.Length - 1 : _head - 1 ) : _head;
+				int slot = NewestFirst ? StepBack( _head, _buffer.Length ) : _head;
 				T removed = _buffer[ slot ];
 				_buffer[ slot ] = default!;
 				if( !NewestFirst )
-					_head = _head + 1 == _buffer.Length ? 0 : _head + 1;
+					_head = StepForward( _head, _buffer.Length );
 				_count--;
 				if( CollectionChanged is not null )
 					OnCollectionChanged( new NotifyCollectionChangedEventArgs(
 						NotifyCollectionChangedAction.Remove, removed, removedIndex ) );
 			}
 
-			int addedIndex;
-			if( NewestFirst )
-			{
-				_head = _head == 0 ? _buffer.Length - 1 : _head - 1;
-				_buffer[ _head ] = item;
-				addedIndex = 0;
-			}
-			else
-			{
-				addedIndex = _count;
-				_buffer[ PhysicalIndex( addedIndex ) ] = item;
-			}
-			_count++;
+			int addedIndex = WriteUncheckedLocked( item );
 
 			if( !evicted )
 				OnPropertyChanged( CountChangedArgs );
@@ -157,54 +143,55 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 			{
 				EnsureBufferFor( _capacity );
 				int start = batchCount - _capacity;
-				if( NewestFirst )
-				{
-					for( int i = 0; i < _capacity; i++ )
-						_buffer[ i ] = items[ batchCount - 1 - i ];
-				}
-				else
-				{
-					for( int i = 0; i < _capacity; i++ )
-						_buffer[ i ] = items[ start + i ];
-				}
+				for( int i = 0; i < _capacity; i++ )
+					_buffer[ i ] = items[ NewestFirst ? batchCount - 1 - i : start + i ];
 				_head = 0;
 				_count = _capacity;
 			}
 			else
 			{
-				int nextCount = Math.Min( _count + batchCount, _capacity );
-				EnsureBufferFor( nextCount );
+				EnsureBufferFor( Math.Min( _count + batchCount, _capacity ) );
 				int len = _buffer.Length;
-				if( NewestFirst )
+				for( int i = 0; i < batchCount; i++ )
 				{
-					for( int i = 0; i < batchCount; i++ )
+					if( _count < _capacity )
+						WriteUncheckedLocked( items[ i ] );
+					else if( NewestFirst )
 					{
-						_head = _head == 0 ? len - 1 : _head - 1;
+						_head = StepBack( _head, len );
 						_buffer[ _head ] = items[ i ];
-						if( _count < _capacity )
-							_count++;
 					}
-				}
-				else
-				{
-					for( int i = 0; i < batchCount; i++ )
+					else
 					{
-						if( _count < _capacity )
-						{
-							_buffer[ PhysicalIndex( _count ) ] = items[ i ];
-							_count++;
-						}
-						else
-						{
-							_buffer[ _head ] = items[ i ];
-							_head = _head + 1 == len ? 0 : _head + 1;
-						}
+						_buffer[ _head ] = items[ i ];
+						_head = StepForward( _head, len );
 					}
 				}
 			}
 
 			NotifyReset();
 		}
+	}
+
+	private static int StepBack( int index, int length ) => index == 0 ? length - 1 : index - 1;
+	private static int StepForward( int index, int length ) => index + 1 == length ? 0 : index + 1;
+
+	private int WriteUncheckedLocked( T item )
+	{
+		int addedIndex;
+		if( NewestFirst )
+		{
+			_head = StepBack( _head, _buffer.Length );
+			_buffer[ _head ] = item;
+			addedIndex = 0;
+		}
+		else
+		{
+			addedIndex = _count;
+			_buffer[ PhysicalIndex( addedIndex ) ] = item;
+		}
+		_count++;
+		return addedIndex;
 	}
 
 	/// <summary>Removes every item and raises a Reset notification if non-empty.</summary>

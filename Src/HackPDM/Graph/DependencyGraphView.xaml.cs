@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,10 +12,8 @@ using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.FileManager;
 
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
 
@@ -44,11 +41,6 @@ public sealed partial class DependencyGraphView : Page
 	private GraphDetailTab _selectedDetailTab = GraphDetailTab.History;
 	private TreeViewNode? _selectedFolderNode;
 	private TreeData? _selectedFolderData;
-	private Flyout? _limitsFlyout;
-	private NumberBox? _depthBox;
-	private NumberBox? _breadthBox;
-	private NumberBox? _branchDepthBox;
-	private bool _syncingLimits;
 
 	private TreeViewNode? CurrentSelectedFolderNode => _selectedFolderNode ?? FolderTree.SelectedNode;
 
@@ -248,7 +240,6 @@ public sealed partial class DependencyGraphView : Page
 		ViewModel.GraphArranged -= OnGraphArranged;
 		ViewModel.SelectEntryInListRequested -= OnSelectEntryInListRequested;
 		ViewModel.ClearEntryListSelectionRequested -= OnClearEntryListSelectionRequested;
-		ViewModel.PropertyChanged -= OnLimitsViewModelPropertyChanged;
 		try { _leaveCts.Cancel(); }
 		finally { _leaveCts.Dispose(); }
 		ViewModel.Dispose();
@@ -388,21 +379,7 @@ public sealed partial class DependencyGraphView : Page
 	/// <summary>Selects <paramref name="ids"/> in the file list and draws the graph around them ("Show in Dependency Graph" in the file manager).</summary>
 	private void ShowRoots( IReadOnlyList<int> ids )
 	{
-		HashSet<int> wanted = [ .. ids ];
-		_quietSelection = true;
-		EntryList.SelectedItems.Clear();
-		GraphEntryItem? first = null;
-		foreach( GraphEntryItem item in ViewModel.Entries )
-		{
-			if( !wanted.Contains( item.Id ) )
-				continue;
-			EntryList.SelectedItems.Add( item );
-			first ??= item;
-		}
-		SelectAll.IsChecked = ViewModel.Entries.Count > 0 && EntryList.SelectedItems.Count == ViewModel.Entries.Count;
-		_quietSelection = false;
-		if( first is not null )
-			EntryList.ScrollIntoView( first );
+		SelectEntriesQuietly( ids );
 		// files from search results in other folders are drawn too, though the list shows only this folder
 		ViewModel.SetRoots( ids );
 	}
@@ -465,16 +442,18 @@ public sealed partial class DependencyGraphView : Page
 			return;
 		Graph.Show( arranged, theme );
 		// the open details stay open when their file is still in the graph
-		if( ViewModel.DetailNode is { } open && Graph.SelectNode( open.Id ) )
-		{
-			ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( open );
-			Graph.EnsureVisible( open.Id, DetailPanelSpace );
-		}
-		else
-		{
+		if( !TryReselectOpenDetailNode() )
 			ViewModel.CloseDetails();
-		}
 		ViewModel.UpdateStatus( Graph.SelectedNode );
+	}
+
+	private bool TryReselectOpenDetailNode()
+	{
+		if( ViewModel.DetailNode is not { } open || !Graph.SelectNode( open.Id ) )
+			return false;
+		ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( open );
+		Graph.EnsureVisible( open.Id, DetailPanelSpace );
+		return true;
 	}
 
 	private async Task ShowDetailsSafeAsync( GraphNode? node )
@@ -538,11 +517,7 @@ public sealed partial class DependencyGraphView : Page
 					return;
 				case GraphThemeTransitionKind.RecolorSync:
 					Graph.Show( Graph.Layout, theme );
-					if( ViewModel.DetailNode is { } shownSync && Graph.SelectNode( shownSync.Id ) )
-					{
-						ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( shownSync );
-						Graph.EnsureVisible( shownSync.Id, DetailPanelSpace );
-					}
+					TryReselectOpenDetailNode();
 					return;
 				case GraphThemeTransitionKind.ArrangeAsync:
 				{
@@ -558,11 +533,7 @@ public sealed partial class DependencyGraphView : Page
 						return;
 
 					Graph.Show( arranged!, theme );
-					if( ViewModel.DetailNode is { } open && Graph.SelectNode( open.Id ) )
-					{
-						ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( open );
-						Graph.EnsureVisible( open.Id, DetailPanelSpace );
-					}
+					TryReselectOpenDetailNode();
 					return;
 				}
 			}
@@ -705,128 +676,16 @@ public sealed partial class DependencyGraphView : Page
 	}
 
 	private void GraphFoldersSplitter_DragDelta( double delta )
-	{
-		double next = Math.Clamp( GraphFoldersCol.Width.Value + delta, 180, 480 );
-		GraphFoldersCol.Width = new GridLength( next );
-		UIStorage.WorkspaceLayout.GraphFoldersWidth = next;
-	}
+		=> ApplyPaneWidth( GraphFoldersCol, delta, static w => UIStorage.WorkspaceLayout.GraphFoldersWidth = w );
 
 	private void GraphFilesSplitter_DragDelta( double delta )
+		=> ApplyPaneWidth( GraphFilesCol, delta, static w => UIStorage.WorkspaceLayout.GraphFilesWidth = w );
+
+	private static void ApplyPaneWidth( ColumnDefinition col, double delta, Action<double> saveWidth )
 	{
-		double next = Math.Clamp( GraphFilesCol.Width.Value + delta, 180, 480 );
-		GraphFilesCol.Width = new GridLength( next );
-		UIStorage.WorkspaceLayout.GraphFilesWidth = next;
-	}
-
-	private void LimitsButton_Click( object sender, RoutedEventArgs e )
-	{
-		if( _limitsFlyout is null )
-		{
-			_depthBox = CreateLimitBox(
-				"Depth (steps from the selected files)",
-				max: 99,
-				tooltip: "How many links away from a selected file a file may be. 1 shows only the files it uses directly.",
-				ViewModel.MaxDepth,
-				v => ViewModel.MaxDepth = v );
-			_breadthBox = CreateLimitBox(
-				"Breadth (files under each file)",
-				max: 999,
-				tooltip: "How many files each file may show beneath it (the first ones by name).",
-				ViewModel.MaxBreadth,
-				v => ViewModel.MaxBreadth = v );
-			_branchDepthBox = CreateLimitBox(
-				"Branches (off the main trunk)",
-				max: 99,
-				tooltip: "How far side branches may grow off each selected file's longest chain. 1 keeps the trunk with one-file nubs; higher values let branches grow into sub-trees.",
-				ViewModel.MaxBranchDepth,
-				v => ViewModel.MaxBranchDepth = v );
-
-			var title = new TextBlock { Text = "Graph limits" };
-			if( Application.Current.Resources.TryGetValue( "TitleSmall", out object? titleStyle ) && titleStyle is Style ts )
-				title.Style = ts;
-			var hint = new TextBlock { Text = "0 means no limit.", TextWrapping = TextWrapping.Wrap };
-			if( Application.Current.Resources.TryGetValue( "BodySmall", out object? bodyStyle ) && bodyStyle is Style bs )
-				hint.Style = bs;
-			if( Application.Current.Resources.TryGetValue( "OnSurfaceVariantBrush", out object? variantBrush ) && variantBrush is Microsoft.UI.Xaml.Media.Brush vb )
-				hint.Foreground = vb;
-
-			var clearBtn = new Button
-			{
-				HorizontalAlignment = HorizontalAlignment.Right,
-				Command = ViewModel.ClearLimitsCommand,
-				Content = "Clear limits",
-			};
-
-			var panel = new StackPanel { Width = 280, Spacing = 12 };
-			panel.Children.Add( title );
-			panel.Children.Add( hint );
-			panel.Children.Add( _depthBox );
-			panel.Children.Add( _breadthBox );
-			panel.Children.Add( _branchDepthBox );
-			panel.Children.Add( clearBtn );
-
-			_limitsFlyout = new Flyout
-			{
-				Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
-				Content = panel,
-			};
-			_limitsFlyout.Opening += ( _, _ ) => SyncLimitBoxes();
-			ViewModel.PropertyChanged += OnLimitsViewModelPropertyChanged;
-		}
-		SyncLimitBoxes();
-		_limitsFlyout.ShowAt( LimitsButton );
-	}
-
-	private NumberBox CreateLimitBox( string header, double max, string tooltip, double initialValue, Action<double> apply )
-	{
-		var box = new NumberBox
-		{
-			Header = header,
-			LargeChange = 5,
-			Maximum = max,
-			Minimum = 0,
-			SmallChange = 1,
-			SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-			Value = initialValue,
-		};
-		ToolTipService.SetToolTip( box, tooltip );
-		box.ValueChanged += ( sender, args ) =>
-		{
-			if( _syncingLimits )
-				return;
-			apply( double.IsNaN( args.NewValue ) ? 0 : args.NewValue );
-		};
-		return box;
-	}
-
-	private void OnLimitsViewModelPropertyChanged( object? sender, PropertyChangedEventArgs e )
-	{
-		if( e.PropertyName is nameof( DependencyGraphViewModel.MaxDepth )
-			or nameof( DependencyGraphViewModel.MaxBreadth )
-			or nameof( DependencyGraphViewModel.MaxBranchDepth ) )
-		{
-			SyncLimitBoxes();
-		}
-	}
-
-	private void SyncLimitBoxes()
-	{
-		if( _depthBox is null || _breadthBox is null || _branchDepthBox is null )
-			return;
-		_syncingLimits = true;
-		try
-		{
-			if( _depthBox.Value != ViewModel.MaxDepth )
-				_depthBox.Value = ViewModel.MaxDepth;
-			if( _breadthBox.Value != ViewModel.MaxBreadth )
-				_breadthBox.Value = ViewModel.MaxBreadth;
-			if( _branchDepthBox.Value != ViewModel.MaxBranchDepth )
-				_branchDepthBox.Value = ViewModel.MaxBranchDepth;
-		}
-		finally
-		{
-			_syncingLimits = false;
-		}
+		double next = Math.Clamp( col.Width.Value + delta, 180, 480 );
+		col.Width = new GridLength( next );
+		saveWidth( next );
 	}
 
 	private void GraphSplitter_DragCompleted() => UIStorage.SaveSafe();

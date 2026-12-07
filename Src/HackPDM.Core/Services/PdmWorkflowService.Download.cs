@@ -26,7 +26,7 @@ public sealed partial class PdmWorkflowService
 
 	public void ClearResumableDownload()
 	{
-		using IDisposable operationLease = AcquireOperationLock( "Clear Saved Download" );
+		using IDisposable operationLease = _operationLock.AcquireOrThrow( "Clear Saved Download" );
 		DownloadCheckpointTracker? active;
 		lock( _stateGate )
 			active = _activeDownloadCheckpoint;
@@ -70,12 +70,9 @@ public sealed partial class PdmWorkflowService
 	{
 		externalToken.ThrowIfCancellationRequested();
 		string lockName = resumeKind == DownloadResumeKind.CheckoutLatest ? "Checkout" : "Get Latest";
-		if( entryIds is null or { Count: < 1 } )
-		{
-			_operationLock.ThrowIfLockedByOther( lockName );
+		if( !HasItemsOrThrowIfLocked( entryIds, lockName ) )
 			return null;
-		}
-		using IDisposable operationLease = AcquireOperationLock( lockName );
+		using IDisposable operationLease = _operationLock.AcquireOrThrow( lockName );
 
 		IReadOnlyList<int>? ids = preExpandedIds;
 		bool downloadSucceeded = false;
@@ -83,16 +80,12 @@ public sealed partial class PdmWorkflowService
 			"Get Latest",
 			() =>
 			{
-				DownloadCheckpointTracker checkpoint = new(
-					_resumeStore,
-					enabled: true,
-					accountKey: CurrentAccountKey(),
-					vaultPath: HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty,
-					operationKind: resumeKind,
-					label: resumeKind == DownloadResumeKind.CheckoutLatest ? "Checkout & Get Latest" : "Get Latest",
+				DownloadCheckpointTracker checkpoint = CreateCheckpoint(
+					resumeKind,
+					resumeKind == DownloadResumeKind.CheckoutLatest ? "Checkout & Get Latest" : "Get Latest",
 					pendingEntryIds: entryIds,
 					checkoutEntryIds: checkoutEntryIds );
-				checkpoint.InitializePendingEntries( flushNow: true );
+				checkpoint.FlushSync();
 				return checkpoint;
 			},
 			async ( pause, checkpoint, token ) =>
@@ -108,64 +101,48 @@ public sealed partial class PdmWorkflowService
 		return completed && downloadSucceeded ? ids : null;
 	}
 
+	private DownloadCheckpointTracker CreateCheckpoint(
+		string operationKind,
+		string label,
+		IEnumerable<int>? pendingEntryIds = null,
+		IEnumerable<int>? checkoutEntryIds = null,
+		DownloadResumeState? existingState = null )
+		=> new(
+			_resumeStore,
+			enabled: true,
+			accountKey: CurrentAccountKey(),
+			vaultPath: HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty,
+			operationKind: operationKind,
+			label: label,
+			pendingEntryIds: pendingEntryIds,
+			checkoutEntryIds: checkoutEntryIds,
+			existingState: existingState );
+
 	/// <summary>
 	/// Runs one pausable download operation: suspends the file watcher, creates the resume checkpoint (when resume is
 	/// enabled) with <paramref name="createCheckpoint"/>, logs pause changes, then runs <paramref name="beforeRun"/> and
 	/// <paramref name="run"/> under <paramref name="caption"/>. Returns false when the download was cancelled internally.
 	/// </summary>
-	private async Task<bool> RunDownloadSessionAsync(
+	private Task<bool> RunDownloadSessionAsync(
 		string caption,
 		Func<DownloadCheckpointTracker> createCheckpoint,
 		Func<OperationPauseController?, DownloadCheckpointTracker?, CancellationToken, Task> run,
 		Action? beforeRun = null,
 		CancellationToken externalToken = default )
 	{
-		externalToken.ThrowIfCancellationRequested();
-		CancellationTokenSource cancellation = reporter.BeginOperation( canPause: true );
-		using CancellationTokenRegistration extReg = LinkExternalCancellation( externalToken, cancellation );
-		OperationPauseController? pause = reporter.PauseController;
-		using IDisposable? watcherPause = localFiles?.Suspend();
 		bool persistEnabled = HackDefaults.Instance?.PersistDownloadResume ?? true;
-		DownloadCheckpointTracker? checkpoint = persistEnabled ? createCheckpoint() : null;
+		DownloadCheckpointTracker? checkpoint = null;
 
-		Action<OperationPauseState>? pauseHandler = BeginDownloadSession( pause, checkpoint, persistEnabled );
-
-		try
-		{
-			beforeRun?.Invoke();
-			bool completed = await AsyncHelper.AsyncRunner( async () =>
+		return RunWorkflowSessionAsync(
+			caption,
+			async ( token, pause ) =>
 			{
-				await OperationPauseController.WaitIfPausedAsync( pause, cancellation.Token ).ConfigureAwait( false );
-				await run( pause, checkpoint, cancellation.Token ).ConfigureAwait( false );
-			}, caption, cancellation ).ConfigureAwait( false );
-			if( !completed )
-			{
-				await HandleDownloadCancellationAsync( checkpoint, externalToken ).ConfigureAwait( false );
-				externalToken.ThrowIfCancellationRequested();
-			}
-			return completed;
-		}
-		catch( OperationCanceledException )
-		{
-			await HandleDownloadCancellationAsync( checkpoint, externalToken ).ConfigureAwait( false );
-			externalToken.ThrowIfCancellationRequested();
-			return false;
-		}
-		finally
-		{
-			EndDownloadSession( pause, pauseHandler, checkpoint );
-		}
-	}
-
-	private Action<OperationPauseState>? BeginDownloadSession(
-		OperationPauseController? pause,
-		DownloadCheckpointTracker? checkpoint,
-		bool persistEnabled )
-	{
-		Action<OperationPauseState>? handler = null;
-		if( pause is not null )
-		{
-			handler = state =>
+				await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
+				await run( pause, checkpoint, token ).ConfigureAwait( false );
+			},
+			canPause: true,
+			suspendWatcher: true,
+			onPauseChanged: state =>
 			{
 				if( state == OperationPauseState.Paused )
 				{
@@ -178,16 +155,20 @@ public sealed partial class PdmWorkflowService
 				{
 					Log( StatusMessage.INFO, "Resuming download..." );
 				}
-			};
-			pause.StateChanged += handler;
-		}
-
-		lock( _stateGate )
-		{
-			_shutdownPreservingDownload = false;
-			_activeDownloadCheckpoint = checkpoint;
-		}
-		return handler;
+			},
+			onCancelledAsync: ext => HandleDownloadCancellationAsync( checkpoint, ext ),
+			beforeRun: () =>
+			{
+				checkpoint = persistEnabled ? createCheckpoint() : null;
+				lock( _stateGate )
+				{
+					_shutdownPreservingDownload = false;
+					_activeDownloadCheckpoint = checkpoint;
+				}
+				beforeRun?.Invoke();
+			},
+			finallyAction: () => EndDownloadSession( checkpoint ),
+			externalToken: externalToken );
 	}
 
 	private Task HandleDownloadCancellationAsync( DownloadCheckpointTracker? checkpoint, CancellationToken externalToken )
@@ -206,20 +187,14 @@ public sealed partial class PdmWorkflowService
 			: reporter.NotifyAsync( "Cancelled Download" );
 	}
 
-	private void EndDownloadSession(
-		OperationPauseController? pause,
-		Action<OperationPauseState>? handler,
-		DownloadCheckpointTracker? checkpoint )
+	private void EndDownloadSession( DownloadCheckpointTracker? checkpoint )
 	{
-		if( pause is not null && handler is not null )
-			pause.StateChanged -= handler;
 		lock( _stateGate )
 		{
 			if( ReferenceEquals( _activeDownloadCheckpoint, checkpoint ) )
 				_activeDownloadCheckpoint = null;
 			_shutdownPreservingDownload = false;
 		}
-		reporter.Complete();
 		ResumableDownloadChanged?.Invoke();
 	}
 
@@ -332,22 +307,27 @@ public sealed partial class PdmWorkflowService
 	/// Saves the unfinished files for resume (or clears the checkpoint), completes the operation and tells the user how it went.
 	/// Returns true when every file was downloaded.
 	/// </summary>
+	private void SaveOrClearCheckpoint( DownloadCheckpointTracker? checkpoint, IReadOnlyCollection<int> failedIds, bool logSaved )
+	{
+		if( failedIds.Count > 0 && checkpoint is { Enabled: true } )
+		{
+			checkpoint.SaveFailedOnly( failedIds );
+			if( logSaved )
+				Log( StatusMessage.INFO, $"{failedIds.Count} unfinished file(s) saved for resume." );
+		}
+		else
+		{
+			checkpoint?.Clear();
+		}
+	}
+
 	private async Task<bool> ReportDownloadAsync(
 		DownloadOperations.DownloadSummary summary,
 		DownloadCheckpointTracker? checkpoint,
 		string caption,
 		bool listKeptOnFailure )
 	{
-		if( summary.Failed.IsEmpty )
-			checkpoint?.Clear();
-		else if( checkpoint is { Enabled: true } && !summary.FailedIds.IsEmpty )
-		{
-			checkpoint.SaveFailedOnly( summary.FailedIds );
-			Log( StatusMessage.INFO, $"{summary.FailedIds.Count} unfinished file(s) saved for resume." );
-		}
-		else
-			checkpoint?.Clear();
-
+		SaveOrClearCheckpoint( checkpoint, summary.FailedIds, logSaved: true );
 		reporter.Complete();
 
 		string kept = summary.KeptLocalChanges.IsEmpty
@@ -369,10 +349,7 @@ public sealed partial class PdmWorkflowService
 		return false;
 	}
 
-	public Task<bool> ResumeDownloadAsync()
-		=> ResumeDownloadAsync( CancellationToken.None );
-
-	public async Task<bool> ResumeDownloadAsync( CancellationToken externalToken )
+	public async Task<bool> ResumeDownloadAsync( CancellationToken externalToken = default )
 	{
 		externalToken.ThrowIfCancellationRequested();
 		_operationLock.ThrowIfLockedByOther( "Resume Download" );
@@ -383,7 +360,7 @@ public sealed partial class PdmWorkflowService
 			ResumableDownloadChanged?.Invoke();
 			return false;
 		}
-		using IDisposable operationLease = AcquireOperationLock( "Resume Download" );
+		using IDisposable operationLease = _operationLock.AcquireOrThrow( "Resume Download" );
 
 		if( state.RemainingVersionIds.Length == 0 && state.PendingEntryIds.Length > 0 )
 		{
@@ -399,14 +376,9 @@ public sealed partial class PdmWorkflowService
 		bool succeeded = false;
 		bool completed = await RunDownloadSessionAsync(
 			"Resume Download",
-			() => new DownloadCheckpointTracker(
-				_resumeStore,
-				enabled: true,
-				accountKey: state.AccountKey,
-				vaultPath: state.VaultPath,
-				operationKind: state.OperationKind,
-				label: state.Label,
-				pendingEntryIds: null,
+			() => CreateCheckpoint(
+				state.OperationKind,
+				state.Label,
 				checkoutEntryIds: state.CheckoutEntryIds,
 				existingState: state ),
 			async ( pause, checkpoint, token ) =>
@@ -443,10 +415,7 @@ public sealed partial class PdmWorkflowService
 		return true;
 	}
 
-	public Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId )
-		=> PlanVersionDownloadAsync( versionId, CancellationToken.None );
-
-	public async Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId, CancellationToken token )
+	public async Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
 		if( versionId is 0 )
@@ -467,38 +436,22 @@ public sealed partial class PdmWorkflowService
 		return new VersionDownloadPlan( version, entry?.latest_version_id == versionId, versionIds );
 	}
 
-	public Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds )
-		=> DownloadVersionsAsync( versionIds, CancellationToken.None );
-
-	public async Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds, CancellationToken externalToken )
+	public async Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds, CancellationToken externalToken = default )
 	{
 		externalToken.ThrowIfCancellationRequested();
-		if( versionIds is null or { Count: 0 } )
-		{
-			_operationLock.ThrowIfLockedByOther( "Download Versions" );
+		int[] requestedIds = versionIds is null ? [] : [ .. versionIds.Where( static id => id > 0 ).Distinct() ];
+		if( !HasItemsOrThrowIfLocked( requestedIds, "Download Versions" ) )
 			return [];
-		}
-
-		int[] requestedIds = [ .. versionIds.Where( static id => id > 0 ).Distinct() ];
-		if( requestedIds.Length == 0 )
-		{
-			_operationLock.ThrowIfLockedByOther( "Download Versions" );
-			return [];
-		}
-		using IDisposable operationLease = AcquireOperationLock( "Download Versions" );
+		using IDisposable operationLease = _operationLock.AcquireOrThrow( "Download Versions" );
 
 		List<HpVersion> failed = [];
 		bool completed = await RunDownloadSessionAsync(
 			"Download Versions",
 			() =>
 			{
-				DownloadCheckpointTracker checkpoint = new(
-					_resumeStore,
-					enabled: true,
-					accountKey: CurrentAccountKey(),
-					vaultPath: HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty,
-					operationKind: DownloadResumeKind.DownloadVersions,
-					label: "Download Versions",
+				DownloadCheckpointTracker checkpoint = CreateCheckpoint(
+					DownloadResumeKind.DownloadVersions,
+					"Download Versions",
 					existingState: new DownloadResumeState
 					{
 						TotalCount = requestedIds.Length,
@@ -536,13 +489,7 @@ public sealed partial class PdmWorkflowService
 					reporter.EndDownloadTransfer();
 				}
 
-				int[] failedIds = failed.Ids();
-				if( failedIds.Length == 0 )
-					checkpoint?.Clear();
-				else if( checkpoint is { Enabled: true } )
-					checkpoint.SaveFailedOnly( failedIds );
-				else
-					checkpoint?.Clear();
+				SaveOrClearCheckpoint( checkpoint, failed.Ids(), logSaved: false );
 			},
 			externalToken: externalToken ).ConfigureAwait( false );
 		return completed ? failed.Ids() : [];

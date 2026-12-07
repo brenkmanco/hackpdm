@@ -200,14 +200,19 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 
 		UiDispatcher.RunOrPost( () =>
 		{
-			OStatus.Resize( clamped );
-			OInfo.Resize( clamped );
-			OError.Resize( clamped );
-			OWarnings.Resize( clamped );
-			OErrorsOnly.Resize( clamped );
+			ForEachLogBuffer( b => b.Resize( clamped ) );
 			SyncProgressFromGate();
 			NotifySummaryChanged();
 		} );
+	}
+
+	private void ForEachLogBuffer( Action<ObservableRingBuffer<BasicStatusMessage>> action )
+	{
+		action( OStatus );
+		action( OInfo );
+		action( OError );
+		action( OWarnings );
+		action( OErrorsOnly );
 	}
 
 	internal void BeginOuterScope() => _progress.BeginOuterScope();
@@ -437,27 +442,25 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		}
 	}
 
-	public void SetInProcess( bool inProcess ) => SetInProcessCore( inProcess, token: null );
-	internal void SetInProcess( bool inProcess, long token ) => SetInProcessCore( inProcess, token );
+	private static readonly string[] SummaryPropertyNames =
+	[
+		nameof( InfoCount ), nameof( WarningCount ), nameof( ErrorCount ),
+		nameof( InfoSummaryText ), nameof( WarningSummaryText ), nameof( ErrorSummaryText ),
+	];
 
 	internal void SetPauseState( bool canPause, OperationPauseState state, long token )
 	{
-		bool allowTimer = Volatile.Read( ref _disposed ) == 0 && UiDispatcher.Current is not InlineUiDispatcher;
-		var (changed, stopRate, startRate) = _progress.SetPauseState( canPause, state, token, allowTimer );
-		if( stopRate )
-			TryChangeTimer( _rateRefreshTimer, Timeout.Infinite, Timeout.Infinite );
-		else if( startRate )
-			TryChangeTimer( _rateRefreshTimer, RateRefreshIntervalMs, RateRefreshIntervalMs );
-
+		(bool changed, bool stopRate, bool startRate) = _progress.SetPauseState( canPause, state, token, CanAllowRateTimer );
+		StopRateTimerIf( stopRate );
+		StartRateTimerIf( startRate );
 		if( changed )
 			UiDispatcher.RunOrPost( _syncProgressAction );
 	}
 
 	internal void TryClearInProcess( long expectedToken )
 	{
-		var (changed, stopRate) = _progress.TryClearInProcess( expectedToken, cancelled: true );
-		if( stopRate )
-			TryChangeTimer( _rateRefreshTimer, Timeout.Infinite, Timeout.Infinite );
+		(bool changed, bool stopRate) = _progress.TryClearInProcess( expectedToken, cancelled: true );
+		StopRateTimerIf( stopRate );
 		if( changed )
 			UiDispatcher.RunOrPost( _syncProgressAction );
 	}
@@ -465,22 +468,20 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 	internal void RecordCancelled( long? expectedToken )
 		=> _progress.RecordCancelled( expectedToken );
 
-	private void SetInProcessCore( bool inProcess, long? token )
+	public void SetInProcess( bool inProcess, long? token = null )
 	{
-		var (changed, stopRate) = _progress.SetInProcess( inProcess, token );
-		if( stopRate )
-			TryChangeTimer( _rateRefreshTimer, Timeout.Infinite, Timeout.Infinite );
+		(bool changed, bool stopRate) = _progress.SetInProcess( inProcess, token );
+		StopRateTimerIf( stopRate );
 		if( changed )
 			UiDispatcher.RunOrPost( _syncProgressAction );
 	}
 
 	public void ClearLogs()
 	{
-		var (cleared, stopTimer) = _progress.TryClearForLogClear();
+		(bool cleared, bool stopTimer) = _progress.TryClearForLogClear();
 		if( !cleared )
 			return;
-		if( stopTimer )
-			TryChangeTimer( _rateRefreshTimer, Timeout.Infinite, Timeout.Infinite );
+		StopRateTimerIf( stopTimer );
 
 		CancelPendingUiFlush();
 
@@ -489,11 +490,7 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 			if( IsInProcess )
 				return;
 			CancelPendingUiFlush();
-			OStatus.Clear();
-			OInfo.Clear();
-			OError.Clear();
-			OWarnings.Clear();
-			OErrorsOnly.Clear();
+			ForEachLogBuffer( static b => b.Clear() );
 			LatestProcessingMessage = "Idle";
 			SyncProgressFromGate();
 			NotifySummaryChanged();
@@ -526,107 +523,62 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		return close;
 	}
 
-	public void ResetProgress( int total ) => ResetProgress( total, token: null );
-	internal void ResetProgress( int total, long? token )
+	private bool CanAllowRateTimer => Volatile.Read( ref _disposed ) == 0 && UiDispatcher.Current is not InlineUiDispatcher;
+
+	private void StopRateTimerIf( bool stop )
 	{
-		if( _progress.ResetProgress( total, token ) )
+		if( stop )
 			TryChangeTimer( _rateRefreshTimer, Timeout.Infinite, Timeout.Infinite );
-		QueueProgressRefresh();
 	}
 
-	public void RestoreProgress( int total, int processed, int skipped, long downloadedBytes )
-		=> RestoreProgress( total, processed, skipped, downloadedBytes, token: null );
-
-	internal void RestoreProgress( int total, int processed, int skipped, long downloadedBytes, long? token )
+	private void StartRateTimerIf( bool start )
 	{
-		if( _progress.RestoreProgress( total, processed, skipped, downloadedBytes, token ) )
-			TryChangeTimer( _rateRefreshTimer, Timeout.Infinite, Timeout.Infinite );
-		QueueProgressRefresh();
-	}
-
-	public void BeginDownloadTransfer() => BeginDownloadTransfer( token: null );
-	internal void BeginDownloadTransfer( long? token )
-	{
-		bool allowTimer = Volatile.Read( ref _disposed ) == 0 && UiDispatcher.Current is not InlineUiDispatcher;
-		if( _progress.BeginDownloadTransfer( allowTimer, token ) )
+		if( start )
 			TryChangeTimer( _rateRefreshTimer, RateRefreshIntervalMs, RateRefreshIntervalMs );
-		QueueProgressRefresh();
 	}
 
-	public void EndDownloadTransfer() => EndDownloadTransfer( token: null );
-	internal void EndDownloadTransfer( long? token )
-	{
-		if( _progress.EndDownloadTransfer( token ) )
-			TryChangeTimer( _rateRefreshTimer, Timeout.Infinite, Timeout.Infinite );
-		QueueProgressRefresh();
-	}
+	public void ResetProgress( int total, long? token = null )
+		=> StopAndQueue( _progress.ResetProgress( total, token ) );
 
-	public void BeginUploadTransfer() => BeginUploadTransfer( token: null );
-	internal void BeginUploadTransfer( long? token )
-	{
-		bool allowTimer = Volatile.Read( ref _disposed ) == 0 && UiDispatcher.Current is not InlineUiDispatcher;
-		if( _progress.BeginUploadTransfer( allowTimer, token ) )
-			TryChangeTimer( _rateRefreshTimer, RateRefreshIntervalMs, RateRefreshIntervalMs );
-		QueueProgressRefresh();
-	}
+	public void RestoreProgress( int total, int processed, int skipped, long downloadedBytes, long? token = null )
+		=> StopAndQueue( _progress.RestoreProgress( total, processed, skipped, downloadedBytes, token ) );
 
-	public void EndUploadTransfer() => EndUploadTransfer( token: null );
-	internal void EndUploadTransfer( long? token )
-	{
-		if( _progress.EndUploadTransfer( token ) )
-			TryChangeTimer( _rateRefreshTimer, Timeout.Infinite, Timeout.Infinite );
-		QueueProgressRefresh();
-	}
+	public void BeginDownloadTransfer( long? token = null )
+		=> StartAndQueue( _progress.BeginDownloadTransfer( CanAllowRateTimer, token ) );
 
-	public void AddDownloadedBytes( long bytes ) => AddDownloadedBytes( bytes, token: null );
-	internal void AddDownloadedBytes( long bytes, long? token )
-	{
-		bool allowTimer = Volatile.Read( ref _disposed ) == 0 && UiDispatcher.Current is not InlineUiDispatcher;
-		var (accepted, startTimer) = _progress.AddDownloadedBytes( bytes, allowTimer, token );
-		if( !accepted )
-			return;
-		if( startTimer )
-			TryChangeTimer( _rateRefreshTimer, RateRefreshIntervalMs, RateRefreshIntervalMs );
-		QueueProgressRefresh();
-	}
+	public void EndDownloadTransfer( long? token = null )
+		=> StopAndQueue( _progress.EndDownloadTransfer( token ) );
 
-	public void AddUploadedBytes( long bytes ) => AddUploadedBytes( bytes, token: null );
-	internal void AddUploadedBytes( long bytes, long? token )
-	{
-		bool allowTimer = Volatile.Read( ref _disposed ) == 0 && UiDispatcher.Current is not InlineUiDispatcher;
-		var (accepted, startTimer) = _progress.AddUploadedBytes( bytes, allowTimer, token );
-		if( !accepted )
-			return;
-		if( startTimer )
-			TryChangeTimer( _rateRefreshTimer, RateRefreshIntervalMs, RateRefreshIntervalMs );
-		QueueProgressRefresh();
-	}
+	public void BeginUploadTransfer( long? token = null )
+		=> StartAndQueue( _progress.BeginUploadTransfer( CanAllowRateTimer, token ) );
 
-	public void Advance( int processed, int skipped ) => Advance( processed, skipped, token: null );
-	internal void Advance( int processed, int skipped, long? token )
+	public void EndUploadTransfer( long? token = null )
+		=> StopAndQueue( _progress.EndUploadTransfer( token ) );
+
+	public void AddDownloadedBytes( long bytes, long? token = null )
+		=> ApplyTransferBytes( _progress.AddDownloadedBytes( bytes, CanAllowRateTimer, token ) );
+
+	public void AddUploadedBytes( long bytes, long? token = null )
+		=> ApplyTransferBytes( _progress.AddUploadedBytes( bytes, CanAllowRateTimer, token ) );
+
+	public void Advance( int processed, int skipped, long? token = null )
 	{
 		if( _progress.Advance( processed, skipped, token ) )
 			QueueProgressRefresh();
 	}
 
-	public void SetProcessed( int processed ) => SetProcessed( processed, token: null );
-	internal void SetProcessed( int processed, long? token )
+	public void SetProcessed( int processed, long? token = null )
 	{
 		if( _progress.SetProcessed( processed, token ) )
 			QueueProgressRefresh();
 	}
 
-	public void CompleteProgress() => CompleteProgressCore( expectedToken: null, wasCancelled: false, hasErrors: false );
-	internal void CompleteProgress( long expectedToken, bool wasCancelled = false, bool hasErrors = false )
-		=> CompleteProgressCore( expectedToken, wasCancelled, hasErrors );
-
-	private void CompleteProgressCore( long? expectedToken, bool wasCancelled, bool hasErrors )
+	public void CompleteProgress( long? expectedToken = null, bool wasCancelled = false, bool hasErrors = false )
 	{
-		var (applied, wasInProcess, completedToken, stopTimer) = _progress.CompleteProgress( expectedToken, wasCancelled, hasErrors );
+		(bool applied, bool wasInProcess, long? completedToken, bool stopTimer) = _progress.CompleteProgress( expectedToken, wasCancelled, hasErrors );
 		if( !applied )
 			return;
-		if( stopTimer )
-			TryChangeTimer( _rateRefreshTimer, Timeout.Infinite, Timeout.Infinite );
+		StopRateTimerIf( stopTimer );
 		if( !_progress.IsInProcess )
 		{
 			TryChangeTimer( _uiFlushTimer, Timeout.Infinite, Timeout.Infinite );
@@ -685,6 +637,25 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 			odooDb: defaults.OdooDb );
 	}
 
+	private void StopAndQueue( bool stop )
+	{
+		StopRateTimerIf( stop );
+		QueueProgressRefresh();
+	}
+
+	private void StartAndQueue( bool start )
+	{
+		StartRateTimerIf( start );
+		QueueProgressRefresh();
+	}
+
+	private void ApplyTransferBytes( (bool Accepted, bool StartTimer) result )
+	{
+		if( !result.Accepted )
+			return;
+		StartAndQueue( result.StartTimer );
+	}
+
 	private void QueueProgressRefresh()
 	{
 		if( Volatile.Read( ref _disposed ) != 0 )
@@ -733,8 +704,6 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		if( next.PauseState != prev.PauseState )
 		{
 			OnPropertyChanged( nameof( PauseState ) );
-			OnPropertyChanged( nameof( IsPausing ) );
-			OnPropertyChanged( nameof( IsPaused ) );
 			OnPropertyChanged( nameof( PauseButtonText ) );
 		}
 		if( next.IsInProcess != prev.IsInProcess || next.CanPause != prev.CanPause || next.PauseState != prev.PauseState )
@@ -746,81 +715,59 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 			OnPropertyChanged( nameof( IsPaused ) );
 			TogglePauseCommand.NotifyCanExecuteChanged();
 		}
-		if( next.IsIndeterminate != prev.IsIndeterminate )
-			OnPropertyChanged( nameof( IsIndeterminate ) );
-		if( next.MaxCount != prev.MaxCount )
-			OnPropertyChanged( nameof( MaxCount ) );
-		if( next.TotalProcessed != prev.TotalProcessed )
-			OnPropertyChanged( nameof( TotalProcessed ) );
-		if( next.SkipCounter != prev.SkipCounter )
-			OnPropertyChanged( nameof( SkipCounter ) );
-		if( next.DownloadedBytes != prev.DownloadedBytes )
-			OnPropertyChanged( nameof( DownloadedBytes ) );
-		if( next.SessionDownloadedBytes != prev.SessionDownloadedBytes )
-			OnPropertyChanged( nameof( SessionDownloadedBytes ) );
-		if( next.UploadedBytes != prev.UploadedBytes )
-			OnPropertyChanged( nameof( UploadedBytes ) );
-		if( next.SessionUploadedBytes != prev.SessionUploadedBytes )
-			OnPropertyChanged( nameof( SessionUploadedBytes ) );
-		if( !string.Equals( next.EtaText, prev.EtaText, StringComparison.Ordinal ) )
-			OnPropertyChanged( nameof( EtaText ) );
-		if( next.HasEta != prev.HasEta )
-			OnPropertyChanged( nameof( HasEta ) );
-		if( !string.Equals( next.CompactProgressText, prev.CompactProgressText, StringComparison.Ordinal ) )
-			OnPropertyChanged( nameof( CompactProgressText ) );
-		if( !string.Equals( next.ProgressText, prev.ProgressText, StringComparison.Ordinal ) )
-			OnPropertyChanged( nameof( ProgressText ) );
-		if( !string.Equals( next.SkippedText, prev.SkippedText, StringComparison.Ordinal ) )
-			OnPropertyChanged( nameof( SkippedText ) );
-		if( !string.Equals( next.DownloadedText, prev.DownloadedText, StringComparison.Ordinal ) )
-			OnPropertyChanged( nameof( DownloadedText ) );
-		if( !string.Equals( next.SessionDownloadedText, prev.SessionDownloadedText, StringComparison.Ordinal ) )
-			OnPropertyChanged( nameof( SessionDownloadedText ) );
-		if( !string.Equals( next.UploadedText, prev.UploadedText, StringComparison.Ordinal ) )
-			OnPropertyChanged( nameof( UploadedText ) );
-		if( !string.Equals( next.SessionUploadedText, prev.SessionUploadedText, StringComparison.Ordinal ) )
-			OnPropertyChanged( nameof( SessionUploadedText ) );
-		if( !string.Equals( next.ProcessingSummaryText, prev.ProcessingSummaryText, StringComparison.Ordinal ) )
-			OnPropertyChanged( nameof( ProcessingSummaryText ) );
+
+		ReadOnlySpan<(bool Changed, string Name)> diffs =
+		[
+			( next.IsIndeterminate != prev.IsIndeterminate, nameof( IsIndeterminate ) ),
+			( next.MaxCount != prev.MaxCount, nameof( MaxCount ) ),
+			( next.TotalProcessed != prev.TotalProcessed, nameof( TotalProcessed ) ),
+			( next.SkipCounter != prev.SkipCounter, nameof( SkipCounter ) ),
+			( next.DownloadedBytes != prev.DownloadedBytes, nameof( DownloadedBytes ) ),
+			( next.SessionDownloadedBytes != prev.SessionDownloadedBytes, nameof( SessionDownloadedBytes ) ),
+			( next.UploadedBytes != prev.UploadedBytes, nameof( UploadedBytes ) ),
+			( next.SessionUploadedBytes != prev.SessionUploadedBytes, nameof( SessionUploadedBytes ) ),
+			( !string.Equals( next.EtaText, prev.EtaText, StringComparison.Ordinal ), nameof( EtaText ) ),
+			( next.HasEta != prev.HasEta, nameof( HasEta ) ),
+			( !string.Equals( next.CompactProgressText, prev.CompactProgressText, StringComparison.Ordinal ), nameof( CompactProgressText ) ),
+			( !string.Equals( next.ProgressText, prev.ProgressText, StringComparison.Ordinal ), nameof( ProgressText ) ),
+			( !string.Equals( next.SkippedText, prev.SkippedText, StringComparison.Ordinal ), nameof( SkippedText ) ),
+			( !string.Equals( next.DownloadedText, prev.DownloadedText, StringComparison.Ordinal ), nameof( DownloadedText ) ),
+			( !string.Equals( next.SessionDownloadedText, prev.SessionDownloadedText, StringComparison.Ordinal ), nameof( SessionDownloadedText ) ),
+			( !string.Equals( next.UploadedText, prev.UploadedText, StringComparison.Ordinal ), nameof( UploadedText ) ),
+			( !string.Equals( next.SessionUploadedText, prev.SessionUploadedText, StringComparison.Ordinal ), nameof( SessionUploadedText ) ),
+			( !string.Equals( next.ProcessingSummaryText, prev.ProcessingSummaryText, StringComparison.Ordinal ), nameof( ProcessingSummaryText ) ),
+		];
+		foreach( (bool changed, string name) in diffs )
+		{
+			if( changed )
+				OnPropertyChanged( name );
+		}
 	}
 
 	private void NotifySummaryChanged()
 	{
-		OnPropertyChanged( nameof( InfoCount ) );
-		OnPropertyChanged( nameof( WarningCount ) );
-		OnPropertyChanged( nameof( ErrorCount ) );
-		OnPropertyChanged( nameof( InfoSummaryText ) );
-		OnPropertyChanged( nameof( WarningSummaryText ) );
-		OnPropertyChanged( nameof( ErrorSummaryText ) );
+		foreach( string name in SummaryPropertyNames )
+			OnPropertyChanged( name );
 	}
 
-	private static void QueueSaveHistoryLength()
-	{
-		if( Interlocked.CompareExchange( ref _historySaveScheduled, 1, 0 ) != 0 )
-			return;
-		_ = Task.Run( () =>
-		{
-			try
+	private void QueueSaveHistoryLength()
+		=> QueueSaveSetting( ref _historySaveScheduled, HistoryLengthSettingKey,
+			static () => Volatile.Write( ref _historySaveScheduled, 0 ),
+			static settings =>
 			{
-				lock( SettingsSaveLock )
-				{
-					Volatile.Write( ref _historySaveScheduled, 0 );
-					int value = Volatile.Read( ref _cachedHistoryLength );
-					if( value >= 10 )
-						HackDefaults.Instance.SettingsProvider?.Set( HistoryLengthSettingKey, value );
-				}
-			}
-			catch( Exception ex )
-			{
-				Volatile.Write( ref _historySaveScheduled, 0 );
-				HackLogger.Warn( "StatusDialog", $"Could not persist {HistoryLengthSettingKey}: {ex.Message}", ex );
-			}
-		} );
-	}
+				int value = Volatile.Read( ref _cachedHistoryLength );
+				if( value >= 10 )
+					settings.Set( HistoryLengthSettingKey, value );
+			} );
 
 	private void QueueSaveAutoClose()
+		=> QueueSaveSetting( ref _autoCloseSaveScheduled, AutoCloseSettingKey,
+			() => Volatile.Write( ref _autoCloseSaveScheduled, 0 ),
+			settings => settings.Set( AutoCloseSettingKey, Volatile.Read( ref _autoCloseSaveTarget ) != 0 ) );
+
+	private static void QueueSaveSetting( ref int scheduledFlag, string key, Action clearScheduled, Action<ISettingsProvider> persist )
 	{
-		if( Interlocked.CompareExchange( ref _autoCloseSaveScheduled, 1, 0 ) != 0 )
+		if( Interlocked.CompareExchange( ref scheduledFlag, 1, 0 ) != 0 )
 			return;
 		_ = Task.Run( () =>
 		{
@@ -828,15 +775,15 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 			{
 				lock( SettingsSaveLock )
 				{
-					Volatile.Write( ref _autoCloseSaveScheduled, 0 );
-					bool value = Volatile.Read( ref _autoCloseSaveTarget ) != 0;
-					HackDefaults.Instance.SettingsProvider?.Set( AutoCloseSettingKey, value );
+					clearScheduled();
+					if( HackDefaults.Instance.SettingsProvider is { } settings )
+						persist( settings );
 				}
 			}
 			catch( Exception ex )
 			{
-				Volatile.Write( ref _autoCloseSaveScheduled, 0 );
-				HackLogger.Warn( "StatusDialog", $"Could not persist {AutoCloseSettingKey}: {ex.Message}", ex );
+				clearScheduled();
+				HackLogger.Warn( "StatusDialog", $"Could not persist {key}: {ex.Message}", ex );
 			}
 		} );
 	}

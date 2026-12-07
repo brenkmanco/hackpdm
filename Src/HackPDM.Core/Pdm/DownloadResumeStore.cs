@@ -106,15 +106,7 @@ public sealed class DownloadResumeStore( string? filePath = null )
 		ArgumentNullException.ThrowIfNull( state );
 		string json = JsonSerializer.Serialize( state, DownloadResumeJsonContext.Default.DownloadResumeState );
 		lock( _gate )
-		{
-			string path = FilePath;
-			string? dir = Path.GetDirectoryName( path );
-			if( !string.IsNullOrEmpty( dir ) )
-				Directory.CreateDirectory( dir );
-			string temp = path + ".tmp";
-			File.WriteAllText( temp, json );
-			File.Move( temp, path, overwrite: true );
-		}
+			AtomicFileStore.WriteAtomic( FilePath, json );
 	}
 
 	public void Clear()
@@ -122,8 +114,8 @@ public sealed class DownloadResumeStore( string? filePath = null )
 		lock( _gate )
 		{
 			string path = FilePath;
-			FileOps.TryDelete( path );
-			FileOps.TryDelete( path + ".tmp" );
+			AtomicFileStore.TryDelete( path );
+			AtomicFileStore.TryDelete( path + ".tmp" );
 		}
 	}
 }
@@ -198,14 +190,6 @@ internal sealed class DownloadCheckpointTracker
 	}
 
 	public bool Enabled { get; }
-
-	public void InitializePendingEntries( bool flushNow = true )
-	{
-		if( !Enabled )
-			return;
-		if( flushNow )
-			FlushSync();
-	}
 
 	public void SetResolvedVersions(
 		IReadOnlyList<HpVersion> toDownload,
@@ -304,15 +288,13 @@ internal sealed class DownloadCheckpointTracker
 		long seq;
 		lock( _gate )
 		{
-			if( _cleared || ( _remainingVersionIds.Count == 0 && _pendingEntryIds.Length == 0 ) )
-				return;
 			_dirtyItems = 0;
 			_lastFlushTick = Environment.TickCount64;
-			snapshot = BuildSnapshotLocked();
-			seq = ++_latestStateSeq;
+			if( !TryBuildSnapshotLocked( out snapshot, out seq ) )
+				return;
 		}
 
-		WriteIfCurrent( snapshot, seq );
+		WriteIfCurrent( snapshot!, seq );
 	}
 
 	public void Clear()
@@ -330,22 +312,33 @@ internal sealed class DownloadCheckpointTracker
 			_store.Clear();
 	}
 
-	private DownloadResumeState BuildSnapshotLocked() => new()
+	private bool TryBuildSnapshotLocked( out DownloadResumeState? snapshot, out long seq )
 	{
-		AccountKey = _accountKey,
-		VaultPath = _vaultPath,
-		OperationKind = _operationKind,
-		Label = _label,
-		CreatedUtc = _createdUtc,
-		UpdatedUtc = DateTimeOffset.UtcNow,
-		TotalCount = _totalCount,
-		CompletedCount = _completedCount,
-		SkippedCount = _skippedCount,
-		DownloadedBytes = _downloadedBytes,
-		RemainingVersionIds = [ .. _remainingVersionIds ],
-		CheckoutEntryIds = _checkoutEntryIds,
-		PendingEntryIds = _pendingEntryIds,
-	};
+		if( _cleared || ( _remainingVersionIds.Count == 0 && _pendingEntryIds.Length == 0 ) )
+		{
+			snapshot = null;
+			seq = 0;
+			return false;
+		}
+		snapshot = new()
+		{
+			AccountKey = _accountKey,
+			VaultPath = _vaultPath,
+			OperationKind = _operationKind,
+			Label = _label,
+			CreatedUtc = _createdUtc,
+			UpdatedUtc = DateTimeOffset.UtcNow,
+			TotalCount = _totalCount,
+			CompletedCount = _completedCount,
+			SkippedCount = _skippedCount,
+			DownloadedBytes = _downloadedBytes,
+			RemainingVersionIds = [ .. _remainingVersionIds ],
+			CheckoutEntryIds = _checkoutEntryIds,
+			PendingEntryIds = _pendingEntryIds,
+		};
+		seq = ++_latestStateSeq;
+		return true;
+	}
 
 	private void ScheduleAsyncFlush()
 	{
@@ -361,12 +354,10 @@ internal sealed class DownloadCheckpointTracker
 				lock( _gate )
 				{
 					Volatile.Write( ref _asyncFlushScheduled, 0 );
-					if( _cleared || ( _remainingVersionIds.Count == 0 && _pendingEntryIds.Length == 0 ) )
+					if( !TryBuildSnapshotLocked( out snapshot, out seq ) )
 						return;
-					snapshot = BuildSnapshotLocked();
-					seq = ++_latestStateSeq;
 				}
-				WriteIfCurrent( snapshot, seq );
+				WriteIfCurrent( snapshot!, seq );
 			}
 			catch( Exception ex )
 			{

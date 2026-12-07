@@ -28,41 +28,26 @@ internal static partial class UiInspector
 		if( fe is Control { IsEnabled: false } )
 			throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"element {IdOf( fe )} ({fe.GetType().Name}) is disabled" );
 
-		string? note;
-		switch( action.ToLowerInvariant() )
+		string? note = action.ToLowerInvariant() switch
 		{
-			case "invoke":
-			case "click":
-				note = Invoke( fe );
-				break;
-			case "toggle":
-				note = Toggle( fe, value );
-				break;
-			case "set_text":
-				note = SetText( fe, value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? "" : value.GetRawText() );
-				break;
-			case "set_value":
-				note = SetValue( fe, value );
-				break;
-			case "select":
-				note = Select( fe, value );
-				break;
-			case "expand":
-			case "collapse":
-				note = Expand( fe, action.Equals( "expand", StringComparison.OrdinalIgnoreCase ) );
-				break;
-			case "focus":
-				note = fe is Control control && control.Focus( FocusState.Programmatic ) ? "focused" : "could not focus";
-				break;
-			case "scroll_into_view":
-				fe.StartBringIntoView();
-				note = "brought into view";
-				break;
-			default:
-				throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"unknown action '{action}'; supported: invoke, toggle, set_text, set_value, select, expand, collapse, focus, scroll_into_view" );
-		}
+			"invoke" or "click" => Invoke( fe ),
+			"toggle" => Toggle( fe, value ),
+			"set_text" => SetText( fe, value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? "" : value.GetRawText() ),
+			"set_value" => SetValue( fe, value ),
+			"select" => Select( fe, value ),
+			"expand" or "collapse" => Expand( fe, action.Equals( "expand", StringComparison.OrdinalIgnoreCase ) ),
+			"focus" => fe is Control control && control.Focus( FocusState.Programmatic ) ? "focused" : "could not focus",
+			"scroll_into_view" => BringIntoView( fe ),
+			_ => throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"unknown action '{action}'; supported: invoke, toggle, set_text, set_value, select, expand, collapse, focus, scroll_into_view" ),
+		};
 		await Task.Yield();
 		return new JsonObject { [ "action" ] = action, [ "note" ] = note, [ "element" ] = Describe( fe ) };
+
+		static string BringIntoView( FrameworkElement target )
+		{
+			target.StartBringIntoView();
+			return "brought into view";
+		}
 	}
 
 	private static string Invoke( FrameworkElement fe )
@@ -298,7 +283,10 @@ internal static partial class UiInspector
 				AutomationPeer? peer = GetPeer( fe );
 				if( peer?.GetPattern( PatternInterface.ExpandCollapse ) is IExpandCollapseProvider ecp )
 				{
-					if( expand ) ecp.Expand(); else ecp.Collapse();
+					if( expand )
+						ecp.Expand();
+					else
+						ecp.Collapse();
 					return $"expanded={expand}";
 				}
 				throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"{fe.GetType().Name} cannot be expanded or collapsed" );

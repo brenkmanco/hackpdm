@@ -19,18 +19,18 @@ public static partial class WindowHelper
 	public static class Presets
 	{
 		public const string MainWindow = WindowPresetKeys.MainWindow;
-		public const string ProfileManager = nameof( NavigatePageMenu.ProfileManager );
-		public const string HackFileManager = nameof( NavigatePageMenu.HackFileManager );
-		public const string DependencyGraph = nameof( NavigatePageMenu.DependencyGraph );
-		public const string ConfigSettings = "ConfigSettings";
-		public const string AppSettings = "AppSettings";
-		public const string NotLoggedIn = "NotLoggedIn";
-		public const string MessageBox = nameof( HackPDM.Common.MessageBox );
-		public const string StatusDialogView = nameof( HackPDM.Status.StatusDialogView );
+		public const string ProfileManager = WindowPresetKeys.ProfileManager;
+		public const string HackFileManager = WindowPresetKeys.HackFileManager;
+		public const string DependencyGraph = WindowPresetKeys.DependencyGraph;
+		public const string ConfigSettings = WindowPresetKeys.ConfigSettings;
+		public const string AppSettings = WindowPresetKeys.AppSettings;
+		public const string NotLoggedIn = WindowPresetKeys.NotLoggedIn;
+		public const string MessageBox = WindowPresetKeys.MessageBox;
+		public const string StatusDialogView = WindowPresetKeys.StatusDialogView;
 		public const string StatusDialogViewMinimal = WindowPresetKeys.StatusDialogViewMinimal;
-		public const string SearchOdooView = nameof( HackPDM.Search.SearchOdooView );
+		public const string SearchOdooView = WindowPresetKeys.SearchOdooView;
 		public const string SearchOdooViewMinimal = WindowPresetKeys.SearchOdooViewMinimal;
-		public const string OdooFileTypeManagerView = nameof( HackPDM.Settings.OdooFileTypeManagerView );
+		public const string OdooFileTypeManagerView = WindowPresetKeys.OdooFileTypeManagerView;
 		public const string PipWindow = WindowPresetKeys.PipWindow;
 	}
 
@@ -78,15 +78,7 @@ public static partial class WindowHelper
 	{
 		string resolvedKey = presetName ?? WindowPresetService.DefaultWindowPreset;
 		T window = new();
-		ApplyAppIcon( window );
-		X11WindowInterop.KeepRenderChildInSync( window );
-		if( withFrame )
-			window.Content = new Frame();
-		WindowPreset preset = Preset( resolvedKey );
-		if( persistBounds )
-			TrackWindow( window, resolvedKey );
-		ApplyPreset( window, preset );
-		AppComposition.Theme.Attach( window );
+		WindowPreset preset = InitializeWindowCore( window, resolvedKey, withFrame, page: null, persistBounds );
 		if( activated )
 		{
 			window.Activate();
@@ -109,40 +101,23 @@ public static partial class WindowHelper
 
 		string resolvedKey = presetName ?? WindowPresetService.PresetKeyFor( page );
 		Window window = new();
-		ApplyAppIcon( window );
-		X11WindowInterop.KeepRenderChildInSync( window );
-		window.Content = new Frame();
-		WindowPreset preset = Preset( resolvedKey );
-		if( persistBounds )
-			TrackWindow( window, resolvedKey );
-		ApplyPreset( window, preset );
-		AppComposition.Theme.Attach( window );
+		WindowPreset preset = InitializeWindowCore( window, resolvedKey, withFrame: true, page: null, persistBounds );
 
 		await UiDispatcher.YieldSliceAsync( ct );
-		if( window.Content is Frame frame )
-			frame.Content = page;
-		PageWindows.AddOrUpdate( page, window );
-		Automation.AutomationWindows.Track( window );
+		AttachPageToWindow( window, page );
 
 		await UiDispatcher.YieldSliceAsync( ct );
 		window.Activate();
 		await UiDispatcher.YieldSliceAsync( ct );
 		FinishActivation( window, preset );
-		return (page, window);
+		return ( page, window );
 	}
 
 	public static Window CreateWindowForExistingPage( Page page, bool activated = true, string? presetName = null, bool persistBounds = true )
 	{
 		string resolvedKey = presetName ?? WindowPresetService.PresetKeyFor( page );
 		Window window = new();
-		ApplyAppIcon( window );
-		X11WindowInterop.KeepRenderChildInSync( window );
-		window.Content = new Frame { Content = page };
-		WindowPreset preset = Preset( resolvedKey );
-		if( persistBounds )
-			TrackWindow( window, resolvedKey );
-		ApplyPreset( window, preset );
-		AppComposition.Theme.Attach( window );
+		WindowPreset preset = InitializeWindowCore( window, resolvedKey, withFrame: true, page, persistBounds );
 		if( activated )
 		{
 			window.Activate();
@@ -151,6 +126,28 @@ public static partial class WindowHelper
 		PageWindows.AddOrUpdate( page, window );
 		Automation.AutomationWindows.Track( window );
 		return window;
+	}
+
+	private static WindowPreset InitializeWindowCore( Window window, string resolvedKey, bool withFrame, Page? page, bool persistBounds )
+	{
+		ApplyAppIcon( window );
+		X11WindowInterop.KeepRenderChildInSync( window );
+		if( withFrame )
+			window.Content = page is not null ? new Frame { Content = page } : new Frame();
+		WindowPreset preset = Preset( resolvedKey );
+		if( persistBounds )
+			TrackWindow( window, resolvedKey );
+		ApplyPreset( window, preset );
+		AppComposition.Theme.Attach( window );
+		return preset;
+	}
+
+	private static void AttachPageToWindow( Window window, Page page )
+	{
+		if( window.Content is Frame frame )
+			frame.Content = page;
+		PageWindows.AddOrUpdate( page, window );
+		Automation.AutomationWindows.Track( window );
 	}
 
 	/// <returns>The client size (physical pixels) the window was asked for, or null when it was left alone.</returns>
@@ -174,9 +171,6 @@ public static partial class WindowHelper
 
 	public static void CaptureAllTrackedWindows()
 		=> WindowStateTracker.CaptureAllTrackedLayouts();
-
-	public static Task FlushAllTrackedWindowsAsync( CancellationToken ct = default )
-		=> WindowStateTracker.FlushAllTrackedLayoutsAsync( ct );
 }
 
 public static class WindowExtensions

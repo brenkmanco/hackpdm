@@ -124,7 +124,7 @@ public static class CommitOperations
 		}
 
 		// Batch-query latest version checksums for all matched remote entries
-		Dictionary<int, (string? Checksum, int? FileSize)> versionInfoById = [];
+		Dictionary<int, HpVersion> versionsById = [];
 		if( entryByServerName.Count > 0 )
 		{
 			HashSet<int> versionIds = [];
@@ -135,9 +135,8 @@ public static class CommitOperations
 			}
 			if( versionIds.Count > 0 )
 			{
-				int[] allVids = [ .. versionIds ];
 				HpVersion[]?[] versionPages = await OdooRpc.FetchChunksAsync(
-					allVids,
+					[ .. versionIds ],
 					VersionChunkSize,
 					pause,
 					async ( chunk, ct ) =>
@@ -158,7 +157,7 @@ public static class CommitOperations
 					foreach( HpVersion v in versionPages[ p ] ?? [] )
 					{
 						if( v.id is int vid )
-							versionInfoById[ vid ] = ( v.checksum, v.file_size );
+							versionsById[ vid ] = v;
 					}
 				}
 			}
@@ -180,13 +179,9 @@ public static class CommitOperations
 					continue;
 				}
 				bool mine = entry.checkout_user?.id == myId;
-				string? latest = null;
-				if( entry.latest_version_id?.id is int vid and not 0 && versionInfoById.TryGetValue( vid, out var info ) )
-				{
-					latest = !string.IsNullOrEmpty( info.Checksum )
-						? info.Checksum
-						: ( info.FileSize == 0 ? Checksums.EmptySha1 : null );
-				}
+				string? latest = entry.latest_version_id?.id is int vid and not 0 && versionsById.TryGetValue( vid, out HpVersion? ver )
+					? DownloadOperations.ExpectedChecksum( ver )
+					: null;
 				if( latest is { Length: > 0 }
 					&& string.Equals( latest, hack.GetChecksum(), StringComparison.OrdinalIgnoreCase ) )
 				{
@@ -332,10 +327,7 @@ public static class CommitOperations
 				if( !await CommitStaging.StageRelationshipsAsync( versionStaged, dependencies, token ).ConfigureAwait( false ) )
 					throw new ArgumentException( $"Failed to stage version relationships for {versionStaged.payload?.GetValueOrDefault( nameof( HpVersion.name ) )}" );
 
-				bool propsOk = preReadProperties is not null
-					? await CommitStaging.StagePropertiesAsync( versionStaged, preReadProperties, token ).ConfigureAwait( false )
-					: await CommitStaging.StagePropertiesAsync( versionStaged, preOpenedStore: null, token ).ConfigureAwait( false );
-				if( !propsOk )
+				if( !await CommitStaging.StagePropertiesAsync( versionStaged, preReadProperties, token ).ConfigureAwait( false ) )
 					throw new ArgumentException( $"Failed to stage version properties for {versionStaged.payload?.GetValueOrDefault( nameof( HpVersion.name ) )}" );
 			}
 
@@ -513,17 +505,12 @@ public static class CommitOperations
 		Action<StatusMessage, string>? log = null,
 		CancellationToken token = default,
 		OperationPauseController? pause = null )
-		=> SegmentCommitFilesAsync( FilterByName( hackFiles ), log, token, pause );
-
-	private static List<HackFile> FilterByName( IEnumerable<HackFile> hackFiles )
 	{
 		Regex? regex = EntryFilter();
-		List<HackFile> kept = [];
-		foreach( HackFile h in hackFiles )
-		{
-			if( regex is null || !regex.IsMatch( h.Name ?? "" ) )
-				kept.Add( h );
-		}
-		return kept;
+		return SegmentCommitFilesAsync(
+			regex is null ? hackFiles : hackFiles.Where( h => !regex.IsMatch( h.Name ?? "" ) ),
+			log,
+			token,
+			pause );
 	}
 }

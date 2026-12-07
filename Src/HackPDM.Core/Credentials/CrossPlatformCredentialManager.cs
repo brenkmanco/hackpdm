@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -10,7 +7,8 @@ using System.Text;
 using System.Text.Json;
 
 using HackPDM.Core.Configuration;
-using HackPDM.Core.Pdm;
+
+using Meziantou.Framework.Win32;
 
 namespace HackPDM.Core.Credentials;
 
@@ -32,19 +30,8 @@ public static unsafe partial class CrossPlatformCredentialManager
 	public const string StoreVariable = "HACKPDM_CREDENTIAL_STORE";
 
 	private static readonly Lock FallbackGate = new();
-	private static readonly string LegacyDir = Path.Combine( ResolveUserRoot(), ".hackpdm" );
+	private static readonly string LegacyDir = Path.Combine( AppDataPaths.ResolveUserRoot(), ".hackpdm" );
 	private static readonly byte[] DpapiHeader = "HPDMDP1\0"u8.ToArray();
-
-	private static string ResolveUserRoot()
-	{
-		string profile = Environment.GetFolderPath( Environment.SpecialFolder.UserProfile );
-		if( !string.IsNullOrEmpty( profile ) )
-			return profile;
-		string? home = Environment.GetEnvironmentVariable( "HOME" );
-		if( !string.IsNullOrEmpty( home ) )
-			return home;
-		return Path.GetTempPath();
-	}
 
 	/// <summary>Where the fallback file is: in <see cref="AppDataPaths.Config"/> when that is replaced (tests), else ~/.hackpdm/credentials.dat as before.</summary>
 	internal static string FallbackFile => AppDataPaths.IsConfigOverridden
@@ -170,7 +157,7 @@ public static unsafe partial class CrossPlatformCredentialManager
 			if( ReadFile( filePath ) is not { } dict || !dict.Remove( target ) )
 				return;
 			if( dict.Count == 0 )
-				FileOps.TryDelete( filePath );
+				AtomicFileStore.TryDelete( filePath );
 			else
 				WriteFile( filePath, dict );
 		}
@@ -196,51 +183,21 @@ public static unsafe partial class CrossPlatformCredentialManager
 
 	private static void WriteFile( string filePath, Dictionary<string, CredentialEntry> dict )
 	{
-		string? dir = Path.GetDirectoryName( filePath );
-		string tempPath = string.IsNullOrEmpty( dir )
-			? $"{filePath}.{Guid.NewGuid():N}.tmp"
-			: Path.Combine( dir, $"{Path.GetFileName( filePath )}.{Guid.NewGuid():N}.tmp" );
 		try
 		{
-			if( !string.IsNullOrEmpty( dir ) )
-				Directory.CreateDirectory( dir );
 			string json = JsonSerializer.Serialize( dict, CredentialJsonContext.Default.DictionaryStringCredentialEntry );
 			byte[] payload = OperatingSystem.IsWindows()
 				? ProtectWindowsOrFallback( json )
 				: Encrypt( json );
-
-			FileStreamOptions options = new()
-			{
-				Mode = FileMode.CreateNew,
-				Access = FileAccess.Write,
-				Share = FileShare.None,
-			};
-			if( !OperatingSystem.IsWindows() )
-				options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-
-			using( FileStream stream = new( tempPath, options ) )
-			{
-				stream.Write( payload );
-				stream.Flush( flushToDisk: true );
-			}
-
-			if( OperatingSystem.IsWindows() )
-				TrySetWindowsUserOnlyAcl( tempPath );
-			else
-				File.SetUnixFileMode( tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
-
-			File.Move( tempPath, filePath, overwrite: true );
-
+			UnixFileMode? mode = OperatingSystem.IsWindows() ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+			Action<string>? prepareTemp = OperatingSystem.IsWindows() ? TrySetWindowsUserOnlyAcl : null;
+			AtomicFileStore.WriteAtomic( filePath, payload, flushToDisk: true, unixMode: mode, prepareTempFile: prepareTemp );
 			if( OperatingSystem.IsWindows() )
 				TrySetWindowsUserOnlyAcl( filePath );
 		}
 		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
 		{
 			HackLogger.Error( "Credentials", $"Could not write fallback credential store '{filePath}': {e.Message}", e );
-		}
-		finally
-		{
-			FileOps.TryDelete( tempPath );
 		}
 	}
 
@@ -334,4 +291,68 @@ public static unsafe partial class CrossPlatformCredentialManager
 		int ivLength = aes.BlockSize / 8;
 		return Encoding.UTF8.GetString( aes.DecryptCbc( encrypted.AsSpan( ivLength ), encrypted.AsSpan( 0, ivLength ) ) );
 	}
+}
+
+/// <summary>
+/// The Windows Credential Manager (generic credentials, target name as given). Works for packaged and
+/// unpackaged apps; credentials saved by earlier versions are found under the same target.
+/// </summary>
+[SupportedOSPlatform( "windows5.1.2600" )]
+internal sealed class WindowsCredentialStore : ICredentialStore
+{
+	public string Name => "Windows Credential Manager";
+
+	public StoredCredential? Read( string target )
+	{
+		if( string.IsNullOrEmpty( target ) )
+			return null;
+		try
+		{
+			return CredentialManager.ReadCredential( target, CredentialType.Generic ) is { } c ? new( c.UserName, c.Password ) : null;
+		}
+		catch( Exception e )
+		{
+			CredentialLog.Warn( Name, "read", e.Message );
+			return null;
+		}
+	}
+
+	public bool Write( string target, string userName, string password )
+	{
+		if( string.IsNullOrEmpty( target ) || userName is null || password is null )
+			return false;
+		try
+		{
+			CredentialManager.WriteCredential( target, userName, password, CredentialPersistence.LocalMachine );
+			return true;
+		}
+		catch( Exception e )
+		{
+			CredentialLog.Warn( Name, "write", e.Message );
+			return false;
+		}
+	}
+
+	public bool Delete( string target )
+	{
+		if( string.IsNullOrEmpty( target ) )
+			return false;
+		try
+		{
+			if( CredentialManager.ReadCredential( target, CredentialType.Generic ) is not null )
+				CredentialManager.DeleteCredential( target, CredentialType.Generic );
+			return true;
+		}
+		catch( Exception e )
+		{
+			CredentialLog.Warn( Name, "delete", e.Message );
+			return false;
+		}
+	}
+}
+
+internal static class CredentialLog
+{
+	public static void Warn( string store, string action, string message )
+		=> HackLogger.Warn( "Credentials", $"{store} could not {action}: {message}" );
 }

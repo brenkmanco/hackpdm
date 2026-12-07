@@ -110,37 +110,36 @@ public static class HackLogger
 		int maxRetainedFiles = DefaultMaxRetainedFiles )
 	{
 		lock( Gate )
-		{
-			_logDirectoryOverride = logDirectory;
-			_cachedLogDir = null;
-			_cachedDayKey = 0;
-			_cachedBasePath = null;
-			_cachedFileBytes = 0;
-			_maxFileBytes = Math.Max( 1024, maxFileBytes );
-			_maxRetainedFiles = Math.Max( 1, maxRetainedFiles );
-			_prunedOnStart = false;
-			Volatile.Write( ref _configEpoch, _configEpoch + 1 );
-			if( minimumLevel is { } level )
-				MinimumLevel = level;
-		}
+			ResetConfigLocked( logDirectory, Math.Max( 1024, maxFileBytes ), Math.Max( 1, maxRetainedFiles ), minimumLevel );
 	}
 
 	public static void ResetToDefaults()
 	{
 		lock( Gate )
 		{
-			_logDirectoryOverride = null;
-			_cachedLogDir = null;
-			_cachedDayKey = 0;
-			_cachedBasePath = null;
-			_cachedFileBytes = 0;
-			_maxFileBytes = DefaultMaxFileBytes;
-			_maxRetainedFiles = DefaultMaxRetainedFiles;
-			_prunedOnStart = false;
-			Volatile.Write( ref _configEpoch, _configEpoch + 1 );
-			MinimumLevel = ResolveDefaultLevel();
+			ResetConfigLocked( null, DefaultMaxFileBytes, DefaultMaxRetainedFiles, ResolveDefaultLevel() );
 			Volatile.Write( ref _recentErrorCount, 0 );
 		}
+	}
+
+	private static void ResetConfigLocked( string? logDirectory, long maxFileBytes, int maxRetainedFiles, HackLogLevel? minimumLevel )
+	{
+		_logDirectoryOverride = logDirectory;
+		InvalidateFileCache();
+		_maxFileBytes = maxFileBytes;
+		_maxRetainedFiles = maxRetainedFiles;
+		_prunedOnStart = false;
+		Volatile.Write( ref _configEpoch, _configEpoch + 1 );
+		if( minimumLevel is { } level )
+			MinimumLevel = level;
+	}
+
+	private static void InvalidateFileCache()
+	{
+		_cachedLogDir = null;
+		_cachedDayKey = 0;
+		_cachedBasePath = null;
+		_cachedFileBytes = 0;
 	}
 
 	public static Task FlushAsync( CancellationToken token = default )
@@ -389,10 +388,8 @@ public static class HackLogger
 				if( dirChanged )
 				{
 					Directory.CreateDirectory( dir );
+					InvalidateFileCache();
 					_cachedLogDir = dir;
-					_cachedDayKey = 0;
-					_cachedBasePath = null;
-					_cachedFileBytes = 0;
 				}
 				bool needsPrune = false;
 				if( !_prunedOnStart )
@@ -429,10 +426,7 @@ public static class HackLogger
 			}
 			catch
 			{
-				_cachedLogDir = null;
-				_cachedDayKey = 0;
-				_cachedBasePath = null;
-				_cachedFileBytes = 0;
+				InvalidateFileCache();
 			}
 		}
 	}
@@ -468,33 +462,27 @@ public static class HackLogger
 	}
 
 	private static void PruneOldLogs( string dir )
-	{
-		FileInfo[] files = new DirectoryInfo( dir )
+		=> PruneFiles( new DirectoryInfo( dir )
 			.GetFiles( "hackpdm-*.log" )
-			.OrderByDescending( f => f.LastWriteTimeUtc )
-			.ThenByDescending( f => ParseLogSortKey( f.Name ).DateKey )
-			.ThenByDescending( f => ParseLogSortKey( f.Name ).Rotation )
-			.ThenByDescending( f => f.Name, StringComparer.Ordinal )
-			.ToArray();
-
-		for( int i = _maxRetainedFiles; i < files.Length; i++ )
-		{
-			try { files[ i ].Delete(); }
-			catch { }
-		}
-	}
+			.OrderByDescending( static f => f.LastWriteTimeUtc )
+			.ThenByDescending( static f => ParseLogSortKey( f.Name ).DateKey )
+			.ThenByDescending( static f => ParseLogSortKey( f.Name ).Rotation )
+			.ThenByDescending( static f => f.Name, StringComparer.Ordinal ) );
 
 	private static void PruneCrashDumps( string dir )
-	{
-		FileInfo[] files = new DirectoryInfo( dir )
+		=> PruneFiles( new DirectoryInfo( dir )
 			.GetFiles( "crash-*.log" )
-			.OrderByDescending( f => f.LastWriteTimeUtc )
-			.ThenByDescending( f => f.Name, StringComparer.Ordinal )
-			.ToArray();
+			.OrderByDescending( static f => f.LastWriteTimeUtc )
+			.ThenByDescending( static f => f.Name, StringComparer.Ordinal ) );
 
-		for( int i = _maxRetainedFiles; i < files.Length; i++ )
+	private static void PruneFiles( IEnumerable<FileInfo> orderedFiles )
+	{
+		int index = 0;
+		foreach( FileInfo file in orderedFiles )
 		{
-			try { files[ i ].Delete(); }
+			if( index++ < _maxRetainedFiles )
+				continue;
+			try { file.Delete(); }
 			catch { }
 		}
 	}

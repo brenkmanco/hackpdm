@@ -130,7 +130,6 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 		return SearchVault( name, segments, token );
 	}
 
-	/// <summary>Follows <paramref name="segments"/> under <paramref name="root"/>, matching each name case-insensitively.</summary>
 	private static string? Find( string root, ReadOnlySpan<string> segments )
 	{
 		if( segments.IsEmpty )
@@ -185,7 +184,7 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 		if( _vaultRoot is null || !Directory.Exists( _vaultRoot ) )
 			return null;
 		Dictionary<string, List<string>> index = Volatile.Read( ref _byName ) ?? GetOrBuildIndex( _vaultRoot, token );
-		if( !index.TryGetValue( name, out var candidates ) || candidates.Count == 0 )
+		if( !index.TryGetValue( name, out List<string>? candidates ) || candidates.Count == 0 )
 			return null;
 		if( candidates.Count == 1 )
 			return candidates[ 0 ];
@@ -211,7 +210,7 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 		{
 			if( _byName is { } existing )
 				return existing;
-			var built = IndexVault( root, token );
+			Dictionary<string, List<string>> built = IndexVault( root, token );
 			Volatile.Write( ref _byName, built );
 			return built;
 		}
@@ -219,14 +218,14 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 
 	private static Dictionary<string, List<string>> IndexVault( string root, CancellationToken token )
 	{
-		var index = new Dictionary<string, List<string>>( StringComparer.OrdinalIgnoreCase );
+		Dictionary<string, List<string>> index = new( StringComparer.OrdinalIgnoreCase );
 		try
 		{
 			foreach( string file in Directory.EnumerateFiles( root, "*.sld*", Recursive ) )
 			{
 				token.ThrowIfCancellationRequested();
 				string name = Path.GetFileName( file );
-				if( !index.TryGetValue( name, out var list ) )
+				if( !index.TryGetValue( name, out List<string>? list ) )
 					index[ name ] = list = [];
 				list.Add( file );
 			}
@@ -237,7 +236,6 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 		return index;
 	}
 
-	/// <summary>How many folders directly above the file name the two paths have in common.</summary>
 	private static int SharedParentFolders( string[] a, string[] b )
 	{
 		int count = 0;

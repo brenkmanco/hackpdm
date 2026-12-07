@@ -1,11 +1,10 @@
-using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Text.Json.Serialization;
 
 namespace HackPDM.Core.Theming;
 
 /// <summary>The color presets: they color every window, page, dialog and the dependency graph.</summary>
-[JsonConverter( typeof( PaletteNameJsonConverter ) )]
+[JsonConverter( typeof( SafeEnumJsonConverter<PaletteName> ) )]
 public enum PaletteName
 {
 	Dark,
@@ -101,7 +100,7 @@ public static class ThemePresets
 	[
 		new( FormName.Compact, nameof( FormName.Compact ), "Small corners, tight rows and boxes: the most on screen",
 			CompactDensity: true, ControlCornerRadius: 2, OverlayCornerRadius: 4, PanelCornerRadius: 6, PanelBorderThickness: 1, AccentPanels: false ),
-		new( FormName.Default, nameof( FormName.Default ), "The standard HackPDM look, as designed in Penpot",
+		new( FormName.Default, nameof( FormName.Default ), "The standard HackPDM look",
 			CompactDensity: false, ControlCornerRadius: 4, OverlayCornerRadius: 8, PanelCornerRadius: 16, PanelBorderThickness: 1, AccentPanels: false ),
 		new( FormName.Modern, nameof( FormName.Modern ), "Roomy controls, rounder corners, thin borders",
 			CompactDensity: false, ControlCornerRadius: 8, OverlayCornerRadius: 12, PanelCornerRadius: 20, PanelBorderThickness: 1, AccentPanels: false ),

@@ -61,24 +61,7 @@ public static class GraphFilter
 		foreach( (Dictionary<int, List<int>> outward, bool forward) in Sides( graph, direction, byId ) )
 			WalkSide( graph.Roots, outward, forward, limits, byId, keep, allowed );
 
-		// a root the server did not send back still has no node; only keep nodes that exist
-		List<GraphNode> nodes = new( keep.Count );
-		for( int i = 0; i < graph.Nodes.Count; i++ )
-			if( keep.Contains( graph.Nodes[ i ].Id ) )
-				nodes.Add( graph.Nodes[ i ] );
-
-		List<GraphEdge> edges = [];
-		for( int i = 0; i < graph.Edges.Count; i++ )
-		{
-			GraphEdge e = graph.Edges[ i ];
-			if( !keep.Contains( e.Parent ) || !keep.Contains( e.Child ) )
-				continue;
-			// a breadth cutoff also hides the extra links of a file that is shown through another file
-			if( limits.MaxBreadth > 0 && !allowed.Contains( e ) )
-				continue;
-			edges.Add( e );
-		}
-		return graph with { Nodes = nodes, Edges = edges };
+		return FilterGraph( graph, keep, limits.MaxBreadth > 0 ? allowed : null );
 	}
 
 	/// <summary>
@@ -107,12 +90,28 @@ public static class GraphFilter
 		foreach( int id in present )
 			keep.Add( id );
 
-		List<GraphNode> nodes = [ .. graph.Nodes.Where( n => keep.Contains( n.Id ) ) ];
-		List<GraphEdge> edges = [ .. graph.Edges.Where( e => keep.Contains( e.Parent ) && keep.Contains( e.Child ) ) ];
-		return graph with { Nodes = nodes, Edges = edges };
+		return FilterGraph( graph, keep );
 	}
 
 	// ------------------------------------------------------------------ helpers
+
+	private static DependencyGraph FilterGraph( DependencyGraph graph, HashSet<int> keep, HashSet<GraphEdge>? allowedEdges = null )
+	{
+		List<GraphNode> nodes = new( keep.Count );
+		for( int i = 0; i < graph.Nodes.Count; i++ )
+		{
+			if( keep.Contains( graph.Nodes[ i ].Id ) )
+				nodes.Add( graph.Nodes[ i ] );
+		}
+		List<GraphEdge> edges = [];
+		for( int i = 0; i < graph.Edges.Count; i++ )
+		{
+			GraphEdge e = graph.Edges[ i ];
+			if( keep.Contains( e.Parent ) && keep.Contains( e.Child ) && ( allowedEdges is null || allowedEdges.Contains( e ) ) )
+				edges.Add( e );
+		}
+		return graph with { Nodes = nodes, Edges = edges };
+	}
 
 	private static Dictionary<int, GraphNode> Index( DependencyGraph graph )
 	{
@@ -131,6 +130,14 @@ public static class GraphFilter
 			yield return (Adjacency( graph, byId, forward: false ), false);
 	}
 
+	private static void AddAdj( Dictionary<int, List<int>> map, int key, int value, bool dedup = false )
+	{
+		if( !map.TryGetValue( key, out List<int>? list ) )
+			map[ key ] = list = [];
+		if( !dedup || !list.Contains( value ) )
+			list.Add( value );
+	}
+
 	private static Dictionary<int, List<int>> Adjacency( DependencyGraph graph, Dictionary<int, GraphNode> byId, bool forward )
 	{
 		Dictionary<int, List<int>> adj = [];
@@ -139,11 +146,7 @@ public static class GraphFilter
 			GraphEdge e = graph.Edges[ i ];
 			if( e.Parent == e.Child || !byId.ContainsKey( e.Parent ) || !byId.ContainsKey( e.Child ) )
 				continue;
-			int from = forward ? e.Parent : e.Child, to = forward ? e.Child : e.Parent;
-			if( !adj.TryGetValue( from, out List<int>? list ) )
-				adj[ from ] = list = [];
-			if( !list.Contains( to ) )
-				list.Add( to );
+			AddAdj( adj, forward ? e.Parent : e.Child, forward ? e.Child : e.Parent, dedup: true );
 		}
 		foreach( List<int> list in adj.Values )
 			list.Sort( ( a, b ) =>
@@ -157,13 +160,11 @@ public static class GraphFilter
 	private static Dictionary<int, List<int>> Reverse( Dictionary<int, List<int>> adj )
 	{
 		Dictionary<int, List<int>> rev = [];
-		foreach( var (from, tos) in adj )
+		foreach( (int from, List<int> tos) in adj )
+		{
 			foreach( int to in tos )
-			{
-				if( !rev.TryGetValue( to, out List<int>? list ) )
-					rev[ to ] = list = [];
-				list.Add( from );
-			}
+				AddAdj( rev, to, from );
+		}
 		return rev;
 	}
 
@@ -228,9 +229,7 @@ public static class GraphFilter
 				allowed.Add( forward ? new GraphEdge( id, n ) : new GraphEdge( n, id ) );
 				if( !depth.TryAdd( n, d + 1 ) )
 					continue;
-				if( !treeChildren.TryGetValue( id, out List<int>? kids ) )
-					treeChildren[ id ] = kids = [];
-				kids.Add( n );
+				AddAdj( treeChildren, id, n );
 				queue.Enqueue( n );
 				order.Add( n );
 			}

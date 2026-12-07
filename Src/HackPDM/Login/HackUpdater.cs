@@ -49,15 +49,12 @@ internal static class HackUpdater
 				UpdateInfo? mandatoryUpdate = GetServerUpdateInfo( isMandatory: true );
 				if( mandatoryUpdate is not null )
 				{
-					if( await AppComposition.Dialogs.ShowMessageAsync(
-							$"{check.Reason}\n" +
-							"Access is denied until you update HackPDM to a compatible version.\n\n" +
-							"Download and install the published version now?",
-							"Version Mismatch — Update Required",
-							MessageBoxButtons.YesNo, MessageBoxIcon.Warning ) == DialogResult.Yes )
-					{
-						await InstallUpdateAsync( mandatoryUpdate, token );
-					}
+					await PromptInstallAsync(
+						mandatoryUpdate,
+						$"{check.Reason}\nAccess is denied until you update HackPDM to a compatible version.\n\nDownload and install the published version now?",
+						"Version Mismatch — Update Required",
+						MessageBoxIcon.Warning,
+						token );
 				}
 				else
 				{
@@ -78,18 +75,22 @@ internal static class HackUpdater
 			{
 				_promptedRecommendedThisSession = true;
 				HackLogger.Info( "Updater", $"Recommended client update {serverUpdate.Version} available from server (current {ClientUpdate.CurrentText})." );
-				if( await AppComposition.Dialogs.ShowMessageAsync(
-						$"A newer version of HackPDM ({serverUpdate.Version}) is available (you are running {ClientUpdate.CurrentText}).\n\n" +
-						"Download and install the update now?",
-						"HackPDM Update Available",
-						MessageBoxButtons.YesNo, MessageBoxIcon.Information ) == DialogResult.Yes )
-				{
-					await InstallUpdateAsync( serverUpdate, token );
-				}
+				await PromptInstallAsync(
+					serverUpdate,
+					$"A newer version of HackPDM ({serverUpdate.Version}) is available (you are running {ClientUpdate.CurrentText}).\n\nDownload and install the update now?",
+					"HackPDM Update Available",
+					MessageBoxIcon.Information,
+					token );
 			}
 		}
 
 		return true;
+	}
+
+	private static async Task PromptInstallAsync( UpdateInfo update, string message, string caption, MessageBoxIcon icon, CancellationToken token )
+	{
+		if( await AppComposition.Dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.YesNo, icon ) == DialogResult.Yes )
+			await InstallUpdateAsync( update, token );
 	}
 
 	public static async Task<Result<UpdateInfo?>> CheckForUpdateAsync( bool allowGitHubFallback = true, CancellationToken token = default )

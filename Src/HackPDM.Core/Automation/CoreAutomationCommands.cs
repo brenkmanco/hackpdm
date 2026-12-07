@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
@@ -119,9 +121,14 @@ public static partial class CoreAutomationCommands
 					outcome = new OperationOutcome( false, true, false );
 				}
 			}
-			try { services.AfterStateChange?.Invoke(); }
-			catch { }
-			var log = ctx.Registry.Events.Since( startSeq, 500, "status.log" ).Select( e => e.Payload ).ToList();
+			try
+			{
+				services.AfterStateChange?.Invoke();
+			}
+			catch
+			{
+			}
+			List<JsonNode?> log = ctx.Registry.Events.Since( startSeq, 500, "status.log" ).Select( e => e.Payload ).ToList();
 			return new
 			{
 				completedWithoutErrors = outcome.CompletedWithoutErrors && error is null,
@@ -142,6 +149,46 @@ public static partial class CoreAutomationCommands
 				error,
 			} );
 		}
+	}
+
+	private static SchemaBuilder AddDialogsArg( SchemaBuilder s, bool withEnum = true )
+		=> s.String( "dialogs", DialogsArgDescription, @default: "auto_ok", @enum: withEnum ? (string[])[ "auto_ok", "auto_accept", "auto_decline", "show" ] : null );
+
+	private static SchemaBuilder AddEntryIdsArg( SchemaBuilder s, string description, bool required = false )
+		=> s.IntegerArray( "entry_ids", description, required: required, minItems: 1 );
+
+	private static SchemaBuilder AddPathArg( SchemaBuilder s, string description, bool required = false )
+		=> s.String( "path", description, required: required );
+
+	private static SchemaBuilder AddLimitArg( SchemaBuilder s, int @default, string description, int? max = null )
+		=> s.Integer( "limit", description, @default: @default, minimum: 1, maximum: max );
+
+	private static SchemaBuilder AddModelArg( SchemaBuilder s, string description = "Technical model name" )
+		=> s.String( "model", description, required: true );
+
+	private static SchemaBuilder AddContextArg( SchemaBuilder s, string description = "Odoo context" )
+		=> s.Object( "context", description );
+
+	private static SchemaBuilder AddDomainArg( SchemaBuilder s, string description = "Odoo domain; default []" )
+		=> s.Array( "domain", description );
+
+	private static SchemaBuilder AddIdsArg( SchemaBuilder s )
+		=> s.IntegerArray( "ids", "Record ids", required: true, minItems: 1 );
+
+	private static async Task<object?> RunLockedAsync( AutomationArgs a, AutomationContext ctx, CoreAutomationServices services, string operationName, Func<IPdmWorkflowService, Task> operation, object? subject, CancellationToken token )
+	{
+		IPdmWorkflowService wf = services.Workflow();
+		wf.OperationLock.ThrowIfLockedByOther( operationName );
+		return await RunOperationAsync( a, ctx, services, () => operation( wf ), subject, token, operationName ).ConfigureAwait( false );
+	}
+
+	private static async Task<(T Result, object Outcome)> RunLockedAsync<T>( AutomationArgs a, AutomationContext ctx, CoreAutomationServices services, string operationName, Func<IPdmWorkflowService, Task<T>> operation, object? subject, CancellationToken token )
+	{
+		IPdmWorkflowService wf = services.Workflow();
+		wf.OperationLock.ThrowIfLockedByOther( operationName );
+		T result = default!;
+		object outcome = await RunOperationAsync( a, ctx, services, async () => result = await operation( wf ).ConfigureAwait( false ), subject, token, operationName ).ConfigureAwait( false );
+		return ( result, outcome );
 	}
 
 	private static T Unwrap<T>( Result<T> result )

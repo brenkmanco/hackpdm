@@ -247,17 +247,8 @@ internal sealed class TransferProgressModel
 				if( token is long tok )
 				{
 					// S3-20: Reject stale/unknown tokens so an older or unregistered token never clears an active op.
-					if( !_activeTokens.Remove( tok ) )
+					if( !TryDeactivateTokenLocked( tok, out bool hasMore ) || hasMore )
 						return (false, false);
-
-					if( _activeTokens.Count > 0 )
-					{
-						if( _activeToken == tok )
-							_activeToken = _activeTokens[ ^1 ];
-						return (false, false);
-					}
-
-					_activeToken = tok;
 				}
 				else
 				{
@@ -267,13 +258,7 @@ internal sealed class TransferProgressModel
 
 				changed = _isInProcess;
 				_isInProcess = false;
-				_canPause = false;
-				_pauseState = OperationPauseState.None;
-				_pausedAtTick = 0;
-				_wasDownloadActiveBeforePause = false;
-				_wasUploadActiveBeforePause = false;
-				_downloadRate.EndTransfer();
-				_uploadRate.EndTransfer();
+				ClearPauseAndRatesLocked();
 				stopRate = TakeStopRateTimerLocked();
 				return (changed, stopRate);
 			}
@@ -298,12 +283,7 @@ internal sealed class TransferProgressModel
 			if( wasIdle )
 			{
 				// S3-09: clear stale counters/rates from prior operation so indeterminate ops don't show 100%
-				_maxCount = 0;
-				_processCounter = 0;
-				_skipCounter = 0;
-				_totalProcessed = 0;
-				_downloadedBytes = 0;
-				_uploadedBytes = 0;
+				ResetCountersLocked( maxCount: 0 );
 				_lastOutcome = OperationOutcome.None;
 				if( _outerScopeDepth == 0 )
 				{
@@ -314,9 +294,6 @@ internal sealed class TransferProgressModel
 				_pausedAtTick = 0;
 				_wasDownloadActiveBeforePause = false;
 				_wasUploadActiveBeforePause = false;
-				_downloadRate.Reset();
-				_uploadRate.Reset();
-				ResetEtaStateLocked( total: 0 );
 				stopRate = TakeStopRateTimerLocked();
 			}
 		}
@@ -372,33 +349,17 @@ internal sealed class TransferProgressModel
 		bool stopRate = false;
 		lock( _gate )
 		{
-			if( !_activeTokens.Remove( expectedToken ) )
+			if( !TryDeactivateTokenLocked( expectedToken, out bool hasMore ) || hasMore )
 				return (false, false);
 
-			if( _activeTokens.Count > 0 )
-			{
-				if( _activeToken == expectedToken )
-					_activeToken = _activeTokens[ ^1 ];
-				return (false, false);
-			}
-
-			_activeToken = expectedToken;
 			if( cancelled )
 				_opWasCancelled = true;
 			if( _isInProcess )
 			{
 				_isInProcess = false;
-				_canPause = false;
-				_pauseState = OperationPauseState.None;
-				_pausedAtTick = 0;
-				_wasDownloadActiveBeforePause = false;
-				_wasUploadActiveBeforePause = false;
-				_downloadRate.EndTransfer();
-				_uploadRate.EndTransfer();
+				ClearPauseAndRatesLocked();
 				stopRate = TakeStopRateTimerLocked();
-				_lastOutcome = _opWasCancelled
-					? OperationOutcome.Cancelled
-					: _opErrorCount > 0 ? OperationOutcome.Failed : OperationOutcome.Succeeded;
+				_lastOutcome = ComputeOutcomeLocked();
 				changed = true;
 			}
 		}
@@ -413,16 +374,11 @@ internal sealed class TransferProgressModel
 			if( _isInProcess )
 				return (false, false);
 			_activeTokens.Clear();
-			( _maxCount, _processCounter, _skipCounter, _totalProcessed ) = ( 0, 0, 0, 0 );
-			_downloadedBytes = 0;
-			_uploadedBytes = 0;
+			ResetCountersLocked( maxCount: 0 );
 			_opWarningCount = 0;
 			_opErrorCount = 0;
 			_opWasCancelled = false;
 			_lastOutcome = OperationOutcome.None;
-			ResetEtaStateLocked( total: 0 );
-			_downloadRate.Reset();
-			_uploadRate.Reset();
 			stopRate = TakeStopRateTimerLocked();
 		}
 		return (true, stopRate);
@@ -430,150 +386,166 @@ internal sealed class TransferProgressModel
 
 	public bool ResetProgress( int total, long? expectedToken = null )
 	{
-		bool stopRate;
 		lock( _gate )
 		{
-			if( expectedToken is long t && t != _activeToken )
+			if( !IsExpectedTokenLocked( expectedToken ) )
 				return false;
-			( _maxCount, _processCounter, _skipCounter, _totalProcessed ) = ( Math.Max( 0, total ), 0, 0, 0 );
-			_downloadedBytes = 0;
-			_uploadedBytes = 0;
-			ResetEtaStateLocked( _maxCount );
-			_downloadRate.Reset();
-			_uploadRate.Reset();
-			stopRate = TakeStopRateTimerLocked();
+			ResetCountersLocked( Math.Max( 0, total ) );
+			return TakeStopRateTimerLocked();
 		}
-		return stopRate;
 	}
 
 	public bool RestoreProgress( int total, int processed, int skipped, long downloadedBytes, long? expectedToken = null )
 	{
-		bool stopRate;
 		lock( _gate )
 		{
-			if( expectedToken is long t && t != _activeToken )
+			if( !IsExpectedTokenLocked( expectedToken ) )
 				return false;
-			_maxCount = Math.Max( 0, total );
-			_processCounter = Math.Max( 0, processed );
-			_skipCounter = Math.Max( 0, skipped );
-			_totalProcessed = _processCounter + _skipCounter;
-			_downloadedBytes = Math.Max( 0, downloadedBytes );
-			_uploadedBytes = 0;
-			ResetEtaStateLocked( _maxCount );
+			ResetCountersLocked( Math.Max( 0, total ), Math.Max( 0, processed ), Math.Max( 0, skipped ), Math.Max( 0, downloadedBytes ) );
 			_lastEtaSampleProcessed = _totalProcessed;
-			_downloadRate.Reset();
-			_uploadRate.Reset();
-			stopRate = TakeStopRateTimerLocked();
+			return TakeStopRateTimerLocked();
 		}
-		return stopRate;
 	}
 
 	public bool BeginDownloadTransfer( bool allowTimer, long? expectedToken = null )
-	{
-		lock( _gate )
-		{
-			if( expectedToken is long t && t != _activeToken )
-				return false;
-			_downloadRate.BeginTransfer();
-			return allowTimer && TakeStartRateTimerLocked();
-		}
-	}
+		=> BeginTransferCore( _downloadRate, allowTimer, expectedToken );
 
 	public bool EndDownloadTransfer( long? expectedToken = null )
+		=> EndTransferCore( _downloadRate, expectedToken );
+
+	public bool BeginUploadTransfer( bool allowTimer, long? expectedToken = null )
+		=> BeginTransferCore( _uploadRate, allowTimer, expectedToken );
+
+	public bool EndUploadTransfer( long? expectedToken = null )
+		=> EndTransferCore( _uploadRate, expectedToken );
+
+	public (bool Accepted, bool StartTimer) AddDownloadedBytes( long bytes, bool allowTimer, long? expectedToken = null )
+		=> AddBytesCore( ref _downloadedBytes, ref _sessionDownloadedBytes, _downloadRate, bytes, allowTimer, expectedToken );
+
+	public (bool Accepted, bool StartTimer) AddUploadedBytes( long bytes, bool allowTimer, long? expectedToken = null )
+		=> AddBytesCore( ref _uploadedBytes, ref _sessionUploadedBytes, _uploadRate, bytes, allowTimer, expectedToken );
+
+	public bool Advance( int processed, int skipped, long? expectedToken = null )
+		=> UpdateProcessedLocked( expectedToken, processed, skipped, additive: true );
+
+	public bool SetProcessed( int processed, long? expectedToken = null )
+		=> UpdateProcessedLocked( expectedToken, processed, skipped: 0, additive: false );
+
+	private bool UpdateProcessedLocked( long? expectedToken, int processed, int skipped, bool additive )
 	{
 		lock( _gate )
 		{
-			if( expectedToken is long t && t != _activeToken )
+			if( !IsExpectedTokenLocked( expectedToken ) )
 				return false;
-			_downloadRate.EndTransfer();
-			return TakeStopRateTimerLocked();
+			EnsureProgressStartTickLocked();
+			_processCounter = additive ? _processCounter + processed : processed;
+			if( additive )
+				_skipCounter += skipped;
+			_totalProcessed = _processCounter + _skipCounter;
+			return true;
 		}
 	}
 
-	public bool BeginUploadTransfer( bool allowTimer, long? expectedToken = null )
+	private bool IsExpectedTokenLocked( long? expectedToken )
+		=> expectedToken is not long t || t == _activeToken;
+
+	private bool TryDeactivateTokenLocked( long token, out bool hasMoreActive )
+	{
+		if( !_activeTokens.Remove( token ) )
+		{
+			hasMoreActive = false;
+			return false;
+		}
+		if( _activeTokens.Count > 0 )
+		{
+			if( _activeToken == token )
+				_activeToken = _activeTokens[ ^1 ];
+			hasMoreActive = true;
+			return true;
+		}
+		_activeToken = token;
+		hasMoreActive = false;
+		return true;
+	}
+
+	private OperationOutcome ComputeOutcomeLocked()
+		=> _opWasCancelled
+			? OperationOutcome.Cancelled
+			: _opErrorCount > 0 ? OperationOutcome.Failed : OperationOutcome.Succeeded;
+
+	private bool BeginTransferCore( TransferRateTracker rate, bool allowTimer, long? expectedToken )
 	{
 		lock( _gate )
 		{
-			if( expectedToken is long t && t != _activeToken )
+			if( !IsExpectedTokenLocked( expectedToken ) )
 				return false;
-			_uploadRate.BeginTransfer();
+			rate.BeginTransfer();
 			return allowTimer && TakeStartRateTimerLocked();
 		}
 	}
 
-	public bool EndUploadTransfer( long? expectedToken = null )
+	private bool EndTransferCore( TransferRateTracker rate, long? expectedToken )
 	{
 		lock( _gate )
 		{
-			if( expectedToken is long t && t != _activeToken )
+			if( !IsExpectedTokenLocked( expectedToken ) )
 				return false;
-			_uploadRate.EndTransfer();
+			rate.EndTransfer();
 			return TakeStopRateTimerLocked();
 		}
 	}
 
-	public (bool Accepted, bool StartTimer) AddDownloadedBytes( long bytes, bool allowTimer, long? expectedToken = null )
+	private (bool Accepted, bool StartTimer) AddBytesCore(
+		ref long opBytes,
+		ref long sessionBytes,
+		TransferRateTracker rate,
+		long bytes,
+		bool allowTimer,
+		long? expectedToken )
 	{
 		if( bytes <= 0 )
 			return (false, false);
 		lock( _gate )
 		{
-			if( expectedToken is long t && t != _activeToken )
+			if( !IsExpectedTokenLocked( expectedToken ) )
 				return (false, false);
-			_downloadedBytes += bytes;
-			_sessionDownloadedBytes += bytes;
-			_downloadRate.AddBytes( bytes );
+			opBytes += bytes;
+			sessionBytes += bytes;
+			rate.AddBytes( bytes );
 			return (true, allowTimer && TakeStartRateTimerLocked());
 		}
 	}
 
-	public (bool Accepted, bool StartTimer) AddUploadedBytes( long bytes, bool allowTimer, long? expectedToken = null )
+	private void ClearPauseAndRatesLocked()
 	{
-		if( bytes <= 0 )
-			return (false, false);
-		lock( _gate )
-		{
-			if( expectedToken is long t && t != _activeToken )
-				return (false, false);
-			_uploadedBytes += bytes;
-			_sessionUploadedBytes += bytes;
-			_uploadRate.AddBytes( bytes );
-			return (true, allowTimer && TakeStartRateTimerLocked());
-		}
+		_canPause = false;
+		_pauseState = OperationPauseState.None;
+		_pausedAtTick = 0;
+		_wasDownloadActiveBeforePause = false;
+		_wasUploadActiveBeforePause = false;
+		_downloadRate.EndTransfer();
+		_uploadRate.EndTransfer();
 	}
 
-	public bool Advance( int processed, int skipped, long? expectedToken = null )
+	private void ResetCountersLocked( int maxCount, int processed = 0, int skipped = 0, long downloadedBytes = 0 )
 	{
-		lock( _gate )
-		{
-			if( expectedToken is long t && t != _activeToken )
-				return false;
-			if( _progressStartTick == 0 && _maxCount > 0 )
-			{
-				_progressStartTick = _getTimestamp();
-				_lastEtaSampleTick = _progressStartTick;
-			}
-			_processCounter += processed;
-			_skipCounter += skipped;
-			_totalProcessed = _processCounter + _skipCounter;
-			return true;
-		}
+		_maxCount = maxCount;
+		_processCounter = processed;
+		_skipCounter = skipped;
+		_totalProcessed = processed + skipped;
+		_downloadedBytes = downloadedBytes;
+		_uploadedBytes = 0;
+		ResetEtaStateLocked( _maxCount );
+		_downloadRate.Reset();
+		_uploadRate.Reset();
 	}
 
-	public bool SetProcessed( int processed, long? expectedToken = null )
+	private void EnsureProgressStartTickLocked()
 	{
-		lock( _gate )
+		if( _progressStartTick == 0 && _maxCount > 0 )
 		{
-			if( expectedToken is long t && t != _activeToken )
-				return false;
-			if( _progressStartTick == 0 && _maxCount > 0 )
-			{
-				_progressStartTick = _getTimestamp();
-				_lastEtaSampleTick = _progressStartTick;
-			}
-			_processCounter = processed;
-			_totalProcessed = _processCounter + _skipCounter;
-			return true;
+			_progressStartTick = _getTimestamp();
+			_lastEtaSampleTick = _progressStartTick;
 		}
 	}
 
@@ -585,44 +557,28 @@ internal sealed class TransferProgressModel
 		lock( _gate )
 		{
 			long completedToken;
+			bool hasMoreActive = false;
 			if( expectedToken is long expected )
 			{
-				if( !_activeTokens.Remove( expected ) )
+				if( !TryDeactivateTokenLocked( expected, out hasMoreActive ) )
 					return (false, false, 0, false);
-
 				completedToken = expected;
-				if( wasCancelled )
-					_opWasCancelled = true;
-				if( hasErrors )
-					_opErrorCount = Math.Max( _opErrorCount, 1 );
-
-				if( _activeTokens.Count > 0 )
-				{
-					if( _activeToken == expected )
-						_activeToken = _activeTokens[ ^1 ];
-					return (true, _isInProcess, completedToken, false);
-				}
-
-				_activeToken = expected;
 			}
 			else
 			{
 				_activeTokens.Clear();
 				completedToken = _activeToken;
-				if( wasCancelled )
-					_opWasCancelled = true;
-				if( hasErrors )
-					_opErrorCount = Math.Max( _opErrorCount, 1 );
 			}
 
-			bool wasInProcess = _isInProcess;
+			if( wasCancelled )
+				_opWasCancelled = true;
+			if( hasErrors )
+				_opErrorCount = Math.Max( _opErrorCount, 1 );
+			if( hasMoreActive )
+				return (true, _isInProcess, completedToken, false);
 
-			if( _opWasCancelled )
-				_lastOutcome = OperationOutcome.Cancelled;
-			else if( _opErrorCount > 0 )
-				_lastOutcome = OperationOutcome.Failed;
-			else
-				_lastOutcome = OperationOutcome.Succeeded;
+			bool wasInProcess = _isInProcess;
+			_lastOutcome = ComputeOutcomeLocked();
 
 			// S3-09: Only mark 100% on genuine non-cancelled, error-free completion.
 			if( _lastOutcome == OperationOutcome.Succeeded )
@@ -632,14 +588,8 @@ internal sealed class TransferProgressModel
 			}
 
 			_isInProcess = false;
-			_canPause = false;
-			_pauseState = OperationPauseState.None;
-			_pausedAtTick = 0;
-			_wasDownloadActiveBeforePause = false;
-			_wasUploadActiveBeforePause = false;
 			_emaItemsPerSec = 0;
-			_downloadRate.EndTransfer();
-			_uploadRate.EndTransfer();
+			ClearPauseAndRatesLocked();
 			bool stopTimer = TakeStopRateTimerLocked();
 			return (true, wasInProcess, completedToken, stopTimer);
 		}
@@ -731,13 +681,9 @@ internal sealed class TransferProgressModel
 		float fullPercent = snap.MaxCount > 0 ? Math.Clamp( snap.TotalProcessed / (float)snap.MaxCount * 100f, 0f, 100f ) : 0f;
 		string progressText = $"({fullPercent:f2}%)\n{snap.TotalProcessed} / {snap.MaxCount}";
 		string skippedText = $"({snap.SkipCounter}) Skipped";
-		string downloadedText = dlSpeed.Length > 0
-			? $"Downloaded: {ByteSize.Format( snap.DownloadedBytes )} ({dlSpeed})"
-			: $"Downloaded: {ByteSize.Format( snap.DownloadedBytes )}";
+		string downloadedText = FormatTransferText( "Downloaded", snap.DownloadedBytes, dlSpeed );
 		string sessionDownloadedText = $"Session Downloaded: {ByteSize.Format( snap.SessionDownloadedBytes )}";
-		string uploadedText = ulSpeed.Length > 0
-			? $"Uploaded: {ByteSize.Format( snap.UploadedBytes )} ({ulSpeed})"
-			: $"Uploaded: {ByteSize.Format( snap.UploadedBytes )}";
+		string uploadedText = FormatTransferText( "Uploaded", snap.UploadedBytes, ulSpeed );
 		string sessionUploadedText = $"Session Uploaded: {ByteSize.Format( snap.SessionUploadedBytes )}";
 		string processingSummaryText = FormatProcessingSummary( snap.IsInProcess, snap.PauseState, snap.MaxCount, snap.TotalProcessed, statusCount, snap.LastOutcome );
 		bool hasEta = snap.EtaText.Length > 0;
@@ -776,10 +722,14 @@ internal sealed class TransferProgressModel
 	{
 		if( !isInProcess )
 		{
-			if( lastOutcome == OperationOutcome.Cancelled )
-				return statusCount > 0 ? $"Cancelled ({statusCount} ops)" : "Cancelled";
-			if( lastOutcome == OperationOutcome.Failed )
-				return statusCount > 0 ? $"Failed ({statusCount} ops)" : "Failed";
+			string? outcome = lastOutcome switch
+			{
+				OperationOutcome.Cancelled => "Cancelled",
+				OperationOutcome.Failed => "Failed",
+				_ => null,
+			};
+			if( outcome is not null )
+				return statusCount > 0 ? $"{outcome} ({statusCount} ops)" : outcome;
 			return statusCount > 0 ? $"{statusCount} ops" : "Idle";
 		}
 		if( pauseState == OperationPauseState.Paused )
@@ -806,6 +756,9 @@ internal sealed class TransferProgressModel
 		int remMin = minutes % 60;
 		return hours < 24 ? $"ETA {hours}h {remMin:D2}m" : "ETA >24h";
 	}
+
+	private static string FormatTransferText( string label, long bytes, string speed )
+		=> speed.Length > 0 ? $"{label}: {ByteSize.Format( bytes )} ({speed})" : $"{label}: {ByteSize.Format( bytes )}";
 
 	private bool TakeStartRateTimerLocked()
 	{

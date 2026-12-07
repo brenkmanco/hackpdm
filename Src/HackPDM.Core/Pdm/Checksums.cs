@@ -58,4 +58,16 @@ public static class Checksums
 
 	public static bool Matches( string? path, string? expected, ChecksumType type = ChecksumType.Sha1 )
 		=> OfFile( path, type ) is { Length: > 0 } actual && string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase );
+
+	internal static bool IsHexDigest( ReadOnlySpan<char> hex, int expectedLength )
+	{
+		if( hex.Length != expectedLength )
+			return false;
+		for( int i = 0; i < hex.Length; i++ )
+		{
+			if( !Uri.IsHexDigit( hex[ i ] ) )
+				return false;
+		}
+		return true;
+	}
 }

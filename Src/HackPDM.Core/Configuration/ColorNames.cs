@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Frozen;
 using System.Globalization;
 
@@ -78,23 +77,16 @@ public static class ColorNames
 		if (s[0] == '#')
 		{
 			ReadOnlySpan<char> hex = s[1..];
-			if (hex.Length == 3 && uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rgb))
+			if (hex.Length is not (3 or 6 or 8) || !uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint value))
+				return false;
+			if (hex.Length == 3)
 			{
-				uint r = (rgb >> 8) & 0xF, g = (rgb >> 4) & 0xF, b = rgb & 0xF;
+				uint r = (value >> 8) & 0xF, g = (value >> 4) & 0xF, b = value & 0xF;
 				argb = 0xFF000000u | (r << 20) | (r << 16) | (g << 12) | (g << 8) | (b << 4) | b;
 				return true;
 			}
-			if (hex.Length == 6 && uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rrggbb))
-			{
-				argb = 0xFF000000u | rrggbb;
-				return true;
-			}
-			if (hex.Length == 8 && uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint aarrggbb))
-			{
-				argb = aarrggbb;
-				return true;
-			}
-			return false;
+			argb = hex.Length == 6 ? (0xFF000000u | value) : value;
+			return true;
 		}
 		return ByName.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(s, out argb);
 	}

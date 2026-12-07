@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -176,7 +177,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 
 	public void Set<T>( string key, T value )
 	{
-		if( value is null || ( value is JsonElement je && je.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ) )
+		if( IsNullOrUndefined( value ) )
 		{
 			Remove( key );
 			return;
@@ -189,9 +190,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			version = ++_stateVersion;
 			_dirtyChanges[ key ] = ( element, version );
 		}
-		string? error = WriteSnapshot( version );
-		if( error is not null )
-			ErrorOccurred?.Invoke( error );
+		FlushSnapshot( version );
 	}
 
 	public void SetMany( IEnumerable<KeyValuePair<string, object?>> values )
@@ -215,11 +214,8 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 				changed = true;
 			}
 		}
-		if( !changed )
-			return;
-		string? error = WriteSnapshot( version );
-		if( error is not null )
-			ErrorOccurred?.Invoke( error );
+		if( changed )
+			FlushSnapshot( version );
 	}
 
 	public bool Contains( string key )
@@ -241,11 +237,8 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 				removed = true;
 			}
 		}
-		if( !removed )
-			return;
-		string? error = WriteSnapshot( version );
-		if( error is not null )
-			ErrorOccurred?.Invoke( error );
+		if( removed )
+			FlushSnapshot( version );
 	}
 
 	public int ImportMissing( IEnumerable<KeyValuePair<string, object?>> values )
@@ -273,10 +266,19 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 					_dirtyChanges[ k ] = ( el, version );
 			}
 		}
-		if( added > 0 && WriteSnapshot( version ) is { } error )
-			ErrorOccurred?.Invoke( error );
+		if( added > 0 )
+			FlushSnapshot( version );
 		return added;
 	}
+
+	private void FlushSnapshot( long version )
+	{
+		if( WriteSnapshot( version ) is { } error )
+			ErrorOccurred?.Invoke( error );
+	}
+
+	private static bool IsNullOrUndefined<T>( [NotNullWhen( false )] T value )
+		=> value is null || ( value is JsonElement je && je.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined );
 
 	/// <summary>Returns <paramref name="value"/> as <typeparamref name="T"/>, which is either <typeparamref name="TValue"/> or its nullable form.</summary>
 	private static T? FromValue<T, TValue>( TValue value ) where TValue : struct
@@ -301,7 +303,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		List<(string Key, JsonElement? Element)> updates = [];
 		foreach( var (key, value) in values )
 		{
-			if( value is null || ( value is JsonElement je && je.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ) )
+			if( IsNullOrUndefined( value ) )
 			{
 				updates.Add( ( key, null ) );
 				continue;
@@ -370,27 +372,15 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	{
 		writeProtected = false;
 		diskStamp = GetFileStamp( filePath );
-		try
+		if( File.Exists( filePath ) )
 		{
-			if( File.Exists( filePath ) )
-			{
-				using FileStream stream = File.OpenRead( filePath );
-				using JsonDocument doc = JsonDocument.Parse( stream );
-				if( doc.RootElement.ValueKind != JsonValueKind.Object )
-					throw new JsonException( $"Expected JSON object root, found {doc.RootElement.ValueKind}." );
+			if( TryReadJsonObject( filePath, out Dictionary<string, JsonElement>? values, out Exception? error, out _ ) )
+				return values!;
 
-				Dictionary<string, JsonElement> values = new( StringComparer.Ordinal );
-				foreach( JsonProperty prop in doc.RootElement.EnumerateObject() )
-					values[ prop.Name ] = prop.Value.Clone();
-				return values;
-			}
-		}
-		catch( Exception e ) when( e is JsonException or IOException or UnauthorizedAccessException )
-		{
-			string msg = $"Settings file '{filePath}' could not be read ({e.Message}); starting with defaults.";
+			string msg = $"Settings file '{filePath}' could not be read ({error!.Message}); starting with defaults.";
 			errors.Add( msg );
-			HackLogger.Warn( "Settings", msg, e );
-			bool backedUp = TryBackUp( filePath ) || HasUnreadableBackup( filePath );
+			HackLogger.Warn( "Settings", msg, error );
+			bool backedUp = AtomicFileStore.TryBackUp( filePath ) is not null || AtomicFileStore.HasBackup( filePath );
 			if( !backedUp && File.Exists( filePath ) )
 			{
 				writeProtected = true;
@@ -398,39 +388,6 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			}
 		}
 		return new( StringComparer.Ordinal );
-	}
-
-	private static bool TryBackUp( string filePath )
-	{
-		try
-		{
-			string backupPath = $"{filePath}.unreadable-{DateTime.Now:yyyyMMdd-HHmmss}";
-			if( File.Exists( backupPath ) )
-				backupPath = $"{backupPath}-{Guid.NewGuid():N}";
-			File.Copy( filePath, backupPath, overwrite: false );
-			return true;
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
-			return false;
-		}
-	}
-
-	private static bool HasUnreadableBackup( string filePath )
-	{
-		try
-		{
-			string? dir = Path.GetDirectoryName( filePath );
-			string fileName = Path.GetFileName( filePath );
-			if( string.IsNullOrEmpty( dir ) || !Directory.Exists( dir ) )
-				return false;
-			foreach( string _ in Directory.EnumerateFiles( dir, $"{fileName}.unreadable-*" ) )
-				return true;
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
-		}
-		return false;
 	}
 
 	private static FileStamp GetFileStamp( string filePath )
@@ -448,38 +405,37 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		}
 	}
 
-	private static bool TryReadExternalValues(
+	private static bool TryReadJsonObject(
 		string filePath,
 		out Dictionary<string, JsonElement>? values,
-		out Exception? ioError,
+		out Exception? error,
 		out bool isCorruptJson )
 	{
 		values = null;
-		ioError = null;
+		error = null;
 		isCorruptJson = false;
 		try
 		{
 			using FileStream stream = File.OpenRead( filePath );
 			using JsonDocument doc = JsonDocument.Parse( stream );
 			if( doc.RootElement.ValueKind != JsonValueKind.Object )
-			{
-				isCorruptJson = true;
-				return false;
-			}
+				throw new JsonException( $"Expected JSON object root, found {doc.RootElement.ValueKind}." );
+
 			Dictionary<string, JsonElement> parsed = new( StringComparer.Ordinal );
 			foreach( JsonProperty prop in doc.RootElement.EnumerateObject() )
 				parsed[ prop.Name ] = prop.Value.Clone();
 			values = parsed;
 			return true;
 		}
-		catch( JsonException )
+		catch( JsonException e )
 		{
+			error = e;
 			isCorruptJson = true;
 			return false;
 		}
 		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
 		{
-			ioError = e;
+			error = e;
 			return false;
 		}
 	}
@@ -577,7 +533,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 				long currentEpoch = Volatile.Read( ref _syncState.WriteEpoch );
 				if( currentStamp.Exists && ( currentStamp != _lastDiskStamp || currentEpoch != _lastSyncEpoch ) )
 				{
-					if( TryReadExternalValues( FilePath, out Dictionary<string, JsonElement>? externalValues, out Exception? ioError, out bool isCorruptJson ) )
+					if( TryReadJsonObject( FilePath, out Dictionary<string, JsonElement>? externalValues, out Exception? readError, out bool isCorruptJson ) )
 					{
 						lock( _gate )
 						{
@@ -593,11 +549,11 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 							}
 						}
 					}
-					else if( ioError is not null )
+					else if( !isCorruptJson && readError is not null )
 					{
-						return RecordWriteError( ioError );
+						return RecordWriteError( readError );
 					}
-					else if( isCorruptJson && !TryBackUp( FilePath ) && !HasUnreadableBackup( FilePath ) )
+					else if( isCorruptJson && AtomicFileStore.TryBackUp( FilePath ) is null && !AtomicFileStore.HasBackup( FilePath ) )
 					{
 						_unreadableFileProtected = true;
 						return RecordUnreadableProtectionError();
@@ -672,9 +628,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			return RecordUnreadableProtectionError();
 		try
 		{
-			if( Path.GetDirectoryName( FilePath ) is { Length: > 0 } dir )
-				Directory.CreateDirectory( dir );
-			FileOps.WriteAtomic( FilePath, payload, flushToDisk: true );
+			AtomicFileStore.WriteAtomic( FilePath, payload, flushToDisk: true );
 			return null;
 		}
 		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )

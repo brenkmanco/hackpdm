@@ -20,9 +20,6 @@ internal static class GraphCrossingMinimizer
 		int minGlobalCol,
 		Dictionary<int, int> globalLayerToCol )
 	{
-		string LabelOf( int v ) => isDummy[ v ] ? "" : allNodes[ realIds[ v ] ].Name;
-		int SortKeyId( int v ) => isDummy[ v ] ? int.MaxValue - v : realIds[ v ];
-
 		int CompareVerts( int a, int b )
 		{
 			bool da = isDummy[ a ];
@@ -35,11 +32,13 @@ internal static class GraphCrossingMinimizer
 				int rb = rootOrder.GetValueOrDefault( realIds[ b ], int.MaxValue );
 				if( ra != rb )
 					return ra.CompareTo( rb );
-				int nameCmp = StringComparer.OrdinalIgnoreCase.Compare( LabelOf( a ), LabelOf( b ) );
+				int nameCmp = StringComparer.OrdinalIgnoreCase.Compare( allNodes[ realIds[ a ] ].Name, allNodes[ realIds[ b ] ].Name );
 				if( nameCmp != 0 )
 					return nameCmp;
 			}
-			return SortKeyId( a ).CompareTo( SortKeyId( b ) );
+			int keyA = da ? int.MaxValue - a : realIds[ a ];
+			int keyB = db ? int.MaxValue - b : realIds[ b ];
+			return keyA.CompareTo( keyB );
 		}
 
 		// DFS pre-order starting from roots (gives 0 crossings immediately on trees and readable sibling order)
@@ -84,16 +83,9 @@ internal static class GraphCrossingMinimizer
 				columns[ vertCol[ u ] ].Add( u );
 
 				next.Clear();
-				if( direction == GraphDirection.Parents )
-				{
-					next.AddRange( leftAdj[ u ] );
-					next.AddRange( rightAdj[ u ] );
-				}
-				else
-				{
-					next.AddRange( rightAdj[ u ] );
-					next.AddRange( leftAdj[ u ] );
-				}
+				bool parentsFirst = direction == GraphDirection.Parents;
+				next.AddRange( parentsFirst ? leftAdj[ u ] : rightAdj[ u ] );
+				next.AddRange( parentsFirst ? rightAdj[ u ] : leftAdj[ u ] );
 				next.Sort( CompareVerts );
 				for( int i = next.Count - 1; i >= 0; i-- )
 				{
@@ -138,16 +130,12 @@ internal static class GraphCrossingMinimizer
 		for( int sweep = 0; sweep < MaxCrossingSweeps; sweep++ )
 		{
 			bool rightward = ( sweep % 2 == 0 ) == startRightward;
-			if( rightward )
-			{
-				for( int c = 1; c < columns.Length; c++ )
-					ReorderColumnByMedian( columns[ c ], leftAdj, pos, movableScratch, slotsScratch, neighborScratch );
-			}
-			else
-			{
-				for( int c = columns.Length - 2; c >= 0; c-- )
-					ReorderColumnByMedian( columns[ c ], rightAdj, pos, movableScratch, slotsScratch, neighborScratch );
-			}
+			int start = rightward ? 1 : columns.Length - 2;
+			int end = rightward ? columns.Length : -1;
+			int step = rightward ? 1 : -1;
+			List<List<int>> refAdj = rightward ? leftAdj : rightAdj;
+			for( int c = start; c != end; c += step )
+				ReorderColumnByMedian( columns[ c ], refAdj, pos, movableScratch, slotsScratch, neighborScratch );
 
 			TransposePass( columns, rightAdj, leftAdj, pos );
 

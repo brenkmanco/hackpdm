@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 
 using HackPDM.Core.Configuration;
@@ -78,23 +77,9 @@ public static class VersionFileService
 	}
 
 	public static string? LocalDirectory( this HpVersion version )
-	{
-		if( version.windows_complete_name is { Length: > 0 } full )
-		{
-			string? abs = PwaPaths.ToAbsolute( full );
-			return abs is not null && Path.GetDirectoryName( abs ) is { Length: > 0 } dir ? dir : null;
-		}
-		string vault = PwaPaths.Vault;
-		if( string.IsNullOrWhiteSpace( vault ) )
-			return null;
-		string rel = ( version.WinPathway ?? "" )
-			.Replace( '\\', Path.DirectorySeparatorChar )
-			.Replace( '/', Path.DirectorySeparatorChar )
-			.TrimStart( Path.DirectorySeparatorChar );
-		if( Path.IsPathRooted( rel ) || PwaPaths.ContainsTraversalSegment( rel ) )
-			return null;
-		return PwaPaths.ResolveRelativeInRoot( vault, rel, matchExistingCase: true, allowRoot: true );
-	}
+		=> version.windows_complete_name is { Length: > 0 } full
+			? ( PwaPaths.ToAbsolute( full ) is { } abs && Path.GetDirectoryName( abs ) is { Length: > 0 } dir ? dir : null )
+			: PwaPaths.ResolveVaultSubpath( version.WinPathway ?? "", fileName: null, allowRoot: true );
 
 	public static async Task<bool> DownloadFileAsync( this HpVersion version, CancellationToken token = default )
 		=> version.LocalDirectory() is { } localDir
@@ -129,7 +114,7 @@ public static class VersionFileService
 			bool moved = await LocalFileWriter.WriteFromFileInRootAsync( large, temp.Value, allowedRoot ).ConfigureAwait( false );
 			if( !moved )
 			{
-				FileOps.TryDelete( temp.Value );
+				AtomicFileStore.TryDelete( temp.Value );
 				return false;
 			}
 			return true;
@@ -214,23 +199,15 @@ public static class VersionFileService
 				} );
 
 			List<HpVersion> failed = [];
-			for( int i = 0; i < failedSlots.Length; i++ )
+			List<HpVersion> ready = [];
+			List<(HpVersion Version, string LocalPath, string LocalChecksum)> conflictList = [];
+			for( int i = 0; i < versionList.Length; i++ )
 			{
 				if( failedSlots[ i ] is { } f )
 					failed.Add( f );
-			}
-
-			List<HpVersion> ready = [];
-			for( int i = 0; i < readySlots.Length; i++ )
-			{
-				if( readySlots[ i ] is { } r )
+				else if( readySlots[ i ] is { } r )
 					ready.Add( r );
-			}
-
-			List<(HpVersion Version, string LocalPath, string LocalChecksum)> conflictList = [];
-			for( int i = 0; i < conflictSlots.Length; i++ )
-			{
-				if( conflictSlots[ i ] is { } c )
+				else if( conflictSlots[ i ] is { } c )
 					conflictList.Add( c );
 			}
 

@@ -63,12 +63,8 @@ public static class DeleteOperations
 
 		if( ids.Count == 1 )
 		{
-			string error = written.Error ?? "refused by the server";
 			foreach( HpEntry entry in entries )
-			{
-				entry.LastError = written.Error;
-				log?.Invoke( StatusMessage.ERROR, $"Could not mark {entry.name} {( deleted ? "deleted" : "restored" )}: {error}" );
-			}
+				MarkFailed( entry, written.Error );
 			return false;
 		}
 
@@ -87,11 +83,15 @@ public static class DeleteOperations
 			else
 			{
 				allSucceeded = false;
-				entry.LastError = single.Error;
-				string error = single.Error ?? "refused by the server";
-				log?.Invoke( StatusMessage.ERROR, $"Could not mark {entry.name} {( deleted ? "deleted" : "restored" )}: {error}" );
+				MarkFailed( entry, single.Error );
 			}
 		}
 		return allSucceeded;
+
+		void MarkFailed( HpEntry entry, string? error )
+		{
+			entry.LastError = error;
+			log?.Invoke( StatusMessage.ERROR, $"Could not mark {entry.name} {( deleted ? "deleted" : "restored" )}: {error ?? "refused by the server"}" );
+		}
 	}
 }

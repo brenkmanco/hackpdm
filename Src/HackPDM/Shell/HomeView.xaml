@@ -8,19 +8,10 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
 
-    <Grid KeyDown="HomeView_KeyDown">
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="80" />
-            <ColumnDefinition Width="*" />
-        </Grid.ColumnDefinitions>
+    <Grid ColumnDefinitions="80,*" KeyDown="HomeView_KeyDown">
 
-        <!--  Navigation rail (Penpot: Navigation rail): labeled destinations, the Search and Status drawers, Settings  -->
-        <Grid x:Name="NavRail" Padding="0,8,0,12">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
+        <!--  Navigation rail: labeled destinations, the Search and Status drawers, Settings  -->
+        <Grid x:Name="NavRail" Padding="0,8,0,12" RowDefinitions="Auto,*,Auto">
             <Button
                 x:Name="RailBackButton"
                 Margin="0,0,0,8"
@@ -115,22 +106,14 @@
                     BorderBrush="{StaticResource HackPanelStrokeBrush}"
                     BorderThickness="1,0,0,0"
                     Visibility="Collapsed">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
+                    <Grid RowDefinitions="Auto,*">
                         <Border
                             x:Name="SearchDrawerHeader"
                             Grid.Row="0"
                             Padding="16,4,8,4"
                             BorderBrush="{ThemeResource OutlineVariantBrush}"
                             BorderThickness="0,0,0,1">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
+                            <Grid ColumnDefinitions="*,Auto">
                                 <StackPanel
                                     Grid.Column="0"
                                     VerticalAlignment="Center"
@@ -147,28 +130,16 @@
                                     VerticalAlignment="Center"
                                     Orientation="Horizontal"
                                     Spacing="2">
-                                    <Button
-                                        Style="{StaticResource PaneIconButtonStyle}"
-                                        Click="SwitchSearchMinimal_Click"
-                                        ToolTipService.ToolTip="Switch to minimal search bar">
+                                    <Button Style="{StaticResource PaneIconButtonStyle}" Click="SwitchSearchMinimal_Click" ToolTipService.ToolTip="Switch to minimal search bar">
                                         <FontIcon FontSize="13" Glyph="&#xE73F;" />
                                     </Button>
-                                    <Button
-                                        Style="{StaticResource PaneIconButtonStyle}"
-                                        Click="SwapSearchSide_Click"
-                                        ToolTipService.ToolTip="Move Search Left or Right">
+                                    <Button Style="{StaticResource PaneIconButtonStyle}" Click="SwapSearchSide_Click" ToolTipService.ToolTip="Move Search Left or Right">
                                         <FontIcon FontSize="13" Glyph="&#xE8AB;" />
                                     </Button>
-                                    <Button
-                                        Style="{StaticResource PaneIconButtonStyle}"
-                                        Click="DetachSearch_Click"
-                                        ToolTipService.ToolTip="Detach Search into separate window">
+                                    <Button Style="{StaticResource PaneIconButtonStyle}" Click="DetachSearch_Click" ToolTipService.ToolTip="Detach Search into separate window">
                                         <FontIcon FontSize="13" Glyph="&#xE8A7;" />
                                     </Button>
-                                    <Button
-                                        Style="{StaticResource PaneIconButtonStyle}"
-                                        Click="CloseSearchDrawer_Click"
-                                        ToolTipService.ToolTip="Close Search panel">
+                                    <Button Style="{StaticResource PaneIconButtonStyle}" Click="CloseSearchDrawer_Click" ToolTipService.ToolTip="Close Search panel">
                                         <FontIcon FontSize="14" Glyph="&#xE711;" />
                                     </Button>
                                 </StackPanel>
@@ -190,16 +161,10 @@
                                 Orientation="Horizontal"
                                 Spacing="2"
                                 Visibility="Collapsed">
-                                <Button
-                                    Style="{StaticResource PaneIconButtonStyle}"
-                                    Click="DetachSearch_Click"
-                                    ToolTipService.ToolTip="Detach Search into separate window">
+                                <Button Style="{StaticResource PaneIconButtonStyle}" Click="DetachSearch_Click" ToolTipService.ToolTip="Detach Search into separate window">
                                     <FontIcon FontSize="13" Glyph="&#xE8A7;" />
                                 </Button>
-                                <Button
-                                    Style="{StaticResource PaneIconButtonStyle}"
-                                    Click="CloseSearchDrawer_Click"
-                                    ToolTipService.ToolTip="Close Search bar">
+                                <Button Style="{StaticResource PaneIconButtonStyle}" Click="CloseSearchDrawer_Click" ToolTipService.ToolTip="Close Search bar">
                                     <FontIcon FontSize="14" Glyph="&#xE711;" />
                                 </Button>
                             </StackPanel>
@@ -225,22 +190,14 @@
                 BorderBrush="{StaticResource HackPanelStrokeBrush}"
                 BorderThickness="0,1,0,0"
                 Visibility="Collapsed">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
+                <Grid RowDefinitions="Auto,*">
                     <Border
                         x:Name="StatusDrawerHeader"
                         Grid.Row="0"
                         Padding="16,4,8,4"
                         BorderBrush="{ThemeResource OutlineVariantBrush}"
                         BorderThickness="0,0,0,1">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                        <Grid ColumnDefinitions="*,Auto">
                             <StackPanel
                                 Grid.Column="0"
                                 VerticalAlignment="Center"
@@ -257,22 +214,13 @@
                                 VerticalAlignment="Center"
                                 Orientation="Horizontal"
                                 Spacing="2">
-                                <Button
-                                    Style="{StaticResource PaneIconButtonStyle}"
-                                    Click="SwitchStatusMinimal_Click"
-                                    ToolTipService.ToolTip="Switch to minimal status category bar">
+                                <Button Style="{StaticResource PaneIconButtonStyle}" Click="SwitchStatusMinimal_Click" ToolTipService.ToolTip="Switch to minimal status category bar">
                                     <FontIcon FontSize="13" Glyph="&#xE73F;" />
                                 </Button>
-                                <Button
-                                    Style="{StaticResource PaneIconButtonStyle}"
-                                    Click="DetachStatus_Click"
-                                    ToolTipService.ToolTip="Detach Status Log into separate window">
+                                <Button Style="{StaticResource PaneIconButtonStyle}" Click="DetachStatus_Click" ToolTipService.ToolTip="Detach Status Log into separate window">
                                     <FontIcon FontSize="13" Glyph="&#xE8A7;" />
                                 </Button>
-                                <Button
-                                    Style="{StaticResource PaneIconButtonStyle}"
-                                    Click="CloseStatusDrawer_Click"
-                                    ToolTipService.ToolTip="Hide Status Log panel">
+                                <Button Style="{StaticResource PaneIconButtonStyle}" Click="CloseStatusDrawer_Click" ToolTipService.ToolTip="Hide Status Log panel">
                                     <FontIcon FontSize="14" Glyph="&#xE711;" />
                                 </Button>
                             </StackPanel>
@@ -294,16 +242,10 @@
                             Orientation="Horizontal"
                             Spacing="2"
                             Visibility="Collapsed">
-                            <Button
-                                Style="{StaticResource PaneIconButtonStyle}"
-                                Click="DetachStatus_Click"
-                                ToolTipService.ToolTip="Detach Status bar into separate window">
+                            <Button Style="{StaticResource PaneIconButtonStyle}" Click="DetachStatus_Click" ToolTipService.ToolTip="Detach Status bar into separate window">
                                 <FontIcon FontSize="13" Glyph="&#xE8A7;" />
                             </Button>
-                            <Button
-                                Style="{StaticResource PaneIconButtonStyle}"
-                                Click="CloseStatusDrawer_Click"
-                                ToolTipService.ToolTip="Hide Status bar">
+                            <Button Style="{StaticResource PaneIconButtonStyle}" Click="CloseStatusDrawer_Click" ToolTipService.ToolTip="Hide Status bar">
                                 <FontIcon FontSize="14" Glyph="&#xE711;" />
                             </Button>
                         </StackPanel>

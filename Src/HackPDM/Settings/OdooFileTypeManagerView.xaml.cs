@@ -39,14 +39,11 @@ public sealed partial class OdooFileTypeManagerView : Page
 		_ = ViewModel.LoadFromCacheAsync();
 	}
 
-	private void OnUnloaded( object sender, RoutedEventArgs e )
-	{
-		DetachWindowClosed();
-		ViewModel.Detach();
-		ViewModel.CancelPendingOperations();
-	}
+	private void OnUnloaded( object sender, RoutedEventArgs e ) => Cleanup();
 
-	private void OnHostWindowClosed( object sender, WindowEventArgs args )
+	private void OnHostWindowClosed( object sender, WindowEventArgs args ) => Cleanup();
+
+	private void Cleanup()
 	{
 		DetachWindowClosed();
 		ViewModel.Detach();

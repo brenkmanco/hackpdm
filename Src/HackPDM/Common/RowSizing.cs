@@ -56,7 +56,7 @@ public sealed partial class GroupedEntryColumnWidths : ObservableObject
 /// </summary>
 public static class RowSizing
 {
-	/// <summary>How much shorter a table's minimum row is than its row height (the Penpot table: 32 and 36).</summary>
+	/// <summary>How much shorter a table's minimum row is than its row height (32 and 36).</summary>
 	private const double TableMinGap = 4;
 
 	private static readonly List<WeakReference<FrameworkElement>> Rows = [];

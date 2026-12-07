@@ -80,17 +80,8 @@ internal sealed class DirectoryTreeViewController(
 	public TreeViewNode? LastSelectedNode { get; set; }
 	public Task? TreeSelectionTask { get; private set; }
 
-	public async Task OnTreeLoadedAsync( DirectoryNode root )
-	{
-		if( isLeft() )
-			return;
-
-		(CancellationTokenSource _, CancellationTokenSource? linked, CancellationToken token) = CtsHelper.BeginLinked( ref _treeRebuildCts, leaveCts );
-		using CancellationTokenSource? linkedGuard = linked;
-		if( token.IsCancellationRequested )
-			return;
-
-		try
+	public Task OnTreeLoadedAsync( DirectoryNode root )
+		=> RunTreeRebuildAsync( async token =>
 		{
 			long elapsed = Environment.TickCount64 - _lastTreeRebuildTick;
 			if( _fullTreeRoot is not null && elapsed < TreeRebuildCooldownMs && dispatcherQueue is not null )
@@ -103,40 +94,37 @@ internal sealed class DirectoryTreeViewController(
 
 			_fullTreeRoot = root;
 			await RebuildDisplayedTreeCoreAsync( controls.FilterBox.Text, token );
+		}, "Rebuilding directory tree" );
+
+	public Task RebuildDisplayedTreeAsync( string? filterText, int debounceMs )
+		=> RunTreeRebuildAsync( async token =>
+		{
+			if( debounceMs > 0 )
+				await Task.Delay( debounceMs, token );
+			if( isLeft() || token.IsCancellationRequested )
+				return;
+			await RebuildDisplayedTreeCoreAsync( filterText, token );
+		}, "Filtering directory tree" );
+
+	private async Task RunTreeRebuildAsync( Func<CancellationToken, Task> work, string actionName )
+	{
+		if( isLeft() )
+			return;
+
+		(CancellationTokenSource _, CancellationTokenSource? linked, CancellationToken token) = CtsHelper.BeginLinked( ref _treeRebuildCts, leaveCts );
+		using CancellationTokenSource? linkedGuard = linked;
+		if( token.IsCancellationRequested )
+			return;
+
+		try
+		{
+			await work( token );
 		}
 		catch( OperationCanceledException ) { }
 		catch( ObjectDisposedException ) { }
 		catch( Exception ex )
 		{
-			HackLogger.Warn( "FileManager", $"Rebuilding directory tree failed: {ex.Message}", ex );
-		}
-	}
-
-	public Task RebuildDisplayedTreeAsync( string? filterText, int debounceMs )
-	{
-		if( isLeft() )
-			return Task.CompletedTask;
-
-		(CancellationTokenSource _, CancellationTokenSource? linked, CancellationToken token) = CtsHelper.BeginLinked( ref _treeRebuildCts, leaveCts );
-		return RunAsync();
-
-		async Task RunAsync()
-		{
-			using CancellationTokenSource? linkedGuard = linked;
-			try
-			{
-				if( debounceMs > 0 )
-					await Task.Delay( debounceMs, token );
-				if( isLeft() || token.IsCancellationRequested )
-					return;
-				await RebuildDisplayedTreeCoreAsync( filterText, token );
-			}
-			catch( OperationCanceledException ) { }
-			catch( ObjectDisposedException ) { }
-			catch( Exception ex )
-			{
-				HackLogger.Warn( "FileManager", $"Filtering directory tree failed: {ex.Message}", ex );
-			}
+			HackLogger.Warn( "FileManager", $"{actionName} failed: {ex.Message}", ex );
 		}
 	}
 
@@ -148,7 +136,7 @@ internal sealed class DirectoryTreeViewController(
 
 		string query = filterText?.Trim() ?? string.Empty;
 		bool isFiltering = query.Length > 0;
-		var (plan, shownCount, totalCount) = await viewModel.BuildTreePlanAsync( fullRoot, query, token );
+		(DirectoryTreePlanNode? plan, int shownCount, int totalCount) = await viewModel.BuildTreePlanAsync( fullRoot, query, token );
 		if( isLeft() || token.IsCancellationRequested )
 			return;
 
@@ -480,8 +468,7 @@ internal sealed class DirectoryTreeViewController(
 				_suppressFilterTextChanged = true;
 				try
 				{
-					controls.FilterBox.Text = string.Empty;
-					controls.ClearFilterButton.Visibility = Visibility.Collapsed;
+					HandleClearFilterClick();
 				}
 				finally
 				{

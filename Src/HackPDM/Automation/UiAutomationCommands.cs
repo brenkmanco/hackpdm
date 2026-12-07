@@ -109,28 +109,27 @@ internal static partial class UiAutomationCommands
 				async ( a, _, token ) =>
 				{
 					IDialogService d = AppComposition.Dialogs;
+					bool isStatus = panel == "status";
 					string action = a.RequiredString( "action" ).ToLowerInvariant();
-					Func<Task> run = ( panel, action ) switch
+					await UiThread.RunAsync( () => action switch
 					{
-						( "status", "show" ) => () => { d.ShowStatusWindow(); return Task.CompletedTask; },
-						( "status", "close" ) => () => { d.CloseStatusWindow(); return Task.CompletedTask; },
-						( "status", "toggle" ) => () => { d.ToggleStatusWindow(); return Task.CompletedTask; },
-						( "status", "detach" ) => () => d.DetachStatusWindowAsync( token ),
-						( "status", "dock" ) => () => { d.DockStatusWindow(); return Task.CompletedTask; },
-						( "status", "minimal" ) => () => { d.SetStatusMinimalMode( true ); return Task.CompletedTask; },
-						( "status", "full" ) => () => { d.ShowFullStatusWindow(); return Task.CompletedTask; },
-						( "search", "show" ) => () => { d.ShowSearchWindow(); return Task.CompletedTask; },
-						( "search", "close" ) => () => { d.CloseSearchWindow(); return Task.CompletedTask; },
-						( "search", "toggle" ) => () => { d.ToggleSearchWindow(); return Task.CompletedTask; },
-						( "search", "detach" ) => () => d.DetachSearchWindowAsync( token ),
-						( "search", "dock" ) => () => { d.DockSearchWindow(); return Task.CompletedTask; },
-						( "search", "minimal" ) => () => { d.SetSearchMinimalMode( true ); return Task.CompletedTask; },
-						( "search", "full" ) => () => { d.ShowFullSearchWindow(); return Task.CompletedTask; },
+						"show" => RunSync( isStatus ? d.ShowStatusWindow : d.ShowSearchWindow ),
+						"close" => RunSync( isStatus ? d.CloseStatusWindow : d.CloseSearchWindow ),
+						"toggle" => RunSync( isStatus ? d.ToggleStatusWindow : d.ToggleSearchWindow ),
+						"detach" => isStatus ? d.DetachStatusWindowAsync( token ) : d.DetachSearchWindowAsync( token ),
+						"dock" => RunSync( isStatus ? d.DockStatusWindow : d.DockSearchWindow ),
+						"minimal" => RunSync( () => { if( isStatus ) d.SetStatusMinimalMode( true ); else d.SetSearchMinimalMode( true ); } ),
+						"full" => RunSync( isStatus ? d.ShowFullStatusWindow : d.ShowFullSearchWindow ),
 						_ => throw AutomationArgs.Invalid( "action", "show, close, toggle, detach, dock, minimal or full" ),
-					};
-					await UiThread.RunAsync( run, token );
+					}, token );
 					await Task.Delay( 250, token );
 					return await UiThread.RunAsync( CurrentNav, token );
+
+					static Task RunSync( Action work )
+					{
+						work();
+						return Task.CompletedTask;
+					}
 				} );
 		}
 	}
@@ -449,11 +448,7 @@ internal static partial class UiAutomationCommands
 				.Boolean( "wait", "Wait for an async command to finish", @default: true )
 				.String( "dialogs", DialogsArgDescription, @default: "auto_ok", @enum: [ "auto_ok", "auto_accept", "auto_decline", "show" ] ),
 			UiAct,
-			( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
-			{
-				JsonElement parameter = a.TryGet( "parameter", out JsonElement p ) ? p : default;
-				return ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "command" ), parameter, a.Bool( "wait", true ) );
-			} ) );
+			( a, ctx, token ) => InvokeVmCommandInScopeAsync( a, ctx, token, a.RequiredString( "vm" ), a.RequiredString( "command" ), OptionalJson( a, "parameter" ), a.Bool( "wait", true ) ) );
 
 		r.Register(
 			"vm.call",
@@ -466,11 +461,22 @@ internal static partial class UiAutomationCommands
 				.String( "dialogs", DialogsArgDescription, @default: "auto_ok" ),
 			UiAct,
 			( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
-			{
-				JsonElement args = a.TryGet( "args", out JsonElement x ) ? x : default;
-				return ViewModelAutomation.CallMethodAsync( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "method" ), args );
-			} ) );
+				ViewModelAutomation.CallMethodAsync( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "method" ), OptionalJson( a, "args" ) ) ) );
 	}
+
+	private static Task<object?> InvokeVmCommandInScopeAsync(
+		AutomationArgs a,
+		AutomationContext ctx,
+		CancellationToken token,
+		string vmKey,
+		string command,
+		JsonElement parameter = default,
+		bool wait = true )
+		=> RunInUiScopeAsync( a, ctx, token, () =>
+			ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( vmKey ), command, parameter, wait ) );
+
+	private static JsonElement OptionalJson( AutomationArgs a, string name )
+		=> a.TryGet( name, out JsonElement value ) ? value : default;
 
 	/// <summary>
 	/// Runs UI work with the requested dialog policy active on the UI thread's async flow, and returns its result with

@@ -6,28 +6,19 @@
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:common="using:HackPDM.Common"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	xmlns:rep="using:HackPDM.Core.Services"
 	xmlns:tv="using:WinUI.TableView"
 	Background="{ThemeResource BackgroundBrush}"
-	mc:Ignorable="d pp">
+	mc:Ignorable="d">
 	<!--
-		Material look for this screen, built from the Penpot frames "Login — Light" / "— Dark". Elements marked pp:Id
-		are kept in step with those frames by tools/WyrmpdmSync (see design/README.md). The banner's style and text
-		colors follow the message kind (info / success Secondary Container, warnings Tertiary Container, errors Error
-		Container) and are set in ProfileManagerView.xaml.cs from theme brushes, repainted on theme changes.
+		The banner's style and text colors follow the message kind (info / success Secondary Container,
+		warnings Tertiary Container, errors Error Container) and are set in ProfileManagerView.xaml.cs from theme
+		brushes, repainted on theme changes.
 	-->
-	<Grid Margin="16" RowSpacing="12">
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="*" />
-			<RowDefinition Height="Auto" />
-		</Grid.RowDefinitions>
+	<Grid Margin="16" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12">
 
 		<!--  Active profile card  -->
 		<Border
-			pp:Id="login.profile"
 			Grid.Row="0"
 			Padding="16,12"
 			CornerRadius="{StaticResource HackPanelCornerRadius}"
@@ -35,7 +26,6 @@
 			<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
 				<StackPanel VerticalAlignment="Center" Spacing="2">
 					<TextBlock
-						pp:Id="login.profileLabel"
 						Style="{StaticResource HackCaptionStyle}"
 						Text="Active Profile" />
 					<TextBlock
@@ -45,7 +35,6 @@
 				</StackPanel>
 				<StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
 					<Border
-						pp:Id="login.badge"
 						Padding="12,6"
 						VerticalAlignment="Center"
 						Background="{ThemeResource SecondaryContainerBrush}"
@@ -56,7 +45,6 @@
 							Text="{x:Bind ViewModel.ConnectionBadgeText, Mode=OneWay}" />
 					</Border>
 					<Button
-						pp:Id="login.signOut"
 						VerticalAlignment="Center"
 						Command="{x:Bind ViewModel.LogoutCommand}"
 						Content="Sign Out"
@@ -71,7 +59,6 @@
 			<!--  Result banner (style set in code from the message kind)  -->
 			<Border
 				x:Name="ResultBanner"
-				pp:Id="login.banner"
 				Style="{StaticResource HackBannerInfoStyle}"
 				Visibility="{x:Bind ViewModel.HasBanner, Mode=OneWay}">
 				<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
@@ -134,17 +121,11 @@
 
 		<!--  Status messages pane  -->
 		<Border
-			pp:Id="login.messages"
 			Grid.Row="2"
 			BorderThickness="{StaticResource HackPanelBorderThickness}"
 			CornerRadius="{StaticResource HackPanelCornerRadius}"
 			Style="{StaticResource HackPaneOutlinedStyle}">
-			<Grid>
-				<Grid.RowDefinitions>
-					<RowDefinition Height="Auto" />
-					<RowDefinition Height="*" />
-					<RowDefinition Height="Auto" />
-				</Grid.RowDefinitions>
+			<Grid RowDefinitions="Auto,*,Auto">
 
 				<Grid
 					Grid.Row="0"
@@ -153,7 +134,6 @@
 					ColumnSpacing="12">
 					<StackPanel VerticalAlignment="Center" Spacing="2">
 						<TextBlock
-							pp:Id="login.messagesTitle"
 							Style="{StaticResource HackPaneTitleStyle}"
 							Text="Status Messages" />
 						<TextBlock
@@ -210,33 +190,21 @@
 							<tv:TableViewTemplateColumn Width="86" Header="Time" SortMemberPath="TimestampText">
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:BasicStatusMessage">
-										<TextBlock
-											Padding="4,0"
-											VerticalAlignment="Center"
-											Text="{x:Bind TimestampText}"
-											TextTrimming="CharacterEllipsis" />
+										<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind TimestampText}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>
 							<tv:TableViewTemplateColumn Width="92" Header="Level" SortMemberPath="Status">
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:BasicStatusMessage">
-										<TextBlock
-											Padding="4,0"
-											VerticalAlignment="Center"
-											Text="{x:Bind Status}"
-											TextTrimming="CharacterEllipsis" />
+										<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Status}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>
 							<tv:TableViewTemplateColumn Width="118" Header="Area" SortMemberPath="Category">
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:BasicStatusMessage">
-										<TextBlock
-											Padding="4,0"
-											VerticalAlignment="Center"
-											Text="{x:Bind Category}"
-											TextTrimming="CharacterEllipsis" />
+										<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Category}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
 							</tv:TableViewTemplateColumn>
@@ -244,10 +212,8 @@
 								<tv:TableViewTemplateColumn.CellTemplate>
 									<DataTemplate x:DataType="rep:BasicStatusMessage">
 										<TextBlock
-											Padding="4,0"
-											VerticalAlignment="Center"
+											Style="{StaticResource EntryCellTextBlockStyle}"
 											Text="{x:Bind Message}"
-											TextTrimming="CharacterEllipsis"
 											ToolTipService.ToolTip="{x:Bind Message}" />
 									</DataTemplate>
 								</tv:TableViewTemplateColumn.CellTemplate>
@@ -297,30 +263,21 @@
 		</Border>
 
 		<!--  Actions  -->
-		<Grid Grid.Row="3" ColumnSpacing="8">
-			<Grid.ColumnDefinitions>
-				<ColumnDefinition Width="Auto" />
-				<ColumnDefinition Width="Auto" />
-				<ColumnDefinition Width="*" />
-				<ColumnDefinition Width="Auto" />
-			</Grid.ColumnDefinitions>
+		<Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
 
 			<Button
-				pp:Id="login.configurations"
 				Grid.Column="0"
 				Command="{x:Bind ViewModel.OpenSettingsCommand}"
 				Content="Configurations…"
 				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
 				Style="{StaticResource TextButtonStyle}" />
 			<Button
-				pp:Id="login.test"
 				Grid.Column="1"
 				Command="{x:Bind ViewModel.TestConnectionCommand}"
 				Content="{x:Bind ViewModel.TestConnectionButtonText, Mode=OneWay}"
 				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
 				Style="{StaticResource OutlinedButtonStyle}" />
 			<Button
-				pp:Id="login.signIn"
 				Grid.Column="2"
 				MinWidth="140"
 				HorizontalAlignment="Stretch"

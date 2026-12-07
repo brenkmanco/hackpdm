@@ -18,7 +18,7 @@ using Microsoft.UI.Xaml.Data;
 namespace HackPDM.Settings;
 
 [Bindable]
-public sealed partial class OdooSettingsViewModel : ObservableObject, IDisposable
+public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 {
 	private readonly IDialogService _dialogs;
 	private readonly LoginSession? _session;
@@ -26,10 +26,8 @@ public sealed partial class OdooSettingsViewModel : ObservableObject, IDisposabl
 	private readonly SearchOdooViewModel _search;
 	private readonly Func<Task>? _accountChanged;
 	private readonly Action? _onAuthStateChanged;
-	private readonly IPdmOperationLock? _operationLock;
 	private CancellationTokenSource? _loadCts;
 	private Task? _credentialsLoadTask;
-	private bool _attached;
 	private bool _loadingCredentials;
 	private bool _credentialsLoadSucceeded;
 	private bool _userDirty;
@@ -41,10 +39,6 @@ public sealed partial class OdooSettingsViewModel : ObservableObject, IDisposabl
 	[ObservableProperty] public partial string OdooUser { get; set; }
 	[ObservableProperty] public partial string OdooPass { get; set; }
 	[ObservableProperty] public partial bool OdooUseHttps { get; set; }
-
-	[ObservableProperty]
-	[NotifyCanExecuteChangedFor( nameof( SubmitCommand ) )]
-	public partial bool IsOperationLocked { get; private set; }
 
 	partial void OnOdooUserChanged( string value )
 	{
@@ -66,6 +60,7 @@ public sealed partial class OdooSettingsViewModel : ObservableObject, IDisposabl
 		Func<Task>? accountChanged = null,
 		Action? onAuthStateChanged = null,
 		IPdmOperationLock? operationLock = null )
+		: base( operationLock, attachImmediately: false )
 	{
 		_dialogs = dialogs;
 		_session = session;
@@ -73,8 +68,6 @@ public sealed partial class OdooSettingsViewModel : ObservableObject, IDisposabl
 		_search = search;
 		_accountChanged = accountChanged;
 		_onAuthStateChanged = onAuthStateChanged;
-		_operationLock = operationLock;
-		IsOperationLocked = _operationLock?.IsLocked ?? false;
 		OdooDefaults defaults = OdooDefaults.Instance;
 		OdooAddress = defaults.OdooAddress ?? "";
 		OdooPort = defaults.OdooPort ?? "";
@@ -90,40 +83,14 @@ public sealed partial class OdooSettingsViewModel : ObservableObject, IDisposabl
 		return _credentialsLoadTask = LoadCredentialsCoreAsync( token );
 	}
 
-	public void Attach()
+	protected override void Dispose( bool disposing )
 	{
-		if( _attached )
-			return;
-		if( _operationLock is not null )
-			_operationLock.StateChanged += OnOperationLockStateChanged;
-		_attached = true;
-		IsOperationLocked = _operationLock?.IsLocked ?? false;
+		base.Dispose( disposing );
+		if( disposing )
+			CancelPendingLoads();
 	}
 
-	public void Detach()
-	{
-		if( !_attached )
-			return;
-		if( _operationLock is not null )
-			_operationLock.StateChanged -= OnOperationLockStateChanged;
-		_attached = false;
-	}
-
-	public void Dispose()
-	{
-		Detach();
-		CancelPendingLoads();
-	}
-
-	private void OnOperationLockStateChanged()
-	{
-		if( _attached )
-			UiDispatcher.RunOrPost( () =>
-			{
-				if( _attached )
-					IsOperationLocked = _operationLock?.IsLocked ?? false;
-			} );
-	}
+	protected override void OnOperationLockChanged() => SubmitCommand.NotifyCanExecuteChanged();
 
 	private bool CanSubmit() => !IsOperationLocked;
 
@@ -165,11 +132,8 @@ public sealed partial class OdooSettingsViewModel : ObservableObject, IDisposabl
 	[RelayCommand( CanExecute = nameof( CanSubmit ) )]
 	private async Task SubmitAsync()
 	{
-		if( _operationLock is { IsLocked: true } opLock && !opLock.IsHeldByCurrentFlow )
-		{
-			await _dialogs.ShowMessageAsync( opLock.FormatBusyMessage( "Save Odoo Settings" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+		if( !await EnsureNotOperationLockedAsync( _dialogs, "Save Odoo Settings" ) )
 			return;
-		}
 		try
 		{
 			EndpointValidationResult endpoint = OdooSettingsLogic.ValidateAndNormalizeEndpoint( OdooAddress, OdooPort, OdooUseHttps );
@@ -217,13 +181,11 @@ public sealed partial class OdooSettingsViewModel : ObservableObject, IDisposabl
 			CredentialPersistenceAction credAction;
 			bool? credSaved;
 			string? credError;
-			using( IDisposable? lease = _operationLock?.TryAcquire( "Save Odoo Settings" ) )
+			var (acquired, lease) = await TryAcquireOperationLockAsync( _dialogs, "Save Odoo Settings" );
+			if( !acquired )
+				return;
+			using( lease )
 			{
-				if( _operationLock is not null && lease is null )
-				{
-					await _dialogs.ShowMessageAsync( _operationLock.FormatBusyMessage( "Save Odoo Settings" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
-					return;
-				}
 				(changed, savedUser, credAction, credSaved, credError) = await Task.Run( () =>
 				{
 					OdooDefaults defaults = OdooDefaults.Instance;

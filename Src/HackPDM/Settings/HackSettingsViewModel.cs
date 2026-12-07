@@ -16,21 +16,15 @@ using Microsoft.UI.Xaml.Data;
 namespace HackPDM.Settings;
 
 [Bindable]
-public sealed partial class HackSettingsViewModel : ObservableObject, IDisposable
+public sealed partial class HackSettingsViewModel : OperationLockViewModelBase
 {
 	private readonly IDialogService _dialogs;
 	private readonly IFilePickerService? _pickers;
 	private readonly LoginSession? _session;
 	private readonly Func<Task>? _onVaultPathChanged;
-	private readonly IPdmOperationLock? _operationLock;
-	private bool _attached;
 
 	[ObservableProperty] public partial string PwaPath { get; set; }
 	[ObservableProperty] public partial string TempFolderPath { get; set; }
-
-	[ObservableProperty]
-	[NotifyCanExecuteChangedFor( nameof( SubmitCommand ) )]
-	public partial bool IsOperationLocked { get; private set; }
 
 	public HackSettingsViewModel(
 		IDialogService dialogs,
@@ -38,80 +32,39 @@ public sealed partial class HackSettingsViewModel : ObservableObject, IDisposabl
 		LoginSession? session = null,
 		Func<Task>? onVaultPathChanged = null,
 		IPdmOperationLock? operationLock = null )
+		: base( operationLock, attachImmediately: false )
 	{
 		_dialogs = dialogs;
 		_pickers = pickers;
 		_session = session;
 		_onVaultPathChanged = onVaultPathChanged;
-		_operationLock = operationLock;
-		IsOperationLocked = _operationLock?.IsLocked ?? false;
 		PwaPath = HackDefaults.Instance.PwaPathAbsolute is { Length: > 0 } pwa
 			? pwa
 			: Path.Combine( Environment.GetFolderPath( Environment.SpecialFolder.MyDocuments ), PdmConstants.AppName, "pwa" );
 		TempFolderPath = PdmConstants.TemporaryPath;
 	}
 
-	public void Attach()
-	{
-		if( _attached )
-			return;
-		if( _operationLock is not null )
-			_operationLock.StateChanged += OnOperationLockStateChanged;
-		_attached = true;
-		IsOperationLocked = _operationLock?.IsLocked ?? false;
-	}
-
-	public void Detach()
-	{
-		if( !_attached )
-			return;
-		if( _operationLock is not null )
-			_operationLock.StateChanged -= OnOperationLockStateChanged;
-		_attached = false;
-	}
-
-	public void Dispose() => Detach();
-
-	private void OnOperationLockStateChanged()
-	{
-		if( _attached )
-			UiDispatcher.RunOrPost( () =>
-			{
-				if( _attached )
-					IsOperationLocked = _operationLock?.IsLocked ?? false;
-			} );
-	}
+	protected override void OnOperationLockChanged() => SubmitCommand.NotifyCanExecuteChanged();
 
 	private bool CanSubmit() => !IsOperationLocked;
 
 	[RelayCommand]
-	private async Task BrowsePwaAsync()
-	{
-		try
-		{
-			if( _pickers is not null && await _pickers.PickFolderAsync() is { Length: > 0 } chosen )
-				PwaPath = chosen;
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "HackSettings", $"Browsing for PWA folder failed: {ex.Message}", ex );
-			_session?.LogError( ProfileStatusCategory.Configuration, $"Unable to select PWA folder: {ex.Message}" );
-			await ShowErrorSafeAsync( $"Unable to open folder picker: {ex.Message}" );
-		}
-	}
+	private Task BrowsePwaAsync() => BrowseFolderAsync( "PWA", path => PwaPath = path );
 
 	[RelayCommand]
-	private async Task BrowseTempAsync()
+	private Task BrowseTempAsync() => BrowseFolderAsync( "temporary", path => TempFolderPath = path );
+
+	private async Task BrowseFolderAsync( string label, Action<string> apply )
 	{
 		try
 		{
 			if( _pickers is not null && await _pickers.PickFolderAsync() is { Length: > 0 } chosen )
-				TempFolderPath = chosen;
+				apply( chosen );
 		}
 		catch( Exception ex )
 		{
-			HackLogger.Warn( "HackSettings", $"Browsing for temporary folder failed: {ex.Message}", ex );
-			_session?.LogError( ProfileStatusCategory.Configuration, $"Unable to select temporary folder: {ex.Message}" );
+			HackLogger.Warn( "HackSettings", $"Browsing for {label} folder failed: {ex.Message}", ex );
+			_session?.LogError( ProfileStatusCategory.Configuration, $"Unable to select {label} folder: {ex.Message}" );
 			await ShowErrorSafeAsync( $"Unable to open folder picker: {ex.Message}" );
 		}
 	}
@@ -127,11 +80,8 @@ public sealed partial class HackSettingsViewModel : ObservableObject, IDisposabl
 	[RelayCommand( CanExecute = nameof( CanSubmit ) )]
 	private async Task SubmitAsync()
 	{
-		if( _operationLock is { IsLocked: true } opLock && !opLock.IsHeldByCurrentFlow )
-		{
-			await _dialogs.ShowMessageAsync( opLock.FormatBusyMessage( "Save Local Folders" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+		if( !await EnsureNotOperationLockedAsync( _dialogs, "Save Local Folders" ) )
 			return;
-		}
 		try
 		{
 			List<string> errors = Validate();
@@ -153,13 +103,11 @@ public sealed partial class HackSettingsViewModel : ObservableObject, IDisposabl
 				return;
 			}
 
-			using( IDisposable? lease = _operationLock?.TryAcquire( "Save Local Folders" ) )
+			var (acquired, lease) = await TryAcquireOperationLockAsync( _dialogs, "Save Local Folders" );
+			if( !acquired )
+				return;
+			using( lease )
 			{
-				if( _operationLock is not null && lease is null )
-				{
-					await _dialogs.ShowMessageAsync( _operationLock.FormatBusyMessage( "Save Local Folders" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
-					return;
-				}
 				bool vaultChanged = await Task.Run( () =>
 				{
 					string previousPwa = HackDefaults.Instance.PwaPathAbsolute;

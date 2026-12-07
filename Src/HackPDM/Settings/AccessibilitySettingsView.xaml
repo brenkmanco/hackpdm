@@ -29,10 +29,9 @@
 
 			<!--  Text size  -->
 			<Border
-				Padding="20"
 				BorderThickness="{StaticResource HackPanelBorderThickness}"
 				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+				Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="8">
 					<StackPanel Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Text size" />
@@ -58,10 +57,9 @@
 
 			<!--  High-contrast text  -->
 			<Border
-				Padding="20"
 				BorderThickness="{StaticResource HackPanelBorderThickness}"
 				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+				Style="{StaticResource HackSettingsCardStyle}">
 				<Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
 					<StackPanel VerticalAlignment="Center" Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="High-contrast text" />
@@ -84,10 +82,9 @@
 
 			<!--  Comfortable row spacing  -->
 			<Border
-				Padding="20"
 				BorderThickness="{StaticResource HackPanelBorderThickness}"
 				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+				Style="{StaticResource HackSettingsCardStyle}">
 				<Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
 					<StackPanel VerticalAlignment="Center" Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Comfortable row spacing" />

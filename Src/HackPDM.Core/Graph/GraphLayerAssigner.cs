@@ -87,17 +87,13 @@ internal static class GraphLayerAssigner
 			return;
 
 		// Build deterministic DFS start order: pinned roots first, then remaining roots, then remaining subset
-		List<int> starts = [];
-		HashSet<int> added = [];
-		foreach( int r in rootOrder )
-			if( pinnedRoots.Contains( r ) && added.Add( r ) )
-				starts.Add( r );
-		foreach( int r in rootOrder )
-			if( subset.Contains( r ) && added.Add( r ) )
-				starts.Add( r );
-		foreach( int id in subset.Order() )
-			if( added.Add( id ) )
-				starts.Add( id );
+		List<int> starts =
+		[
+			.. rootOrder.Where( pinnedRoots.Contains )
+				.Concat( rootOrder.Where( subset.Contains ) )
+				.Concat( subset.Order() )
+				.Distinct(),
+		];
 
 		// Iterative DFS to mark back-edges (breaks all cycles cleanly without stack overflow on deep chains)
 		Dictionary<int, int> state = new( subset.Count ); // 0 = unvisited, 1 = on stack, 2 = done
@@ -114,7 +110,7 @@ internal static class GraphLayerAssigner
 
 			while( stack.Count > 0 )
 			{
-				var (u, neighbors, idx) = stack.Pop();
+				(int u, List<int> neighbors, int idx) = stack.Pop();
 				if( idx < neighbors.Count )
 				{
 					stack.Push( (u, neighbors, idx + 1) );

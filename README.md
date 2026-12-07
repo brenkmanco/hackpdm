@@ -30,7 +30,7 @@
 | :--- | :--- | :--- |
 | **Client Build / Runtime** | [.NET 10 SDK](https://dotnet.microsoft.com/download) (`10.0.103`, `Uno.Sdk` `6.7.30`) | Pinned in [`global.json`](global.json); self-contained releases require no preinstalled .NET runtime for end users. |
 | **Server** | **Odoo 16.0** + **PostgreSQL 15** | Runs `Odoo/addons/hackpdm` (`16.0.1.2.0`) with `python-magic` / `libmagic1` behind a TLS reverse proxy (Caddy or nginx). |
-| **Containers** | **Docker** & Docker Compose | Used for production Odoo deployment ([`Odoo/deploy/docker-compose.prod.yml`](Odoo/deploy/docker-compose.prod.yml)) and ephemeral E2E tests ([`tests/e2e/`](tests/e2e/README.md)). *(Root [`docker-compose.yaml`](docker-compose.yaml) is an optional local **Penpot** stack for UI design sync, not Odoo.)* |
+| **Containers** | **Docker** & Docker Compose | Used for production Odoo deployment ([`Odoo/deploy/docker-compose.prod.yml`](Odoo/deploy/docker-compose.prod.yml)) and ephemeral E2E tests ([`tests/e2e/`](tests/e2e/README.md)). |
 | **SolidWorks (Optional)** | SolidWorks Document Manager (`SWDocMgr`) | Optional on Windows via `SolidWorks.Interop.swdocumentmgr.dll`; cross-platform `SwFileReader` works without SolidWorks installed. |
 
 ---
@@ -83,9 +83,6 @@ dotnet run --project Src/HackPDM/HackPDM.csproj -f net10.0-desktop
 # Run offline unit tests (excludes live-Odoo integration tests)
 dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj --filter "FullyQualifiedName!~Integration"
 
-# Run Penpot design-sync tooling tests
-dotnet test tools/WyrmpdmSync.Tests/WyrmpdmSync.Tests.csproj
-
 # Run opaque-box E2E tests (Python 3.12+ stdlib unittest + Docker; see tests/e2e/README.md)
 python3 tests/e2e/run_e2e.py --suite self-check --json-out TestResults/e2e/self-check.json
 python3 tests/e2e/run_e2e.py --suite all --tier all --json-out TestResults/e2e/report.json
@@ -133,18 +130,16 @@ See the [Release & Update Rollout Guide](docs/RELEASING.md) for signing, rollout
 | [CODEBASE_MAP.md](CODEBASE_MAP.md) | Developers | Complete file-by-file architectural reference (name, purpose, responsibilities, callers, callees) |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Developers | High-level system architecture, layering, SRP breakdown, core flows, threading, and platform constraints |
 | [API.md](API.md) | Developers | `HackPDM.Core` APIs, application services, and Odoo 16.0 `hackpdm` models & RPC contracts |
-| [ROADMAP.md](ROADMAP.md) | Maintainers & Designers | UI/Material theming roadmap, Penpot alignment milestones, and platform rendering decisions |
 | [docs/ENGINEER_QUICKSTART.md](docs/ENGINEER_QUICKSTART.md) | Engineers | Client installation, first-time setup, daily SolidWorks workflow, updates, and diagnostics |
 | [docs/ADMIN_RUNBOOK.md](docs/ADMIN_RUNBOOK.md) | Administrators | Production topology, RBAC/guards, `hp.settings`, migrations, backups, healthchecks, and log analysis |
 | [docs/RELEASING.md](docs/RELEASING.md) | Maintainers & Admins | Versioning, Windows/Desktop CI workflows, code signing, `publish_client_release.py`, and auto-updater |
 | [docs/AUTOMATION.md](docs/AUTOMATION.md) | Integrators & QA | Local NDJSON JSON-RPC 2.0 automation bridge, discovery, command catalog, events, and plugin API |
 | [Odoo/deploy/README.md](Odoo/deploy/README.md) | DevOps / Admins | Docker Compose & bare-metal Odoo 16.0 deployment, TLS reverse proxies, and security hardening |
 | [tests/e2e/README.md](tests/e2e/README.md) | QA & Contributors | Opaque-box E2E harness (`run_e2e.py`), ephemeral Docker stack, security/client tiers, and strict vs. baseline mode |
-| [design/README.md](design/README.md) | Designers & Developers | Bidirectional Penpot design sync via `tools/WyrmpdmSync` (`wyrmpdm-sync`) |
 | [docs/analysis/PRODUCTION_AUDIT_REPORT.md](docs/analysis/PRODUCTION_AUDIT_REPORT.md) | Maintainers & Auditors | Production hardening, SRP/async UI remediation, Odoo 16.0 ORM security audit, and verification report |
 
 ---
 
 ## License
 
-HackPDM (`Src/`, `tools/`, `tests/`) is licensed under the [GNU General Public License v3.0](LICENSE). The Odoo addon (`Odoo/addons/hackpdm/`) declares `LGPL-3` in [`__manifest__.py`](Odoo/addons/hackpdm/__manifest__.py).
+HackPDM (`Src/`, `tests/`) is licensed under the [GNU General Public License v3.0](LICENSE). The Odoo addon (`Odoo/addons/hackpdm/`) declares `LGPL-3` in [`__manifest__.py`](Odoo/addons/hackpdm/__manifest__.py).

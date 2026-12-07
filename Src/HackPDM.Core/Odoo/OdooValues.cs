@@ -72,22 +72,13 @@ public static class OdooValues
 			DomainTerm term => term.ToRpc(),
 			string or null or byte[] or int[] or List<int> or IReadOnlyList<int> or string[] or List<string> or IReadOnlyList<string> => value,
 			IDictionary => value,
-			ICollection items => ConvertCollectionToRpc( items ),
 			IEnumerable items => ConvertEnumerableToRpc( items ),
 			_ => value,
 		};
 
-	private static List<object?> ConvertCollectionToRpc( ICollection items )
-	{
-		List<object?> list = new( items.Count );
-		foreach( object? item in items )
-			list.Add( ToRpc( item ) );
-		return list;
-	}
-
 	private static List<object?> ConvertEnumerableToRpc( IEnumerable items )
 	{
-		List<object?> list = [];
+		List<object?> list = items is ICollection col ? new( col.Count ) : [];
 		foreach( object? item in items )
 			list.Add( ToRpc( item ) );
 		return list;

@@ -24,19 +24,12 @@ public sealed partial class PdmWorkflowService
 		}
 	}
 
-	public Task CommitAsync( IEnumerable<HackFile> hackFiles )
-		=> CommitAsync( hackFiles, CancellationToken.None );
-
-	public async Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken externalToken )
+	public Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken externalToken = default )
 	{
 		externalToken.ThrowIfCancellationRequested();
 		List<HackFile> files = [ .. hackFiles ];
-		if( files.Count == 0 )
-		{
-			_operationLock.ThrowIfLockedByOther( "Commit" );
-			return;
-		}
-		using IDisposable operationLease = AcquireOperationLock( "Commit" );
+		if( !HasItemsOrThrowIfLocked( files, "Commit" ) )
+			return Task.CompletedTask;
 
 		TaskCompletionSource commitDone = new( TaskCreationOptions.RunContinuationsAsynchronously );
 		lock( _stateGate )
@@ -45,54 +38,33 @@ public sealed partial class PdmWorkflowService
 			_activeCommitTask = commitDone.Task;
 		}
 
-		CancellationTokenSource cancellation = reporter.BeginOperation( canPause: true );
-		using CancellationTokenRegistration extReg = LinkExternalCancellation( externalToken, cancellation );
-		OperationPauseController? pause = reporter.PauseController;
-		using IDisposable? watcherPause = localFiles?.Suspend();
-
-		void OnPauseStateChanged( OperationPauseState state )
-		{
-			if( state == OperationPauseState.Paused )
-				Log( StatusMessage.INFO, "Commit paused at a safe stopping point. Click Resume to continue (commits do not persist across app restarts)." );
-			else if( state == OperationPauseState.Running )
-				Log( StatusMessage.INFO, "Resuming commit..." );
-		}
-
-		if( pause is not null )
-			pause.StateChanged += OnPauseStateChanged;
-
-		try
-		{
-			bool completed = await AsyncHelper.AsyncRunner(
-				() => CommitFilesAsync( files, cancellation.Token, pause ),
-				"Commit Files",
-				cancellation ).ConfigureAwait( false );
-			if( !completed )
+		return RunWorkflowAsync(
+			"Commit",
+			"Commit Files",
+			( token, pause ) => CommitFilesAsync( files, token, pause ),
+			canPause: true,
+			suspendWatcher: true,
+			onPauseChanged: state =>
 			{
-				if( !externalToken.IsCancellationRequested )
-					await reporter.NotifyAsync( "Cancelled Commit" ).ConfigureAwait( false );
-				externalToken.ThrowIfCancellationRequested();
-			}
-		}
-		catch( OperationCanceledException )
-		{
-			if( !externalToken.IsCancellationRequested )
-				await reporter.NotifyAsync( "Cancelled Commit" ).ConfigureAwait( false );
-			externalToken.ThrowIfCancellationRequested();
-		}
-		finally
-		{
-			if( pause is not null )
-				pause.StateChanged -= OnPauseStateChanged;
-			commitDone.TrySetResult();
-			lock( _stateGate )
+				if( state == OperationPauseState.Paused )
+					Log( StatusMessage.INFO, "Commit paused at a safe stopping point. Click Resume to continue (commits do not persist across app restarts)." );
+				else if( state == OperationPauseState.Running )
+					Log( StatusMessage.INFO, "Resuming commit..." );
+			},
+			onCancelledAsync: ext => ext.IsCancellationRequested
+				? Task.CompletedTask
+				: reporter.NotifyAsync( "Cancelled Commit" ),
+			finallyAction: () =>
 			{
-				_activeCommitCount--;
-				if( ReferenceEquals( _activeCommitTask, commitDone.Task ) )
-					_activeCommitTask = null;
-			}
-			reporter.Complete();
-		}
+				commitDone.TrySetResult();
+				lock( _stateGate )
+				{
+					_activeCommitCount--;
+					if( ReferenceEquals( _activeCommitTask, commitDone.Task ) )
+						_activeCommitTask = null;
+				}
+			},
+			externalToken: externalToken );
 	}
 
 	private async Task CommitFilesAsync( List<HackFile> files, CancellationToken token, OperationPauseController? pause )
@@ -149,26 +121,29 @@ public sealed partial class PdmWorkflowService
 			try
 			{
 				using CancellationTokenSource batchCts = CancellationTokenSource.CreateLinkedTokenSource( token );
+				async Task<bool> StageItemAsync( (HackFile File, bool InOdoo) item, CancellationToken ct )
+				{
+					await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
+					return await CommitOperations.CommitRecordInternalAsync(
+						item.File,
+						commit,
+						item.InOdoo,
+						LogWithStageError,
+						() => reporter.Advance( 1 ),
+						bytes => reporter.AddUploadedBytes( bytes ),
+						directoryCache,
+						remoteByServerName,
+						clearOnFailure: false,
+						ct,
+						pause ).ConfigureAwait( false );
+				}
+
 				try
 				{
 					if( staged.Length == 1 )
 					{
-						await OperationPauseController.WaitIfPausedAsync( pause, batchCts.Token ).ConfigureAwait( false );
-						if( !await CommitOperations.CommitRecordInternalAsync(
-							staged[ 0 ].File,
-							commit,
-							staged[ 0 ].InOdoo,
-							LogWithStageError,
-							() => reporter.Advance( 1 ),
-							bytes => reporter.AddUploadedBytes( bytes ),
-							directoryCache,
-							remoteByServerName,
-							clearOnFailure: false,
-							batchCts.Token,
-							pause ).ConfigureAwait( false ) )
-						{
+						if( !await StageItemAsync( staged[ 0 ], batchCts.Token ).ConfigureAwait( false ) )
 							stageFailed = 1;
-						}
 					}
 					else
 					{
@@ -177,19 +152,7 @@ public sealed partial class PdmWorkflowService
 							new ParallelOptions { MaxDegreeOfParallelism = OdooRpc.ChunkParallelism, CancellationToken = batchCts.Token },
 							async ( item, ct ) =>
 							{
-								await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
-								if( !await CommitOperations.CommitRecordInternalAsync(
-									item.File,
-									commit,
-									item.InOdoo,
-									LogWithStageError,
-									() => reporter.Advance( 1 ),
-									bytes => reporter.AddUploadedBytes( bytes ),
-									directoryCache,
-									remoteByServerName,
-									clearOnFailure: false,
-									ct,
-									pause ).ConfigureAwait( false ) )
+								if( !await StageItemAsync( item, ct ).ConfigureAwait( false ) )
 								{
 									Interlocked.Exchange( ref stageFailed, 1 );
 									batchCts.Cancel();
@@ -255,11 +218,6 @@ public sealed partial class PdmWorkflowService
 			await CheckInUnchangedAsync( unchanged, token ).ConfigureAwait( false );
 			reporter.Complete();
 			await reporter.NotifyAsync( "Completed!" ).ConfigureAwait( false );
-		}
-		catch( OdooException ex )
-		{
-			Log( StatusMessage.ERROR, $"Commit failed: {ex.Message}" );
-			await reporter.NotifyAsync( $"Commit failed: {ex.Message}", "Commit Files" ).ConfigureAwait( false );
 		}
 		catch( Exception ex ) when( ex is not OperationCanceledException )
 		{

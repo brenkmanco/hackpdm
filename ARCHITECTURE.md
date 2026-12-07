@@ -19,9 +19,6 @@ wyrmpdm/
 │   ├── deploy/               # Docker Compose prod stack, Caddy/nginx configs, backup/restore/healthcheck, release publisher
 │   ├── config/               # Production odoo.conf.example
 │   └── ci/                   # CI Odoo 16.0 image (Dockerfile) and smoke data seeder
-├── tools/
-│   ├── WyrmpdmSync/          # `wyrmpdm-sync` bidirectional Penpot <-> XAML/ThemePresets sync CLI
-│   └── WyrmpdmSync.Tests/    # xUnit tests for WyrmpdmSync
 ├── tests/e2e/                # Opaque-box Python 3.12 stdlib E2E test harness (Odoo security + Desktop UI/PDM/perf)
 ├── installer/                # Windows Inno Setup 6.3+ script (HackPDM.iss)
 └── packaging/linux/          # Linux .desktop entry and installer script
@@ -104,10 +101,6 @@ flowchart LR
   - `hp.upload` (`hp_upload.py`): Streams chunks up to `MAX_CHUNK_BYTES = 8 MiB` into `<filestore>/hackpdm_uploads/<id>-<token>` (`MAX_FILE_BYTES = 2^31 - 1`), verifies size + SHA-1 in `upload_finish`, locks rows `FOR UPDATE` in `_committable`, and defers spool removal to `cr.postcommit` (`_remove_file_if_used`) so savepoint rollbacks never delete active spools.
   - `hp.pdm.commit` + `hp.record.staged`: Stages vault creations (`_STAGEABLE`), validates `commit_id == committing_id` and `restrict_properties`, re-raises transient PostgreSQL serialization/deadlock `OperationalError`s (`40001`, `40P01`, `55P03`) for Odoo retry, and finalizes versions atomically.
   - Cron & Hooks: `__init__.py` `post_init_hook` seeds the root `hp.directory`; `data/hp_upload_cron.xml` runs `hp.upload._gc_uploads()` daily (`FOR UPDATE SKIP LOCKED` + post-commit unlink); `migrations/16.0.1.1.0` and `16.0.1.2.0` handle checkout-column and RBAC upgrades.
-
-### Design Sync Tool (`tools/WyrmpdmSync/`)
-- `wyrmpdm-sync` is a `.NET 10` CLI tool (`Tools/WyrmpdmSync/Program.cs`) sharing `HackPDM.Core` (`ThemePresets.cs`) that keeps the Penpot design file (`design/penpot-sync.json`) and codebase (`ThemePresets.cs`, `Styles/HackControls.xaml`, and `pp:Id`-annotated views) synchronized using Penpot's native Transit protocol (`Penpot/Transit.cs`, `TransitWriter.cs`) and three-way merge (`Sync/ThreeWay.cs`).
-- Root [`docker-compose.yaml`](docker-compose.yaml) defines an optional local **Penpot 2.18** stack (`penpot-frontend` on port `9001`, `penpot-backend`, `penpot-mcp`, `penpot-postgres`, `penpot-valkey`), independent of the production Odoo stack in `Odoo/deploy/docker-compose.prod.yml`. See [`design/README.md`](design/README.md).
 
 ---
 

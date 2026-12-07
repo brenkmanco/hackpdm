@@ -5,28 +5,12 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	Background="Transparent"
-	mc:Ignorable="d pp">
-	<!--  Odoo connection form, shown inside ConfigurationView's "Odoo Connection" card (Penpot: "Configuration — Light").  -->
-	<Grid ColumnSpacing="12" RowSpacing="12">
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-		</Grid.RowDefinitions>
-		<Grid.ColumnDefinitions>
-			<ColumnDefinition Width="*" />
-			<ColumnDefinition Width="*" />
-		</Grid.ColumnDefinitions>
+	mc:Ignorable="d">
+	<!--  Odoo connection form, shown inside ConfigurationView's "Odoo Connection" card.  -->
+	<Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="12">
 
-		<Grid Grid.Row="0" Grid.ColumnSpan="2" ColumnSpacing="12">
-			<Grid.ColumnDefinitions>
-				<ColumnDefinition Width="*" />
-				<ColumnDefinition Width="160" />
-			</Grid.ColumnDefinitions>
+		<Grid Grid.Row="0" Grid.ColumnSpan="2" ColumnDefinitions="*,160" ColumnSpacing="12">
 			<TextBox
 				Header="Odoo Address"
 				PlaceholderText="localhost or pdm.example.com"
@@ -71,7 +55,6 @@
 			Style="{StaticResource OutlinedPasswordBoxStyle}" />
 
 		<Button
-			pp:Id="config.odooSave"
 			Grid.Row="4"
 			Grid.ColumnSpan="2"
 			Margin="0,4,0,0"

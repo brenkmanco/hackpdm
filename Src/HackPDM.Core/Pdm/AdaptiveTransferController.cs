@@ -336,13 +336,13 @@ internal sealed class InterleavedDownloadQueue
 				}
 				if( slot == 1 && _inlineSmallIndex <= _inlineLargeIndex )
 				{
-					batch = TakeFromLargeEndLocked( maxCount, byteBudget );
+					batch = TakeInlineBatchLocked( maxCount, byteBudget, fromLargeEnd: true );
 					isLarge = false;
 					return true;
 				}
 				if( slot == 2 && _inlineSmallIndex <= _inlineLargeIndex )
 				{
-					batch = TakeFromSmallEndLocked( maxCount, byteBudget );
+					batch = TakeInlineBatchLocked( maxCount, byteBudget, fromLargeEnd: false );
 					isLarge = false;
 					return true;
 				}
@@ -354,36 +354,22 @@ internal sealed class InterleavedDownloadQueue
 		}
 	}
 
-	private List<HpVersion> TakeFromLargeEndLocked( int maxCount, long byteBudget )
+	private List<HpVersion> TakeInlineBatchLocked( int maxCount, long byteBudget, bool fromLargeEnd )
 	{
 		List<HpVersion> batch = [];
 		long bytes = 0;
 		while( _inlineSmallIndex <= _inlineLargeIndex && batch.Count < maxCount )
 		{
-			HpVersion next = _inlineAscending[ _inlineLargeIndex ];
+			HpVersion next = _inlineAscending[ fromLargeEnd ? _inlineLargeIndex : _inlineSmallIndex ];
 			long size = Math.Max( 0, (long)( next.file_size ?? 0 ) );
 			if( batch.Count > 0 && bytes + size > byteBudget )
 				break;
 			batch.Add( next );
 			bytes += size;
-			_inlineLargeIndex--;
-		}
-		return batch;
-	}
-
-	private List<HpVersion> TakeFromSmallEndLocked( int maxCount, long byteBudget )
-	{
-		List<HpVersion> batch = [];
-		long bytes = 0;
-		while( _inlineSmallIndex <= _inlineLargeIndex && batch.Count < maxCount )
-		{
-			HpVersion next = _inlineAscending[ _inlineSmallIndex ];
-			long size = Math.Max( 0, (long)( next.file_size ?? 0 ) );
-			if( batch.Count > 0 && bytes + size > byteBudget )
-				break;
-			batch.Add( next );
-			bytes += size;
-			_inlineSmallIndex++;
+			if( fromLargeEnd )
+				_inlineLargeIndex--;
+			else
+				_inlineSmallIndex++;
 		}
 		return batch;
 	}

@@ -19,7 +19,7 @@ public sealed partial class SwFileReader : ISwDocumentReader
 			return null;
 		try
 		{
-			var store = SwStreamStore.Open( fileName );
+			SwStreamStore store = SwStreamStore.Open( fileName );
 			if( store.Format == SwStreamStore.ContainerFormat.Unknown )
 				throw new InvalidDataException( $"not a recognised SolidWorks file format: {fileName}" );
 			return store;
@@ -32,17 +32,7 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 	#region References
 
-	/// <summary>Lists the files a SolidWorks document references, read straight from the file (see <see cref="GetReferences"/>).</summary>
-	/// <param name="fileName">Path of the SolidWorks file; read fully into memory.</param>
-	/// <param name="deep">Ignored; only direct references are returned.</param>
-	/// <param name="noInterrupt">When true, an unreadable or unrecognised file yields null instead of an exception.</param>
-	/// <returns>
-	/// <c>[file name, stored path]</c> pairs without duplicates, virtual components or the document itself; null when the
-	/// file isn't a SolidWorks document by extension or, with <paramref name="noInterrupt"/>, can't be read.
-	/// </returns>
-	/// <exception cref="IOException">The file can't be read (including <see cref="FileNotFoundException"/>) and <paramref name="noInterrupt"/> is false.</exception>
-	/// <exception cref="UnauthorizedAccessException">Access to the file is denied and <paramref name="noInterrupt"/> is false.</exception>
-	/// <exception cref="InvalidDataException">The file is not a recognised SolidWorks container or its OLE structure is corrupt, and <paramref name="noInterrupt"/> is false.</exception>
+	/// <summary>Lists the direct file references of a SolidWorks document (excluding virtual components and self).</summary>
 	public List<string[]>? GetDependencies( string fileName, bool deep = false, bool noInterrupt = false )
 	{
 		if( OpenStore( fileName, noInterrupt ) is not { } store )
@@ -50,34 +40,16 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		return [ .. GetReferences( store, Path.GetFileName( fileName ) ).Select( path => new[] { SwReferenceResolver.FileName( path ), path } ) ];
 	}
 
-	/// <summary>
-	/// Extracts the paths of the files a document references, in stored order, without duplicates, virtual
-	/// components (names containing <c>^</c>) or the document itself.
-	/// </summary>
-	/// <param name="store">The document's streams.</param>
-	/// <param name="ownFileName">The document's current file name, so references to itself are dropped; null to keep them.</param>
-	/// <returns>The stored (Windows) paths; empty when no reference stream is found.</returns>
-	/// <remarks>
-	/// Sources, first match wins:
-	/// <list type="number">
-	/// <item>"SwDocContentMgr/SwDocContentMgrInfo" (2015+): the direct references; the first path in
-	/// it is the document itself as it was saved (possibly under an older name) and is skipped.</item>
-	/// <item>Otherwise "Header2", which can also hold stale references (files no longer used, not
-	/// in the component tree), so when "swXmlContents/COMPINSTANCETREE" exists only paths also
-	/// in that tree are kept.</item>
-	/// <item>Otherwise the component tree itself.</item>
-	/// </list>
-	/// </remarks>
+	/// <summary>Extracts referenced document paths in stored order, skipping duplicates, virtual components, and self.</summary>
 	public static List<string> GetReferences( SwStreamStore store, string? ownFileName = null )
 	{
-		var paths = new List<string>();
-		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		List<string> paths = [];
+		HashSet<string> seen = new( StringComparer.OrdinalIgnoreCase );
 		bool IsSelf( string path ) => ownFileName is not null && SwReferenceResolver.FileName( path ).Equals( ownFileName, StringComparison.OrdinalIgnoreCase );
-		void AddAll( IEnumerable<string> found )
+		void TryAddRef( string path )
 		{
-			foreach( string path in found )
-				if( !path.Contains( '^' ) && !IsSelf( path ) && seen.Add( path ) ) // "Part1^Assem1.sldprt" is a virtual component
-					paths.Add( path );
+			if( !path.Contains( '^' ) && !IsSelf( path ) && seen.Add( path ) ) // "Part1^Assem1.sldprt" is a virtual component
+				paths.Add( path );
 		}
 
 		if( store.Get( "SwDocContentMgr/SwDocContentMgrInfo" ) is { } contentMgr )
@@ -91,26 +63,28 @@ public sealed partial class SwFileReader : ISwDocumentReader
 					seen.Add( path );
 					continue;
 				}
-				if( !path.Contains( '^' ) && !IsSelf( path ) && seen.Add( path ) )
-					paths.Add( path );
+				TryAddRef( path );
 			}
 			return paths;
 		}
 
 		// Only decompress & parse COMPINSTANCETREE when SwDocContentMgrInfo is absent (pre-2015 or fallback)
-		List<string>? tree = store.GetText( "swXmlContents/COMPINSTANCETREE" ) is { } xml ? TreePaths( xml ).ToList() : null;
+		List<string>? tree = ParseXml( store.GetText( "swXmlContents/COMPINSTANCETREE" ) ) is { } treeDoc
+			? [ .. TreePaths( treeDoc ) ]
+			: null;
 		if( store.Get( "Header2" ) is { } header )
 		{
 			HashSet<string>? inTree = tree is null ? null : new HashSet<string>( tree, StringComparer.OrdinalIgnoreCase );
 			foreach( string path in Utf16Paths( header, allowNullDelimitedUnicode: false ) )
 			{
-				if( ( inTree is null || inTree.Contains( path ) ) && !path.Contains( '^' ) && !IsSelf( path ) && seen.Add( path ) )
-					paths.Add( path );
+				if( inTree is null || inTree.Contains( path ) )
+					TryAddRef( path );
 			}
 		}
 		else if( tree is not null )
 		{
-			AddAll( tree );
+			foreach( string path in tree )
+				TryAddRef( path );
 		}
 		return paths;
 	}
@@ -133,7 +107,6 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		@"|" + AsciiUtf16Unit + @"+?" + SwUtf16Ext )]
 	private static partial Regex Utf16NullDelimitedPathPattern();
 
-	/// <summary>UTF-16 strings ending in a SolidWorks extension, in order.</summary>
 	private static IEnumerable<string> Utf16Paths( byte[] stream, bool allowNullDelimitedUnicode )
 	{
 		// match on the bytes as Latin-1 so each byte is one char; decode UTF-16 directly from stream
@@ -143,14 +116,21 @@ public sealed partial class SwFileReader : ISwDocumentReader
 			yield return Encoding.Unicode.GetString( stream, m.Index, m.Length );
 	}
 
-	private static IEnumerable<string> TreePaths( string xml )
+	private static XDocument? ParseXml( string? xml )
 	{
-		XDocument doc;
-		try { doc = XDocument.Parse( xml ); }
-		catch( System.Xml.XmlException ) { yield break; }
-		foreach( var file in doc.Descendants().Where( e => e.Name.LocalName == "swFile" ) )
+		if( xml is null )
+			return null;
+		try { return XDocument.Parse( xml ); }
+		catch( System.Xml.XmlException ) { return null; }
+	}
+
+	private static IEnumerable<string> TreePaths( XDocument doc )
+	{
+		foreach( XElement file in doc.Descendants().Where( static e => e.Name.LocalName == "swFile" ) )
+		{
 			if( file.Attribute( "swPath" )?.Value is { Length: > 0 } path )
 				yield return path;
+		}
 	}
 
 	#endregion
@@ -160,32 +140,23 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	private static ReadOnlySpan<byte> PngSignature => [ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A ];
 
 	/// <summary>Reads the preview image saved in a SolidWorks file.</summary>
-	/// <param name="fileName">Path of the SolidWorks file.</param>
-	/// <returns>The PNG bytes, or null when there is none, the file isn't a SolidWorks file, or it can't be read.</returns>
 	public byte[]? GetPreviewPng( string fileName )
 		=> OpenStore( fileName, noInterrupt: true ) is { } store ? GetPreviewPng( store ) : null;
 
-	/// <summary>Gets the "PreviewPNG" stream (stored by SolidWorks 2009 and later) when it really is a PNG.</summary>
-	/// <param name="store">The document's streams.</param>
-	/// <returns>The PNG bytes, or null when the stream is missing or doesn't start with the PNG signature.</returns>
+	/// <summary>Gets the "PreviewPNG" stream when it starts with the PNG signature.</summary>
 	public static byte[]? GetPreviewPng( SwStreamStore store )
 		=> store.Get( "PreviewPNG" ) is { } png && png.AsSpan().StartsWith( PngSignature ) ? png : null;
 
 	#endregion
 	#region Properties
 
-	/// <summary>Reads a SolidWorks file's custom properties straight from the file (see <see cref="ReadProperties"/>).</summary>
-	/// <param name="fileName">Path of the SolidWorks file; read fully into memory.</param>
-	/// <returns>(configuration, name, type, value) tuples as described on <see cref="ISwDocumentReader.GetProperties"/>; null when the file isn't a SolidWorks document by extension.</returns>
-	/// <exception cref="IOException">The file can't be read.</exception>
-	/// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
-	/// <exception cref="InvalidDataException">The file is not a recognised SolidWorks container or its OLE structure is corrupt.</exception>
+	/// <summary>Reads file-level and per-configuration custom properties straight from the file.</summary>
 	public List<Tuple<string, string, string, object>>? GetProperties( string fileName )
 	{
 		if( OpenStore( fileName, noInterrupt: false ) is not { } store )
 			return null;
 		List<SwProperty> props = ReadProperties( store );
-		var result = new List<Tuple<string, string, string, object>>( props.Count );
+		List<Tuple<string, string, string, object>> result = new( props.Count );
 		for( int i = 0; i < props.Count; i++ )
 		{
 			SwProperty p = props[ i ];
@@ -207,18 +178,10 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	[GeneratedRegex( @"^Config-(\d+)-Properties$" )]
 	private static partial Regex ConfigOleStream();
 
-	/// <summary>Reads file-level custom properties (configuration "") followed by each configuration's, in configuration index order.</summary>
-	/// <param name="store">The document's streams.</param>
-	/// <returns>The properties; empty when the file has none. Unparseable XML or property-set streams are skipped.</returns>
-	/// <remarks>
-	/// 2015+ files store properties as XML ("docProps/custom.xml", "docProps/Config-N-Properties.xml"); for those, a
-	/// property's evaluated value (for example of "SW-Mass@Part1.SLDPRT") is used when stored. Older files use OLE property
-	/// sets ("\u0005DocumentSummaryInformation", "Config-N-Properties"), read with <see cref="OlePropertySet"/>.
-	/// Configuration names come from <see cref="ConfigurationNames"/>.
-	/// </remarks>
+	/// <summary>Reads file-level custom properties followed by each configuration's in index order.</summary>
 	public static List<SwProperty> ReadProperties( SwStreamStore store )
 	{
-		var result = new List<SwProperty>();
+		List<SwProperty> result = [];
 
 		// file level: 2015+ XML, else the OLE user-defined property set
 		if( store.GetText( "docProps/custom.xml" ) is { } customXml )
@@ -227,7 +190,7 @@ public sealed partial class SwFileReader : ISwDocumentReader
 			result.AddRange( FromPropertySet( summary, "" ) );
 
 		// configurations: "docProps/Config-N-Properties.xml" (2015+) or "Config-N-Properties" (OLE)
-		var configStreams = new SortedDictionary<int, (string Name, bool Xml)>();
+		SortedDictionary<int, (string Name, bool Xml)> configStreams = [];
 		foreach( string name in store.Names )
 		{
 			if( ConfigXmlStream().Match( name ) is { Success: true } x && int.TryParse( x.Groups[ 1 ].Value, CultureInfo.InvariantCulture, out int xIdx ) )
@@ -238,8 +201,8 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		if( configStreams.Count == 0 )
 			return result;
 
-		var names = ConfigurationNames( store, configStreams.Keys );
-		foreach( var (index, (stream, xml)) in configStreams )
+		Dictionary<int, string> names = ConfigurationNames( store, configStreams.Keys );
+		foreach( (int index, (string stream, bool xml)) in configStreams )
 		{
 			string config = names[ index ];
 			if( xml )
@@ -255,22 +218,15 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		return result;
 	}
 
-	/// <summary>
-	/// Maps configuration indexes (the N in "Config-N-...") to names, from (in order): the configuration header stream
-	/// (<see cref="ConfigHeaderReader.ReadNames"/>), the configuration's cut-list properties, and, for a single-configuration
-	/// file, the active configuration name.
-	/// </summary>
-	/// <param name="store">The document's streams.</param>
-	/// <param name="indexes">The configuration indexes to name; enumerated once.</param>
-	/// <returns>A name for every index in <paramref name="indexes"/>: "Config-N" when none of the sources names it.</returns>
+	/// <summary>Maps configuration indexes (the N in "Config-N-...") to configuration names.</summary>
 	public static Dictionary<int, string> ConfigurationNames( SwStreamStore store, IEnumerable<int> indexes )
 	{
-		var names = ConfigHeaderReader.ReadNames( store );
-		var result = new Dictionary<int, string>();
-		var list = indexes.ToList();
+		Dictionary<int, string> names = ConfigHeaderReader.ReadNames( store );
+		Dictionary<int, string> result = [];
+		List<int> list = [ .. indexes ];
 		foreach( int index in list )
 		{
-			if( names.TryGetValue( index, out var name ) || ( name = CutListName( store, index ) ) is not null )
+			if( names.TryGetValue( index, out string? name ) || ( name = CutListName( store, index ) ) is not null )
 				result[ index ] = name;
 		}
 		if( list.Count == 1 && !result.ContainsKey( list[ 0 ] ) && ActiveConfiguration( store ) is { } active )
@@ -281,66 +237,47 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	}
 
 	private static string? CutListName( SwStreamStore store, int index )
-	{
-		if( store.GetText( $"docProps/Config-{index}-Cutlist-Properties.xml" ) is not { } xml )
-			return null;
-		try
-		{
-			return XDocument.Parse( xml ).Descendants()
-				.FirstOrDefault( e => e.Name.LocalName == "Configuration" )?.Attribute( "Name" )?.Value is { Length: > 0 } n ? n : null;
-		}
-		catch( System.Xml.XmlException ) { return null; }
-	}
+		=> ParseXml( store.GetText( $"docProps/Config-{index}-Cutlist-Properties.xml" ) )?.Descendants()
+			.FirstOrDefault( static e => e.Name.LocalName == "Configuration" )?.Attribute( "Name" )?.Value is { Length: > 0 } n
+			? n
+			: null;
 
 	private static string? ActiveConfiguration( SwStreamStore store )
-	{
-		if( store.GetText( "docProps/ISolidWorksInformation.xml" ) is not { } xml )
-			return null;
-		try
-		{
-			return XDocument.Parse( xml ).Descendants()
-				.Where( e => e.Name.LocalName == "property" && (string?)e.Attribute( "name" ) == "SW-Configuration Name" )
-				.Select( e => e.Elements().FirstOrDefault()?.Value )
-				.FirstOrDefault( v => !string.IsNullOrEmpty( v ) );
-		}
-		catch( System.Xml.XmlException ) { return null; }
-	}
+		=> ParseXml( store.GetText( "docProps/ISolidWorksInformation.xml" ) )?.Descendants()
+			.Where( static e => e.Name.LocalName == "property" && (string?)e.Attribute( "name" ) == "SW-Configuration Name" )
+			.Select( static e => e.Elements().FirstOrDefault()?.Value )
+			.FirstOrDefault( static v => !string.IsNullOrEmpty( v ) );
 
-	/// <summary>
-	/// Named properties of the "UserDefinedProperties" section of a 2015+ property XML. The value is
-	/// the evaluated one (&lt;FPVals&gt;) when the file has it, e.g. for "SW-Mass@Part1.SLDPRT".
-	/// </summary>
 	private static IEnumerable<SwProperty> FromXml( string xml, string configuration )
 	{
-		XDocument doc;
-		try { doc = XDocument.Parse( xml ); }
-		catch( System.Xml.XmlException ) { yield break; }
+		if( ParseXml( xml ) is not { } doc )
+			yield break;
 
-		var section = doc.Descendants().FirstOrDefault( e => e.Name.LocalName == "propertySection" && (string?)e.Attribute( "name" ) == "UserDefinedProperties" );
+		XElement? section = doc.Descendants().FirstOrDefault( static e => e.Name.LocalName == "propertySection" && (string?)e.Attribute( "name" ) == "UserDefinedProperties" );
 		if( section is null )
 			yield break;
-		foreach( var property in section.Elements().Where( e => e.Name.LocalName == "property" ) )
+		foreach( XElement property in section.Elements().Where( static e => e.Name.LocalName == "property" ) )
 		{
 			string name = (string?)property.Attribute( "name" ) ?? "";
 			if( name.Length == 0 )
 				continue;
-			var raw = property.Elements().FirstOrDefault( e => e.Name.LocalName != "FPVals" );
-			var evaluated = property.Elements().FirstOrDefault( e => e.Name.LocalName == "FPVals" )?.Elements().FirstOrDefault();
-			var value = evaluated ?? raw;
+			XElement? raw = property.Elements().FirstOrDefault( static e => e.Name.LocalName != "FPVals" );
+			XElement? evaluated = property.Elements().FirstOrDefault( static e => e.Name.LocalName == "FPVals" )?.Elements().FirstOrDefault();
+			XElement? value = evaluated ?? raw;
 			if( value is null )
 				continue;
-			var (type, converted) = Convert( value.Name.LocalName, value.Value );
+			(string type, object converted) = Convert( value.Name.LocalName, value.Value );
 			yield return new( configuration, name, type, converted );
 		}
 	}
 
 	private static IEnumerable<SwProperty> FromPropertySet( byte[] stream, string configuration )
 	{
-		foreach( var (name, varType, value) in OlePropertySet.ReadUserDefined( stream ) )
+		foreach( (string name, ushort varType, object? value) in OlePropertySet.ReadUserDefined( stream ) )
 		{
 			if( name.Length == 0 || value is null )
 				continue;
-			var (type, converted) = varType switch
+			(string type, object converted) = varType switch
 			{
 				OlePropertySet.VarType.LpStr or OlePropertySet.VarType.LpWStr => ( "text", value ),
 				OlePropertySet.VarType.Bool => ( "yesno", value ),
@@ -374,7 +311,6 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		}
 	}
 
-	/// <summary>Maps an XML vt: element ("lpstr", "r8", "bool", "filetime", …) and its text to the Document Manager's types.</summary>
 	private static (string Type, object Value) Convert( string vt, string text )
 	{
 		switch( vt )
@@ -384,11 +320,11 @@ public sealed partial class SwFileReader : ISwDocumentReader
 			case "bool":
 				return ( "yesno", text.Trim().ToLowerInvariant() is "yes" or "true" or "1" or "-1" );
 			case "filetime" or "date":
-				return DateTime.TryParse( text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var date )
+				return DateTime.TryParse( text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime date )
 					? ( "date", date )
 					: ( "", text );
 			case "i1" or "i2" or "i4" or "i8" or "ui1" or "ui2" or "ui4" or "ui8" or "int" or "uint" or "r4" or "r8" or "decimal" or "cy":
-				return decimal.TryParse( text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number )
+				return decimal.TryParse( text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal number )
 					? ( "number", number )
 					: ( "", text );
 			default:

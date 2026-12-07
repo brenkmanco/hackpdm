@@ -283,8 +283,6 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private void WarningsPill_PointerEntered( object sender, PointerRoutedEventArgs e ) => _hoverController.Show( StatusMessage.WARNING, WarningsPill );
 	private void ErrorsPill_PointerEntered( object sender, PointerRoutedEventArgs e ) => _hoverController.Show( StatusMessage.ERROR, ErrorsPill );
 	private void CategoryPill_PointerExited( object sender, PointerRoutedEventArgs e ) => _hoverController.ScheduleClose();
-	private void HoverPopup_PointerEntered( object sender, PointerRoutedEventArgs e ) => _hoverController.CancelCloseTimer();
-	private void HoverPopup_PointerExited( object sender, PointerRoutedEventArgs e ) => _hoverController.ScheduleClose();
 
 	private void CategoryPill_PointerPressed( object sender, PointerRoutedEventArgs e )
 	{
@@ -374,25 +372,38 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	}
 
 	private void StatusHorizontalSplitter_DragDelta( double delta )
-	{
-		double totalH = OperationsRow.ActualHeight + LowerLogsRow.ActualHeight;
-		if( totalH <= 180 )
-			return;
-		double top = Math.Clamp( OperationsRow.ActualHeight + delta, 100, totalH - 100 );
-		OperationsRow.Height = new GridLength( top, GridUnitType.Star );
-		LowerLogsRow.Height = new GridLength( Math.Max( 100, totalH - top ), GridUnitType.Star );
-		UIStorage.WorkspaceLayout.StatusTopSplitRatio = top / totalH;
-	}
+		=> ApplySplitterDelta( OperationsRow.ActualHeight, LowerLogsRow.ActualHeight, delta, 180, 100,
+			( first, second ) =>
+			{
+				OperationsRow.Height = new GridLength( first, GridUnitType.Star );
+				LowerLogsRow.Height = new GridLength( second, GridUnitType.Star );
+			},
+			ratio => UIStorage.WorkspaceLayout.StatusTopSplitRatio = ratio );
 
 	private void StatusVerticalSplitter_DragDelta( double delta )
+		=> ApplySplitterDelta( InfoLogCol.ActualWidth, ErrorLogCol.ActualWidth, delta, 260, 160,
+			( first, second ) =>
+			{
+				InfoLogCol.Width = new GridLength( first, GridUnitType.Star );
+				ErrorLogCol.Width = new GridLength( second, GridUnitType.Star );
+			},
+			ratio => UIStorage.WorkspaceLayout.StatusLeftSplitRatio = ratio );
+
+	private static void ApplySplitterDelta(
+		double firstActual,
+		double secondActual,
+		double delta,
+		double minTotal,
+		double minPane,
+		Action<double, double> applySizes,
+		Action<double> saveRatio )
 	{
-		double totalW = InfoLogCol.ActualWidth + ErrorLogCol.ActualWidth;
-		if( totalW <= 260 )
+		double total = firstActual + secondActual;
+		if( total <= minTotal )
 			return;
-		double left = Math.Clamp( InfoLogCol.ActualWidth + delta, 160, totalW - 160 );
-		InfoLogCol.Width = new GridLength( left, GridUnitType.Star );
-		ErrorLogCol.Width = new GridLength( Math.Max( 160, totalW - left ), GridUnitType.Star );
-		UIStorage.WorkspaceLayout.StatusLeftSplitRatio = left / totalW;
+		double first = Math.Clamp( firstActual + delta, minPane, total - minPane );
+		applySizes( first, Math.Max( minPane, total - first ) );
+		saveRatio( first / total );
 	}
 
 	private void StatusSplitter_DragCompleted() => UIStorage.SaveSafe();

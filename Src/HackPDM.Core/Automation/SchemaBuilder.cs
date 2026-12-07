@@ -14,9 +14,7 @@ public sealed class SchemaBuilder
 
 	public SchemaBuilder String( string name, string description, bool required = false, string? @default = null, IEnumerable<string>? @enum = null )
 	{
-		JsonObject p = new() { [ "type" ] = "string", [ "description" ] = description };
-		if( @default is not null )
-			p[ "default" ] = @default;
+		JsonObject p = Prop( "string", description, @default is null ? null : JsonValue.Create( @default ) );
 		if( @enum is not null )
 			p[ "enum" ] = new JsonArray( [ .. @enum.Select( v => (JsonNode)v ) ] );
 		return Add( name, p, required );
@@ -24,9 +22,7 @@ public sealed class SchemaBuilder
 
 	public SchemaBuilder Integer( string name, string description, bool required = false, int? @default = null, int? minimum = null, int? maximum = null )
 	{
-		JsonObject p = new() { [ "type" ] = "integer", [ "description" ] = description };
-		if( @default is not null )
-			p[ "default" ] = @default;
+		JsonObject p = Prop( "integer", description, @default is { } d ? JsonValue.Create( d ) : null );
 		if( minimum is not null )
 			p[ "minimum" ] = minimum;
 		if( maximum is not null )
@@ -35,32 +31,33 @@ public sealed class SchemaBuilder
 	}
 
 	public SchemaBuilder Number( string name, string description, bool required = false, double? @default = null )
-	{
-		JsonObject p = new() { [ "type" ] = "number", [ "description" ] = description };
-		if( @default is not null )
-			p[ "default" ] = @default;
-		return Add( name, p, required );
-	}
+		=> Add( name, Prop( "number", description, @default is { } d ? JsonValue.Create( d ) : null ), required );
 
 	public SchemaBuilder Boolean( string name, string description, bool required = false, bool? @default = null )
-	{
-		JsonObject p = new() { [ "type" ] = "boolean", [ "description" ] = description };
-		if( @default is not null )
-			p[ "default" ] = @default;
-		return Add( name, p, required );
-	}
+		=> Add( name, Prop( "boolean", description, @default is { } d ? JsonValue.Create( d ) : null ), required );
 
 	public SchemaBuilder IntegerArray( string name, string description, bool required = false, int? minItems = null )
-	{
-		JsonObject p = new() { [ "type" ] = "array", [ "items" ] = new JsonObject { [ "type" ] = "integer" }, [ "description" ] = description };
-		if( minItems is not null )
-			p[ "minItems" ] = minItems;
-		return Add( name, p, required );
-	}
+		=> TypedArray( name, "integer", description, required, minItems );
 
 	public SchemaBuilder StringArray( string name, string description, bool required = false, int? minItems = null )
+		=> TypedArray( name, "string", description, required, minItems );
+
+	private static JsonObject Prop( string type, string description, JsonNode? @default )
 	{
-		JsonObject p = new() { [ "type" ] = "array", [ "items" ] = new JsonObject { [ "type" ] = "string" }, [ "description" ] = description };
+		JsonObject p = new() { [ "type" ] = type, [ "description" ] = description };
+		if( @default is not null )
+			p[ "default" ] = @default;
+		return p;
+	}
+
+	private SchemaBuilder TypedArray( string name, string itemType, string description, bool required, int? minItems )
+	{
+		JsonObject p = new()
+		{
+			[ "type" ] = "array",
+			[ "items" ] = new JsonObject { [ "type" ] = itemType },
+			[ "description" ] = description,
+		};
 		if( minItems is not null )
 			p[ "minItems" ] = minItems;
 		return Add( name, p, required );

@@ -138,59 +138,10 @@ public sealed partial class TreeData : ObservableObject
 		BranchRevision++;
 	}
 
-	internal void SetBranchState(
-		bool isLastSibling,
-		bool[] ancestorContinuations,
-		bool recursive = false,
-		int siblingIndex = 0,
-		string? parentFullPath = null,
-		int depth = -1,
-		bool notifyDisplay = true )
-	{
-		int currentDepth = depth >= 0 ? depth : Depth;
-		SiblingIndex = siblingIndex;
-		IsLastSibling = isLastSibling;
-		AncestorContinuations = ancestorContinuations;
-		_cachedFullPath = parentFullPath is null ? Name : $"{parentFullPath}\\{Name}";
-		BranchRevision++;
-		if( notifyDisplay )
-			RefreshDisplay();
-
-		if( !recursive || Node is null )
-			return;
-
-		int count = Node.Children.Count;
-		if( count == 0 )
-			return;
-
-		bool[] childContinuations = currentDepth >= 1 ? [ .. ancestorContinuations, !isLastSibling ] : EmptyContinuations;
-		for( int i = 0; i < count; i++ )
-		{
-			Node.Children[ i ].LinkedData.SetBranchState(
-				i == count - 1,
-				childContinuations,
-				recursive: true,
-				siblingIndex: i,
-				parentFullPath: _cachedFullPath,
-				depth: currentDepth + 1,
-				notifyDisplay: notifyDisplay );
-		}
-	}
-
 	internal void NotifyBranchChanged()
 	{
 		BranchRevision++;
 		OnPropertyChanged( nameof( IsExpanded ) );
-	}
-
-	internal void RefreshDisplay()
-	{
-		OnPropertyChanged( nameof( IsRootNode ) );
-		OnPropertyChanged( nameof( NameFontWeight ) );
-		OnPropertyChanged( nameof( SubfolderCount ) );
-		OnPropertyChanged( nameof( SubfolderCountText ) );
-		OnPropertyChanged( nameof( SubfolderCountVisibility ) );
-		OnPropertyChanged( nameof( TooltipText ) );
 	}
 }
 
@@ -328,23 +279,6 @@ internal static class DirectoryTreeBuilder
 {
 	private const int DefaultSliceBudgetMs = 4;
 
-	public static void Build( TreeView tree, DirectoryNode root, IReadOnlySet<string>? expandedPaths = null, bool expandAll = false )
-		=> Build( tree, DirectoryTreePlan.BuildPlan( root, expandedPaths, expandAll ) );
-
-	public static void Build( TreeView tree, DirectoryTreePlanNode plan )
-	{
-		ArgumentNullException.ThrowIfNull( tree );
-		ArgumentNullException.ThrowIfNull( plan );
-
-		tree.RootNodes.Clear();
-		TreeViewNode rootNode = CreateNodeFromPlan( tree, plan );
-		for( int i = 0; i < plan.Children.Count; i++ )
-			PopulateSubtreeSync( tree, rootNode, plan.Children[ i ] );
-		if( plan.IsExpanded )
-			rootNode.IsExpanded = true;
-		tree.RootNodes.Add( rootNode );
-	}
-
 	public static async Task BuildSlicedAsync(
 		TreeView tree,
 		DirectoryTreePlanNode plan,
@@ -399,16 +333,6 @@ internal static class DirectoryTreeBuilder
 		token.ThrowIfCancellationRequested();
 		tree.RootNodes.Clear();
 		tree.RootNodes.Add( rootNode );
-	}
-
-	private static void PopulateSubtreeSync( TreeView tree, TreeViewNode parentUi, DirectoryTreePlanNode childPlan )
-	{
-		TreeViewNode childUi = CreateNodeFromPlan( tree, childPlan );
-		for( int i = 0; i < childPlan.Children.Count; i++ )
-			PopulateSubtreeSync( tree, childUi, childPlan.Children[ i ] );
-		if( childPlan.IsExpanded )
-			childUi.IsExpanded = true;
-		parentUi.Children.Add( childUi );
 	}
 
 	private static TreeViewNode CreateNodeFromPlan( TreeView tree, DirectoryTreePlanNode plan )

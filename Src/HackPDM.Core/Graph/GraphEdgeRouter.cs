@@ -123,8 +123,8 @@ internal static class GraphEdgeRouter
 			int childGc = minGlobalCol + vertCol[ nodeIdToVert[ chain.Edge.Child ] ];
 			double colExitX = globalColRight[ parentGc ] + backStub;
 			double colEnterX = Math.Max( 0.0, globalColLeft[ childGc ] - backStub );
-			var (fx, fy) = parentBox.OutPort;
-			var (tx, ty) = childBox.InPort;
+			(double fx, double fy) = parentBox.OutPort;
+			(double tx, double ty) = childBox.InPort;
 
 			List<(double X, double Y)>? bends = null;
 			if( chain.SameColumn || ( chain.ReversedForOrdering && chain.DummyIds.Count == 0 ) )
@@ -200,10 +200,12 @@ internal static class GraphEdgeRouter
 
 	private static void UpdateBounds( List<(double X, double Y)> bends, ref double maxX, ref double maxY )
 	{
-		foreach( var (x, y) in bends )
+		foreach( (double x, double y) in bends )
 		{
-			if( x > maxX ) maxX = x;
-			if( y > maxY ) maxY = y;
+			if( x > maxX )
+				maxX = x;
+			if( y > maxY )
+				maxY = y;
 		}
 	}
 }

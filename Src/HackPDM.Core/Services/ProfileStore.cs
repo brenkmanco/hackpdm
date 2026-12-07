@@ -22,9 +22,7 @@ public sealed class SavedProfileData
 
 [JsonSourceGenerationOptions( WriteIndented = true )]
 [JsonSerializable( typeof( SavedProfileData ) )]
-internal partial class ProfileJsonContext : JsonSerializerContext
-{
-}
+internal partial class ProfileJsonContext : JsonSerializerContext;
 
 /// <summary>Loads, saves, and applies JSON connection profiles.</summary>
 public static class ProfileStore
@@ -119,13 +117,9 @@ public static class ProfileStore
 	public static async Task WriteAsync( string path, SavedProfileData profile )
 	{
 		ArgumentNullException.ThrowIfNull( profile );
-		string fullPath = Path.GetFullPath( path );
-		if( Path.GetDirectoryName( fullPath ) is { Length: > 0 } dir )
-			Directory.CreateDirectory( dir );
-
 		byte[] payload = JsonSerializer.SerializeToUtf8Bytes( profile, ProfileJsonContext.Default.SavedProfileData );
 		UnixFileMode? mode = string.IsNullOrEmpty( profile.Password ) ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite;
-		await FileOps.WriteAtomicAsync( fullPath, payload, mode ).ConfigureAwait( false );
+		await AtomicFileStore.WriteAtomicAsync( Path.GetFullPath( path ), payload, unixMode: mode ).ConfigureAwait( false );
 	}
 
 	private static string? FirstNonEmpty( string? first, string? second )

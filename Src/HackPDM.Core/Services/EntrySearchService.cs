@@ -224,61 +224,26 @@ public sealed class EntrySearchService : IEntrySearchService
 		out object? value,
 		out string? error )
 	{
-		string propName = property.Name
-			?? OdooDefaults.Instance.IdToProp.GetValueOrDefault( property.ID )?.name
-			?? $"#{property.ID}";
-		string? propType = OdooDefaults.Instance.IdToProp.GetValueOrDefault( property.ID )?.prop_type;
+		HpProperty? propDef = OdooDefaults.Instance.IdToProp.GetValueOrDefault( property.ID );
+		string propName = property.Name ?? propDef?.name ?? $"#{property.ID}";
 		string? raw = property.Value;
 
-		switch( propType )
+		( string Field, object? Value, string? Error ) parsed = propDef?.prop_type switch
 		{
-			case "number":
-				if( double.TryParse( raw?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double num )
-					&& double.IsFinite( num ) )
-				{
-					field = nameof( HpVersionProperty.number_value );
-					value = num;
-					error = null;
-					return true;
-				}
-				field = string.Empty;
-				value = null;
-				error = $"Property '{propName}' requires a valid number.";
-				return false;
+			"number" => double.TryParse( raw?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double num ) && double.IsFinite( num )
+				? ( nameof( HpVersionProperty.number_value ), num, null )
+				: ( string.Empty, null, $"Property '{propName}' requires a valid number." ),
+			"yesno" => TryParseYesNo( raw, out bool flag )
+				? ( nameof( HpVersionProperty.yesno_value ), flag, null )
+				: ( string.Empty, null, $"Property '{propName}' requires true/false (or yes/no, 1/0)." ),
+			"date" => !string.IsNullOrWhiteSpace( raw ) && DateTime.TryParse( raw.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out DateTime parsedDate )
+				? ( nameof( HpVersionProperty.date_value ), parsedDate.ToString( "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture ), null )
+				: ( string.Empty, null, $"Property '{propName}' requires a valid date." ),
+			_ => ( nameof( HpVersionProperty.text_value ), raw ?? string.Empty, null ),
+		};
 
-			case "yesno":
-				if( TryParseYesNo( raw, out bool flag ) )
-				{
-					field = nameof( HpVersionProperty.yesno_value );
-					value = flag;
-					error = null;
-					return true;
-				}
-				field = string.Empty;
-				value = null;
-				error = $"Property '{propName}' requires true/false (or yes/no, 1/0).";
-				return false;
-
-			case "date":
-				if( !string.IsNullOrWhiteSpace( raw )
-					&& DateTime.TryParse( raw.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out DateTime parsedDate ) )
-				{
-					field = nameof( HpVersionProperty.date_value );
-					value = parsedDate.ToString( "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture );
-					error = null;
-					return true;
-				}
-				field = string.Empty;
-				value = null;
-				error = $"Property '{propName}' requires a valid date.";
-				return false;
-
-			default:
-				field = nameof( HpVersionProperty.text_value );
-				value = raw ?? string.Empty;
-				error = null;
-				return true;
-		}
+		( field, value, error ) = parsed;
+		return error is null;
 	}
 
 	private static bool TryParseYesNo( string? raw, out bool value )
@@ -338,25 +303,16 @@ public sealed class EntrySearchService : IEntrySearchService
 				return Result<HashSet<int>>.Fail( err );
 			}
 			IReadOnlyList<OdooRow> rows = allMatches[ q ].ValueOr( [] );
-			if( candidates is null )
+			HashSet<int> next = new( rows.Count );
+			for( int i = 0; i < rows.Count; i++ )
 			{
-				candidates = new HashSet<int>( rows.Count );
-				for( int i = 0; i < rows.Count; i++ )
+				if( rows[ i ].RefId( nameof( HpVersionProperty.version_id ) ) is int id and not 0
+					&& ( candidates is null || candidates.Contains( id ) ) )
 				{
-					if( rows[ i ].RefId( nameof( HpVersionProperty.version_id ) ) is int id and not 0 )
-						candidates.Add( id );
+					next.Add( id );
 				}
 			}
-			else
-			{
-				HashSet<int> next = new( rows.Count );
-				for( int i = 0; i < rows.Count; i++ )
-				{
-					if( rows[ i ].RefId( nameof( HpVersionProperty.version_id ) ) is int id and not 0 && candidates.Contains( id ) )
-						next.Add( id );
-				}
-				candidates = next;
-			}
+			candidates = next;
 			if( candidates.Count == 0 )
 				break;
 		}

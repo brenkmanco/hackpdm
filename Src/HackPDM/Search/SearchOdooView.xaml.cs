@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+
+using CommunityToolkit.Mvvm.Input;
 
 using HackPDM.Common;
 using HackPDM.Core.Configuration;
@@ -90,31 +93,28 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private void EnsureFullSearchWired()
 	{
-		if( OdooSearchResults is { } results && !ReferenceEquals( _wiredResultsTable, results ) )
+		if( WireTableSelection<SearchRow>( OdooSearchResults, ref _wiredResultsTable, rows => ViewModel.SelectedResults = rows ) )
 		{
-			_wiredResultsTable = results;
 			_lastCompact = null;
 			_lastVeryNarrow = null;
 			_propertyRuleTwoRows = null;
-			results.SelectionChanged += ( _, _ ) =>
-			{
-				if( !results.IsUpdatingSelection )
-					ViewModel.SelectedResults = results.SelectedItems.ExtractSelected<SearchRow>();
-			};
-			results.SelectionBatchCompleted += ( _, _ ) =>
-				ViewModel.SelectedResults = results.SelectedItems.ExtractSelected<SearchRow>();
 		}
-		if( OdooSearchPropList is { } props && !ReferenceEquals( _wiredPropsTable, props ) )
+		WireTableSelection<SearchPropertiesRow>( OdooSearchPropList, ref _wiredPropsTable, rows => ViewModel.SelectedActiveProperties = rows );
+	}
+
+	private static bool WireTableSelection<TRow>( EntryTableView? table, ref EntryTableView? wiredSlot, Action<IReadOnlyList<TRow>> applySelection )
+		where TRow : class
+	{
+		if( table is null || ReferenceEquals( wiredSlot, table ) )
+			return false;
+		wiredSlot = table;
+		table.SelectionChanged += ( _, _ ) =>
 		{
-			_wiredPropsTable = props;
-			props.SelectionChanged += ( _, _ ) =>
-			{
-				if( !props.IsUpdatingSelection )
-					ViewModel.SelectedActiveProperties = props.SelectedItems.ExtractSelected<SearchPropertiesRow>();
-			};
-			props.SelectionBatchCompleted += ( _, _ ) =>
-				ViewModel.SelectedActiveProperties = props.SelectedItems.ExtractSelected<SearchPropertiesRow>();
-		}
+			if( !table.IsUpdatingSelection )
+				applySelection( table.SelectedItems.ExtractSelected<TRow>() );
+		};
+		table.SelectionBatchCompleted += ( _, _ ) => applySelection( table.SelectedItems.ExtractSelected<TRow>() );
+		return true;
 	}
 
 	private void FullSearchRoot_Loaded( object sender, RoutedEventArgs e )
@@ -203,27 +203,28 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		CancellationToken token = cts.Token;
 		try
 		{
+			async Task<bool> StepAsync()
+			{
+				await Task.Delay( 16, token );
+				await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
+				return !token.IsCancellationRequested && IsLoaded;
+			}
+
 			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
 			if( token.IsCancellationRequested || !IsLoaded )
 				return;
 			if( IsFullMode )
 			{
 				IsQueryLoaded = true;
-				await Task.Delay( 16, token );
-				await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-				if( token.IsCancellationRequested || !IsLoaded )
+				if( !await StepAsync() )
 					return;
 				IsRulesLoaded = true;
 				EnsureFullSearchWired();
-				await Task.Delay( 16, token );
-				await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-				if( token.IsCancellationRequested || !IsLoaded )
+				if( !await StepAsync() )
 					return;
 				IsResultsLoaded = true;
 				EnsureFullSearchWired();
-				await Task.Delay( 16, token );
-				await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-				if( token.IsCancellationRequested || !IsLoaded )
+				if( !await StepAsync() )
 					return;
 			}
 			ViewModel.LoadLookups();
@@ -392,31 +393,12 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			return;
 		SearchRow? row = MiniResultsCombo.SelectedItem as SearchRow;
 		MiniLocateBtn.IsEnabled = row is not null;
-		if( _suppressComboNavigate || row is null )
-			return;
-		try
-		{
-			await LocateAndFocusMainWindowAsync( row );
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "Search", $"Locating entry '{row.Name}' failed: {ex.Message}", ex );
-		}
+		if( !_suppressComboNavigate && row is not null )
+			await LocateRowSafeAsync( row );
 	}
 
 	private async void MiniLocate_Click( object sender, RoutedEventArgs e )
-	{
-		if( MiniResultsCombo?.SelectedItem is not SearchRow row )
-			return;
-		try
-		{
-			await LocateAndFocusMainWindowAsync( row );
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "Search", $"Locating entry '{row.Name}' failed: {ex.Message}", ex );
-		}
-	}
+		=> await LocateRowSafeAsync( MiniResultsCombo?.SelectedItem as SearchRow );
 
 	private void OdooDock_Click( object sender, RoutedEventArgs e )
 		=> AppComposition.Dialogs.DockSearchWindow();
@@ -435,41 +417,27 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private async void OdooSearchResults_DoubleTapped( object sender, DoubleTappedRoutedEventArgs e )
 	{
-		if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( OdooSearchResults ) is not null
-			&& OdooSearchResults.SelectedItem is SearchRow row )
-		{
-			try
-			{
-				await LocateAndFocusMainWindowAsync( row );
-			}
-			catch( Exception ex )
-			{
-				HackLogger.Warn( "Search", $"Locating entry '{row.Name}' failed: {ex.Message}", ex );
-			}
-		}
+		if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( OdooSearchResults ) is not null )
+			await LocateRowSafeAsync( OdooSearchResults.SelectedItem as SearchRow );
 	}
 
 	private async void LocateSelected_Click( object sender, RoutedEventArgs e )
+		=> await LocateRowSafeAsync( OdooSearchResults.SelectedItem as SearchRow );
+
+	private async Task LocateRowSafeAsync( SearchRow? row )
 	{
-		if( OdooSearchResults.SelectedItem is not SearchRow row )
+		if( row is null )
 			return;
 		try
 		{
-			await LocateAndFocusMainWindowAsync( row );
+			if( _parentWindow is not null )
+				HackApp.Window?.Activate();
+			await ViewModel.LocateCommand.ExecuteAsync( row );
 		}
 		catch( Exception ex )
 		{
 			HackLogger.Warn( "Search", $"Locating entry '{row.Name}' failed: {ex.Message}", ex );
 		}
-	}
-
-	private async Task LocateAndFocusMainWindowAsync( SearchRow? row )
-	{
-		if( row is null )
-			return;
-		if( _parentWindow is not null )
-			HackApp.Window?.Activate();
-		await ViewModel.LocateCommand.ExecuteAsync( row );
 	}
 
 	private void SearchOdooView_KeyDown( object sender, KeyRoutedEventArgs e )
@@ -482,34 +450,23 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	}
 
 	private async void FileNameTextbox_KeyDown( object sender, KeyRoutedEventArgs e )
-	{
-		if( e.Key == Windows.System.VirtualKey.Enter && ViewModel.SearchCommand.CanExecute( null ) )
-		{
-			e.Handled = true;
-			try
-			{
-				await ViewModel.SearchCommand.ExecuteAsync( null );
-			}
-			catch( Exception ex )
-			{
-				HackLogger.Warn( "Search", $"Search command failed: {ex.Message}", ex );
-			}
-		}
-	}
+		=> await ExecuteOnEnterAsync( e, ViewModel.SearchCommand, "Search command" );
 
 	private async void OdooSearchPropValue_KeyDown( object sender, KeyRoutedEventArgs e )
+		=> await ExecuteOnEnterAsync( e, ViewModel.AddPropertyCommand, "Add property filter" );
+
+	private static async Task ExecuteOnEnterAsync( KeyRoutedEventArgs e, IAsyncRelayCommand command, string actionName )
 	{
-		if( e.Key == Windows.System.VirtualKey.Enter && ViewModel.AddPropertyCommand.CanExecute( null ) )
+		if( e.Key != Windows.System.VirtualKey.Enter || !command.CanExecute( null ) )
+			return;
+		e.Handled = true;
+		try
 		{
-			e.Handled = true;
-			try
-			{
-				await ViewModel.AddPropertyCommand.ExecuteAsync( null );
-			}
-			catch( Exception ex )
-			{
-				HackLogger.Warn( "Search", $"Add property filter failed: {ex.Message}", ex );
-			}
+			await command.ExecuteAsync( null );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "Search", $"{actionName} failed: {ex.Message}", ex );
 		}
 	}
 }

@@ -183,16 +183,12 @@ public static class DependencyScanner
 				string refKey = TryFullPath( refPath );
 				if( activeBranch.Contains( refKey ) || visited.Contains( refKey ) )
 					continue;
-				HackFile child;
-				if( fileCache is not null )
-				{
-					if( !fileCache.TryGetValue( refKey, out HackFile? cachedChild ) )
-						fileCache[ refKey ] = cachedChild = HackFile.GetFromPath( refPath, computeChecksum: false ) ?? new HackFile { FullPath = refPath };
-					child = cachedChild;
-				}
-				else
+				HackFile? child = fileCache?.GetValueOrDefault( refKey );
+				if( child is null )
 				{
 					child = HackFile.GetFromPath( refPath, computeChecksum: false ) ?? new HackFile { FullPath = refPath };
+					if( fileCache is not null )
+						fileCache[ refKey ] = child;
 				}
 				Walk( child, resolver, collected, broken, seenBroken, activeBranch, visited, depCache, fileCache, token );
 			}

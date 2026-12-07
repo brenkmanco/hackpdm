@@ -16,18 +16,17 @@ namespace HackPDM.Settings;
 
 /// <summary>Configures status log retention, auto-close behavior, download persistence, and log clearing.</summary>
 [Bindable]
-public sealed partial class StatusSettingsViewModel : ObservableObject, IDisposable
+public sealed partial class StatusSettingsViewModel(
+	StatusDialogViewModel statusLog,
+	IDialogService dialogs,
+	LoginSession? session = null,
+	IPdmWorkflowService? workflow = null,
+	IPdmOperationLock? operationLock = null )
+	: OperationLockViewModelBase( operationLock ?? workflow?.OperationLock, attachImmediately: true )
 {
-	private readonly StatusDialogViewModel _statusLog;
-	private readonly IDialogService _dialogs;
-	private readonly LoginSession? _session;
-	private readonly IPdmWorkflowService? _workflow;
-	private readonly IPdmOperationLock? _operationLock;
-	private bool _attached;
-
-	[ObservableProperty] public partial string HistoryLengthText { get; set; }
-	[ObservableProperty] public partial bool AutoClose { get; set; }
-	[ObservableProperty] public partial bool PersistDownloadResume { get; set; }
+	[ObservableProperty] public partial string HistoryLengthText { get; set; } = StatusDialogViewModel.HistoryLength.ToString();
+	[ObservableProperty] public partial bool AutoClose { get; set; } = statusLog.AutoClose;
+	[ObservableProperty] public partial bool PersistDownloadResume { get; set; } = HackDefaults.Instance.PersistDownloadResume;
 
 	[ObservableProperty]
 	[NotifyCanExecuteChangedFor( nameof( ClearSavedDownloadCommand ) )]
@@ -35,67 +34,30 @@ public sealed partial class StatusSettingsViewModel : ObservableObject, IDisposa
 
 	[ObservableProperty] public partial string SavedDownloadStatusText { get; private set; } = string.Empty;
 
-	public StatusSettingsViewModel(
-		StatusDialogViewModel statusLog,
-		IDialogService dialogs,
-		LoginSession? session = null,
-		IPdmWorkflowService? workflow = null,
-		IPdmOperationLock? operationLock = null )
-	{
-		_statusLog = statusLog;
-		_dialogs = dialogs;
-		_session = session;
-		_workflow = workflow;
-		_operationLock = operationLock ?? workflow?.OperationLock;
-		HistoryLengthText = StatusDialogViewModel.HistoryLength.ToString();
-		AutoClose = statusLog.AutoClose;
-		PersistDownloadResume = HackDefaults.Instance.PersistDownloadResume;
-		Attach();
-	}
+	private bool IsOperationActive => statusLog.IsInProcess || IsOperationLocked;
 
-	private bool IsOperationActive => _statusLog.IsInProcess || ( _operationLock?.IsLocked ?? false );
-
-	public void Attach()
+	protected override void OnAttached()
 	{
-		if( !_attached )
-		{
-			_statusLog.PropertyChanged += OnStatusLogPropertyChanged;
-			if( _operationLock is not null )
-				_operationLock.StateChanged += OnOperationLockStateChanged;
-			_attached = true;
-		}
-		ClearSavedDownloadCommand.NotifyCanExecuteChanged();
-		ClearLogsCommand.NotifyCanExecuteChanged();
-		SubmitCommand.NotifyCanExecuteChanged();
+		statusLog.PropertyChanged += OnStatusLogPropertyChanged;
+		NotifyOperationCommands();
 		RefreshSavedDownloadState();
 	}
 
-	public void Detach()
+	protected override void OnDetached()
+		=> statusLog.PropertyChanged -= OnStatusLogPropertyChanged;
+
+	protected override void OnOperationLockChanged()
 	{
-		if( !_attached )
-			return;
-		_statusLog.PropertyChanged -= OnStatusLogPropertyChanged;
-		if( _operationLock is not null )
-			_operationLock.StateChanged -= OnOperationLockStateChanged;
-		_attached = false;
+		NotifyOperationCommands();
+		if( !IsOperationActive )
+			RefreshSavedDownloadState();
 	}
 
-	public void Dispose() => Detach();
-
-	private void OnOperationLockStateChanged()
+	private void NotifyOperationCommands()
 	{
-		if( !_attached )
-			return;
-		UiDispatcher.RunOrPost( () =>
-		{
-			if( !_attached )
-				return;
-			ClearSavedDownloadCommand.NotifyCanExecuteChanged();
-			ClearLogsCommand.NotifyCanExecuteChanged();
-			SubmitCommand.NotifyCanExecuteChanged();
-			if( !IsOperationActive )
-				RefreshSavedDownloadState();
-		} );
+		ClearSavedDownloadCommand.NotifyCanExecuteChanged();
+		ClearLogsCommand.NotifyCanExecuteChanged();
+		SubmitCommand.NotifyCanExecuteChanged();
 	}
 
 	private void OnStatusLogPropertyChanged( object? sender, System.ComponentModel.PropertyChangedEventArgs e )
@@ -107,10 +69,8 @@ public sealed partial class StatusSettingsViewModel : ObservableObject, IDisposa
 		{
 			if( !_attached )
 				return;
-			ClearSavedDownloadCommand.NotifyCanExecuteChanged();
-			ClearLogsCommand.NotifyCanExecuteChanged();
-			SubmitCommand.NotifyCanExecuteChanged();
-			if( !_statusLog.IsInProcess )
+			NotifyOperationCommands();
+			if( !statusLog.IsInProcess )
 				RefreshSavedDownloadState();
 		} );
 	}
@@ -120,34 +80,25 @@ public sealed partial class StatusSettingsViewModel : ObservableObject, IDisposa
 	[RelayCommand( CanExecute = nameof( CanSubmit ) )]
 	private async Task SubmitAsync()
 	{
-		if( IsOperationActive )
-		{
-			string msg = _operationLock is { IsLocked: true } opLock
-				? opLock.FormatBusyMessage( "Save Status Settings" )
-				: "Cannot change status settings while an operation is in progress.";
-			_session?.LogWarning( ProfileStatusCategory.Settings, msg );
-			await _dialogs.ShowMessageAsync( msg, "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+		if( !await EnsureOperationIdleAsync( "Save Status Settings", "Cannot change status settings while an operation is in progress." ) )
 			return;
-		}
 		if( !int.TryParse( HistoryLengthText, out int historyLength ) || historyLength < 10 || historyLength > 1_000_000 )
 		{
-			_session?.LogError( ProfileStatusCategory.Settings, $"Invalid Status History Length '{HistoryLengthText}': must be between 10 and 1,000,000." );
-			await _dialogs.ShowMessageAsync( "History Length must be a whole number between 10 and 1,000,000." );
+			session?.LogError( ProfileStatusCategory.Settings, $"Invalid Status History Length '{HistoryLengthText}': must be between 10 and 1,000,000." );
+			await dialogs.ShowMessageAsync( "History Length must be a whole number between 10 and 1,000,000." );
 			return;
 		}
 		bool autoClose = AutoClose;
 		bool persistDownloadResume = PersistDownloadResume;
-		using( IDisposable? lease = _operationLock?.TryAcquire( "Save Status Settings" ) )
+		var (acquired, lease) = await TryAcquireOperationLockAsync( dialogs, "Save Status Settings" );
+		if( !acquired )
+			return;
+		using( lease )
 		{
-			if( _operationLock is not null && lease is null )
-			{
-				await _dialogs.ShowMessageAsync( _operationLock.FormatBusyMessage( "Save Status Settings" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
-				return;
-			}
-			_statusLog.AutoClose = autoClose;
+			statusLog.AutoClose = autoClose;
 			await Task.Run( () =>
 			{
-				_statusLog.SetHistoryLength( historyLength );
+				statusLog.SetHistoryLength( historyLength );
 				HackDefaults.Instance.PersistDownloadResume = persistDownloadResume;
 				if( !persistDownloadResume )
 					ClearStoredDownload();
@@ -155,11 +106,11 @@ public sealed partial class StatusSettingsViewModel : ObservableObject, IDisposa
 		}
 		if( !persistDownloadResume )
 		{
-			_statusLog.RefreshResumableDownloadState();
+			statusLog.RefreshResumableDownloadState();
 			await RefreshSavedDownloadStateAsync();
 		}
-		_session?.LogInfo( ProfileStatusCategory.Settings, $"Saved Status settings (history length: {historyLength}, auto-close: {(autoClose ? "on" : "off")}, persist download resume: {(persistDownloadResume ? "on" : "off")})." );
-		await _dialogs.ShowMessageAsync( "Status settings saved" );
+		session?.LogInfo( ProfileStatusCategory.Settings, $"Saved Status settings (history length: {historyLength}, auto-close: {(autoClose ? "on" : "off")}, persist download resume: {(persistDownloadResume ? "on" : "off")})." );
+		await dialogs.ShowMessageAsync( "Status settings saved" );
 	}
 
 	private bool CanClearSavedDownload() => HasSavedDownload && !IsOperationActive;
@@ -167,31 +118,35 @@ public sealed partial class StatusSettingsViewModel : ObservableObject, IDisposa
 	[RelayCommand( CanExecute = nameof( CanClearSavedDownload ) )]
 	private async Task ClearSavedDownloadAsync()
 	{
-		if( IsOperationActive )
-		{
-			_session?.LogWarning( ProfileStatusCategory.Settings, "Could not clear saved download state while an operation is in progress." );
-			await _dialogs.ShowMessageAsync( "Cannot clear saved download state while an operation is in progress." );
+		if( !await EnsureOperationIdleAsync( "Clear Saved Download", "Could not clear saved download state while an operation is in progress.", "Cannot clear saved download state while an operation is in progress." ) )
 			return;
-		}
-		using( IDisposable? lease = _operationLock?.TryAcquire( "Clear Saved Download" ) )
-		{
-			if( _operationLock is not null && lease is null )
-			{
-				await _dialogs.ShowMessageAsync( _operationLock.FormatBusyMessage( "Clear Saved Download" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
-				return;
-			}
+		var (acquired, lease) = await TryAcquireOperationLockAsync( dialogs, "Clear Saved Download" );
+		if( !acquired )
+			return;
+		using( lease )
 			await Task.Run( ClearStoredDownload );
-		}
-		_statusLog.RefreshResumableDownloadState();
+		statusLog.RefreshResumableDownloadState();
 		await RefreshSavedDownloadStateAsync();
-		_session?.LogInfo( ProfileStatusCategory.Settings, "Cleared saved download resume state." );
-		await _dialogs.ShowMessageAsync( "Saved download state cleared" );
+		session?.LogInfo( ProfileStatusCategory.Settings, "Cleared saved download resume state." );
+		await dialogs.ShowMessageAsync( "Saved download state cleared" );
+	}
+
+	private async Task<bool> EnsureOperationIdleAsync( string actionName, string logMessage, string? dialogMessage = null )
+	{
+		if( !IsOperationActive )
+			return true;
+		string msg = _operationLock is { IsLocked: true } opLock
+			? opLock.FormatBusyMessage( actionName )
+			: ( dialogMessage ?? logMessage );
+		session?.LogWarning( ProfileStatusCategory.Settings, _operationLock is { IsLocked: true } ? msg : logMessage );
+		await dialogs.ShowMessageAsync( msg, "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+		return false;
 	}
 
 	private void ClearStoredDownload()
 	{
-		if( _workflow is not null )
-			_workflow.ClearResumableDownload();
+		if( workflow is not null )
+			workflow.ClearResumableDownload();
 		else
 			DownloadResumeStore.Default.Clear();
 	}
@@ -225,14 +180,10 @@ public sealed partial class StatusSettingsViewModel : ObservableObject, IDisposa
 	[RelayCommand( CanExecute = nameof( CanClearLogs ) )]
 	private async Task ClearLogsAsync()
 	{
-		if( IsOperationActive )
-		{
-			_session?.LogWarning( ProfileStatusCategory.Settings, "Could not clear status logs while an operation is in progress." );
-			await _dialogs.ShowMessageAsync( "Cannot clear logs while an operation is in progress." );
+		if( !await EnsureOperationIdleAsync( "Clear Status Logs", "Could not clear status logs while an operation is in progress.", "Cannot clear logs while an operation is in progress." ) )
 			return;
-		}
-		_statusLog.ClearLogs();
-		_session?.LogInfo( ProfileStatusCategory.Settings, "Cleared Status Log history." );
-		await _dialogs.ShowMessageAsync( "Status logs cleared" );
+		statusLog.ClearLogs();
+		session?.LogInfo( ProfileStatusCategory.Settings, "Cleared Status Log history." );
+		await dialogs.ShowMessageAsync( "Status logs cleared" );
 	}
 }
