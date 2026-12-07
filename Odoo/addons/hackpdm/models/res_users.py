@@ -8,6 +8,17 @@ from . import hp_guard
 class ResUsersDomainGuard(models.Model):
     _inherit = "res.users"
 
+    def _auto_init(self):
+        # ResUsersDomainGuard adds no columns, indexes, or SQL constraints to res.users —
+        # only Python read/search/read_group access guards. Skipping schema auto-init while
+        # initializing/upgrading 'hackpdm' prevents _check_removed_columns() from issuing
+        # ALTER TABLE "res_users" ... DROP NOT NULL for columns defined by downstream
+        # modules that have not loaded yet (such as 'mail.notification_type'), which would
+        # otherwise require an ACCESS EXCLUSIVE lock on res_users and time out across workers.
+        if self.env.context.get("module") == "hackpdm":
+            return
+        return super()._auto_init()
+
     def read(self, fields=None, load="_classic_read"):
         if not self.env.su and not hp_guard.is_pdm_admin(self.env):
             if any(uid != self.env.uid for uid in self.ids):

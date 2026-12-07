@@ -1,6 +1,8 @@
 """Attempts to break the vault through the same RPC methods the client uses, as a regular user
 (not an administrator: those bypass the user-level guards). Each test is an attack that must be
 refused, plus, where it matters, the legitimate call next to it that must still work."""
+from unittest.mock import patch
+
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests import tagged
 from odoo.tools import mute_logger
@@ -1088,3 +1090,13 @@ class TestAttacks(HackpdmCase):
             self.assertIn(target.id, Users.search([("name", "=", target.name)]).ids)
             self.assertTrue(Users.read_group([], ["id"], ["active"]))
             self.assertTrue(any(uid == target.id for uid, _ in Users.name_search(target.name)))
+
+    def test_res_users_auto_init_skips_ddl_for_hackpdm_module(self):
+        Users = self.env["res.users"]
+        with patch.object(type(Users), "_check_removed_columns", side_effect=AssertionError("DDL should not run")) as check_mock:
+            Users.with_context(module="hackpdm")._auto_init()
+            check_mock.assert_not_called()
+        with patch("odoo.models.Model._auto_init", return_value="delegated") as super_auto_init:
+            result = Users.with_context(module="base")._auto_init()
+            self.assertEqual(result, "delegated")
+            super_auto_init.assert_called_once()

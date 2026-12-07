@@ -105,6 +105,7 @@ public sealed partial class EntryTableView : TableView
 	private List<object>? _expectedSelectionAfterRelease;
 #if !WINDOWS
 	private const long CellRepairFrameBudgetMs = 4;
+	private const int ImmediateRepairRowThreshold = 25;
 	private readonly Queue<TableViewRow> _pendingCellRepairs = new();
 	private readonly HashSet<TableViewRow> _pendingCellRepairSet = [];
 	private readonly HashSet<TableViewRow> _repairLoadedHooked = [];
@@ -489,6 +490,11 @@ public sealed partial class EntryTableView : TableView
 	/// </summary>
 	private void EnsureRowCellsSoon( TableViewRow row )
 	{
+		if( row.IsLoaded && row.RowPresenter is not null && _realizedRows.Count <= ImmediateRepairRowThreshold )
+		{
+			RepairRowCells( row );
+			return;
+		}
 		if( _pendingCellRepairSet.Add( row ) )
 		{
 			_pendingCellRepairs.Enqueue( row );
@@ -518,7 +524,10 @@ public sealed partial class EntryTableView : TableView
 		if( DispatcherQueue is not { } dq )
 			return;
 		_cellRepairScheduled = true;
-		if( !dq.TryEnqueue( Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, DrainCellRepairs ) )
+		var priority = _pendingCellRepairs.Count <= ImmediateRepairRowThreshold
+			? Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal
+			: Microsoft.UI.Dispatching.DispatcherQueuePriority.Low;
+		if( !dq.TryEnqueue( priority, DrainCellRepairs ) )
 			_cellRepairScheduled = false;
 	}
 

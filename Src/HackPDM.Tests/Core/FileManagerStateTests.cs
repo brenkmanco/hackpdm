@@ -261,4 +261,38 @@ public class FileManagerStateTests
 		Assert.Equal( 0, tornCount );
 		Assert.Equal( 0, doubleTakeCount );
 	}
+
+	[Fact]
+	public void StaleVersion_IncrementsMonotonicallyOnMarkStale_AndSurvivesReset()
+	{
+		FileManagerState state = new();
+		int v0 = state.StaleVersion;
+
+		state.MarkStale( FileManagerRefresh.None );
+		Assert.Equal( v0, state.StaleVersion );
+
+		state.MarkStale( FileManagerRefresh.Entries );
+		int v1 = state.StaleVersion;
+		Assert.True( v1 > v0 );
+
+		state.RememberEntries( @"root\a", false, Rows( 1 ) );
+		Assert.Equal( v1, state.StaleVersion );
+
+		state.MarkStale( FileManagerRefresh.Tree );
+		int v2 = state.StaleVersion;
+		Assert.True( v2 > v1 );
+
+		state.TreeRefreshed( new DirectoryNode( "root", 1 ) );
+		Assert.Equal( v2, state.StaleVersion );
+
+		state.MarkStale( FileManagerRefresh.All );
+		int v3 = state.StaleVersion;
+		Assert.True( v3 > v2 );
+
+		state.Reset();
+		Assert.Equal( v3, state.StaleVersion );
+
+		state.MarkStale( FileManagerRefresh.Entries );
+		Assert.True( state.StaleVersion > v3 );
+	}
 }
