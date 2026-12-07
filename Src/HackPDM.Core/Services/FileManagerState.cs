@@ -68,6 +68,7 @@ public sealed class FileManagerState
 	private EntryListResult? _entries;
 	private string? _entriesPath;
 	private bool _entriesIncludeDeleted;
+	private int _staleVersion;
 
 	public IReadOnlyList<string> SelectedEntryNames { get; set; } = [];
 	public string? SelectedDetailTab { get; set; }
@@ -76,6 +77,7 @@ public sealed class FileManagerState
 	public string? GroupField { get; set; }
 	public (string Field, bool Descending)? Sort { get; set; }
 	public FileManagerRefresh Stale { get; private set; }
+	public int StaleVersion => Volatile.Read( ref _staleVersion );
 	public int LivePages { get; set; }
 
 	private sealed record PendingLocateRequest( IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure );
@@ -122,6 +124,8 @@ public sealed class FileManagerState
 
 	public void MarkStale( FileManagerRefresh what )
 	{
+		if( what != FileManagerRefresh.None )
+			Interlocked.Increment( ref _staleVersion );
 		Stale |= what;
 		if( ( what & FileManagerRefresh.Entries ) != 0 )
 			_entries = null;

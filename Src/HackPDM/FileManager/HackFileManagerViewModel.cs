@@ -58,6 +58,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private IReadOnlyList<string> _selectionToRestore;
 	private Func<EntryRow, IComparable?> _groupKey = GroupByStatus;
 	private int _entriesLoadGeneration;
+	private int _dispatchedStaleVersion = -1;
 	private int _settingsSaveDirty;
 	private EntryRow? _currentDetailEntry;
 	private List<EntryRow>? _pendingLocalChanges;
@@ -517,8 +518,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			return;
 		UiDispatcher.Post( () =>
 		{
-			if( !IsDisposed && _active && _state.Stale != FileManagerRefresh.None )
+			if( !IsDisposed && _active && _state.Stale != FileManagerRefresh.None && _state.StaleVersion != _dispatchedStaleVersion )
+			{
+				_dispatchedStaleVersion = _state.StaleVersion;
 				RefreshRequested?.Invoke( _state.Stale );
+			}
 		} );
 	}
 
@@ -597,6 +601,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		HasLoadError = false;
 		LoadErrorMessage = string.Empty;
 		_state.MarkStale( FileManagerRefresh.All );
+		_dispatchedStaleVersion = _state.StaleVersion;
 		RefreshRequested?.Invoke( FileManagerRefresh.All );
 	}
 
@@ -606,6 +611,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private void Refresh( FileManagerRefresh what )
 	{
 		_state.MarkStale( what );
+		_dispatchedStaleVersion = _state.StaleVersion;
 		RefreshRequested?.Invoke( what );
 	}
 

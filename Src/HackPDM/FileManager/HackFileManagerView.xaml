@@ -1472,13 +1472,16 @@
 									</controls:EntryTableView>
 								</TabViewItem>
 								<TabViewItem x:Name="PropertiesTab" Header="Properties" IsClosable="False">
-									<tv:TableView
+									<controls:EntryTableView
 										x:Name="OdooPropertiesTable"
 										x:Load="{x:Bind ViewModel.IsPropertiesTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OProperties}"
-										RowDetailsVisibilityMode="Collapsed">
+										RowDetailsVisibilityMode="Collapsed"
+										SelectionMode="Single"
+										SelectionUnit="Row"
+										ShowDragRectangle="False">
 										<tv:TableView.Columns>
 											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyVersionCellTemplate}" Header="Version" />
 											<tv:TableViewTemplateColumn Width="160" CellTemplate="{StaticResource PropertyNameCellTemplate}" Header="Property" />
@@ -1486,16 +1489,19 @@
 											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyTypeCellTemplate}" Header="Type" />
 											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource PropertyValueCellTemplate}" Header="Value" />
 										</tv:TableView.Columns>
-									</tv:TableView>
+									</controls:EntryTableView>
 								</TabViewItem>
 								<TabViewItem x:Name="InfoTab" Header="Info" IsClosable="False">
-									<tv:TableView
+									<controls:EntryTableView
 										x:Name="OdooInfoTable"
 										x:Load="{x:Bind ViewModel.IsInfoTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OVersions}"
-										RowDetailsVisibilityMode="Collapsed">
+										RowDetailsVisibilityMode="Collapsed"
+										SelectionMode="Single"
+										SelectionUnit="Row"
+										ShowDragRectangle="False">
 										<tv:TableView.Columns>
 											<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource VersionIdCellTemplate}" Header="Version Id" />
 											<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource VersionFileSizeCellTemplate}" Header="File Size" />
@@ -1507,7 +1513,7 @@
 											<tv:TableViewTemplateColumn Width="180" CellTemplate="{StaticResource VersionChecksumCellTemplate}" Header="Checksum" />
 											<tv:TableViewTemplateColumn Width="260" CellTemplate="{StaticResource VersionOdooPathCellTemplate}" Header="Odoo Complete Path" />
 										</tv:TableView.Columns>
-									</tv:TableView>
+									</controls:EntryTableView>
 								</TabViewItem>
 							</TabView>
 							<ProgressBar

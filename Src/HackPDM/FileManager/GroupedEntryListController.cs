@@ -46,6 +46,7 @@ internal sealed class GroupedEntryListController(
 	private bool _syncingGroupedSelection;
 	private bool _suppressEntrySelectionSync;
 	private bool _pendingHeaderToggle;
+	private int _groupedUserSelectionVersion;
 	private CancellationTokenSource? _groupingCts;
 #if !WINDOWS
 	private Task? _groupingTask;
@@ -187,6 +188,7 @@ internal sealed class GroupedEntryListController(
 		IReadOnlyCollection<EntryRow>? selectionToKeep = null,
 		CancellationToken token = default )
 	{
+		int selectionVersionAtStart = _groupedUserSelectionVersion;
 		HashSet<EntryRow> previousSelection = [ .. ( selectionToKeep ?? viewModel.SelectedEntries ) ];
 		List<EntryRow> restored = [];
 
@@ -247,6 +249,10 @@ internal sealed class GroupedEntryListController(
 
 		if( isLeft() || token.IsCancellationRequested )
 			return;
+
+		// Preserve selection made by the user (or explicit selection call) while slices were still appending.
+		if( selectionToKeep is null && _groupedUserSelectionVersion != selectionVersionAtStart )
+			previousSelection = [ .. viewModel.SelectedEntries ];
 
 		_syncingGroupedSelection = true;
 		try
@@ -339,6 +345,7 @@ internal sealed class GroupedEntryListController(
 			try
 			{
 				ApplyGroupedSelectionIndices( targetSet, selected );
+				_groupedUserSelectionVersion++;
 				viewModel.SelectedEntries = selected.Count > 0 ? selected : rows;
 			}
 			finally
@@ -367,6 +374,7 @@ internal sealed class GroupedEntryListController(
 		{
 			if( CurrentGroupingTask is { IsCompleted: false } )
 			{
+				_groupedUserSelectionVersion++;
 				viewModel.SelectedEntries = rows;
 				if( rows.Count == 1 )
 					_ = viewModel.ShowEntryDetailsAsync( rows[ 0 ] );
@@ -405,6 +413,7 @@ internal sealed class GroupedEntryListController(
 				{
 					_syncingGroupedSelection = false;
 				}
+				_groupedUserSelectionVersion++;
 				viewModel.SelectedEntries = selected;
 			}
 
@@ -568,6 +577,7 @@ internal sealed class GroupedEntryListController(
 			}
 		}
 		List<EntryRow> selectedRows = groupedList.SelectedItems.ExtractSelected<EntryRow>();
+		_groupedUserSelectionVersion++;
 		viewModel.SelectedEntries = selectedRows;
 		_ = viewModel.ShowEntryDetailsAsync( selectedRows.Count == 1 ? selectedRows[ 0 ] : null );
 	}
@@ -587,7 +597,9 @@ internal sealed class GroupedEntryListController(
 			{
 				_syncingGroupedSelection = false;
 			}
+			_groupedUserSelectionVersion++;
 			viewModel.SelectedEntries = new[] { row };
+			_ = viewModel.ShowEntryDetailsAsync( row );
 		}
 		flatTable.ContextFlyout?.ShowAt( groupedList, new FlyoutShowOptions
 		{
@@ -629,11 +641,12 @@ internal sealed class GroupedEntryListController(
 
 		HashSet<EntryRow> currentEntries = [ .. viewModel.Entries ];
 		List<EntryRow> target = SelectionRangePlanner.ReconcileSelection( selected, currentEntries, replacements );
+		bool changed = target.Count != selected.Count
+			|| ( target.Count == 1 && !ReferenceEquals( target[ 0 ], selected[ 0 ] ) );
 
 		if( IsUsingGroupedList )
 		{
-			bool changed = target.Count != selected.Count
-				|| ( target.Count == 1 && !ReferenceEquals( target[ 0 ], selected[ 0 ] ) );
+			_groupedUserSelectionVersion++;
 			viewModel.SelectedEntries = target;
 			if( target.Count == 0 )
 				_ = viewModel.ShowEntryDetailsAsync( null );
@@ -642,13 +655,18 @@ internal sealed class GroupedEntryListController(
 			return;
 		}
 
+		// Sync SelectedEntries directly so callers suppressing SyncEntryListSelection (live watcher batches,
+		// sorting) do not retain stale EntryRow references and wipe selection on the subsequent OnGroupingChanged.
+		viewModel.SelectedEntries = target;
 		if( target.Count == 0 )
 		{
-			viewModel.SelectedEntries = [];
+			flatTable.SetSelectionBatch( [] );
 			_ = viewModel.ShowEntryDetailsAsync( null );
 			return;
 		}
 		SelectEntryRows( target, scroll: false );
+		if( changed )
+			_ = viewModel.ShowEntryDetailsAsync( target.Count == 1 ? target[ 0 ] : null );
 	}
 
 	public void Dispose()
