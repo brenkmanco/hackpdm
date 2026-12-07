@@ -20,15 +20,33 @@ using Microsoft.UI.Xaml.Data;
 namespace HackPDM.Search;
 
 [Bindable]
-public sealed partial class SearchOdooViewModel(
-	IEntrySearchService search,
-	IPdmWorkflowService workflow,
-	IEntryFileService files,
-	IDialogService dialogs,
-	IOperationReporter reporter,
-	Func<IReadOnlyList<string>, string?, Task> locate,
-	Func<Func<Task>, Task<bool>>? runTracked = null ) : OperationViewModel( dialogs, reporter )
+public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposable
 {
+	private readonly IEntrySearchService search;
+	private readonly IPdmWorkflowService workflow;
+	private readonly IEntryFileService files;
+	private readonly Func<IReadOnlyList<string>, string?, Task> locate;
+	private readonly Func<Func<Task>, Task<bool>>? runTracked;
+	private bool _disposed;
+
+	public SearchOdooViewModel(
+		IEntrySearchService search,
+		IPdmWorkflowService workflow,
+		IEntryFileService files,
+		IDialogService dialogs,
+		IOperationReporter reporter,
+		Func<IReadOnlyList<string>, string?, Task> locate,
+		Func<Func<Task>, Task<bool>>? runTracked = null ) : base( dialogs, reporter )
+	{
+		this.search = search;
+		this.workflow = workflow;
+		this.files = files;
+		this.locate = locate;
+		this.runTracked = runTracked;
+		IsOperationLocked = workflow.OperationLock.IsLocked;
+		workflow.OperationLock.StateChanged += OnOperationLockStateChanged;
+	}
+
 	private const string DefaultMaxResults = "100";
 	private static readonly OperatorsRow[] SharedOperators =
 	[
@@ -50,6 +68,36 @@ public sealed partial class SearchOdooViewModel(
 	[ObservableProperty] public partial OperatorsRow? SelectedComparer { get; set; }
 	[ObservableProperty] public partial bool IsSearching { get; set; }
 	[ObservableProperty] public partial string SearchStatusText { get; set; } = string.Empty;
+
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( IsNotOperationLocked ) )]
+	[NotifyCanExecuteChangedFor( nameof( CheckoutCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( UndoCheckoutCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( CheckoutAndOpenCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( OpenCommand ) )]
+	public partial bool IsOperationLocked { get; private set; }
+
+	public bool IsNotOperationLocked => !IsOperationLocked;
+
+	private void OnOperationLockStateChanged()
+	{
+		if( !_disposed )
+			UiDispatcher.RunOrPost( () =>
+			{
+				if( !_disposed )
+					IsOperationLocked = workflow.OperationLock.IsLocked;
+			} );
+	}
+
+	public void Dispose()
+	{
+		if( _disposed )
+			return;
+		_disposed = true;
+		workflow.OperationLock.StateChanged -= OnOperationLockStateChanged;
+		CancelPendingOperations();
+		GC.SuppressFinalize( this );
+	}
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( IsLocalOnlyEnabled ) )]
@@ -285,59 +333,186 @@ public sealed partial class SearchOdooViewModel(
 	[RelayCommand]
 	private void ResetProperties() => PropertiesActive.ClearIfNonEmpty();
 
-	[RelayCommand] private Task CheckoutAsync() => SetCheckoutAsync( checkout: true );
-	[RelayCommand] private Task UndoCheckoutAsync() => SetCheckoutAsync( checkout: false );
+	private bool CanRunPdmAction() => !IsOperationLocked;
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanRunPdmAction ) )] private Task CheckoutAsync() => SetCheckoutAsync( checkout: true );
+	[RelayCommand( CanExecute = nameof( CanRunPdmAction ) )] private Task UndoCheckoutAsync() => SetCheckoutAsync( checkout: false );
+
+	[RelayCommand( CanExecute = nameof( CanRunPdmAction ) )]
 	private async Task CheckoutAndOpenAsync()
 	{
-		if( await SetCheckoutAsync( checkout: true ) )
-			await OpenAsync();
+		if( workflow.OperationLock.IsLocked && !workflow.OperationLock.IsHeldByCurrentFlow )
+		{
+			await ShowSafelyAsync(
+				workflow.OperationLock.FormatBusyMessage( "Checkout" ),
+				"Operation In Progress",
+				MessageBoxIcon.Information );
+			return;
+		}
+		SearchRow[] selected = [ .. SelectedResults ];
+		if( selected.Length == 0 )
+		{
+			await ShowSafelyAsync( "Select at least one search result first." );
+			return;
+		}
+		int[] ids = RemoteIds( selected.Select( static r => r.Id ) );
+		if( ids.Length == 0 )
+		{
+			await ShowSafelyAsync( "Can't checkout local only entries" );
+			return;
+		}
+
+		string? errorMessage = null;
+		string errorTitle = "Error";
+		MessageBoxIcon errorIcon = MessageBoxIcon.Error;
+		using( IDisposable? lease = workflow.OperationLock.TryAcquire( "Checkout" ) )
+		{
+			if( lease is null )
+			{
+				errorMessage = workflow.OperationLock.FormatBusyMessage( "Checkout" );
+				errorTitle = "Operation In Progress";
+				errorIcon = MessageBoxIcon.Information;
+			}
+			else
+			{
+				CancellationToken token = CtsHelper.Replace( ref _actionCts ).Token;
+				var (ok, checkoutError, checkoutTitle, checkoutIcon) = await ExecuteCheckoutCoreAsync( ids, checkout: true, token );
+				if( !ok )
+					(errorMessage, errorTitle, errorIcon) = (checkoutError, checkoutTitle, checkoutIcon);
+				else
+					(errorMessage, errorTitle, errorIcon) = await ExecuteOpenCoreAsync( selected, token );
+			}
+		}
+
+		if( errorMessage is not null )
+			await ShowSafelyAsync( errorMessage, errorTitle, errorIcon );
 	}
 
 	private async Task<bool> SetCheckoutAsync( bool checkout )
 	{
+		string opName = checkout ? "Checkout" : "Undo Checkout";
+		if( workflow.OperationLock.IsLocked && !workflow.OperationLock.IsHeldByCurrentFlow )
+		{
+			await ShowSafelyAsync(
+				workflow.OperationLock.FormatBusyMessage( opName ),
+				"Operation In Progress",
+				MessageBoxIcon.Information );
+			return false;
+		}
+		SearchRow[] selected = [ .. SelectedResults ];
+		if( selected.Length == 0 )
+		{
+			await ShowSafelyAsync( "Select at least one search result first." );
+			return false;
+		}
+		int[] ids = RemoteIds( selected.Select( static r => r.Id ) );
+		if( ids.Length == 0 )
+		{
+			await ShowSafelyAsync( checkout ? "Can't checkout local only entries" : "Can't uncheckout local only entries" );
+			return false;
+		}
+
+		bool ok = false;
+		string? errorMessage = null;
+		string errorTitle = "Error";
+		MessageBoxIcon errorIcon = MessageBoxIcon.Error;
+		using( IDisposable? lease = workflow.OperationLock.TryAcquire( opName ) )
+		{
+			if( lease is null )
+			{
+				errorMessage = workflow.OperationLock.FormatBusyMessage( opName );
+				errorTitle = "Operation In Progress";
+				errorIcon = MessageBoxIcon.Information;
+			}
+			else
+			{
+				CancellationToken token = CtsHelper.Replace( ref _actionCts ).Token;
+				(ok, errorMessage, errorTitle, errorIcon) = await ExecuteCheckoutCoreAsync( ids, checkout, token );
+			}
+		}
+
+		if( errorMessage is not null )
+			await ShowSafelyAsync( errorMessage, errorTitle, errorIcon );
+		return ok;
+	}
+
+	[RelayCommand( CanExecute = nameof( CanRunPdmAction ) )]
+	private async Task OpenAsync()
+	{
+		if( workflow.OperationLock.IsLocked && !workflow.OperationLock.IsHeldByCurrentFlow )
+		{
+			await ShowSafelyAsync(
+				workflow.OperationLock.FormatBusyMessage( "Open" ),
+				"Operation In Progress",
+				MessageBoxIcon.Information );
+			return;
+		}
+		SearchRow[] selected = [ .. SelectedResults ];
+		if( selected.Length == 0 )
+			return;
+
 		CancellationToken token = CtsHelper.Replace( ref _actionCts ).Token;
+		var (errorMessage, errorTitle, errorIcon) = await ExecuteOpenCoreAsync( selected, token );
+		if( errorMessage is not null )
+			await ShowSafelyAsync( errorMessage, errorTitle, errorIcon );
+	}
+
+	private async Task<(bool Ok, string? ErrorMessage, string ErrorTitle, MessageBoxIcon ErrorIcon)> ExecuteCheckoutCoreAsync(
+		int[] ids,
+		bool checkout,
+		CancellationToken token )
+	{
+		string opName = checkout ? "Checkout" : "Undo Checkout";
 		try
 		{
-			if( SelectedResults.Count == 0 )
-			{
-				await Dialogs.ShowMessageAsync( "Select at least one search result first." );
-				return false;
-			}
-			int[] ids = RemoteIds( SelectedResults.Select( r => r.Id ) );
-			if( ids.Length == 0 )
-			{
-				await Dialogs.ShowMessageAsync( checkout ? "Can't checkout local only entries" : "Can't uncheckout local only entries" );
-				return false;
-			}
 			token.ThrowIfCancellationRequested();
-			Func<IReadOnlyList<int>, Task> op = checkout ? workflow.CheckoutLatestAsync : workflow.UnCheckoutAsync;
-			if( runTracked is not null )
-				return await runTracked( () => RunOnIdsAsync( ids, op ) ).WaitAsync( token );
+			async Task RunCoreAsync()
+			{
+				Reporter.ShowWindow();
+				if( checkout )
+					await workflow.CheckoutLatestAsync( ids, token );
+				else
+					await workflow.UnCheckoutAsync( ids, token );
+			}
 
-			await RunOnIdsAsync( ids, op ).WaitAsync( token );
-			return true;
+			bool ok = runTracked is not null
+				? await runTracked( RunCoreAsync ).WaitAsync( token )
+				: await RunWithoutTrackingAsync( RunCoreAsync, token );
+			return (ok, null, "Error", MessageBoxIcon.Error);
 		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
+		catch( PdmOperationInProgressException ex )
 		{
-			return false;
+			HackLogger.Info( "Search", ex.Message );
+			Reporter.Log( StatusMessage.INFO, ex.Message );
+			return (false, ex.Message, "Operation In Progress", MessageBoxIcon.Information);
+		}
+		catch( OperationCanceledException )
+		{
+			if( !token.IsCancellationRequested )
+			{
+				HackLogger.Info( "Search", $"{opName} operation cancelled." );
+				Reporter.Log( StatusMessage.INFO, $"{opName}: cancelled." );
+			}
+			return (false, null, "Error", MessageBoxIcon.Error);
 		}
 		catch( Exception ex )
 		{
-			HackLogger.Error( "Search", $"Checkout operation failed: {ex.Message}", ex );
-			await Dialogs.ShowMessageAsync( $"Operation failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error );
-			return false;
+			HackLogger.Error( "Search", $"{opName} operation failed: {ex.Message}", ex );
+			Reporter.Log( StatusMessage.ERROR, $"{opName} operation failed: {ex.Message}" );
+			return (false, $"Operation failed: {ex.Message}", "Error", MessageBoxIcon.Error);
 		}
 	}
 
-	[RelayCommand]
-	private async Task OpenAsync()
+	private static async Task<bool> RunWithoutTrackingAsync( Func<Task> operation, CancellationToken token )
 	{
-		if( SelectedResults.Count == 0 )
-			return;
-		CancellationToken token = CtsHelper.Replace( ref _actionCts ).Token;
-		SearchRow[] selected = [ .. SelectedResults ];
+		await operation().WaitAsync( token );
+		return true;
+	}
+
+	private async Task<(string? ErrorMessage, string ErrorTitle, MessageBoxIcon ErrorIcon)> ExecuteOpenCoreAsync(
+		IReadOnlyList<SearchRow> selected,
+		CancellationToken token )
+	{
 		try
 		{
 			await Task.Run( async () =>
@@ -356,14 +531,20 @@ public sealed partial class SearchOdooViewModel(
 					}
 				}
 			}, token );
+			return (null, "Open Failed", MessageBoxIcon.Error);
 		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
+		catch( PdmOperationInProgressException ex )
 		{
+			return (ex.Message, "Operation In Progress", MessageBoxIcon.Information);
+		}
+		catch( OperationCanceledException )
+		{
+			return (null, "Open Failed", MessageBoxIcon.Error);
 		}
 		catch( Exception ex )
 		{
 			HackLogger.Error( "Search", $"Opening selected files failed: {ex.Message}", ex );
-			await Dialogs.ShowMessageAsync( $"Could not open file(s): {ex.Message}", "Open Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
+			return ($"Could not open file(s): {ex.Message}", "Open Failed", MessageBoxIcon.Error);
 		}
 	}
 

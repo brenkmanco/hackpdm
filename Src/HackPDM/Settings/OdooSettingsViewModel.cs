@@ -18,7 +18,7 @@ using Microsoft.UI.Xaml.Data;
 namespace HackPDM.Settings;
 
 [Bindable]
-public sealed partial class OdooSettingsViewModel : ObservableObject
+public sealed partial class OdooSettingsViewModel : ObservableObject, IDisposable
 {
 	private readonly IDialogService _dialogs;
 	private readonly LoginSession? _session;
@@ -26,8 +26,10 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 	private readonly SearchOdooViewModel _search;
 	private readonly Func<Task>? _accountChanged;
 	private readonly Action? _onAuthStateChanged;
+	private readonly IPdmOperationLock? _operationLock;
 	private CancellationTokenSource? _loadCts;
 	private Task? _credentialsLoadTask;
+	private bool _attached;
 	private bool _loadingCredentials;
 	private bool _credentialsLoadSucceeded;
 	private bool _userDirty;
@@ -39,6 +41,10 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 	[ObservableProperty] public partial string OdooUser { get; set; }
 	[ObservableProperty] public partial string OdooPass { get; set; }
 	[ObservableProperty] public partial bool OdooUseHttps { get; set; }
+
+	[ObservableProperty]
+	[NotifyCanExecuteChangedFor( nameof( SubmitCommand ) )]
+	public partial bool IsOperationLocked { get; private set; }
 
 	partial void OnOdooUserChanged( string value )
 	{
@@ -58,7 +64,8 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 		FileManagerState fileManagerState,
 		SearchOdooViewModel search,
 		Func<Task>? accountChanged = null,
-		Action? onAuthStateChanged = null )
+		Action? onAuthStateChanged = null,
+		IPdmOperationLock? operationLock = null )
 	{
 		_dialogs = dialogs;
 		_session = session;
@@ -66,6 +73,8 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 		_search = search;
 		_accountChanged = accountChanged;
 		_onAuthStateChanged = onAuthStateChanged;
+		_operationLock = operationLock;
+		IsOperationLocked = _operationLock?.IsLocked ?? false;
 		OdooDefaults defaults = OdooDefaults.Instance;
 		OdooAddress = defaults.OdooAddress ?? "";
 		OdooPort = defaults.OdooPort ?? "";
@@ -80,6 +89,43 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 		CancellationToken token = CtsHelper.Replace( ref _loadCts ).Token;
 		return _credentialsLoadTask = LoadCredentialsCoreAsync( token );
 	}
+
+	public void Attach()
+	{
+		if( _attached )
+			return;
+		if( _operationLock is not null )
+			_operationLock.StateChanged += OnOperationLockStateChanged;
+		_attached = true;
+		IsOperationLocked = _operationLock?.IsLocked ?? false;
+	}
+
+	public void Detach()
+	{
+		if( !_attached )
+			return;
+		if( _operationLock is not null )
+			_operationLock.StateChanged -= OnOperationLockStateChanged;
+		_attached = false;
+	}
+
+	public void Dispose()
+	{
+		Detach();
+		CancelPendingLoads();
+	}
+
+	private void OnOperationLockStateChanged()
+	{
+		if( _attached )
+			UiDispatcher.RunOrPost( () =>
+			{
+				if( _attached )
+					IsOperationLocked = _operationLock?.IsLocked ?? false;
+			} );
+	}
+
+	private bool CanSubmit() => !IsOperationLocked;
 
 	public void CancelPendingLoads() => CtsHelper.CancelAndDispose( ref _loadCts );
 
@@ -116,9 +162,14 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 		}
 	}
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanSubmit ) )]
 	private async Task SubmitAsync()
 	{
+		if( _operationLock is { IsLocked: true } opLock && !opLock.IsHeldByCurrentFlow )
+		{
+			await _dialogs.ShowMessageAsync( opLock.FormatBusyMessage( "Save Odoo Settings" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+			return;
+		}
 		try
 		{
 			EndpointValidationResult endpoint = OdooSettingsLogic.ValidateAndNormalizeEndpoint( OdooAddress, OdooPort, OdooUseHttps );
@@ -161,79 +212,107 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 			bool passDirty = _passDirty;
 			bool loadSucceeded = _credentialsLoadSucceeded;
 
-			var (changed, savedUser, credAction, credSaved, credError) = await Task.Run( () =>
+			bool changed;
+			string savedUser;
+			CredentialPersistenceAction credAction;
+			bool? credSaved;
+			string? credError;
+			using( IDisposable? lease = _operationLock?.TryAcquire( "Save Odoo Settings" ) )
 			{
-				OdooDefaults defaults = OdooDefaults.Instance;
-				bool canReadOrUpdateCreds = loadSucceeded || userDirty || passDirty;
-				string? existingUser = null;
-				string? existingPass = null;
-				if( loadSucceeded )
+				if( _operationLock is not null && lease is null )
 				{
-					try
-					{
-						existingUser = defaults.OdooUser;
-						existingPass = defaults.OdooPass;
-					}
-					catch
-					{
-					}
+					await _dialogs.ShowMessageAsync( _operationLock.FormatBusyMessage( "Save Odoo Settings" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+					return;
 				}
-
-				CredentialSavePlan credPlan = OdooSettingsLogic.ResolveCredentials(
-					uiUser,
-					uiPass,
-					userDirty,
-					passDirty,
-					loadSucceeded,
-					existingUser,
-					existingPass );
-
-				if( credPlan.ErrorMessage is not null )
-					return (false, string.Empty, CredentialPersistenceAction.None, (bool?)null, credPlan.ErrorMessage);
-
-				bool isChanged = OdooSettingsLogic.HasConnectionChanged(
-					defaults.OdooUrl,
-					url,
-					defaults.OdooDb,
-					db,
-					existingUser,
-					credPlan.EffectiveUser,
-					existingPass,
-					credPlan.EffectivePass,
-					compareCredentials: canReadOrUpdateCreds );
-
-				if( isChanged )
+				(changed, savedUser, credAction, credSaved, credError) = await Task.Run( () =>
 				{
-					defaults.OdooId = 0;
-					defaults.Lookups = OdooLookupCache.Empty;
-				}
+					OdooDefaults defaults = OdooDefaults.Instance;
+					bool canReadOrUpdateCreds = loadSucceeded || userDirty || passDirty;
+					string? existingUser = null;
+					string? existingPass = null;
+					if( loadSucceeded )
+					{
+						try
+						{
+							existingUser = defaults.OdooUser;
+							existingPass = defaults.OdooPass;
+						}
+						catch
+						{
+						}
+					}
 
-				defaults.OdooUseHttps = useHttps;
-				defaults.OdooAddress = address;
-				defaults.OdooPort = trimmedPort;
-				defaults.OdooDb = db;
-				defaults.OdooUrl = url;
+					CredentialSavePlan credPlan = OdooSettingsLogic.ResolveCredentials(
+						uiUser,
+						uiPass,
+						userDirty,
+						passDirty,
+						loadSucceeded,
+						existingUser,
+						existingPass );
 
-				bool? persisted = null;
-				if( canReadOrUpdateCreds )
+					if( credPlan.ErrorMessage is not null )
+						return (false, string.Empty, CredentialPersistenceAction.None, (bool?)null, credPlan.ErrorMessage);
+
+					bool isChanged = OdooSettingsLogic.HasConnectionChanged(
+						defaults.OdooUrl,
+						url,
+						defaults.OdooDb,
+						db,
+						existingUser,
+						credPlan.EffectiveUser,
+						existingPass,
+						credPlan.EffectivePass,
+						compareCredentials: canReadOrUpdateCreds );
+
+					if( isChanged )
+					{
+						defaults.OdooId = 0;
+						defaults.Lookups = OdooLookupCache.Empty;
+					}
+
+					defaults.OdooUseHttps = useHttps;
+					defaults.OdooAddress = address;
+					defaults.OdooPort = trimmedPort;
+					defaults.OdooDb = db;
+					defaults.OdooUrl = url;
+
+					bool? persisted = null;
+					if( canReadOrUpdateCreds )
+					{
+						if( loadSucceeded || userDirty )
+							defaults.OdooUser = credPlan.EffectiveUser;
+						if( loadSucceeded || passDirty )
+							defaults.OdooPass = credPlan.EffectivePass;
+						if( credPlan.Action == CredentialPersistenceAction.Save )
+						{
+							persisted = defaults.SaveCredentials();
+						}
+						else if( credPlan.Action == CredentialPersistenceAction.Delete )
+						{
+							CrossPlatformCredentialManager.DeleteCredential( defaults.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
+							persisted = true;
+						}
+					}
+
+					return (isChanged, credPlan.EffectiveUser, credPlan.Action, persisted, (string?)null);
+				} );
+
+				if( credError is null && changed )
 				{
-					if( loadSucceeded || userDirty )
-						defaults.OdooUser = credPlan.EffectiveUser;
-					if( loadSucceeded || passDirty )
-						defaults.OdooPass = credPlan.EffectivePass;
-					if( credPlan.Action == CredentialPersistenceAction.Save )
+					if( _session is not null )
 					{
-						persisted = defaults.SaveCredentials();
+						_session.IsLoggedIn = false;
+						_session.VersionMismatchMessage = null;
 					}
-					else if( credPlan.Action == CredentialPersistenceAction.Delete )
-					{
-						CrossPlatformCredentialManager.DeleteCredential( defaults.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
-						persisted = true;
-					}
+					EntryIcons.ClearServerCache();
+					_fileManagerState.Reset();
+					if( _accountChanged is not null )
+						await _accountChanged();
+					_onAuthStateChanged?.Invoke();
+					_search.ResetForSessionChange();
 				}
-
-				return (isChanged, credPlan.EffectiveUser, credPlan.Action, persisted, (string?)null);
-			} );
+			}
 
 			if( credError is not null )
 			{
@@ -255,21 +334,6 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 			else if( credAction == CredentialPersistenceAction.Delete )
 			{
 				_session?.LogInfo( ProfileStatusCategory.Settings, "Removed cleared Odoo credentials from keyring." );
-			}
-
-			if( changed )
-			{
-				if( _session is not null )
-				{
-					_session.IsLoggedIn = false;
-					_session.VersionMismatchMessage = null;
-				}
-				EntryIcons.ClearServerCache();
-				_fileManagerState.Reset();
-				if( _accountChanged is not null )
-					await _accountChanged();
-				_onAuthStateChanged?.Invoke();
-				_search.ResetForSessionChange();
 			}
 
 			string displayUser = savedUser.Length > 0 ? savedUser : "(no user)";

@@ -24,6 +24,12 @@ public sealed partial class PdmWorkflowService
 	public async Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
+		if( entryIds is null or { Count: < 1 } )
+		{
+			_operationLock.ThrowIfLockedByOther( "Checkout" );
+			return;
+		}
+		using IDisposable operationLease = AcquireOperationLock( "Checkout" );
 		IReadOnlyList<int>? expanded = await GetLatestCoreAsync(
 			entryIds,
 			preExpandedIds: null,
@@ -132,8 +138,13 @@ public sealed partial class PdmWorkflowService
 		CancellationToken externalToken )
 	{
 		externalToken.ThrowIfCancellationRequested();
+		string opName = checkout ? "Checkout" : "Undo Checkout";
 		if( entryIds is null or { Count: < 1 } )
+		{
+			_operationLock.ThrowIfLockedByOther( opName );
 			return;
+		}
+		using IDisposable operationLease = AcquireOperationLock( opName );
 
 		string opTitle = checkout ? "Checkout Files" : "UnCheckout Files";
 		CancellationTokenSource cancellation = reporter.BeginOperation();

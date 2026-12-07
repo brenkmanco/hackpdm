@@ -29,11 +29,11 @@ The Penpot editor doesn't need to be open.
 | Command | What it does |
 |---|---|
 | `whoami` | Checks the token: shows the Penpot account it signs in as. |
-| `init` | Creates or refreshes the manifest: links preset colors and shape values to tokens, components to styles, and the listed view elements to their layers. Safe to rerun; never changes code or Penpot. |
+| `init [--file <id>]` | Creates or refreshes `design/penpot-sync.json` (defaults to file `3db45ae8-1dfd-81ce-8009-0028caf8f15e` when unconfigured): links preset colors and shape values to tokens, components to styles, and the listed view elements to their layers. Safe to rerun; never changes code or Penpot. |
 | `fetch` | Downloads the Penpot file to `design/.cache/penpot-file.json` (git-ignored), for inspection. |
-| `status [--all]` | Shows what differs (`--all`: everything linked). Exit code 2 when anything differs. |
+| `status [--all]` | Shows what differs (`--all`: everything linked), including Dark vs Light variant/layer drift and detached styled view-layer drift. Exit code `2` when anything differs, `0` when in sync. |
 | `pull` | Writes Penpot's changes into the code, and adds XAML for new layers in synced containers. |
-| `push` | Sends the code's changes to Penpot, and adds layers for new marked XAML elements in synced containers. Penpot applies the whole batch or none of it. |
+| `push` | Sends the code's changes to Penpot, and adds layers for new marked XAML elements in synced containers. Penpot applies the whole batch or none of it; exits `1` if every pending change was skipped. |
 
 Options: `--dry-run` (pull, push), `--prefer penpot|code` (pull, push), `--cached` (init, status: use the last
 fetched copy instead of downloading again).
@@ -44,10 +44,10 @@ fetched copy instead of downloading again).
 |---|---|---|
 | Preset colors: `ThemePresets.Palettes` in `Src/HackPDM.Core/Theming/ThemePresets.cs` | Color tokens `<Palette>.<Role>` in the sets `HackPDM colors/<preset>`, the matching library colors, and every shape the token is applied to | both ways |
 | Shape-style values: `ControlCornerRadius`, `OverlayCornerRadius`, `PanelCornerRadius`, `PanelBorderThickness` in `ThemePresets.Forms` | Tokens `<Style>.<Value>` in the sets `HackPDM shapes/<Style>` | both ways |
-| Styles in `Src/HackPDM/Styles/HackControls.xaml`: the Background, BorderBrush, Padding and CornerRadius setters | The component the style stands for (Light and Dark variants, and every copy that hasn't overridden the value) | both ways |
-| The same styles' Width and Height setters | The component's size | Penpot → code |
-| Uno Material styles (`FilledButtonStyle`, `FilterChipStyle`…) | Button and Filter chip components | recorded only: those styles live in the Uno Material package |
-| Marked view elements (`pp:Id`): Padding, Spacing, RowSpacing, ColumnSpacing, CornerRadius, Background, BorderBrush, Text (a TextBlock's text, a button's label) | The linked layer in the Light frame, and its twin in the Dark frame | both ways |
+| Styles in `Src/HackPDM/Styles/HackControls.xaml` and `Src/HackPDM/App.xaml` (`CompactTableView*`): the `Background`, `BorderBrush`, `Padding`, and `CornerRadius` setters | The component the style stands for (Light and Dark variants, every copy that hasn't overridden the value, and detached styled view layers without an inline override) | both ways |
+| The same styles' `Width`, `Height`, `RowHeight`, and `FontSize` setters | The component's size (`RowHeight`: table row height; `FontSize`: largest text run size) | Penpot → code |
+| Uno Material styles (`FilledButtonStyle`, `FilledTonalButtonStyle`, `OutlinedButtonStyle`, `TextButtonStyle`, `FilterChipStyle`, `OutlinedTextBoxStyle`) | Button, Chip, and Text field components | recorded only: those styles live in the Uno Material package |
+| Marked view elements (`pp:Id`): `Padding`, `Spacing`, `RowSpacing`, `ColumnSpacing`, `CornerRadius`, `Background`, `BorderBrush`, `Text` (a `TextBlock`'s `Text`, a `NavRailItem`'s `Label`, or a button/chip's `Content`) | The linked layer in the Light frame, and its twin in the Dark frame | both ways |
 | The same elements' Width, Height and Style | The layer's size, and the component it copies | Penpot → code |
 | New marked elements inside a container linked with `"children": true` | New layers inside the linked layer | both ways (added, never removed) |
 
@@ -56,8 +56,7 @@ numbers or text. Bindings (`{x:Bind …}`), commands and event handlers are wiri
 
 ## How the two sides point at each other
 
-- **`design/penpot-sync.json`** (committed) is the manifest: the Penpot file, and every link between a Penpot
-  item and its code, each with the value both sides had at the last sync.
+- **`design/penpot-sync.json`** (committed) is the manifest: the Penpot file (`version: 1`, currently linking 90 colors, 16 shape values, 19 components [13 synced + 6 reference], and 10 frame links across 8 views), and every link between a Penpot item and its code, each with the value both sides had at the last sync.
 - **Tokens** are linked by id, so renaming a token in Penpot doesn't break the link; names are matched without
   regard to case, and the manifest keeps Penpot's spelling. (The Navy blue tokens are `Navyblue.*` in Penpot,
   where shapes are bound by that name; the code's palette is `NavyBlue`.)
@@ -92,8 +91,7 @@ numbers or text. Bindings (`{x:Bind …}`), commands and event handlers are wiri
    must be marked.
 4. `init`, then `status`: values both sides already share start in sync.
 
-New XAML made by `pull` uses the closest control: a component copy becomes its linked style's control, text a
-TextBlock, a flex frame a StackPanel, an icon a FontIcon. Wire up its behaviour by hand.
+New XAML made by `pull` uses the closest control: a component copy becomes its linked style's control (`Button`, `ToggleButton`, `ComboBox`, `TextBox`, `utu:Chip`, `tv:TableView`, `tv:TableViewColumnHeader`, `common:NavRailItem`, `Border`), text a `TextBlock`, a flex frame a `StackPanel`, a frame with children a `Grid`, an empty frame or rectangle a `Border`, and an `"icon …"` layer a `FontIcon`. Wire up its behaviour by hand.
 
 ## Limits
 

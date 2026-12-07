@@ -15,6 +15,7 @@ public sealed record CheckoutPlan(
 public interface IPdmWorkflowService
 {
 	event Action? ResumableDownloadChanged;
+	IPdmOperationLock OperationLock => PdmOperationLock.NoOp;
 	bool HasActiveCommit { get; }
 	Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted = false );
 	Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted, CancellationToken token )
@@ -74,7 +75,8 @@ public interface IPdmWorkflowService
 public sealed partial class PdmWorkflowService(
 	IOperationReporter reporter,
 	ILocalFileWatcher? localFiles = null,
-	DownloadResumeStore? resumeStore = null ) : IPdmWorkflowService
+	DownloadResumeStore? resumeStore = null,
+	IPdmOperationLock? operationLock = null ) : IPdmWorkflowService
 {
 	private static readonly string[] HeavyEntryFields = [ nameof( HpEntry.type_id ), nameof( HpEntry.cat_id ) ];
 	private static readonly string[] DeleteExcludedFields = [ nameof( HpEntry.type_id ), nameof( HpEntry.cat_id ), nameof( HpEntry.checkout_node ) ];
@@ -90,6 +92,7 @@ public sealed partial class PdmWorkflowService(
 	];
 
 	private readonly DownloadResumeStore _resumeStore = resumeStore ?? DownloadResumeStore.Default;
+	private readonly IPdmOperationLock _operationLock = operationLock ?? new PdmOperationLock();
 	private readonly Lock _stateGate = new();
 	private DownloadCheckpointTracker? _activeDownloadCheckpoint;
 	private bool _shutdownPreservingDownload;
@@ -98,7 +101,10 @@ public sealed partial class PdmWorkflowService(
 
 	public event Action? ResumableDownloadChanged;
 
+	public IPdmOperationLock OperationLock => _operationLock;
 	public bool HasActiveCommit => Volatile.Read( ref _activeCommitCount ) > 0;
+
+	private IDisposable AcquireOperationLock( string operationName ) => _operationLock.AcquireOrThrow( operationName );
 
 	private void Log( StatusMessage status, string message ) => reporter.Log( status, message );
 

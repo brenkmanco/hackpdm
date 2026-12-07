@@ -24,8 +24,10 @@ public static partial class CoreAutomationCommands
 			Op,
 			async ( a, ctx, token ) =>
 			{
+				IPdmWorkflowService wf = services.Workflow();
+				wf.OperationLock.ThrowIfLockedByOther( "Get Latest" );
 				IReadOnlyList<int> ids = await ResolveEntryIdsAsync( a, services, includeDeleted: false, token ).ConfigureAwait( false );
-				return await RunOperationAsync( a, ctx, services, () => services.Workflow().GetLatestAsync( ids, token ), new { entryCount = ids.Count }, token ).ConfigureAwait( false );
+				return await RunOperationAsync( a, ctx, services, () => wf.GetLatestAsync( ids, token ), new { entryCount = ids.Count }, token, "Get Latest" ).ConfigureAwait( false );
 			} );
 
 		r.Register(
@@ -41,8 +43,9 @@ public static partial class CoreAutomationCommands
 			Op,
 			async ( a, ctx, token ) =>
 			{
-				IReadOnlyList<int> ids = await ResolveEntryIdsAsync( a, services, includeDeleted: false, token ).ConfigureAwait( false );
 				IPdmWorkflowService wf = services.Workflow();
+				wf.OperationLock.ThrowIfLockedByOther( "Checkout" );
+				IReadOnlyList<int> ids = await ResolveEntryIdsAsync( a, services, includeDeleted: false, token ).ConfigureAwait( false );
 				bool includeDeps = a.Bool( "include_dependencies", false );
 				return await RunOperationAsync(
 					a,
@@ -52,7 +55,8 @@ public static partial class CoreAutomationCommands
 						? wf.CheckoutLatestAsync( ids, includeDeps, token )
 						: wf.CheckoutAsync( ids, includeDeps, token ),
 					new { entryCount = ids.Count },
-					token ).ConfigureAwait( false );
+					token,
+					"Checkout" ).ConfigureAwait( false );
 			} );
 
 		r.Register(
@@ -68,10 +72,12 @@ public static partial class CoreAutomationCommands
 			Op,
 			async ( a, ctx, token ) =>
 			{
+				IPdmWorkflowService wf = services.Workflow();
+				wf.OperationLock.ThrowIfLockedByOther( "Undo Checkout" );
 				IReadOnlyList<int> ids = await ResolveEntryIdsAsync( a, services, includeDeleted: false, token ).ConfigureAwait( false );
 				bool includeDeps = a.Bool( "include_dependencies", false );
 				bool revert = a.Bool( "revert_local_changes", false );
-				return await RunOperationAsync( a, ctx, services, () => services.Workflow().UnCheckoutAsync( ids, includeDeps, revert, token ), new { entryCount = ids.Count }, token ).ConfigureAwait( false );
+				return await RunOperationAsync( a, ctx, services, () => wf.UnCheckoutAsync( ids, includeDeps, revert, token ), new { entryCount = ids.Count }, token, "Undo Checkout" ).ConfigureAwait( false );
 			} );
 
 		r.Register(
@@ -84,10 +90,12 @@ public static partial class CoreAutomationCommands
 			Op,
 			async ( a, ctx, token ) =>
 			{
+				IPdmWorkflowService wf = services.Workflow();
+				wf.OperationLock.ThrowIfLockedByOther( "Commit" );
 				List<HackFile> files = await CollectCommitFilesAsync( a, services, token ).ConfigureAwait( false );
 				if( files.Count == 0 )
 					return new { committed = false, reason = "nothing to commit (no new or changed files at those paths)" };
-				return await RunOperationAsync( a, ctx, services, () => services.Workflow().CommitAsync( files, token ), new { fileCount = files.Count, files = files.Select( f => f.FullPath ).ToList() }, token ).ConfigureAwait( false );
+				return await RunOperationAsync( a, ctx, services, () => wf.CommitAsync( files, token ), new { fileCount = files.Count, files = files.Select( f => f.FullPath ).ToList() }, token, "Commit" ).ConfigureAwait( false );
 			} );
 
 		r.Register(
@@ -110,8 +118,10 @@ public static partial class CoreAutomationCommands
 			Op | AutomationHints.Destructive,
 			async ( a, ctx, token ) =>
 			{
+				IPdmWorkflowService wf = services.Workflow();
+				wf.OperationLock.ThrowIfLockedByOther( "Delete" );
 				IReadOnlyList<int> ids = await ResolveEntryIdsAsync( a, services, includeDeleted: false, token ).ConfigureAwait( false );
-				return await RunOperationAsync( a, ctx, services, () => services.Workflow().LogicalDeleteAsync( ids, token ), new { entryCount = ids.Count }, token ).ConfigureAwait( false );
+				return await RunOperationAsync( a, ctx, services, () => wf.LogicalDeleteAsync( ids, token ), new { entryCount = ids.Count }, token, "Delete" ).ConfigureAwait( false );
 			} );
 
 		r.Register(
@@ -122,7 +132,12 @@ public static partial class CoreAutomationCommands
 				.Boolean( "recursive", "Include subfolders", @default: false )
 				.String( "dialogs", DialogsArgDescription, @default: "auto_ok" ),
 			Op,
-			async ( a, ctx, token ) => await RunOperationAsync( a, ctx, services, () => services.Workflow().RestoreDeletedInDirectoryAsync( a.RequiredInt( "directory_id" ), a.Bool( "recursive", false ), token ), null, token ).ConfigureAwait( false ) );
+			async ( a, ctx, token ) =>
+			{
+				IPdmWorkflowService wf = services.Workflow();
+				wf.OperationLock.ThrowIfLockedByOther( "Restore" );
+				return await RunOperationAsync( a, ctx, services, () => wf.RestoreDeletedInDirectoryAsync( a.RequiredInt( "directory_id" ), a.Bool( "recursive", false ), token ), null, token, "Restore" ).ConfigureAwait( false );
+			} );
 
 		r.Register(
 			"pdm.permanent_delete",
@@ -133,9 +148,11 @@ public static partial class CoreAutomationCommands
 			Op | AutomationHints.Destructive,
 			async ( a, ctx, token ) =>
 			{
+				IPdmWorkflowService wf = services.Workflow();
+				wf.OperationLock.ThrowIfLockedByOther( "Permanent Delete" );
 				IReadOnlyList<int> ids = a.IntList( "entry_ids", required: true );
 				bool deleted = false;
-				object outcome = await RunOperationAsync( a, ctx, services, async () => deleted = await services.Workflow().PermanentDeleteAsync( ids, token ).ConfigureAwait( false ), new { entryCount = ids.Count }, token ).ConfigureAwait( false );
+				object outcome = await RunOperationAsync( a, ctx, services, async () => deleted = await wf.PermanentDeleteAsync( ids, token ).ConfigureAwait( false ), new { entryCount = ids.Count }, token, "Permanent Delete" ).ConfigureAwait( false );
 				return new { deleted, outcome };
 			} );
 
@@ -172,9 +189,11 @@ public static partial class CoreAutomationCommands
 			Op | AutomationHints.Destructive,
 			async ( a, ctx, token ) =>
 			{
+				IPdmWorkflowService wf = services.Workflow();
+				wf.OperationLock.ThrowIfLockedByOther( "Download Versions" );
 				IReadOnlyList<int> ids = a.IntList( "version_ids", required: true );
 				IReadOnlyList<int> done = [];
-				object outcome = await RunOperationAsync( a, ctx, services, async () => done = await services.Workflow().DownloadVersionsAsync( ids, token ).ConfigureAwait( false ), null, token ).ConfigureAwait( false );
+				object outcome = await RunOperationAsync( a, ctx, services, async () => done = await wf.DownloadVersionsAsync( ids, token ).ConfigureAwait( false ), null, token, "Download Versions" ).ConfigureAwait( false );
 				return new { downloaded = done, outcome };
 			} );
 
@@ -194,8 +213,10 @@ public static partial class CoreAutomationCommands
 			Op,
 			async ( a, ctx, token ) =>
 			{
+				IPdmWorkflowService wf = services.Workflow();
+				wf.OperationLock.ThrowIfLockedByOther( "Resume Download" );
 				bool resumed = false;
-				object outcome = await RunOperationAsync( a, ctx, services, async () => resumed = await services.Workflow().ResumeDownloadAsync( token ).ConfigureAwait( false ), null, token ).ConfigureAwait( false );
+				object outcome = await RunOperationAsync( a, ctx, services, async () => resumed = await wf.ResumeDownloadAsync( token ).ConfigureAwait( false ), null, token, "Resume Download" ).ConfigureAwait( false );
 				return new { resumed, outcome };
 			} );
 
@@ -207,7 +228,9 @@ public static partial class CoreAutomationCommands
 			AutomationHints.Idempotent,
 			( _, _ ) =>
 			{
-				services.Workflow().ClearResumableDownload();
+				IPdmWorkflowService wf = services.Workflow();
+				wf.OperationLock.ThrowIfLockedByOther( "Clear Saved Download" );
+				wf.ClearResumableDownload();
 				return new { cleared = true };
 			} );
 

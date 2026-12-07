@@ -254,6 +254,10 @@ public sealed class AutomationRegistry
 		{
 			return AutomationResult.Failure( AutomationErrorCodes.Timeout, e.Message, null, sw.ElapsedMilliseconds );
 		}
+		catch( Services.PdmOperationInProgressException e )
+		{
+			return AutomationResult.Failure( AutomationErrorCodes.Busy, e.Message, null, sw.ElapsedMilliseconds );
+		}
 		catch( Odoo.OdooException e )
 		{
 			return AutomationResult.Failure( AutomationErrorCodes.ServerError, e.Message, null, sw.ElapsedMilliseconds );

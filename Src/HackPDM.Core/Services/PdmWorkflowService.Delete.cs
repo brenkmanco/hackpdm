@@ -13,7 +13,11 @@ public sealed partial class PdmWorkflowService
 	{
 		externalToken.ThrowIfCancellationRequested();
 		if( entryIds is null or { Count: < 1 } )
+		{
+			_operationLock.ThrowIfLockedByOther( "Delete" );
 			return;
+		}
+		using IDisposable operationLease = AcquireOperationLock( "Delete" );
 
 		CancellationTokenSource cancellation = reporter.BeginOperation();
 		using CancellationTokenRegistration extReg = LinkExternalCancellation( externalToken, cancellation );
@@ -40,6 +44,7 @@ public sealed partial class PdmWorkflowService
 	public async Task RestoreDeletedInDirectoryAsync( int directoryId, bool withSubdirectories, CancellationToken externalToken )
 	{
 		externalToken.ThrowIfCancellationRequested();
+		using IDisposable operationLease = AcquireOperationLock( "Restore" );
 		CancellationTokenSource cancellation = reporter.BeginOperation();
 		using CancellationTokenRegistration extReg = LinkExternalCancellation( externalToken, cancellation );
 		try
@@ -104,6 +109,12 @@ public sealed partial class PdmWorkflowService
 	public async Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken externalToken )
 	{
 		externalToken.ThrowIfCancellationRequested();
+		if( entryIds is null or { Count: < 1 } )
+		{
+			_operationLock.ThrowIfLockedByOther( "Permanent Delete" );
+			return false;
+		}
+		using IDisposable operationLease = AcquireOperationLock( "Permanent Delete" );
 		bool deleted = false;
 		CancellationTokenSource cancellation = reporter.BeginOperation();
 		using CancellationTokenRegistration extReg = LinkExternalCancellation( externalToken, cancellation );

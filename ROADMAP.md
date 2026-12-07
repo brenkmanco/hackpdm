@@ -1,24 +1,24 @@
-# Roadmap: every HackPDM page designed in Figma and matched in the app
+# Roadmap: every HackPDM page designed in Penpot and matched in the app
 
-**Goal:** Every HackPDM page and shared control has a Figma design (light and dark) and the app matches it, with all color coming from one Material color system that the theme presets and Theme Editor control.
-**Status:** M5 done (committed by you, 16b8d43); 5.5–5.9's Penpot frames are owed. M6 in progress: 6.1 checked every page in Light, Dark and Navy blue in the app (findings below); the comparison against Penpot frames is owed because the Penpot connector couldn't reach the file. 6.1's findings 1 and 3 are fixed, with the resize glitches found along the way (uncommitted; see handoff notes). Next: 6.2 scorecard. Updated 2026-12-01.
+**Goal:** Every HackPDM page and shared control has a Penpot design (light and dark) and the app matches it, with all color coming from one Material color system that the theme presets and Theme Editor control.
+**Status:** M1–M5 code work is complete across all current pages (including `AccessibilitySettingsView` and the 4-tab `ApplicationSettingsView`). In `design/penpot-sync.json`, 8 views (`HackFileManagerView`, `DependencyGraphView`, `SearchOdooView`, `StatusDialogView`, `ProfileManagerView`, `ConfigurationView`, `OdooSettingsView`, `HackSettingsView`) are currently linked to Penpot frames; `ThemeEditorView`, `AboutUpdatesView`, `StatusSettingsView`, and `OdooFileTypeManagerView` have `pp:Id` anchors in XAML awaiting Penpot frames, while Shell/Dialogs (`HomeView`, `NotLoggedInView`, `MessageBox`, `PipWindow`) and `ApplicationSettingsView` / `AccessibilitySettingsView` remain in the Penpot design backlog. M6 (full multi-preset verification & scorecard) remains open. Updated 2026-12-07.
 
 ## Plan
-- **Design file:** Penpot (local, http://localhost:9001) from here on; colors as a "HackPDM colors" token set per preset, components on a Components page, frames per page. The Figma file "HackPDM — Uno Material Design" (https://www.figma.com/design/qeptbte8bdjojuGv6mc6FN) keeps the Colors page and File Manager frames built so far.
-- **Theme system:** each preset (Light, Dark, Navy blue) becomes a Material color scheme with light and dark; shape styles keep working; the Theme Editor edits Material colors.
-- **Figma scope:** a component library page plus a frame for every page and dialog, in light and dark.
-- **Checking:** launch the dev build, the user signs in, compare each page with its Figma frame. Both targets (`net10.0-desktop`, `net10.0-windows10.0.26100.0`) must build.
+- **Design file:** Penpot cloud (`https://design.penpot.app`, file `"HackPDM -- Uno Materials Design"`) with `"HackPDM colors"` token sets per preset (`Light`, `Dark`, `NavyBlue`), shape token sets (`Compact`, `Default`, `Fancy`, `Modern`), a Components page, and Light/Dark frames per page (`design/README.md`). (M1 foundations started in Figma before moving to Penpot in M2.)
+- **Theme system:** each preset (`Light`, `Dark`, `NavyBlue`, or `System`) is a Material color scheme; shape styles (`Compact`, `Default`, `Fancy`) control corner radii and borders; `ThemeEditorView` edits Material color roles live.
+- **Penpot scope:** a component library page (`Styles/HackControls.xaml` + `App.xaml`) plus a Light and Dark frame for every page and dialog.
+- **Checking:** launch the dev build (`net10.0-desktop` and `net10.0-windows10.0.26100.0`), sign in, and compare each page against its Penpot frame across Light, Dark, and NavyBlue presets. Both targets must build and tests pass.
 - **Git:** one commit to `main` per milestone; nothing pushed unless asked.
-- **Design sync:** `tools/WyrmpdmSync` keeps Penpot and the code in step both ways (`design/README.md`); run `status` before and after design work.
-- **Per page:** Penpot frames (light + dark) → XAML restyle on shared styles → mark the view (`pp:Id`) and link it under `frames` in `design/penpot-sync.json` → `wyrmpdm-sync init` and `status` (all in sync) → both builds → on-screen check.
+- **Design sync:** `dotnet run --project tools/WyrmpdmSync -- <whoami|init|fetch|status|pull|push>` keeps Penpot and code in step both ways (`design/README.md`); run `status` before and after design work.
+- **Per page:** Penpot frames (light + dark) → XAML restyle on shared styles → mark the view (`pp:Id`) and link it under `frames` in `design/penpot-sync.json` → `init` and `status` (all in sync) → both builds → on-screen check.
 
 ## Milestones
-- [x] M1: Color and shape foundations — HackPDM color set in Figma (Light, Dark, Navy blue); presets, shape styles and the Theme Editor on Material colors; tests pass; File Manager work committed
-- [x] M2: Component library — Penpot Components page plus matching shared app styles; File Manager frames rebuilt in Penpot
-- [x] M3: Shell and shared pieces restyled (app; Figma frames in the backlog)
-- [x] M4: Main work pages restyled
-- [x] M5: Settings and account pages restyled
-- [ ] M6: Final pass in every preset, light and dark; scorecard
+- [x] M1: Color and shape foundations — Material schemes (`Light`, `Dark`, `NavyBlue`), shape styles (`Compact`, `Default`, `Fancy`), Theme Editor on Material colors, File Manager foundation restyle
+- [x] M2: Component library — Penpot Components page, `design/penpot-sync.json`, `Styles/HackControls.xaml`, File Manager frames rebuilt and linked in Penpot
+- [x] M3: Shell and shared pieces restyled in app (`HomeView`, `NotLoggedInView`, `MessageBox`, `PipWindow`, `FolderIcon`; Penpot frames in backlog)
+- [x] M4: Main work pages restyled and linked in Penpot (`DependencyGraphView`, `SearchOdooView`, `StatusDialogView`)
+- [x] M5: Settings and account pages restyled in app (`ProfileManagerView`, `ConfigurationView` + `OdooSettingsView` + `HackSettingsView` linked in Penpot; `ApplicationSettingsView`, `AccessibilitySettingsView`, `OdooFileTypeManagerView`, `StatusSettingsView`, `AboutUpdatesView`, `ThemeEditorView` Penpot frames in backlog)
+- [ ] M6: Final pass in every preset, light and dark; Penpot comparison & scorecard
 
 ## Phase 1: Foundations (reaches M1)
 | Step | Size | Skill or action | Needs | Produces | Status |
@@ -66,17 +66,18 @@
 | 5.2 | simple | Settings/ConfigurationView | done |
 | 5.3 | simple | Settings/OdooSettingsView | done |
 | 5.4 | simple | Settings/HackSettingsView | done |
-| 5.5 | simple | Settings/ApplicationSettingsView | done (app; Penpot frames in the backlog) |
-| 5.6 | standard | Settings/OdooFileTypeManagerView | done (app; Penpot frames in the backlog) |
-| 5.7 | standard | Settings/StatusSettingsView | done (app; Penpot frames in the backlog) |
-| 5.8 | simple | Settings/AboutUpdatesView | done (app; Penpot frames in the backlog) |
-| 5.9 | complex | Themes/ThemeEditorView | done (app; Penpot frames in the backlog) |
-| 5.10 | simple | git commit | done (16b8d43, by you) |
+| 5.5 | simple | Settings/ApplicationSettingsView (4 tabs: Theme, Status, Accessibility, About & Updates) | done (app; Penpot frames in the backlog) |
+| 5.6 | standard | Settings/OdooFileTypeManagerView | done (app + `pp:Id`; Penpot frames in the backlog) |
+| 5.7 | standard | Settings/StatusSettingsView | done (app + `pp:Id`; Penpot frames in the backlog) |
+| 5.8 | simple | Settings/AboutUpdatesView | done (app + `pp:Id`; Penpot frames in the backlog) |
+| 5.9 | complex | Themes/ThemeEditorView | done (app + `pp:Id`; Penpot frames in the backlog) |
+| 5.10 | simple | Settings/AccessibilitySettingsView | done (app; Penpot frames in the backlog) |
+| 5.11 | simple | git commit | done |
 
 ## Phase 6: Final pass (reaches M6)
 | Step | Size | Action | Status |
 |---|---|---|---|
-| 6.1 | standard | every page in Light, Dark and Navy blue, compared with Figma | done in the app; Penpot comparison owed |
+| 6.1 | standard | every page in Light, Dark and Navy blue, compared with Penpot | partial (app checked earlier; Penpot comparison & Accessibility tab pass owed) |
 | 6.2 | simple | scorecard against the plan | |
 | 6.3 | simple | git commit | |
 
@@ -126,9 +127,14 @@
 - Preview summary fields from the File Manager Figma frame (File, Version, Checked out by, Path) need new view-model properties; not in scope unless asked.
 
 ## Design backlog (Penpot)
-- Light + dark frames for every page restyled app-only: Shell (rail + Search / Status drawers), Not Logged In, Message box, PiP window, Settings → Theme ("Settings / Theme — Light/Dark"; markers theme.*), Settings → About & Updates ("Settings / About — Light/Dark"; markers about.*), Settings → Status ("Settings / Status — Light/Dark"; markers statusSettings.*), File Types & Filters ("File Types — Light/Dark"; markers fileTypes.title / .filterRow / .lists), Settings hub ("Settings — Light/Dark": header, Theme / Status / About & Updates tabs; then link `ApplicationSettingsView.xaml` under `frames`).
+- Light + dark Penpot frames (and `design/penpot-sync.json` `frames` links) for views restyled app-only:
+  - Shell & dialogs (`pp:Id` markers + frames): `Shell/HomeView.xaml` (rail + Search / Status drawers), `Shell/NotLoggedInView.xaml`, `Common/MessageBox.xaml`, `Common/PipWindow.xaml`.
+  - Settings & Theme views (`pp:Id` markers already present in XAML; need frames + `frames` entries): `Themes/ThemeEditorView.xaml` (`theme.*`), `Settings/AboutUpdatesView.xaml` (`about.*`), `Settings/StatusSettingsView.xaml` (`statusSettings.*`), `Settings/OdooFileTypeManagerView.xaml` (`fileTypes.*`).
+  - Settings hub (`pp:Id` markers `settings.title`, `settings.subtitle`, `settings.tabs` already present in XAML; need frames + `frames` link): `Settings/ApplicationSettingsView.xaml` (header + 4 tabs: `Theme`, `Status`, `Accessibility`, `About & Updates`).
+  - Accessibility (`pp:Id` markers + frames + `frames` entries needed): `Settings/AccessibilitySettingsView.xaml` (`Text size`, `High-contrast text`, `Comfortable row spacing`).
 
 ## Handoff notes
+- **2026-12-07 doc/map verification:** Verified current codebase against `design/penpot-sync.json`, `design/README.md`, and `Src/HackPDM/`: `ApplicationSettingsView.xaml` now hosts 4 tabs (adding `Settings/AccessibilitySettingsView.xaml`) and carries `pp:Id` anchors (`settings.title`, `settings.subtitle`, `settings.tabs`) awaiting Penpot frame creation/linking (`AccessibilitySettingsView.xaml` does not have `pp:Id` anchors yet); `ThemeEditorView.xaml`, `AboutUpdatesView.xaml`, `StatusSettingsView.xaml`, and `OdooFileTypeManagerView.xaml` carry `pp:Id` markers ready for Penpot frame linking; 8 views (`HackFileManagerView`, `DependencyGraphView`, `SearchOdooView`, `StatusDialogView`, `ProfileManagerView`, `ConfigurationView`, `OdooSettingsView`, `HackSettingsView`) are linked in `design/penpot-sync.json`. Historical Figma/Phase notes below are kept intact for context.
 - After fixing 6.1's findings (uncommitted): Search's property rule checked on screen in the docked drawer (Property on its own row, "Comparer" fits). Window size steady at 1617×1006 across launches and page switches. Vulkan: no crash on Uno 6.7 (see Decisions). Resizing on page switches: pages no longer show squished or with an unpainted strip; 0 stalls in 104 Configuration ↔ Profile Manager switches on Vulkan and OpenGL (it was about 1 in 4 before), the grown area painted within 20 ms. Also seen, not changed: while a page builds (Configuration about 300 ms) the old page shows re-laid at the new size, and Settings shows an empty page for about 0.6 s before it fades in. Finding 2 (heavier text in dark presets) is untouched; Search's property rule wasn't checked at a mid-size window width. App tests: 431 pass, 1 fails (`PauseAndDownloadResumeTests`, known flaky); sync tool 91 pass. The Windows target hasn't been built on Uno 6.7. Your window sizes were restored from the backup after the test runs.
 - After 6.1: every page captured in Light, Dark and Navy blue (desktop build, `HACKPDM_X11_OPENGL=1`, signed in with the saved profile): Not Logged In, Profile Manager, File Manager, Dependency Graph, Configuration, Search drawer, Status log, Settings (Theme, Status, About). Colors follow each preset everywhere; nothing kept a hard-coded color. Findings, not fixed:
   1. Search drawer → Property Filter Builder: the property, compare and value boxes are too narrow, so their text breaks mid-word ("Choo / se a / pro…"), in every preset.

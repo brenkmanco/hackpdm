@@ -71,9 +71,11 @@ public static partial class CoreAutomationCommands
 		CoreAutomationServices services,
 		Func<Task> operation,
 		object? subject,
-		CancellationToken token = default )
+		CancellationToken token = default,
+		string? operationName = null )
 	{
 		token.ThrowIfCancellationRequested();
+		using IDisposable operationLease = services.Workflow().OperationLock.AcquireOrThrow( operationName ?? "PDM operation" );
 		AutomationDialogMode mode = AutomationDialogScope.TryParseMode( a.String( "dialogs" ), out AutomationDialogMode parsed ) ? parsed : AutomationDialogMode.AutoOk;
 		List<CapturedDialog> dialogs = [];
 		long startSeq = ctx.Registry.Events.LastSequence;
@@ -106,6 +108,10 @@ public static partial class CoreAutomationCommands
 				catch( OperationCanceledException )
 				{
 					outcome = new OperationOutcome( false, false, true );
+				}
+				catch( PdmOperationInProgressException )
+				{
+					throw;
 				}
 				catch( Exception e )
 				{

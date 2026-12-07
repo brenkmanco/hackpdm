@@ -104,6 +104,12 @@ public abstract class OperationViewModel( IDialogService dialogs, IOperationRepo
 			await body();
 			return true;
 		}
+		catch( PdmOperationInProgressException ex )
+		{
+			HackLogger.Info( what, ex.Message );
+			Reporter.Log( StatusMessage.INFO, ex.Message );
+			await ShowSafelyAsync( ex.Message, "Operation In Progress", MessageBoxIcon.Information );
+		}
 		catch( OperationCanceledException )
 		{
 			HackLogger.Info( what, "Cancelled." );
@@ -125,7 +131,7 @@ public abstract class OperationViewModel( IDialogService dialogs, IOperationRepo
 	/// <summary>True once the page that owns this view model is being torn down.</summary>
 	protected virtual bool IsShuttingDown => false;
 
-	private async Task ShowSafelyAsync( string message, string? caption = null, MessageBoxIcon icon = MessageBoxIcon.Information )
+	protected async Task ShowSafelyAsync( string message, string? caption = null, MessageBoxIcon icon = MessageBoxIcon.Information )
 	{
 		try
 		{

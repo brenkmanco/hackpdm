@@ -20,6 +20,7 @@ internal sealed class EntryPreviewController(
 	IDialogService dialogs,
 	IOperationReporter reporter,
 	IFilePickerService? pickers,
+	IPdmOperationLock operationLock,
 	CancellationTokenSource pageCancellation,
 	Func<bool> isDisposed,
 	Action<EntryPreview?> setPreview,
@@ -150,6 +151,15 @@ internal sealed class EntryPreviewController(
 	{
 		if( pickers is null || isDisposed() )
 			return;
+		if( operationLock.IsLocked && !operationLock.IsHeldByCurrentFlow )
+		{
+			await dialogs.ShowMessageAsync(
+				operationLock.FormatBusyMessage( "Upload Preview Image" ),
+				"Operation In Progress",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Information );
+			return;
+		}
 
 		int? targetVersionId = entry is null
 			? null
@@ -187,8 +197,20 @@ internal sealed class EntryPreviewController(
 		}
 
 		Result<bool> result;
-		try { result = await details.UploadPreviewImageAsync( versionId, bytes, pageCancellation.Token ); }
-		catch( OperationCanceledException ) { return; }
+		using( IDisposable? lease = operationLock.TryAcquire( "Upload Preview Image" ) )
+		{
+			if( lease is null )
+			{
+				await dialogs.ShowMessageAsync(
+					operationLock.FormatBusyMessage( "Upload Preview Image" ),
+					"Operation In Progress",
+					MessageBoxButtons.OK,
+					MessageBoxIcon.Information );
+				return;
+			}
+			try { result = await details.UploadPreviewImageAsync( versionId, bytes, CancellationToken.None ); }
+			catch( OperationCanceledException ) { return; }
+		}
 		if( !result.Ok || !result.Value )
 		{
 			await dialogs.ShowMessageAsync( result.Error ?? "Could not upload the preview image.", "Upload Preview Image", MessageBoxButtons.OK, MessageBoxIcon.Error );

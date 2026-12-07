@@ -60,7 +60,7 @@
 						VerticalAlignment="Center"
 						Command="{x:Bind ViewModel.LogoutCommand}"
 						Content="Sign Out"
-						IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+						IsEnabled="{x:Bind ViewModel.CanMutateSession, Mode=OneWay}"
 						Style="{StaticResource OutlinedButtonStyle}"
 						Visibility="{x:Bind ViewModel.IsLoggedIn, Mode=OneWay}" />
 				</StackPanel>
@@ -326,7 +326,7 @@
 				HorizontalAlignment="Stretch"
 				Command="{x:Bind ViewModel.LoginCommand}"
 				Content="{x:Bind ViewModel.LoginButtonText, Mode=OneWay}"
-				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+				IsEnabled="{x:Bind ViewModel.CanMutateSession, Mode=OneWay}"
 				Style="{StaticResource FilledButtonStyle}" />
 			<Button
 				Grid.Column="3"

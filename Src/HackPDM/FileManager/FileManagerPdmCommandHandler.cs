@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Common;
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
@@ -29,8 +30,7 @@ internal sealed class FileManagerPdmCommandHandler(
 	CancellationTokenSource pageCancellation,
 	Func<bool> isDisposed,
 	Func<string, Func<Task>, Task> guardAsync,
-	Func<Func<Task>, string?, Task> runOperationAsync,
-	Func<Func<Task>, Task<bool>> runSerializedOperationAsync,
+	Func<string, Func<Task>, Task<bool>> runSerializedOperationAsync,
 	Action<FileManagerRefresh> refresh,
 	Func<IReadOnlyList<LocalFileChange>, Task> applyLocalChangesAsync,
 	Action refreshResumableDownload,
@@ -39,30 +39,99 @@ internal sealed class FileManagerPdmCommandHandler(
 	private static int[] RemoteIds( IEnumerable<EntryRow> rows )
 		=> [ .. rows.Select( static r => r.Id ).OfType<int>().Where( static id => id != 0 ) ];
 
-	private async Task<bool> RunTrackedSerializedAsync( Func<CancellationToken, Task> work, string? successMessage = null )
+	private async Task<bool> EnsureNotLockedAsync( string attemptedOperation )
+	{
+		if( !workflow.OperationLock.IsLocked || workflow.OperationLock.IsHeldByCurrentFlow )
+			return true;
+		await dialogs.ShowMessageAsync(
+			workflow.OperationLock.FormatBusyMessage( attemptedOperation ),
+			"Operation In Progress",
+			MessageBoxButtons.OK,
+			MessageBoxIcon.Information );
+		return false;
+	}
+
+	private void RefreshOrMarkStale( FileManagerRefresh scope )
+	{
+		if( !isDisposed() )
+			refresh( scope );
+		else
+			state.MarkStale( scope );
+	}
+
+	private async Task<(string Message, string Caption, MessageBoxIcon Icon)?> ExecuteTrackedWorkAsync( Func<Task> work )
+	{
+		reporter.ShowWindow();
+		try
+		{
+			await work();
+			return null;
+		}
+		catch( PdmOperationInProgressException ex )
+		{
+			HackLogger.Info( "Operation", ex.Message );
+			reporter.Log( StatusMessage.INFO, ex.Message );
+			return (ex.Message, "Operation In Progress", MessageBoxIcon.Information);
+		}
+		catch( OperationCanceledException )
+		{
+			HackLogger.Info( "Operation", "Cancelled." );
+			reporter.Log( StatusMessage.INFO, "Operation: cancelled." );
+			return null;
+		}
+		catch( ObjectDisposedException ) when( isDisposed() )
+		{
+			return null;
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Error( "Operation", $"Operation failed: {ex.Message}", ex );
+			reporter.Log( StatusMessage.ERROR, $"Operation failed: {ex.Message}" );
+			return ($"Operation failed: {ex.Message}", "Error", MessageBoxIcon.Error);
+		}
+	}
+
+	private async Task ShowDialogSafelyAsync( string message, string? caption = null, MessageBoxIcon icon = MessageBoxIcon.Information )
+	{
+		try
+		{
+			await dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.OK, icon );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "Dialogs", $"Could not show message '{message}': {ex.Message}", ex );
+		}
+	}
+
+	private async Task<bool> RunTrackedSerializedAsync( string operationName, Func<CancellationToken, Task> work, string? successMessage = null )
 	{
 		if( isDisposed() )
 			return false;
 		bool outcomeOk = false;
-		await runSerializedOperationAsync( async () =>
+		string? outcomeMessage = null;
+		(string Message, string Caption, MessageBoxIcon Icon)? errorDialog = null;
+		bool ran = await runSerializedOperationAsync( operationName, async () =>
 		{
-			CancellationToken token = pageCancellation.Token;
 			StatusWindowReporter.OperationScope? scope = ( reporter as StatusWindowReporter )?.BeginTrackingScope();
 			try
 			{
-				await runOperationAsync( () => work( token ), null );
+				errorDialog = await ExecuteTrackedWorkAsync( () => work( CancellationToken.None ) );
 				bool cancelled = scope?.WasCancelled ?? false;
 				bool hasErrors = scope?.HasErrors ?? false;
-				outcomeOk = !cancelled && !hasErrors;
-				string? msg = FileManagerActionPolicy.BuildOperationOutcomeMessage( cancelled, hasErrors, successMessage ?? string.Empty );
-				if( !string.IsNullOrEmpty( msg ) )
-					await dialogs.ShowMessageAsync( msg, "Status", MessageBoxButtons.OK, MessageBoxIcon.Information );
+				outcomeOk = errorDialog is null && !cancelled && !hasErrors;
+				outcomeMessage = errorDialog is null
+					? FileManagerActionPolicy.BuildOperationOutcomeMessage( cancelled, hasErrors, successMessage ?? string.Empty )
+					: null;
 			}
 			finally
 			{
 				scope?.Dispose();
 			}
 		} );
+		if( ran && errorDialog is { } err )
+			await ShowDialogSafelyAsync( err.Message, err.Caption, err.Icon );
+		else if( ran && !string.IsNullOrEmpty( outcomeMessage ) )
+			await ShowDialogSafelyAsync( outcomeMessage, "Status", MessageBoxIcon.Information );
 		return outcomeOk;
 	}
 
@@ -112,12 +181,13 @@ internal sealed class FileManagerPdmCommandHandler(
 		string what,
 		bool withSubdirectories,
 		Func<IReadOnlyList<int>, CancellationToken, Task> operation,
-		string? completedMessage = null )
+		string? completedMessage = null,
+		string operationName = "Get Latest" )
 	{
 		if( directory is not { DirectoryId: > 0 } dir )
 			return dialogs.ShowMessageAsync( "Current directory doesn't exist remotely." );
 
-		return RunTrackedSerializedAsync( async token =>
+		return RunTrackedSerializedAsync( operationName, async token =>
 		{
 			reporter.Log( StatusMessage.PROCESSING, $"{what} all entries within directory ({dir.Name}, id: {dir.DirectoryId})" );
 			using( localFiles.Suspend() )
@@ -134,13 +204,14 @@ internal sealed class FileManagerPdmCommandHandler(
 				}
 				await operation( entryIds, token );
 			}
-			if( !isDisposed() )
-				refresh( FileManagerRefresh.All );
+			RefreshOrMarkStale( FileManagerRefresh.All );
 		}, completedMessage );
 	}
 
 	public Task CheckoutDirectoryAsync( DirectoryRef? directory ) => guardAsync( "Checkout directory", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Checkout" ) )
+			return;
 		if( directory is not { DirectoryId: > 0 } dir )
 		{
 			await dialogs.ShowMessageAsync( "Current directory doesn't exist remotely." );
@@ -155,17 +226,18 @@ internal sealed class FileManagerPdmCommandHandler(
 		var (proceed, includeDeps, _) = await ConfirmCheckoutOptionsAsync( entryIds, checkout: true, pageCancellation.Token );
 		if( !proceed )
 			return;
-		await RunTrackedSerializedAsync( async token =>
+		await RunTrackedSerializedAsync( "Checkout", async token =>
 		{
 			using( localFiles.Suspend() )
 				await workflow.CheckoutLatestAsync( entryIds, includeDeps, token );
-			if( !isDisposed() )
-				refresh( FileManagerRefresh.All );
+			RefreshOrMarkStale( FileManagerRefresh.All );
 		} );
 	} );
 
 	public Task UndoCheckoutDirectoryAsync( DirectoryRef? directory ) => guardAsync( "Undo checkout directory", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Undo Checkout" ) )
+			return;
 		if( directory is not { DirectoryId: > 0 } dir )
 		{
 			await dialogs.ShowMessageAsync( "Current directory doesn't exist remotely." );
@@ -180,17 +252,18 @@ internal sealed class FileManagerPdmCommandHandler(
 		var (proceed, includeDeps, revertLocal) = await ConfirmCheckoutOptionsAsync( entryIds, checkout: false, pageCancellation.Token );
 		if( !proceed )
 			return;
-		await RunTrackedSerializedAsync( async token =>
+		await RunTrackedSerializedAsync( "Undo Checkout", async token =>
 		{
 			using( localFiles.Suspend() )
 				await workflow.UnCheckoutAsync( entryIds, includeDeps, revertLocal, token );
-			if( !isDisposed() )
-				refresh( FileManagerRefresh.All );
+			RefreshOrMarkStale( FileManagerRefresh.All );
 		} );
 	} );
 
 	public Task LogicalDeleteDirectoryAsync( DirectoryRef? directory ) => guardAsync( "Logical delete directory", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Logical Delete" ) )
+			return;
 		if( directory is not { DirectoryId: > 0 } dir )
 		{
 			await dialogs.ShowMessageAsync( "Current directory doesn't exist remotely." );
@@ -206,12 +279,11 @@ internal sealed class FileManagerPdmCommandHandler(
 		if( !await dialogs.ConfirmAsync( prompt.Message, prompt.Caption, MessageBoxIcon.Warning ) )
 			return;
 
-		await RunTrackedSerializedAsync( async token =>
+		await RunTrackedSerializedAsync( "Logical Delete", async token =>
 		{
 			using( localFiles.Suspend() )
 				await workflow.LogicalDeleteAsync( entryIds, token );
-			if( !isDisposed() )
-				refresh( FileManagerRefresh.All );
+			RefreshOrMarkStale( FileManagerRefresh.All );
 		}, "Completed!" );
 	} );
 
@@ -219,12 +291,11 @@ internal sealed class FileManagerPdmCommandHandler(
 	{
 		if( directory is not { DirectoryId: > 0 } dir )
 			return dialogs.ShowMessageAsync( "Current directory doesn't exist remotely." );
-		return RunTrackedSerializedAsync( async token =>
+		return RunTrackedSerializedAsync( "Restore", async token =>
 		{
 			using( localFiles.Suspend() )
 				await workflow.RestoreDeletedInDirectoryAsync( dir.DirectoryId, withSubdirectories, token );
-			if( !isDisposed() )
-				refresh( FileManagerRefresh.All );
+			RefreshOrMarkStale( FileManagerRefresh.All );
 		}, "Completed!" );
 	}
 
@@ -232,7 +303,7 @@ internal sealed class FileManagerPdmCommandHandler(
 	{
 		if( directory is null || directory.IsRemoteOnly || string.IsNullOrWhiteSpace( localDirectory ) )
 			return Task.CompletedTask;
-		return RunTrackedSerializedAsync( async token =>
+		return RunTrackedSerializedAsync( "Commit", async token =>
 		{
 			bool committed = false;
 			using( localFiles.Suspend() )
@@ -243,18 +314,25 @@ internal sealed class FileManagerPdmCommandHandler(
 					committed = true;
 				}
 			}
-			if( committed && !isDisposed() )
-				refresh( FileManagerRefresh.All );
+			if( committed )
+				RefreshOrMarkStale( FileManagerRefresh.All );
 		} );
 	}
 
 	public Task OpenDirectoryAsync( string? localDirectory )
 		=> string.IsNullOrWhiteSpace( localDirectory )
 			? Task.CompletedTask
-			: guardAsync( "Open folder", () => Task.Run( () => files.OpenFolder( localDirectory ) ) );
+			: guardAsync( "Open folder", async () =>
+			{
+				if( !await EnsureNotLockedAsync( "Open Directory" ) )
+					return;
+				await Task.Run( () => files.OpenFolder( localDirectory ) );
+			} );
 
 	public Task LocalDeleteDirectoryAsync( DirectoryRef? directory, string? localDirectory ) => guardAsync( "Delete local folder", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Delete Local Directory" ) )
+			return;
 		if( directory is null || directory.IsRemoteOnly || string.IsNullOrWhiteSpace( localDirectory )
 			|| !PwaPaths.IsInsideDirectory( localDirectory, PwaPaths.Vault, allowRoot: true ) )
 			return;
@@ -263,22 +341,33 @@ internal sealed class FileManagerPdmCommandHandler(
 		if( !await dialogs.ConfirmAsync( $"Are you sure you want to delete this directory and ({count}) files inside?", "Delete Directory", MessageBoxIcon.Warning ) )
 			return;
 
-		using( localFiles.Suspend() )
-			await Task.Run( () => files.DeleteDirectory( localDirectory ) );
-
-		// S3-13: verify directory was actually removed before marking it deleted
-		if( await Task.Run( () => Directory.Exists( localDirectory ) ) )
+		bool deleteFailed = false;
+		await runSerializedOperationAsync( "Delete Local Directory", async () =>
 		{
-			reporter.Log( StatusMessage.ERROR, $"Could not delete local folder '{localDirectory}'. Some files may be locked or lack permissions." );
+			using( localFiles.Suspend() )
+				await Task.Run( () => files.DeleteDirectory( localDirectory ) );
+
+			// S3-13: verify directory was actually removed before marking it deleted
+			if( await Task.Run( () => Directory.Exists( localDirectory ) ) )
+			{
+				reporter.Log( StatusMessage.ERROR, $"Could not delete local folder '{localDirectory}'. Some files may be locked or lack permissions." );
+				deleteFailed = true;
+				RefreshOrMarkStale( FileManagerRefresh.All );
+				return;
+			}
+			if( !isDisposed() )
+				await applyLocalChangesAsync( new LocalFileChange[] { new( localDirectory, LocalChangeKind.Deleted, IsDirectory: true ) } );
+			else
+				state.MarkStale( FileManagerRefresh.All );
+		} );
+		if( deleteFailed )
+		{
 			await dialogs.ShowMessageAsync(
 				$"Could not completely delete '{localDirectory}'. One or more files may be open or read-only.",
 				"Delete Failed",
 				MessageBoxButtons.OK,
 				MessageBoxIcon.Error );
-			refresh( FileManagerRefresh.All );
-			return;
 		}
-		await applyLocalChangesAsync( new LocalFileChange[] { new( localDirectory, LocalChangeKind.Deleted, IsDirectory: true ) } );
 	} );
 
 	public Task GetLatestSelectedAsync( IReadOnlyList<EntryRow> selected )
@@ -286,51 +375,54 @@ internal sealed class FileManagerPdmCommandHandler(
 		int[] ids = RemoteIds( selected );
 		if( ids.Length == 0 )
 			return Task.CompletedTask;
-		return RunTrackedSerializedAsync( async token =>
+		return RunTrackedSerializedAsync( "Get Latest", async token =>
 		{
 			using( localFiles.Suspend() )
 				await workflow.GetLatestAsync( ids, token );
-			if( !isDisposed() )
-				refresh( FileManagerRefresh.All );
+			RefreshOrMarkStale( FileManagerRefresh.All );
 		} );
 	}
 
 	public Task CheckoutSelectedAsync( IReadOnlyList<EntryRow> selected ) => guardAsync( "Checkout selected", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Checkout" ) )
+			return;
 		int[] ids = RemoteIds( selected.Where( static e => e.Checkout is null ) );
 		if( ids.Length == 0 )
 			return;
 		var (proceed, includeDeps, _) = await ConfirmCheckoutOptionsAsync( ids, checkout: true, pageCancellation.Token );
 		if( !proceed )
 			return;
-		await RunTrackedSerializedAsync( async token =>
+		await RunTrackedSerializedAsync( "Checkout", async token =>
 		{
 			using( localFiles.Suspend() )
 				await workflow.CheckoutLatestAsync( ids, includeDeps, token );
-			if( !isDisposed() )
-				refresh( FileManagerActionPolicy.RefreshScopeForSelectionAction() );
+			RefreshOrMarkStale( FileManagerActionPolicy.RefreshScopeForSelectionAction() );
 		} );
 	} );
 
 	public Task UndoCheckoutSelectedAsync( IReadOnlyList<EntryRow> selected ) => guardAsync( "Undo checkout selected", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Undo Checkout" ) )
+			return;
 		int[] ids = RemoteIds( selected.Where( static e => e.Checkout is not null ) );
 		if( ids.Length == 0 )
 			return;
 		var (proceed, includeDeps, revertLocal) = await ConfirmCheckoutOptionsAsync( ids, checkout: false, pageCancellation.Token );
 		if( !proceed )
 			return;
-		await RunTrackedSerializedAsync( async token =>
+		await RunTrackedSerializedAsync( "Undo Checkout", async token =>
 		{
 			using( localFiles.Suspend() )
 				await workflow.UnCheckoutAsync( ids, includeDeps, revertLocal, token );
-			if( !isDisposed() )
-				refresh( FileManagerActionPolicy.RefreshScopeForSelectionAction() );
+			RefreshOrMarkStale( FileManagerActionPolicy.RefreshScopeForSelectionAction() );
 		} );
 	} );
 
 	public Task LogicalDeleteSelectedAsync( IReadOnlyList<EntryRow> selected ) => guardAsync( "Logical delete selected", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Logical Delete" ) )
+			return;
 		int[] ids = RemoteIds( selected );
 		if( ids.Length == 0 )
 			return;
@@ -338,18 +430,17 @@ internal sealed class FileManagerPdmCommandHandler(
 		if( !await dialogs.ConfirmAsync( prompt.Message, prompt.Caption, MessageBoxIcon.Warning ) )
 			return;
 
-		await RunTrackedSerializedAsync( async token =>
+		await RunTrackedSerializedAsync( "Logical Delete", async token =>
 		{
 			using( localFiles.Suspend() )
 				await workflow.LogicalDeleteAsync( ids, token );
-			if( !isDisposed() )
-				refresh( FileManagerRefresh.All );
+			RefreshOrMarkStale( FileManagerRefresh.All );
 		}, "Completed!" );
 	} );
 
 	public Task CommitSelectedAsync( IReadOnlyList<EntryRow> selected )
 	{
-		return RunTrackedSerializedAsync( async token =>
+		return RunTrackedSerializedAsync( "Commit", async token =>
 		{
 			bool committed = false;
 			using( localFiles.Suspend() )
@@ -361,23 +452,23 @@ internal sealed class FileManagerPdmCommandHandler(
 					committed = true;
 				}
 			}
-			if( committed && !isDisposed() )
-				refresh( FileManagerActionPolicy.RefreshScopeForSelectionAction() );
+			if( committed )
+				RefreshOrMarkStale( FileManagerActionPolicy.RefreshScopeForSelectionAction() );
 		} );
 	}
 
-	public Task ResumeSavedDownloadAsync() => RunTrackedSerializedAsync( async token =>
+	public Task ResumeSavedDownloadAsync() => RunTrackedSerializedAsync( "Resume Download", async token =>
 	{
 		await workflow.ResumeDownloadAsync( token );
 		if( !isDisposed() )
-		{
 			refreshResumableDownload();
-			refresh( FileManagerRefresh.All );
-		}
+		RefreshOrMarkStale( FileManagerRefresh.All );
 	} );
 
 	public Task ClearSavedDownloadAsync() => guardAsync( "Clear saved download", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Clear Saved Download" ) )
+			return;
 		await Task.Run( workflow.ClearResumableDownload );
 		if( !isDisposed() )
 			refreshResumableDownload();
@@ -396,10 +487,17 @@ internal sealed class FileManagerPdmCommandHandler(
 	} );
 
 	public Task OpenSelectedFoldersAsync( IReadOnlyList<EntryRow> selected )
-		=> guardAsync( "Open containing folder", () => Task.Run( () => files.OpenContainingFolders( selected ) ) );
+		=> guardAsync( "Open containing folder", async () =>
+		{
+			if( !await EnsureNotLockedAsync( "Open Containing Folder" ) )
+				return;
+			await Task.Run( () => files.OpenContainingFolders( selected ) );
+		} );
 
 	public Task OpenSelectedAsync( IReadOnlyList<EntryRow> selected, EntryOpenMode mode ) => guardAsync( "Open", async () =>
 	{
+		if( !await EnsureNotLockedAsync( mode == EntryOpenMode.LatestRemote ? "Preview Latest Remote" : "Open" ) )
+			return;
 		IReadOnlyList<string> errors = await Task.Run( () => files.OpenEntriesAsync( selected, mode, pageCancellation.Token ), pageCancellation.Token );
 		if( errors.Count > 0 )
 			await dialogs.ShowMessageAsync( string.Join( Environment.NewLine, errors ) );
@@ -407,6 +505,8 @@ internal sealed class FileManagerPdmCommandHandler(
 
 	public Task LocalDeleteSelectedAsync( string? localDirectory, IReadOnlyList<EntryRow> selected ) => guardAsync( "Delete local files", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Delete Local Files" ) )
+			return;
 		if( string.IsNullOrWhiteSpace( localDirectory ) )
 			return;
 		List<FileInfo> foundFiles = await Task.Run( () => files.FindLocalFiles( localDirectory, selected ) );
@@ -418,29 +518,38 @@ internal sealed class FileManagerPdmCommandHandler(
 		if( !await dialogs.ConfirmAsync( message, "Delete Files", MessageBoxIcon.Warning ) )
 			return;
 
-		string[] targetPaths = [ .. foundFiles.Select( static f => f.FullName ) ];
-		using( localFiles.Suspend() )
-			await Task.Run( () => files.DeleteFiles( foundFiles ) );
+		IReadOnlyList<string> remaining = [];
+		await runSerializedOperationAsync( "Delete Local Files", async () =>
+		{
+			string[] targetPaths = [ .. foundFiles.Select( static f => f.FullName ) ];
+			using( localFiles.Suspend() )
+				await Task.Run( () => files.DeleteFiles( foundFiles ) );
 
-		// S3-13: surface IO/permission failures when files remain on disk
-		IReadOnlyList<string> remaining = await Task.Run( () => FileManagerActionPolicy.FindRemainingFiles( targetPaths ) );
+			// S3-13: surface IO/permission failures when files remain on disk
+			remaining = await Task.Run( () => FileManagerActionPolicy.FindRemainingFiles( targetPaths ) );
+			if( remaining.Count > 0 )
+			{
+				string preview = string.Join( Environment.NewLine, remaining.Take( 6 ) );
+				reporter.Log( StatusMessage.ERROR, $"Failed to delete {remaining.Count} local file(s): {preview}" );
+			}
+			RefreshOrMarkStale( FileManagerRefresh.Entries );
+		} );
 		if( remaining.Count > 0 )
 		{
 			string preview = string.Join( Environment.NewLine, remaining.Take( 6 ) );
 			string suffix = remaining.Count > 6 ? $"{Environment.NewLine}…and {remaining.Count - 6} more" : string.Empty;
-			reporter.Log( StatusMessage.ERROR, $"Failed to delete {remaining.Count} local file(s): {preview}" );
 			await dialogs.ShowMessageAsync(
 				$"Could not delete {remaining.Count} file(s):\n{preview}{suffix}",
 				"Delete Failed",
 				MessageBoxButtons.OK,
 				MessageBoxIcon.Error );
 		}
-		if( !isDisposed() )
-			refresh( FileManagerRefresh.Entries );
 	} );
 
 	public Task PermanentDeleteSelectedAsync( IReadOnlyList<EntryRow> selected ) => guardAsync( "Permanent delete", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Permanent Delete" ) )
+			return;
 		if( !await workflow.IsCurrentUserPdmAdminAsync( pageCancellation.Token ) )
 		{
 			await dialogs.ShowMessageAsync( "Permanent delete requires PDM Administrator permissions.", "Permission Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning );
@@ -459,36 +568,43 @@ internal sealed class FileManagerPdmCommandHandler(
 
 		bool deleted = false;
 		bool cancelled = false;
-		bool ran = await runSerializedOperationAsync( async () =>
+		(string Message, string Caption, MessageBoxIcon Icon)? errorDialog = null;
+		bool ran = await runSerializedOperationAsync( "Permanent Delete", async () =>
 		{
 			StatusWindowReporter.OperationScope? scope = ( reporter as StatusWindowReporter )?.BeginTrackingScope();
 			try
 			{
-				await runOperationAsync( async () => deleted = await workflow.PermanentDeleteAsync( ids, pageCancellation.Token ), null );
+				errorDialog = await ExecuteTrackedWorkAsync( async () => deleted = await workflow.PermanentDeleteAsync( ids, CancellationToken.None ) );
 				cancelled = scope?.WasCancelled ?? false;
 			}
 			finally
 			{
 				scope?.Dispose();
 			}
+			if( deleted )
+				RefreshOrMarkStale( FileManagerRefresh.All );
 		} );
 		if( !ran )
 			return;
+		if( errorDialog is { } err )
+		{
+			await ShowDialogSafelyAsync( err.Message, err.Caption, err.Icon );
+			return;
+		}
 
 		if( FileManagerActionPolicy.BuildPermanentDeleteErrorMessage( cancelled, deleted ) is { } errMsg )
 		{
-			await dialogs.ShowMessageAsync( errMsg, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error );
+			await ShowDialogSafelyAsync( errMsg, "Error", MessageBoxIcon.Error );
 			return;
 		}
 		if( deleted )
-		{
-			await dialogs.ShowMessageAsync( "Completed!" );
-			refresh( FileManagerRefresh.All );
-		}
+			await ShowDialogSafelyAsync( "Completed!", null, MessageBoxIcon.Information );
 	} );
 
 	public Task WithHistoryVersionAsync( HistoryRow? selectedHistory, Func<HpVersion, Task> act ) => guardAsync( "Version history", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Version History Action" ) )
+			return;
 		int versionId = selectedHistory?.Version ?? 0;
 		if( versionId <= 0 )
 			return;
@@ -501,7 +617,7 @@ internal sealed class FileManagerPdmCommandHandler(
 		bool hasConflict = await files.HasConflictingLocalCopyAsync( version, pageCancellation.Token );
 		if( !hasConflict )
 		{
-			await RunHistoryOperationAsync( () => Task.Run( () => files.DownloadVersionAsync( version, toTemp: false ), pageCancellation.Token ), refreshEntries: true );
+			await RunHistoryOperationAsync( "Download Version", () => Task.Run( () => files.DownloadVersionAsync( version, toTemp: false ) ), refreshEntries: true );
 			return;
 		}
 		DialogResult answer = await dialogs.ShowMessageAsync(
@@ -510,12 +626,12 @@ internal sealed class FileManagerPdmCommandHandler(
 		if( answer is DialogResult.Retry or DialogResult.Ignore )
 		{
 			bool toTemp = answer is DialogResult.Retry;
-			await RunHistoryOperationAsync( () => Task.Run( () => files.DownloadVersionAsync( version, toTemp ), pageCancellation.Token ), refreshEntries: !toTemp );
+			await RunHistoryOperationAsync( "Download Version", () => Task.Run( () => files.DownloadVersionAsync( version, toTemp ) ), refreshEntries: !toTemp );
 		}
 	}
 
 	public Task DownloadHistoryToTempAsync( HpVersion version )
-		=> RunHistoryOperationAsync( () => Task.Run( () => files.DownloadVersionAsync( version, toTemp: true ), pageCancellation.Token ), refreshEntries: false );
+		=> RunHistoryOperationAsync( "Download Version", () => Task.Run( () => files.DownloadVersionAsync( version, toTemp: true ) ), refreshEntries: false );
 
 	public async Task DownloadHistoryOverwriteAsync( HpVersion version )
 	{
@@ -528,7 +644,7 @@ internal sealed class FileManagerPdmCommandHandler(
 				MessageBoxIcon.Warning ) )
 				return;
 		}
-		await RunHistoryOperationAsync( () => Task.Run( () => files.DownloadVersionAsync( version, toTemp: false ), pageCancellation.Token ), refreshEntries: true );
+		await RunHistoryOperationAsync( "Download Version", () => Task.Run( () => files.DownloadVersionAsync( version, toTemp: false ) ), refreshEntries: true );
 	}
 
 	public Task OpenHistoryFromTempAsync( HpVersion version )
@@ -549,11 +665,11 @@ internal sealed class FileManagerPdmCommandHandler(
 	}
 
 	private Task OpenHistoryAsync( HpVersion version, bool toTemp )
-		=> RunHistoryOperationAsync( async () =>
+		=> RunHistoryOperationAsync( "Open Version", async () =>
 		{
-			string folder = await Task.Run( () => files.DownloadVersionAsync( version, toTemp ), pageCancellation.Token );
+			string folder = await Task.Run( () => files.DownloadVersionAsync( version, toTemp ) );
 			string filePath = Path.Combine( folder, version.name ?? string.Empty );
-			await Task.Run( () => files.OpenFile( filePath ), pageCancellation.Token );
+			await Task.Run( () => files.OpenFile( filePath ) );
 		}, refreshEntries: !toTemp );
 
 	public async Task MoveHistoryAsync( HpVersion version, bool toTemp )
@@ -574,20 +690,22 @@ internal sealed class FileManagerPdmCommandHandler(
 
 		if( !await dialogs.ConfirmAsync( message, caption, toExists ? MessageBoxIcon.Warning : MessageBoxIcon.Question ) )
 			return;
-		await RunHistoryOperationAsync( () => Task.Run( () => files.ExecuteMoveAsync( version, plan ), pageCancellation.Token ), refreshEntries: true );
+		await RunHistoryOperationAsync( "Move Version", () => Task.Run( () => files.ExecuteMoveAsync( version, plan ) ), refreshEntries: true );
 	}
 
-	private Task RunHistoryOperationAsync( Func<Task> work, bool refreshEntries )
-		=> RunTrackedSerializedAsync( async _ =>
+	private Task RunHistoryOperationAsync( string operationName, Func<Task> work, bool refreshEntries )
+		=> RunTrackedSerializedAsync( operationName, async _ =>
 		{
 			using( localFiles.Suspend() )
 				await work();
-			if( refreshEntries && !isDisposed() )
-				refresh( FileManagerRefresh.Entries );
+			if( refreshEntries )
+				RefreshOrMarkStale( FileManagerRefresh.Entries );
 		} );
 
 	public Task DownloadHistoryWithDependenciesAsync( HistoryRow? selectedHistory ) => guardAsync( "Download version with dependencies", async () =>
 	{
+		if( !await EnsureNotLockedAsync( "Download Version" ) )
+			return;
 		if( selectedHistory is not { Version: not 0 } row || await workflow.PlanVersionDownloadAsync( row.Version, pageCancellation.Token ) is not { } plan )
 			return;
 
@@ -609,12 +727,11 @@ internal sealed class FileManagerPdmCommandHandler(
 			return;
 
 		IReadOnlyList<int> failed = [];
-		await RunTrackedSerializedAsync( async token =>
+		await RunTrackedSerializedAsync( "Download Version", async token =>
 		{
 			using( localFiles.Suspend() )
 				failed = await workflow.DownloadVersionsAsync( plan.VersionIds, token );
-			if( !isDisposed() )
-				refresh( FileManagerRefresh.All );
+			RefreshOrMarkStale( FileManagerRefresh.All );
 		} );
 		if( failed.Count > 0 )
 			await dialogs.ShowMessageAsync( $"Failed to download version IDs: {string.Join( ", ", failed )}" );

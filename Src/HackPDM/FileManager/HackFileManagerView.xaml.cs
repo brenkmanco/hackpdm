@@ -366,17 +366,17 @@ public sealed partial class HackFileManagerView : Page
 
 		OdooHistory.SelectionChanged += ( _, _ ) => { if( !OdooHistory.IsUpdatingSelection ) _previewController?.SyncHistorySelection(); };
 		OdooHistory.SelectionBatchCompleted += ( _, _ ) => _previewController?.SyncHistorySelection();
-		OnRowDoubleTapped( OdooHistory, () => ViewModel.DownloadHistoryWithDependenciesCommand.Execute( null ) );
+		OnRowDoubleTapped( OdooHistory, () => ExecuteIfAllowed( ViewModel.DownloadHistoryWithDependenciesCommand ) );
 		EnsureDetailTablesWired();
 		KeyDown += HackFileManagerView_KeyDown;
 
 		// Keep fallback DoubleTapped on submenu headers while explicit MenuFlyoutItems handle single-click & keyboard (S3-11)
-		EntryOpen.DoubleTapped += ( _, _ ) => ViewModel.OpenSelectedCommand.Execute( null );
-		EntryDelete.DoubleTapped += ( _, _ ) => ViewModel.LocalDeleteSelectedCommand.Execute( null );
-		TreeDownload.DoubleTapped += ( _, _ ) => ViewModel.GetLatestDirectoryCommand.Execute( null );
-		TreeUndelete.DoubleTapped += ( _, _ ) => ViewModel.RestoreDirectoryCommand.Execute( null );
-		HistoryDownload.DoubleTapped += ( _, _ ) => ViewModel.DownloadHistoryCommand.Execute( null );
-		HistoryMove.DoubleTapped += ( _, _ ) => ViewModel.MoveHistoryToTempCommand.Execute( null );
+		EntryOpen.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.OpenSelectedCommand );
+		EntryDelete.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.LocalDeleteSelectedCommand );
+		TreeDownload.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.GetLatestDirectoryCommand );
+		TreeUndelete.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.RestoreDirectoryCommand );
+		HistoryDownload.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.DownloadHistoryCommand );
+		HistoryMove.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.MoveHistoryToTempCommand );
 	}
 
 	private async Task LoadTreeAfterLayoutAsync( (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate )
@@ -463,10 +463,16 @@ public sealed partial class HackFileManagerView : Page
 			container.ClearValue( Control.BackgroundProperty );
 	}
 
+	private static void ExecuteIfAllowed( System.Windows.Input.ICommand command )
+	{
+		if( command.CanExecute( null ) )
+			command.Execute( null );
+	}
+
 	private void OpenSelectedEntries()
 	{
 		if( ViewModel.SelectedEntries.Count > 0 )
-			ViewModel.OpenSelectedCommand.Execute( null );
+			ExecuteIfAllowed( ViewModel.OpenSelectedCommand );
 	}
 
 	private static void OnRowDoubleTapped( TableView table, Action action )

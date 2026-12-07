@@ -26,6 +26,7 @@ public sealed partial class PdmWorkflowService
 
 	public void ClearResumableDownload()
 	{
+		using IDisposable operationLease = AcquireOperationLock( "Clear Saved Download" );
 		DownloadCheckpointTracker? active;
 		lock( _stateGate )
 			active = _activeDownloadCheckpoint;
@@ -68,8 +69,13 @@ public sealed partial class PdmWorkflowService
 		CancellationToken externalToken )
 	{
 		externalToken.ThrowIfCancellationRequested();
+		string lockName = resumeKind == DownloadResumeKind.CheckoutLatest ? "Checkout" : "Get Latest";
 		if( entryIds is null or { Count: < 1 } )
+		{
+			_operationLock.ThrowIfLockedByOther( lockName );
 			return null;
+		}
+		using IDisposable operationLease = AcquireOperationLock( lockName );
 
 		IReadOnlyList<int>? ids = preExpandedIds;
 		bool downloadSucceeded = false;
@@ -369,6 +375,7 @@ public sealed partial class PdmWorkflowService
 	public async Task<bool> ResumeDownloadAsync( CancellationToken externalToken )
 	{
 		externalToken.ThrowIfCancellationRequested();
+		_operationLock.ThrowIfLockedByOther( "Resume Download" );
 		DownloadResumeState? state = GetResumableDownload();
 		if( state is null || !state.HasRemainingWork )
 		{
@@ -376,6 +383,7 @@ public sealed partial class PdmWorkflowService
 			ResumableDownloadChanged?.Invoke();
 			return false;
 		}
+		using IDisposable operationLease = AcquireOperationLock( "Resume Download" );
 
 		if( state.RemainingVersionIds.Length == 0 && state.PendingEntryIds.Length > 0 )
 		{
@@ -466,11 +474,18 @@ public sealed partial class PdmWorkflowService
 	{
 		externalToken.ThrowIfCancellationRequested();
 		if( versionIds is null or { Count: 0 } )
+		{
+			_operationLock.ThrowIfLockedByOther( "Download Versions" );
 			return [];
+		}
 
 		int[] requestedIds = [ .. versionIds.Where( static id => id > 0 ).Distinct() ];
 		if( requestedIds.Length == 0 )
+		{
+			_operationLock.ThrowIfLockedByOther( "Download Versions" );
 			return [];
+		}
+		using IDisposable operationLease = AcquireOperationLock( "Download Versions" );
 
 		List<HpVersion> failed = [];
 		bool completed = await RunDownloadSessionAsync(

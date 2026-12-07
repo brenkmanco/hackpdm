@@ -608,7 +608,8 @@
 								<MenuFlyout>
 									<MenuFlyoutItem Text="Download Latest (All)"
 										Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
-									<MenuFlyoutSubItem x:Name="TreeDownload" Text="Download Options">
+									<MenuFlyoutSubItem x:Name="TreeDownload" Text="Download Options"
+										IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 										<MenuFlyoutItem Text="All"
 										Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
 										<MenuFlyoutItem Text="Top Directory"
@@ -623,7 +624,8 @@
 									<MenuFlyoutItem Text="Commit"
 										Command="{x:Bind ViewModel.CommitDirectoryCommand}" />
 									<MenuFlyoutSeparator />
-									<MenuFlyoutSubItem Text="Delete">
+									<MenuFlyoutSubItem Text="Delete"
+										IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 										<MenuFlyoutItem Text="Local"
 										Command="{x:Bind ViewModel.LocalDeleteDirectoryCommand}" />
 										<MenuFlyoutItem Text="Logical"
@@ -631,7 +633,8 @@
 									</MenuFlyoutSubItem>
 									<MenuFlyoutItem Text="Restore All"
 										Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
-									<MenuFlyoutSubItem x:Name="TreeUndelete" Text="Restore Options">
+									<MenuFlyoutSubItem x:Name="TreeUndelete" Text="Restore Options"
+										IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 										<MenuFlyoutItem Text="All"
 										Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
 										<MenuFlyoutItem Text="Top Directory"
@@ -895,7 +898,8 @@
 									<tv:TableView.ContextFlyout>
 										<MenuFlyout>
 											<MenuFlyoutItem Text="Open" Command="{x:Bind ViewModel.OpenSelectedCommand}" />
-											<MenuFlyoutSubItem x:Name="EntryOpen" Text="Open Options">
+											<MenuFlyoutSubItem x:Name="EntryOpen" Text="Open Options"
+												IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 												<MenuFlyoutItem Text="Preview Latest Remote" Command="{x:Bind ViewModel.OpenSelectedLatestRemoteCommand}" />
 												<MenuFlyoutItem Text="Latest Local" Command="{x:Bind ViewModel.OpenSelectedLatestLocalCommand}" />
 												<MenuFlyoutItem Text="File Directory" Command="{x:Bind ViewModel.OpenSelectedFoldersCommand}" />
@@ -914,7 +918,8 @@
 											<MenuFlyoutItem Text="Upload Preview Image" Command="{x:Bind ViewModel.UploadPreviewImageCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Delete Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
-											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete Options">
+											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete Options"
+												IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 												<MenuFlyoutItem Text="Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
 												<MenuFlyoutItem Text="Logical" Command="{x:Bind ViewModel.LogicalDeleteSelectedCommand}" />
 												<MenuFlyoutItem Text="Permanent" Command="{x:Bind ViewModel.PermanentDeleteSelectedCommand}" />
@@ -1413,13 +1418,15 @@
 											<MenuFlyout>
 												<MenuFlyoutItem Text="Download (Conflict Check)"
 													Command="{x:Bind ViewModel.DownloadHistoryCommand}" />
-												<MenuFlyoutSubItem x:Name="HistoryDownload" Text="Download Options">
+												<MenuFlyoutSubItem x:Name="HistoryDownload" Text="Download Options"
+													IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 													<MenuFlyoutItem Text="Temporary"
 													Command="{x:Bind ViewModel.DownloadHistoryToTempCommand}" />
 													<MenuFlyoutItem Text="Overwrite"
 													Command="{x:Bind ViewModel.DownloadHistoryOverwriteCommand}" />
 												</MenuFlyoutSubItem>
-												<MenuFlyoutSubItem Text="Open">
+												<MenuFlyoutSubItem Text="Open"
+													IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 													<MenuFlyoutItem Text="Temporary"
 													Command="{x:Bind ViewModel.OpenHistoryFromTempCommand}" />
 													<MenuFlyoutItem Text="Overwrite"
@@ -1427,7 +1434,8 @@
 												</MenuFlyoutSubItem>
 												<MenuFlyoutItem Text="Move to Temporary"
 													Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
-												<MenuFlyoutSubItem x:Name="HistoryMove" Text="Move Options">
+												<MenuFlyoutSubItem x:Name="HistoryMove" Text="Move Options"
+													IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 													<MenuFlyoutItem Text="Temporary"
 													Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
 													<MenuFlyoutItem Text="Overwrite"

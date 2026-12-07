@@ -39,7 +39,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private readonly ILocalFileWatcher _localFiles;
 	private readonly IFilePickerService? _pickers;
 	private readonly Lock _treeLock = new();
-	private readonly SemaphoreSlim _operationGate = new( 1, 1 );
 	private readonly CancellationTokenSource _pageCancellation = new();
 	private readonly Timer _settingsSaveTimer;
 	private readonly bool _restoring;
@@ -115,6 +114,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			dialogs,
 			reporter,
 			pickers,
+			workflow.OperationLock,
 			_pageCancellation,
 			isDisposed: () => IsDisposed,
 			setPreview: v => Preview = v,
@@ -159,7 +159,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			_pageCancellation,
 			isDisposed: () => IsDisposed,
 			guardAsync: GuardAsync,
-			runOperationAsync: RunOperationAsync,
 			runSerializedOperationAsync: RunSerializedOperationAsync,
 			refresh: Refresh,
 			applyLocalChangesAsync: _watcherCoordinator.ApplyLocalChangesAsync,
@@ -183,6 +182,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		_selectionToRestore = state.SelectedEntryNames;
 		_selectionFolder = state.SelectedPath;
 		_restoring = false;
+
+		IsOperationBusy = _workflow.OperationLock.IsLocked;
+		ActiveOperationName = _workflow.OperationLock.ActiveOperation;
+		_workflow.OperationLock.StateChanged += OnOperationLockStateChanged;
 	}
 
 	public event Action<FileManagerRefresh>? RefreshRequested;
@@ -253,6 +256,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	[ObservableProperty] public partial bool IsDetailsLoading { get; set; }
 
 	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( IsNotOperationBusy ) )]
 	[NotifyCanExecuteChangedFor( nameof( GetLatestDirectoryCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( GetLatestDirectoryTopCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( CheckoutDirectoryCommand ) )]
@@ -261,16 +265,35 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	[NotifyCanExecuteChangedFor( nameof( RestoreDirectoryCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( RestoreDirectoryRecursiveCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( CommitDirectoryCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( OpenDirectoryCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( LocalDeleteDirectoryCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( GetLatestSelectedCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( CheckoutSelectedCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( UndoCheckoutSelectedCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( LogicalDeleteSelectedCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( CommitSelectedCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( OpenSelectedCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( OpenSelectedLatestRemoteCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( OpenSelectedLatestLocalCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( OpenSelectedFoldersCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( LocalDeleteSelectedCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( PermanentDeleteSelectedCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( UploadPreviewImageCommand ) )]
 	[NotifyCanExecuteChangedFor( nameof( ResumeSavedDownloadCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( ClearSavedDownloadCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( DownloadHistoryCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( DownloadHistoryToTempCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( DownloadHistoryOverwriteCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( OpenHistoryFromTempCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( OpenHistoryOverwriteCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( MoveHistoryToTempCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( MoveHistoryToWorkingCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( DownloadHistoryWithDependenciesCommand ) )]
 	public partial bool IsOperationBusy { get; private set; }
+
+	public bool IsNotOperationBusy => !IsOperationBusy;
+
+	[ObservableProperty] public partial string? ActiveOperationName { get; private set; }
 
 	[ObservableProperty]
 	[NotifyCanExecuteChangedFor( nameof( ResumeSavedDownloadCommand ) )]
@@ -573,6 +596,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			return;
 		FlushPendingSettingsSave();
 		IsDisposed = true;
+		_workflow.OperationLock.StateChanged -= OnOperationLockStateChanged;
 		if( _active )
 		{
 			_active = false;
@@ -592,7 +616,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		_detailController.Dispose();
 		_previewController.Dispose();
 		_watcherCoordinator.Dispose();
-		_operationGate.Dispose();
 		GC.SuppressFinalize( this );
 	}
 
@@ -1145,27 +1168,43 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		}
 	}
 
-	private async Task<bool> RunSerializedOperationAsync( Func<Task> work )
+	private void OnOperationLockStateChanged()
+	{
+		if( !IsDisposed )
+			UiDispatcher.RunOrPost( SyncOperationLockState );
+	}
+
+	private void SyncOperationLockState()
+	{
+		if( IsDisposed )
+			return;
+		bool wasBusy = IsOperationBusy;
+		ActiveOperationName = _workflow.OperationLock.ActiveOperation;
+		IsOperationBusy = _workflow.OperationLock.IsLocked;
+		if( wasBusy && !IsOperationBusy && _active && _state.Stale != FileManagerRefresh.None && _state.StaleVersion != _dispatchedStaleVersion )
+		{
+			_dispatchedStaleVersion = _state.StaleVersion;
+			RefreshRequested?.Invoke( _state.Stale );
+		}
+	}
+
+	private async Task<bool> RunSerializedOperationAsync( string operationName, Func<Task> work )
 	{
 		if( IsDisposed )
 			return false;
-		if( !await _operationGate.WaitAsync( 0 ) )
+		using IDisposable? lease = _workflow.OperationLock.TryAcquire( operationName );
+		if( lease is null )
 		{
-			await Dialogs.ShowMessageAsync( "Another PDM operation is already running. Wait for it to finish or cancel it in the Status window.", "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+			await Dialogs.ShowMessageAsync(
+				_workflow.OperationLock.FormatBusyMessage( operationName ),
+				"Operation In Progress",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Information );
 			return false;
 		}
-		IsOperationBusy = true;
-		try
-		{
-			await work();
-			return true;
-		}
-		finally
-		{
-			IsOperationBusy = false;
-			try { _operationGate.Release(); }
-			catch( ObjectDisposedException ) { }
-		}
+		SyncOperationLockState();
+		await work();
+		return true;
 	}
 
 	private void NotifyDirectoryCommandsChanged()
@@ -1201,7 +1240,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 
 	private bool CanRunRemoteDirectoryOp() => FileManagerActionPolicy.CanRunRemoteDirectoryOp( SelectedDirectory, IsOperationBusy );
 	private bool CanCommitDirectory() => FileManagerActionPolicy.CanCommitDirectory( SelectedDirectory, IsOperationBusy );
-	private bool CanOpenDirectory() => FileManagerActionPolicy.CanOpenDirectory( SelectedDirectory );
+	private bool CanOpenDirectory() => FileManagerActionPolicy.CanOpenDirectory( SelectedDirectory, IsOperationBusy );
 	private bool CanLocalDeleteDirectory() => FileManagerActionPolicy.CanLocalDeleteDirectory( SelectedDirectory, IsOperationBusy );
 
 	private bool CanGetLatestSelected() => FileManagerActionPolicy.CanGetLatestSelected( SelectedEntries, IsOperationBusy );
@@ -1209,16 +1248,17 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private bool CanUndoCheckoutSelected() => FileManagerActionPolicy.CanUndoCheckoutSelected( SelectedEntries, OdooDefaults.Instance.OdooId, IsOperationBusy );
 	private bool CanCommitSelected() => FileManagerActionPolicy.CanCommitSelected( SelectedEntries, IsOperationBusy );
 	private bool CanLogicalDeleteSelected() => FileManagerActionPolicy.CanLogicalDeleteSelected( SelectedEntries, IsOperationBusy );
-	private bool CanOpenSelected() => FileManagerActionPolicy.CanOpenSelected( SelectedEntries );
-	private bool CanOpenSelectedLatestRemote() => FileManagerActionPolicy.CanOpenSelectedLatestRemote( SelectedEntries );
-	private bool CanOpenSelectedLatestLocal() => FileManagerActionPolicy.CanOpenSelectedLatestLocal( SelectedEntries );
+	private bool CanOpenSelected() => FileManagerActionPolicy.CanOpenSelected( SelectedEntries, IsOperationBusy );
+	private bool CanOpenSelectedLatestRemote() => FileManagerActionPolicy.CanOpenSelectedLatestRemote( SelectedEntries, IsOperationBusy );
+	private bool CanOpenSelectedLatestLocal() => FileManagerActionPolicy.CanOpenSelectedLatestLocal( SelectedEntries, IsOperationBusy );
 	private bool CanShowInGraph() => FileManagerActionPolicy.CanShowInGraph( SelectedEntries );
-	private bool CanOpenSelectedFolders() => FileManagerActionPolicy.CanOpenSelectedFolders( SelectedEntries );
+	private bool CanOpenSelectedFolders() => FileManagerActionPolicy.CanOpenSelectedFolders( SelectedEntries, IsOperationBusy );
 	private bool CanLocalDeleteSelected() => FileManagerActionPolicy.CanLocalDeleteSelected( SelectedEntries, IsOperationBusy );
 	private bool CanPermanentDeleteSelected() => FileManagerActionPolicy.CanPermanentDeleteSelected( SelectedEntries, IsOperationBusy );
-	private bool CanUploadPreview() => FileManagerActionPolicy.CanUploadPreview( SelectedEntries, SelectedHistory?.Version );
-	private bool CanResumeSavedDownload() => !IsOperationBusy && HasResumableDownload;
-	private bool CanClearSavedDownload() => HasResumableDownload;
+	private bool CanUploadPreview() => FileManagerActionPolicy.CanUploadPreview( SelectedEntries, SelectedHistory?.Version, IsOperationBusy );
+	private bool CanResumeSavedDownload() => FileManagerActionPolicy.CanResumeSavedDownload( HasResumableDownload, IsOperationBusy );
+	private bool CanClearSavedDownload() => FileManagerActionPolicy.CanClearSavedDownload( HasResumableDownload, IsOperationBusy );
+	private bool CanRunHistoryAction() => FileManagerActionPolicy.CanRunHistoryAction( IsOperationBusy );
 
 	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
 	private Task GetLatestDirectoryAsync() => _commandHandler.RunOnDirectoryAsync( SelectedDirectory, "Getting the latest of", true, _workflow.GetLatestAsync );
@@ -1299,27 +1339,27 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		return _previewController.UploadPreviewImageAsync( entry, SelectedHistory );
 	} );
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
 	private Task DownloadHistoryAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, _commandHandler.DownloadHistoryAsync );
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
 	private Task DownloadHistoryToTempAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, _commandHandler.DownloadHistoryToTempAsync );
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
 	private Task DownloadHistoryOverwriteAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, _commandHandler.DownloadHistoryOverwriteAsync );
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
 	private Task OpenHistoryFromTempAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, _commandHandler.OpenHistoryFromTempAsync );
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
 	private Task OpenHistoryOverwriteAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, _commandHandler.OpenHistoryOverwriteAsync );
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
 	private Task MoveHistoryToTempAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, v => _commandHandler.MoveHistoryAsync( v, toTemp: true ) );
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
 	private Task MoveHistoryToWorkingAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, v => _commandHandler.MoveHistoryAsync( v, toTemp: false ) );
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
 	private Task DownloadHistoryWithDependenciesAsync() => _commandHandler.DownloadHistoryWithDependenciesAsync( SelectedHistory );
 }

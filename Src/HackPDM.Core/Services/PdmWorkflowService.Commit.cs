@@ -32,7 +32,11 @@ public sealed partial class PdmWorkflowService
 		externalToken.ThrowIfCancellationRequested();
 		List<HackFile> files = [ .. hackFiles ];
 		if( files.Count == 0 )
+		{
+			_operationLock.ThrowIfLockedByOther( "Commit" );
 			return;
+		}
+		using IDisposable operationLease = AcquireOperationLock( "Commit" );
 
 		TaskCompletionSource commitDone = new( TaskCreationOptions.RunContinuationsAsynchronously );
 		lock( _stateGate )

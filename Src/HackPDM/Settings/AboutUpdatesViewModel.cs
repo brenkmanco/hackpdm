@@ -159,11 +159,16 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 
 	private static readonly UpdateCoordinator Coordinator = new();
 
+	private readonly IPdmOperationLock? _operationLock;
 	private string _releaseNotesUrl = UpdatePolicyLogic.DefaultReleaseNotesUrl;
 	private bool _attached;
 
-	public AboutUpdatesViewModel()
-		=> Attach();
+	public AboutUpdatesViewModel( IPdmOperationLock? operationLock = null )
+	{
+		_operationLock = operationLock;
+		IsOperationLocked = _operationLock?.IsLocked ?? false;
+		Attach();
+	}
 
 	public string VersionText { get; } = $"Version {ClientUpdate.CurrentText}";
 	public string RuntimeText { get; } = $"{RuntimeInformation.FrameworkDescription}  •  {RuntimeInformation.OSDescription.Trim()}";
@@ -180,19 +185,26 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 	[NotifyPropertyChangedFor( nameof( HasAvailableUpdate ), nameof( InstallButtonText ) )]
 	public partial UpdateInfo? AvailableUpdate { get; set; }
 
+	[ObservableProperty]
+	[NotifyCanExecuteChangedFor( nameof( InstallUpdateCommand ) )]
+	public partial bool IsOperationLocked { get; private set; }
+
 	public bool HasAvailableUpdate => AvailableUpdate is not null;
 	public string InstallButtonText => AvailableUpdate is { } u ? $"Download & Install {u.Version}" : "Download & Install";
 
 	private bool CanCheckUpdates() => !IsUpdating;
-	private bool CanInstallUpdate() => !IsUpdating && AvailableUpdate is not null;
+	private bool CanInstallUpdate() => !IsUpdating && !IsOperationLocked && AvailableUpdate is not null;
 
 	public void Attach()
 	{
 		if( !_attached )
 		{
 			Coordinator.StateChanged += OnCoordinatorStateChanged;
+			if( _operationLock is not null )
+				_operationLock.StateChanged += OnOperationLockStateChanged;
 			_attached = true;
 		}
+		IsOperationLocked = _operationLock?.IsLocked ?? false;
 		SyncFromCoordinator();
 		RefreshServerPolicy();
 	}
@@ -202,7 +214,19 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 		if( !_attached )
 			return;
 		Coordinator.StateChanged -= OnCoordinatorStateChanged;
+		if( _operationLock is not null )
+			_operationLock.StateChanged -= OnOperationLockStateChanged;
 		_attached = false;
+	}
+
+	private void OnOperationLockStateChanged()
+	{
+		if( _attached )
+			UiDispatcher.RunOrPost( () =>
+			{
+				if( _attached )
+					IsOperationLocked = _operationLock?.IsLocked ?? false;
+			} );
 	}
 
 	public void RefreshServerPolicy() => ServerPolicyText = FormatServerPolicy();
@@ -245,7 +269,16 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 	private Task CheckUpdatesAsync() => Coordinator.CheckUpdatesAsync( FormatServerPolicy );
 
 	[RelayCommand( CanExecute = nameof( CanInstallUpdate ) )]
-	private Task InstallUpdateAsync() => Coordinator.InstallUpdateAsync();
+	private async Task InstallUpdateAsync()
+	{
+		using IDisposable? lease = _operationLock?.TryAcquire( "Install Update" );
+		if( _operationLock is not null && lease is null )
+		{
+			await AppComposition.Dialogs.ShowMessageAsync( _operationLock.FormatBusyMessage( "Install Update" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+			return;
+		}
+		await Coordinator.InstallUpdateAsync();
+	}
 
 	[RelayCommand]
 	private void OpenReleaseNotes() => ShellLauncher.OpenUrl( _releaseNotesUrl );

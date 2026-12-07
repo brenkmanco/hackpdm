@@ -23,14 +23,20 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 	private const int FilterDebounceMs = 180;
 
 	private readonly LoginSession? _session;
+	private readonly IPdmOperationLock? _operationLock;
+	private bool _attached;
 	private List<FileTypeRow> _allTypes = [];
 	private List<FileTypeEntryFilterRow> _allFilters = [];
 	private CancellationTokenSource? _refreshCts;
 	private CancellationTokenSource? _cacheLoadCts;
 	private CancellationTokenSource? _filterDebounceCts;
 
-	public OdooFileTypeManagerViewModel( LoginSession? session = null )
-		=> _session = session;
+	public OdooFileTypeManagerViewModel( LoginSession? session = null, IPdmOperationLock? operationLock = null )
+	{
+		_session = session;
+		_operationLock = operationLock;
+		IsOperationLocked = _operationLock?.IsLocked ?? false;
+	}
 
 	public RangeObservableCollection<FileTypeRow> FilteredTypes { get; } = [];
 	public RangeObservableCollection<FileTypeEntryFilterRow> FilteredEntryFilters { get; } = [];
@@ -45,7 +51,40 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 	[NotifyCanExecuteChangedFor( nameof( RefreshCommand ) )]
 	public partial bool IsRefreshing { get; set; }
 
-	private bool CanRefresh() => !IsRefreshing;
+	[ObservableProperty]
+	[NotifyCanExecuteChangedFor( nameof( RefreshCommand ) )]
+	public partial bool IsOperationLocked { get; private set; }
+
+	private bool CanRefresh() => !IsRefreshing && !IsOperationLocked;
+
+	public void Attach()
+	{
+		if( _attached )
+			return;
+		if( _operationLock is not null )
+			_operationLock.StateChanged += OnOperationLockStateChanged;
+		_attached = true;
+		IsOperationLocked = _operationLock?.IsLocked ?? false;
+	}
+
+	public void Detach()
+	{
+		if( !_attached )
+			return;
+		if( _operationLock is not null )
+			_operationLock.StateChanged -= OnOperationLockStateChanged;
+		_attached = false;
+	}
+
+	private void OnOperationLockStateChanged()
+	{
+		if( _attached )
+			UiDispatcher.RunOrPost( () =>
+			{
+				if( _attached )
+					IsOperationLocked = _operationLock?.IsLocked ?? false;
+			} );
+	}
 
 	partial void OnFilterQueryChanged( string value )
 	{
@@ -92,6 +131,11 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 	{
 		if( IsRefreshing )
 			return;
+		if( _operationLock is { IsLocked: true } opLock && !opLock.IsHeldByCurrentFlow )
+		{
+			PolicySummaryText = opLock.FormatBusyMessage( "Refresh File Types" );
+			return;
+		}
 		if( OdooDefaults.Instance is not OdooDefaults concrete || concrete.OdooId == 0 )
 		{
 			await LoadFromCacheAsync();
@@ -100,29 +144,43 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 
 		OdooSessionEpoch epoch = OdooFileTypeLogic.CaptureEpoch( concrete, _session );
 		CancellationToken token = CtsHelper.Replace( ref _refreshCts ).Token;
+		bool shouldReloadCache = false;
 		IsRefreshing = true;
 		try
 		{
-			OdooLookupCache loaded = await Task.Run( () => OdooLookupCache.LoadAsync(), token ).WaitAsync( token );
-			if( token.IsCancellationRequested )
-				return;
-
-			if( !OdooFileTypeLogic.IsCompleteLookupCache( loaded ) )
+			using( IDisposable? lease = _operationLock?.TryAcquire( "Refresh File Types" ) )
 			{
-				HackLogger.Warn( "FileTypes", "Discarded partial Odoo lookup cache returned during refresh." );
-				PolicySummaryText = "Could not refresh server rules: server returned incomplete lookup data.";
-				return;
+				if( _operationLock is not null && lease is null )
+				{
+					PolicySummaryText = _operationLock.FormatBusyMessage( "Refresh File Types" );
+					return;
+				}
+
+				OdooLookupCache loaded = await Task.Run( () => OdooLookupCache.LoadAsync( token ), token );
+				if( token.IsCancellationRequested )
+					return;
+
+				if( !OdooFileTypeLogic.IsCompleteLookupCache( loaded ) )
+				{
+					HackLogger.Warn( "FileTypes", "Discarded partial Odoo lookup cache returned during refresh." );
+					PolicySummaryText = "Could not refresh server rules: server returned incomplete lookup data.";
+					return;
+				}
+
+				if( !OdooFileTypeLogic.IsStillValid( epoch, OdooDefaults.Instance, _session ) )
+				{
+					HackLogger.Warn( "FileTypes", "Discarded stale Odoo lookup refresh because the session or account changed." );
+					shouldReloadCache = true;
+				}
+				else
+				{
+					concrete.Lookups = loaded;
+					shouldReloadCache = true;
+				}
 			}
 
-			if( !OdooFileTypeLogic.IsStillValid( epoch, OdooDefaults.Instance, _session ) )
-			{
-				HackLogger.Warn( "FileTypes", "Discarded stale Odoo lookup refresh because the session or account changed." );
+			if( shouldReloadCache )
 				await LoadFromCacheAsync();
-				return;
-			}
-
-			concrete.Lookups = loaded;
-			await LoadFromCacheAsync();
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{
@@ -145,7 +203,11 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 		CtsHelper.CancelAndDispose( ref _filterDebounceCts );
 	}
 
-	public void Dispose() => CancelPendingOperations();
+	public void Dispose()
+	{
+		Detach();
+		CancelPendingOperations();
+	}
 
 	private async Task DebounceApplyFilterAsync( string rawQuery, CancellationToken token )
 	{

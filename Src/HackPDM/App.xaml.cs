@@ -253,6 +253,19 @@ public sealed partial class HackApp : Application
 					return;
 				}
 			}
+			else if( workflow.OperationLock.IsLocked )
+			{
+				string opName = workflow.OperationLock.ActiveOperation ?? "A PDM operation";
+				bool confirm = await AppComposition.Dialogs.ConfirmAsync(
+					$"{opName} is currently in progress. Closing now will cancel it.\n\nClose anyway?",
+					"Operation In Progress",
+					MessageBoxIcon.Warning );
+				if( !confirm )
+				{
+					_closeSaveInProgress = false;
+					return;
+				}
+			}
 
 			try
 			{

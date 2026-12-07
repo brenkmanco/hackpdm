@@ -18,8 +18,9 @@ public interface IEntryDetailsService
 	Task<Result<bool>> UploadPreviewImageAsync( int versionId, byte[] imageBytes, CancellationToken token = default );
 }
 
-public sealed class EntryDetailsService : IEntryDetailsService
+public sealed class EntryDetailsService( IPdmOperationLock? operationLock = null ) : IEntryDetailsService
 {
+	private readonly IPdmOperationLock? _operationLock = operationLock;
 	private static readonly string[] NoBlobs = [ nameof( HpVersion.preview_image ), nameof( HpVersion.file_contents ) ];
 	private static readonly string[] HistoryInsertFields = [ "create_uid" ];
 	private static readonly string[] PropertyIdInsertFields = [ "version_property_ids" ];
@@ -203,8 +204,12 @@ public sealed class EntryDetailsService : IEntryDetailsService
 	public async Task<Result<bool>> UploadPreviewImageAsync( int versionId, byte[] imageBytes, CancellationToken token = default )
 	{
 		if( versionId <= 0 )
+		{
+			_operationLock?.ThrowIfLockedByOther( "Upload Preview Image" );
 			return Result<bool>.Fail( "Select a committed file version before uploading a preview image." );
+		}
 		token.ThrowIfCancellationRequested();
+		using IDisposable? operationLease = _operationLock?.AcquireOrThrow( "Upload Preview Image" );
 
 		(string? validationError, string? base64) = await Task.Run( () =>
 		{

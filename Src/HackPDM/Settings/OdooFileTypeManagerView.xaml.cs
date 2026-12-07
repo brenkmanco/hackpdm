@@ -15,7 +15,7 @@ public sealed partial class OdooFileTypeManagerView : Page
 {
 	private WeakReference<Window>? _windowRef;
 
-	public OdooFileTypeManagerViewModel ViewModel { get; } = new( AppComposition.Session );
+	public OdooFileTypeManagerViewModel ViewModel { get; } = new( AppComposition.Session, AppComposition.OperationLock );
 
 	public OdooFileTypeManagerView()
 	{
@@ -26,14 +26,37 @@ public sealed partial class OdooFileTypeManagerView : Page
 	}
 
 	public void StoreWindowInstance( Window? window )
-		=> _windowRef = window is null ? null : new WeakReference<Window>( window );
+	{
+		DetachWindowClosed();
+		_windowRef = window is null ? null : new WeakReference<Window>( window );
+		if( window is not null )
+			window.Closed += OnHostWindowClosed;
+	}
 
 	private void OnLoaded( object sender, RoutedEventArgs e )
-		=> _ = ViewModel.LoadFromCacheAsync();
+	{
+		ViewModel.Attach();
+		_ = ViewModel.LoadFromCacheAsync();
+	}
 
 	private void OnUnloaded( object sender, RoutedEventArgs e )
 	{
+		DetachWindowClosed();
+		ViewModel.Detach();
 		ViewModel.CancelPendingOperations();
+	}
+
+	private void OnHostWindowClosed( object sender, WindowEventArgs args )
+	{
+		DetachWindowClosed();
+		ViewModel.Detach();
+		ViewModel.CancelPendingOperations();
+	}
+
+	private void DetachWindowClosed()
+	{
+		if( _windowRef is not null && _windowRef.TryGetTarget( out Window? existing ) )
+			existing.Closed -= OnHostWindowClosed;
 		_windowRef = null;
 	}
 

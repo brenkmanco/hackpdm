@@ -1,79 +1,118 @@
-# HackPDM Opaque-Box E2E Test Suite (`tests/e2e/`)
+# HackPDM End-to-End (E2E) Test Harness
 
-Requirement-driven, opaque-box End-to-End (E2E) test harness and suites for:
-1. **Odoo 16.0 Server ORM Security & RPC Invariants** (`tests/e2e/security/`, `E2E-M2`)
-2. **HackPDM Desktop Client Functional Workflows, Automation Bridge & Async UI Non-Blocking** (`tests/e2e/client/`, `E2E-M3`)
+Automated black-box and white-box E2E tests for **HackPDM**, exercising the full stack:
 
-Implemented with **Python 3.12 stdlib + `unittest` only** (no `pytest` or third-party Python dependencies required).
-
----
-
-## Safety & Isolation Guarantees
-
-- **Ephemeral Docker Stack (`e2e_*`)**:
-  - Uses unique `e2e_hackpdm_pg_<tag>`, `e2e_hackpdm_odoo_<tag>`, and `e2e_hackpdm_net_<tag>` names.
-  - Publishes Odoo **only** on `127.0.0.1:28069` (never port `8069`).
-  - **Never** publishes PostgreSQL port `5432` to the host.
-  - **Never** touches `hackpdm-dev-odoo`, `hackpdm-dev-pg`, or `hackpdm-smoke*`.
-  - Bind-mounts **only** `Odoo/addons/hackpdm:/mnt/extra-addons/hackpdm:ro` with `--addons-path=/usr/lib/python3/dist-packages/odoo/addons,/mnt/extra-addons` and `--without-demo=all`.
-  - Cleans up containers, networks, and temporary artifacts automatically via context manager, `atexit`, and `SIGINT`/`SIGTERM` handlers (unless `--keep-stack` is explicitly passed).
-- **Desktop Client Isolation**:
-  - Launches `Src/HackPDM` (`net10.0-desktop`) with isolated `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `HACKPDM_CONFIG_DIR`, `HACKPDM_DATA_DIR`, `HACKPDM_CREDENTIAL_STORE=file`, `HACKPDM_AUTOMATION=1`, `HACKPDM_AUTOMATION_PIPE`, and `HACKPDM_X11_RENDERER=software`.
-  - Uses `xvfb-run` if installed; otherwise uses a live `$DISPLAY` verified via `xdpyinfo` (or skips cleanly only when `--headless-ok` is passed).
-
----
-
-## Prerequisites
-
-- **Docker** (`hackpdm-odoo:16.0` and `postgres:15` images; auto-built/pulled if missing)
-- **.NET 10 SDK** (for `Src/HackPDM/HackPDM.csproj -f net10.0-desktop`)
-- **Python 3.12+** (stdlib only)
-- **Display**: `xvfb-run` or reachable X11 `$DISPLAY` (for Desktop client tests)
-
----
+```text
+PostgreSQL 15  <->  Odoo 16.0 (hackpdm)  <->  HackPDM Desktop Client (.NET 10 / Uno)
+    [Docker]             [Docker]                [Subprocess + AutomationBridge UDS/Named Pipe]
+```
 
 ## Quick Start
 
-Run the end-to-end infrastructure self-check (boots ephemeral Docker Odoo, seeds vault, tests 4 RBAC roles over `/jsonrpc`, builds and launches Desktop client, drives Automation Bridge `initialize` + `ping` + `commands.list` + `session.login` + `nav.go` + `ui.snapshot`, verifies clean shutdown & zero stray `e2e_*` Docker resources):
+**Prerequisites:**
+- Docker Engine / Docker Desktop (for isolated PostgreSQL 15 + Odoo 16.0 containers)
+- .NET 10 SDK (`global.json` pins `10.0.103`; needed unless `--skip-client-build` / `--client-bin` is passed)
+- Python 3.10+ (standard library only; no third-party pip packages required)
+- Linux headless environments: `xvfb-run` is checked when `DISPLAY` is unset; pass `--headless-ok` / `HACKPDM_E2E_HEADLESS_OK=1` to cleanly skip UI tests if neither X11 `DISPLAY` nor `xvfb-run` is available
 
+**Run the full suite:**
 ```bash
-python3 tests/e2e/run_e2e.py --suite self-check --json-out TestResults/e2e/self-check.json
+python3 tests/e2e/run_e2e.py
 ```
 
-Run suites (once `E2E-M2` / `E2E-M3` tests are added):
-
+**Run specific suites or tiers:**
 ```bash
-# Run all E2E suites and all 4 tiers
-python3 tests/e2e/run_e2e.py --suite all --tier all --json-out TestResults/e2e/report.json
+# Built-in harness unit/self-check tests (no Docker required)
+python3 tests/e2e/run_e2e.py --suite self-check
 
-# Run only Odoo 16.0 security tests (Tier 1 & Tier 2)
-python3 tests/e2e/run_e2e.py --suite security --tier 1,2
+# Security / server RPC suite (E2E-M2)
+python3 tests/e2e/run_e2e.py --suite security
 
-# Run client tests against a prebuilt binary without rebuilding
-python3 tests/e2e/run_e2e.py --suite client --skip-client-build
+# Desktop client & UI automation suite (E2E-M3)
+python3 tests/e2e/run_e2e.py --suite client
 
-# Record pre-fix baseline failures transparently (exits 1 by default)
-python3 tests/e2e/run_e2e.py --suite all --baseline-mode --json-out TestResults/e2e/baseline.json
-
-# Record pre-fix baseline failures and exit 0 for CI baseline capture (failures stay FAILED in report)
-python3 tests/e2e/run_e2e.py --suite all --baseline-mode --allow-baseline-failures --json-out TestResults/e2e/baseline.json
-
-# Keep ephemeral containers running for manual inspection
-python3 tests/e2e/run_e2e.py --suite security --keep-stack
+# Filter by tier (1, 2, 3, 4, comma-separated like 1,2, or all) and substring pattern
+python3 tests/e2e/run_e2e.py --suite client --tier 1,2 --filter smoke
 ```
-
-### Strict vs. Baseline Modes
-
-- **Strict mode (default)**: Enforces 100% pass rate (including `discovery_cleaned == True` in `self_check.client_clean_shutdown` and all `F1`–`F10` assertions). Exits `0` only when all executed tests pass (`ok == true`), or `1` on any failure/error. Post-fix release verification **must** run in strict mode.
-- **`--baseline-mode`**: Marks the console summary (`[BASELINE MODE]`) and JSON report (`"baseline_mode": true`, `"metadata": {"mode": "baseline", ...}`), while executing the exact same strict assertions and recording every failure transparently (`"status": "failed"`, full error message, and metadata such as `"discovery_cleaned": false` preserved — never masked as `"passed"`). Still exits `1` on failure unless `--allow-baseline-failures` is also set.
-- **`--baseline-mode --allow-baseline-failures`**: Preserves the same transparent failure reporting in console and JSON output, but exits `0` when failures occur so pre-fix baseline captures can record known upstream defects (such as an unpatched M2/M3 `AutomationHost.Stop()` / `Window_Closed` discovery cleanup race) without halting the run. Using `--allow-baseline-failures` without `--baseline-mode` (or `HACKPDM_E2E_BASELINE_MODE=1`) fails fast with exit code `2`.
 
 ---
 
-## Adding Tests (`E2E-M2` & `E2E-M3`)
+## CLI Options (`tests/e2e/run_e2e.py`)
 
-Place `unittest.TestCase` modules (`test_*.py`) under:
-- `tests/e2e/security/` (`E2E-M2`: Odoo 16.0 RBAC, ACLs, record rules, injection/input hardening, server RPC invariants)
-- `tests/e2e/client/` (`E2E-M3`: Automation Bridge, async UI responsiveness, Shell/Navigation, Auth/Themes, Dependency Graph `N-01`, File Manager, PDM workflows, Tier 3 pairwise, Tier 4 real-world scenarios)
+| Option | Default | Description |
+|---|---|---|
+| `--suite {all,security,client,self-check}` | `all` | Which suite(s) to execute (`all` runs `security` + `client`). |
+| `--tier TIER` | `all` | Tier filter: `1`, `2`, `3`, `4`, comma-separated (e.g. `1,2`), or `all`. |
+| `--odoo-url URL` | *(Docker stack)* | External Odoo base URL (skips ephemeral Docker lifecycle when set). |
+| `--odoo-port PORT` | `28069` | Host port for the isolated E2E Odoo container (**ports `8069` and `5432` are forbidden**). |
+| `--db NAME` | `e2e_hackpdm` | Target Odoo database name. |
+| `--skip-client-build` | `False` | Skip `dotnet build Src/HackPDM/HackPDM.csproj -f net10.0-desktop`. |
+| `--client-bin PATH` | *(auto-discovered)* | Path to prebuilt `HackPDM.dll`. |
+| `--keep-stack` | `False` | Keep ephemeral `e2e_*` Docker containers running after exit. |
+| `--baseline-mode` | `False` | Mark report as pre-fix baseline mode (records failures transparently; still exits `1` unless `--allow-baseline-failures` is set). |
+| `--allow-baseline-failures` | `False` | Exit `0` when tests fail under `--baseline-mode` (requires `--baseline-mode`). |
+| `--headless-ok` | `False` | Cleanly skip desktop UI tests if neither `xvfb-run` nor a live X11 `DISPLAY` exists. |
+| `--artifacts-dir DIR` | `TestResults/e2e/<UTC_STAMP>` | Directory for logs and isolated client workspaces. |
+| `--json-out PATH` | *(None)* | Optional output path for structured JSON summary report. |
+| `--filter SUBSTRING` | *(None)* | Substring filter for test names / IDs. |
 
-Tag every test class or method with `@tier(1|2|3|4)` and `@feature("F2".."F10")` from `tests.e2e.harness.reporting`, and read active environment configuration via `E2EConfig.from_env_and_args()`.
+---
+
+## Environment Variables (`tests/e2e/harness/config.py`)
+
+All `HACKPDM_E2E_*` settings can override defaults (CLI flags take precedence where both exist):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HACKPDM_E2E_REPO_ROOT` | Auto-detected repo root | Override repository root path. |
+| `HACKPDM_E2E_ODOO_PORT` | `28069` | Host port mapped to Odoo `8069` (must not be `8069` or `5432`). |
+| `HACKPDM_E2E_ODOO_URL` | `""` | Existing Odoo URL (skips managed Docker stack startup when set). |
+| `HACKPDM_E2E_DB` | `e2e_hackpdm` | Odoo database name. |
+| `HACKPDM_E2E_ADMIN_LOGIN` | `admin` | Odoo administrator login used by harness seeding/setup. |
+| `HACKPDM_E2E_ADMIN_PASSWORD` | `admin` | Odoo administrator password for E2E DB. |
+| `HACKPDM_E2E_CONTAINER_PREFIX` | `e2e_hackpdm` | Docker container/network prefix (must start with `e2e_`). |
+| `HACKPDM_E2E_ARTIFACTS_DIR` | `TestResults/e2e/<UTC_STAMP>` | Output folder for test runs and logs. |
+| `HACKPDM_E2E_CLIENT_BIN` | `""` | Prebuilt `HackPDM.dll` path. |
+| `HACKPDM_E2E_HEADLESS_OK` | `0` | `1`/`true` cleanly skips UI tests without X11 `DISPLAY` / `xvfb-run`. |
+| `HACKPDM_E2E_SKIP_CLIENT_BUILD` | `0` | `1`/`true` skips `dotnet build`. |
+| `HACKPDM_E2E_KEEP_STACK` | `0` | `1`/`true` keeps Docker containers alive after exit. |
+| `HACKPDM_E2E_BASELINE_MODE` | `0` | `1`/`true` enables baseline reporting mode. |
+| `HACKPDM_E2E_ODOO_IMAGE` | `hackpdm-odoo:16.0` | Docker image tag for Odoo E2E container (built from `Odoo/ci/Dockerfile`). |
+| `HACKPDM_E2E_PG_IMAGE` | `postgres:15` | PostgreSQL Docker image for E2E stack. |
+| `HACKPDM_E2E_BUILD_ODOO_IMAGE` | `0` | `1`/`true` forces rebuild of `HACKPDM_E2E_ODOO_IMAGE`. |
+| `HACKPDM_E2E_PREFER_XVFB` | `0` | `1`/`true` prefers `xvfb-run` when launching headless Linux UI tests. |
+
+---
+
+## Suite Architecture
+
+### Harness (`tests/e2e/harness/`)
+- `config.py` — `E2EConfig` loader, path discovery, and container/port safety assertions (`validate_safety()`).
+- `docker_stack.py` — Isolated ephemeral Docker network, PostgreSQL 15, Odoo 16.0 container lifecycle, `hackpdm` DB bootstrap, and container log capture.
+- `odoo_rpc.py` — Lightweight stdlib JSON-RPC 2.0 client (`OdooJsonRpcClient`) for seeding, white-box RPC assertions, and negative security probes.
+- `seed_e2e.py` — Idempotent fixture seeding (admin, engineer, viewer users, nodes, categories, properties, types, initial directories/entries/versions, and release reviews).
+- `client_driver.py` — Builds/launches the desktop client with `HACKPDM_AUTOMATION=1` + isolated `HOME`/`LOCALAPPDATA`, connects to `AutomationBridgeServer` (NDJSON Unix Domain Socket `AF_UNIX`), and provides high-level UI/workflow helpers + cleanup.
+- `reporting.py` — Console, Markdown, and JSON test result reporter.
+
+### Security Suite (`tests/e2e/security/`, E2E-M2)
+- `test_rbac_acls.py` — Verifies viewer vs. engineer vs. admin CRUD permissions across all 17 `hp.*` models and `res.users`.
+- `test_record_rules_and_guards.py` — Tests `ir.rule` ownership isolation (`hp.upload`, `hp.pdm.commit`, `hp.record.staged`), `hp_guard` domain/orderby/read_group traversal blocking (`_FORBIDDEN_TRAVERSAL_MODELS`, safe `res.users`/`ir.attachment` field allowlists), and cross-user protections.
+- `test_rpc_injection_and_input.py` — Fuzzes domains, dotted field paths, Windows reserved/illegal filenames (`check_name`), SQL/JSON-RPC malformed payloads, and negative upload offsets/checksums.
+- `test_server_rpcs_and_invariants.py` — Verifies server RPC invariants (`smart_read`, `fast_read`, `related_browse`, `get_children_directories_by_id`, `get_entries`, `get_all_entry_ids`, `last_available_directory`, `dependency_graph`, `checkout_entry`, `hp.upload` chunk lifecycle, `hp.pdm.commit.start_commit`, `hp.release.review.reviewer_decision`, `hp.entry.permanent_delete`, `hp.version.cleanup_filestore`, immutability, and MVCC concurrency).
+
+### Client & UI Automation Suite (`tests/e2e/client/`, E2E-M3)
+- `test_automation_bridge.py` — Automation bridge handshake, protocol error handling, command discovery, and event streams.
+- `test_startup_settings_shell.py` — App startup, profile settings persistence, navigation shell, and window/tab switching.
+- `test_auth_updater_themes.py` — Login/logout flows, credential persistence, update policy prompts (`hp.settings`), and theme switching.
+- `test_graph_and_filemanager_async.py` — Dependency graph loading/rendering and asynchronous directory/entry loading + status computation.
+- `test_pdm_workflows.py` — End-to-end client commit, checkout, undo checkout, get latest, logical/permanent delete, and version history download.
+- `test_pairwise_tier3.py` — Pairwise combinations of user roles, file types/sizes, offline/online modes, and vault states.
+- `test_scenarios_tier4.py` — Multi-user collaboration, assembly dependency propagation, conflict prevention, and large-file chunked transfers.
+
+---
+
+## Safety Isolation Rules
+
+- Managed `container_prefix` values must start with `e2e_` and cannot contain forbidden substrings (`hackpdm-dev`, `hackpdm-smoke`, `hub-postgres`, `algotrader`).
+- Managed Docker Odoo stacks refuse host ports `8069` and `5432` (`FORBIDDEN_MANAGED_PORTS`) and require loopback hostnames (`127.0.0.1` / `localhost`).
+- All desktop client tests run with isolated `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `LOCALAPPDATA`, and temporary vault directories under the run's artifact workspace (`TestResults/e2e/<UTC_STAMP>` by default) so developer profiles and local vaults are never modified.

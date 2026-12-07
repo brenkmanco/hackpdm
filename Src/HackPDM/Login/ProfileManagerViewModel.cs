@@ -58,6 +58,7 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 	private readonly Func<IReadOnlyList<(StatusMessage Status, string Category, string Message)>> _inspectSettings;
 	private readonly SearchOdooViewModel _search;
 	private readonly Action? _onAuthStateChanged;
+	private readonly IPdmOperationLock? _operationLock;
 	private static readonly Lock InitGate = new();
 	private static Task? _inflightInitTask;
 	private static long _initGeneration;
@@ -77,7 +78,8 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		Func<Task> accountChanged,
 		Func<IReadOnlyList<(StatusMessage Status, string Category, string Message)>> inspectSettings,
 		SearchOdooViewModel search,
-		Action? onAuthStateChanged = null )
+		Action? onAuthStateChanged = null,
+		IPdmOperationLock? operationLock = null )
 	{
 		_session = session;
 		_dialogs = dialogs;
@@ -87,7 +89,9 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		_inspectSettings = inspectSettings;
 		_search = search;
 		_onAuthStateChanged = onAuthStateChanged;
+		_operationLock = operationLock;
 		IsLoggedIn = _session.IsLoggedIn;
+		IsOperationLocked = _operationLock?.IsLocked ?? false;
 		Attach();
 	}
 
@@ -106,14 +110,29 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( IsBusy ) )]
 	[NotifyPropertyChangedFor( nameof( IsIdle ) )]
+	[NotifyPropertyChangedFor( nameof( CanMutateSession ) )]
 	[NotifyPropertyChangedFor( nameof( LoginButtonText ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoginCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( LogoutCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoadProfileCommand ) )]
 	public partial bool IsLoggingIn { get; set; }
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( IsBusy ) )]
 	[NotifyPropertyChangedFor( nameof( IsIdle ) )]
+	[NotifyPropertyChangedFor( nameof( CanMutateSession ) )]
 	[NotifyPropertyChangedFor( nameof( TestConnectionButtonText ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoginCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( LogoutCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoadProfileCommand ) )]
 	public partial bool IsTestingConnection { get; set; }
+
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( CanMutateSession ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoginCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( LogoutCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoadProfileCommand ) )]
+	public partial bool IsOperationLocked { get; private set; }
 
 	[ObservableProperty] public partial string LoginStatusText { get; set; } = string.Empty;
 	[ObservableProperty] public partial string ConnectionTargetText { get; set; } = string.Empty;
@@ -137,6 +156,7 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 
 	public bool IsBusy => IsLoggingIn || IsTestingConnection;
 	public bool IsIdle => !IsBusy;
+	public bool CanMutateSession => IsIdle && !IsOperationLocked;
 	public string LoginButtonText => IsLoggingIn ? "Signing in…" : "Odoo Login";
 	public string TestConnectionButtonText => IsTestingConnection ? "Testing…" : "Test Connection";
 	public string ConnectionBadgeText => IsLoggedIn ? "Signed In" : "Not Signed In";
@@ -155,7 +175,10 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 			return;
 		_session.MessageLogged += OnSessionMessageLogged;
 		_session.MessagesCleared += OnSessionMessagesCleared;
+		if( _operationLock is not null )
+			_operationLock.StateChanged += OnOperationLockStateChanged;
 		_attached = true;
+		IsOperationLocked = _operationLock?.IsLocked ?? false;
 		SyncFromSession();
 	}
 
@@ -167,7 +190,27 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 			return;
 		_session.MessageLogged -= OnSessionMessageLogged;
 		_session.MessagesCleared -= OnSessionMessagesCleared;
+		if( _operationLock is not null )
+			_operationLock.StateChanged -= OnOperationLockStateChanged;
 		_attached = false;
+	}
+
+	private void OnOperationLockStateChanged()
+	{
+		if( _attached )
+			UiDispatcher.RunOrPost( () =>
+			{
+				if( _attached )
+					IsOperationLocked = _operationLock?.IsLocked ?? false;
+			} );
+	}
+
+	private async Task<bool> EnsureNotOperationLockedAsync( string actionName )
+	{
+		if( _operationLock is not { IsLocked: true } opLock || opLock.IsHeldByCurrentFlow )
+			return true;
+		await _dialogs.ShowMessageAsync( opLock.FormatBusyMessage( actionName ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+		return false;
 	}
 
 	public void Dispose() => Detach();
@@ -273,9 +316,15 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		}
 	}
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanMutateSession ) )]
 	private Task LogoutAsync() => GuardProfileAsync( "Sign out", ProfileStatusCategory.Login, async () =>
 	{
+		using IDisposable? lease = _operationLock?.TryAcquire( "Sign Out" );
+		if( _operationLock is not null && lease is null )
+		{
+			await _dialogs.ShowMessageAsync( _operationLock.FormatBusyMessage( "Sign Out" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+			return;
+		}
 		string target = await Task.Run( FormatConnectionTarget );
 		IsLoggedIn = false;
 		_session.VersionMismatchMessage = null;
@@ -287,64 +336,73 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		LogSession( StatusMessage.INFO, ProfileStatusCategory.Login, $"Signed out of Odoo session ({target}).", updateBanner: true );
 	} );
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanMutateSession ) )]
 	private async Task LoginAsync()
 	{
 		if( IsBusy )
 			return;
-		CancellationToken token = CtsHelper.Replace( ref _operationCts ).Token;
-		IsLoggingIn = true;
-		LoginStatusText = "Signing in to Odoo…";
+		CancellationToken token;
 		bool signedIn = false;
-		try
+		using( IDisposable? lease = _operationLock?.TryAcquire( "Sign In" ) )
 		{
-			await WaitPendingInspectAsync( token );
-			signedIn = await AbleToLoginAsync( token );
-			IsLoggedIn = signedIn;
-			if( signedIn )
+			if( _operationLock is not null && lease is null )
 			{
-				OdooDefaults odoo = OdooDefaults.Instance;
-				string accountKey = $"{odoo.OdooUrl}|{odoo.OdooDb}|{odoo.OdooUser}|{HackDefaults.Instance.PwaPathAbsolute}";
-				if( _session.LoggedInAs( accountKey ) )
+				await _dialogs.ShowMessageAsync( _operationLock.FormatBusyMessage( "Sign In" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+				return;
+			}
+			token = CtsHelper.Replace( ref _operationCts ).Token;
+			IsLoggingIn = true;
+			LoginStatusText = "Signing in to Odoo…";
+			try
+			{
+				await WaitPendingInspectAsync( token );
+				signedIn = await AbleToLoginAsync( token );
+				IsLoggedIn = signedIn;
+				if( signedIn )
 				{
-					await _accountChanged();
-					_search.ResetForSessionChange();
-					LogSession( StatusMessage.INFO, ProfileStatusCategory.Login, $"Switched active account to '{odoo.OdooUser}' on '{odoo.OdooDb}'; cached workspace cleared." );
-				}
-				_onAuthStateChanged?.Invoke();
-				_search.LoadLookups();
-				bool savedCredentials = await Task.Run( () => odoo.SaveCredentials(), token );
-				if( savedCredentials )
-					LogSession( StatusMessage.INFO, ProfileStatusCategory.Settings, $"Credentials saved to keyring ({odoo.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials})." );
-				else
-					LogSession( StatusMessage.WARNING, ProfileStatusCategory.Settings, "Credentials were not stored in the system keyring." );
+					OdooDefaults odoo = OdooDefaults.Instance;
+					string accountKey = $"{odoo.OdooUrl}|{odoo.OdooDb}|{odoo.OdooUser}|{HackDefaults.Instance.PwaPathAbsolute}";
+					if( _session.LoggedInAs( accountKey ) )
+					{
+						await _accountChanged();
+						_search.ResetForSessionChange();
+						LogSession( StatusMessage.INFO, ProfileStatusCategory.Login, $"Switched active account to '{odoo.OdooUser}' on '{odoo.OdooDb}'; cached workspace cleared." );
+					}
+					_onAuthStateChanged?.Invoke();
+					_search.LoadLookups();
+					bool savedCredentials = await Task.Run( () => odoo.SaveCredentials(), token );
+					if( savedCredentials )
+						LogSession( StatusMessage.INFO, ProfileStatusCategory.Settings, $"Credentials saved to keyring ({odoo.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials})." );
+					else
+						LogSession( StatusMessage.WARNING, ProfileStatusCategory.Settings, "Credentials were not stored in the system keyring." );
 
-				LogSession( StatusMessage.SUCCESS, ProfileStatusCategory.Login, $"Signed in as '{odoo.OdooUser}' (uid {odoo.OdooId}) on '{odoo.OdooDb}'.", updateBanner: true );
-				LoginStatusText = "Opening File Manager…";
+					LogSession( StatusMessage.SUCCESS, ProfileStatusCategory.Login, $"Signed in as '{odoo.OdooUser}' (uid {odoo.OdooId}) on '{odoo.OdooDb}'.", updateBanner: true );
+					LoginStatusText = "Opening File Manager…";
+				}
 			}
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
-			signedIn = false;
-			IsLoggedIn = false;
-		}
-		catch( Exception ex )
-		{
-			signedIn = false;
-			IsLoggedIn = false;
-			HackLogger.Error( "Login", $"Post-login setup failed: {ex.Message}", ex );
-			LogSession( StatusMessage.ERROR, ProfileStatusCategory.Login, $"Sign-in failed: {ex.Message}", updateBanner: true );
-		}
-		finally
-		{
-			string refreshedTarget = await Task.Run( FormatConnectionTarget );
-			if( _attached )
+			catch( OperationCanceledException ) when( token.IsCancellationRequested )
 			{
-				ConnectionTargetText = refreshedTarget;
-				if( !signedIn )
-					LoginStatusText = string.Empty;
+				signedIn = false;
+				IsLoggedIn = false;
 			}
-			IsLoggingIn = false;
+			catch( Exception ex )
+			{
+				signedIn = false;
+				IsLoggedIn = false;
+				HackLogger.Error( "Login", $"Post-login setup failed: {ex.Message}", ex );
+				LogSession( StatusMessage.ERROR, ProfileStatusCategory.Login, $"Sign-in failed: {ex.Message}", updateBanner: true );
+			}
+			finally
+			{
+				string refreshedTarget = await Task.Run( FormatConnectionTarget );
+				if( _attached )
+				{
+					ConnectionTargetText = refreshedTarget;
+					if( !signedIn )
+						LoginStatusText = string.Empty;
+				}
+				IsLoggingIn = false;
+			}
 		}
 		if( signedIn && !token.IsCancellationRequested )
 		{
@@ -356,9 +414,11 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 	[RelayCommand]
 	private void OpenSettings() => _navigation.NavigateTo( NavigatePageMenu.Configuration );
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( CanMutateSession ) )]
 	private Task LoadProfileAsync() => GuardProfileAsync( "Load profile", ProfileStatusCategory.Configuration, async () =>
 	{
+		if( !await EnsureNotOperationLockedAsync( "Load Profile" ) )
+			return;
 		if( await _pickers.PickOpenFileAsync( ProfileExtension ) is not { } path )
 			return;
 		CancellationToken token = CtsHelper.Replace( ref _operationCts ).Token;
@@ -385,43 +445,51 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 			return;
 		}
 
-		bool targetChanged;
-		try
+		using( IDisposable? lease = _operationLock?.TryAcquire( "Load Profile" ) )
 		{
-			targetChanged = await Task.Run( () =>
+			if( _operationLock is not null && lease is null )
 			{
-				OdooDefaults defaults = OdooDefaults.Instance;
-				string? previousUrl = defaults.OdooUrl;
-				string? previousDb = defaults.OdooDb;
-				string? previousUser = defaults.OdooUser;
-				string? previousPass = defaults.OdooPass;
-				string? previousTarget = defaults.OdooCredentialTarget;
-				string previousPwa = HackDefaults.Instance.PwaPathAbsolute;
+				await _dialogs.ShowMessageAsync( _operationLock.FormatBusyMessage( "Load Profile" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+				return;
+			}
+			bool targetChanged;
+			try
+			{
+				targetChanged = await Task.Run( () =>
+				{
+					OdooDefaults defaults = OdooDefaults.Instance;
+					string? previousUrl = defaults.OdooUrl;
+					string? previousDb = defaults.OdooDb;
+					string? previousUser = defaults.OdooUser;
+					string? previousPass = defaults.OdooPass;
+					string? previousTarget = defaults.OdooCredentialTarget;
+					string previousPwa = HackDefaults.Instance.PwaPathAbsolute;
 
-				ProfileStore.Apply( profile );
+					ProfileStore.Apply( profile );
 
-				bool pwaChanged = !string.Equals( previousPwa, HackDefaults.Instance.PwaPathAbsolute, PwaPaths.PathComparison );
-				return pwaChanged
-					|| !string.Equals( previousUrl, defaults.OdooUrl, StringComparison.OrdinalIgnoreCase )
-					|| !string.Equals( previousDb, defaults.OdooDb, StringComparison.Ordinal )
-					|| !string.Equals( previousUser, defaults.OdooUser, StringComparison.Ordinal )
-					|| !string.Equals( previousPass, defaults.OdooPass, StringComparison.Ordinal )
-					|| !string.Equals( previousTarget, defaults.OdooCredentialTarget, StringComparison.Ordinal );
-			}, token );
+					bool pwaChanged = !string.Equals( previousPwa, HackDefaults.Instance.PwaPathAbsolute, PwaPaths.PathComparison );
+					return pwaChanged
+						|| !string.Equals( previousUrl, defaults.OdooUrl, StringComparison.OrdinalIgnoreCase )
+						|| !string.Equals( previousDb, defaults.OdooDb, StringComparison.Ordinal )
+						|| !string.Equals( previousUser, defaults.OdooUser, StringComparison.Ordinal )
+						|| !string.Equals( previousPass, defaults.OdooPass, StringComparison.Ordinal )
+						|| !string.Equals( previousTarget, defaults.OdooCredentialTarget, StringComparison.Ordinal );
+				}, token );
+			}
+			catch( OperationCanceledException ) when( token.IsCancellationRequested )
+			{
+				return;
+			}
+
+			IsLoggedIn = false;
+			_session.VersionMismatchMessage = null;
+			OdooDefaults.Instance.OdooId = 0;
+			OdooDefaults.Instance.Lookups = OdooLookupCache.Empty;
+			if( targetChanged )
+				await _accountChanged();
+			_onAuthStateChanged?.Invoke();
+			_search.ResetForSessionChange();
 		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
-			return;
-		}
-
-		IsLoggedIn = false;
-		_session.VersionMismatchMessage = null;
-		OdooDefaults.Instance.OdooId = 0;
-		OdooDefaults.Instance.Lookups = OdooLookupCache.Empty;
-		if( targetChanged )
-			await _accountChanged();
-		_onAuthStateChanged?.Invoke();
-		_search.ResetForSessionChange();
 
 		string targetSummary = await Task.Run( FormatConnectionTarget, token );
 		LogSession( StatusMessage.INFO, ProfileStatusCategory.Configuration, $"Loaded profile '{fileName}' ({targetSummary}).", updateBanner: true );

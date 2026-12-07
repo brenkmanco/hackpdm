@@ -38,6 +38,7 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 	private readonly Func<Task>? _resumeSavedDownload;
 	private readonly Action? _clearSavedDownload;
 	private readonly Func<DownloadResumeState?>? _getResumableDownload;
+	private readonly IPdmOperationLock? _operationLock;
 	private readonly IDialogService _dialogs;
 	private readonly Action _runUiFlush;
 	private readonly Action _syncProgressAction;
@@ -98,7 +99,8 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		Action? togglePauseOperation = null,
 		Func<Task>? resumeSavedDownload = null,
 		Action? clearSavedDownload = null,
-		Func<DownloadResumeState?>? getResumableDownload = null )
+		Func<DownloadResumeState?>? getResumableDownload = null,
+		IPdmOperationLock? operationLock = null )
 	{
 		_dialogs = dialogs;
 		_cancelOperation = cancelOperation;
@@ -107,6 +109,9 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		_resumeSavedDownload = resumeSavedDownload;
 		_clearSavedDownload = clearSavedDownload;
 		_getResumableDownload = getResumableDownload;
+		_operationLock = operationLock;
+		if( _operationLock is not null )
+			_operationLock.StateChanged += OnOperationLockStateChanged;
 		bool savedAutoClose = HackDefaults.Instance.SettingsProvider?.Get( AutoCloseSettingKey, false ) ?? false;
 		_autoCloseSaveTarget = savedAutoClose ? 1 : 0;
 		AutoClose = savedAutoClose;
@@ -149,7 +154,8 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		OperationPauseState.Paused => "Resume",
 		_ => "Pause",
 	};
-	public bool ShowResumableDownloadBanner => !_ui.IsInProcess && HasResumableDownload;
+	public bool IsOperationLocked => _operationLock?.IsLocked ?? false;
+	public bool ShowResumableDownloadBanner => !_ui.IsInProcess && !IsOperationLocked && HasResumableDownload;
 	public bool IsIndeterminate => _ui.IsIndeterminate;
 	public int MaxCount => _ui.MaxCount;
 	public int TotalProcessed => _ui.TotalProcessed;
@@ -348,26 +354,58 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 	[RelayCommand( CanExecute = nameof( CanTogglePause ) )]
 	private void TogglePause() => _togglePauseOperation?.Invoke();
 
-	private bool CanResumeSavedDownload() => !IsInProcess && HasResumableDownload && _resumeSavedDownload is not null;
+	private void OnOperationLockStateChanged()
+	{
+		if( Volatile.Read( ref _disposed ) != 0 )
+			return;
+		UiDispatcher.RunOrPost( () =>
+		{
+			if( Volatile.Read( ref _disposed ) != 0 )
+				return;
+			OnPropertyChanged( nameof( IsOperationLocked ) );
+			OnPropertyChanged( nameof( ShowResumableDownloadBanner ) );
+			ResumeSavedDownloadCommand.NotifyCanExecuteChanged();
+			ClearSavedDownloadCommand.NotifyCanExecuteChanged();
+		} );
+	}
+
+	private bool CanResumeSavedDownload() => !IsInProcess && !IsOperationLocked && HasResumableDownload && _resumeSavedDownload is not null;
 
 	[RelayCommand( CanExecute = nameof( CanResumeSavedDownload ) )]
 	private async Task ResumeSavedDownloadAsync()
 	{
+		if( _operationLock is { IsLocked: true } opLock && !opLock.IsHeldByCurrentFlow )
+		{
+			await _dialogs.ShowMessageAsync( opLock.FormatBusyMessage( "Resume Download" ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+			return;
+		}
 		if( _resumeSavedDownload is { } resume )
 		{
-			await resume();
-			// S3-15: AppComposition.ResumeSavedDownloadFromStatusAsync marks state stale after Workflow.ResumeDownloadAsync returns
-			if( Volatile.Read( ref _disposed ) == 0 )
-				UiDispatcher.RunOrPost( () => OperationCompleted?.Invoke() );
+			try
+			{
+				await resume();
+				// S3-15: AppComposition.ResumeSavedDownloadFromStatusAsync marks state stale after Workflow.ResumeDownloadAsync returns
+				if( Volatile.Read( ref _disposed ) == 0 )
+					UiDispatcher.RunOrPost( () => OperationCompleted?.Invoke() );
+			}
+			catch( PdmOperationInProgressException ex )
+			{
+				await _dialogs.ShowMessageAsync( ex.Message, "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+			}
 		}
 	}
 
-	private bool CanClearSavedDownload() => !IsInProcess && HasResumableDownload && _clearSavedDownload is not null;
+	private bool CanClearSavedDownload() => !IsInProcess && !IsOperationLocked && HasResumableDownload && _clearSavedDownload is not null;
 
 	[RelayCommand( CanExecute = nameof( CanClearSavedDownload ) )]
 	private void ClearSavedDownload()
 	{
-		_clearSavedDownload?.Invoke();
+		using( IDisposable? lease = _operationLock?.TryAcquire( "Clear Saved Download" ) )
+		{
+			if( _operationLock is not null && lease is null )
+				return;
+			_clearSavedDownload?.Invoke();
+		}
 		RefreshResumableDownloadState();
 	}
 
@@ -815,6 +853,8 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 	{
 		if( Interlocked.Exchange( ref _disposed, 1 ) != 0 )
 			return;
+		if( _operationLock is not null )
+			_operationLock.StateChanged -= OnOperationLockStateChanged;
 		_uiFlushTimer.Dispose();
 		_rateRefreshTimer.Dispose();
 	}

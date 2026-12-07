@@ -34,6 +34,7 @@ public static class AppComposition
 	public static NavigationService Navigation => field ??= new();
 	public static ThemeService Theme => field ??= new();
 	public static StatusWindowReporter Reporter => field ??= new( Dialogs, () => StatusLog );
+	public static IPdmOperationLock OperationLock => field ??= new PdmOperationLock();
 	public static IPdmWorkflowService Workflow
 	{
 		get
@@ -44,8 +45,8 @@ public static class AppComposition
 				return _workflow ??= CreateWorkflow();
 		}
 	}
-	public static IEntryFileService EntryFiles => field ??= new EntryFileService();
-	public static IEntryDetailsService EntryDetails => field ??= new EntryDetailsService();
+	public static IEntryFileService EntryFiles => field ??= new EntryFileService( OperationLock );
+	public static IEntryDetailsService EntryDetails => field ??= new EntryDetailsService( OperationLock );
 	public static LoginSession Session => field ??= CreateSession();
 	public static FileManagerState FileManagerState => field ??= new();
 	public static LocalFileWatcher LocalFiles
@@ -118,7 +119,8 @@ public static class AppComposition
 			OnVaultPathChangedAsync,
 			InspectSettingsStatus,
 			SearchOdoo,
-			() => UiDispatcher.RunOrPost( () => StatusLog.RefreshResumableDownloadState() ) );
+			() => UiDispatcher.RunOrPost( () => StatusLog.RefreshResumableDownloadState() ),
+			OperationLock );
 
 	public static HackFileManagerViewModel CreateFileManager() => new(
 		FileManagerState,
@@ -132,15 +134,16 @@ public static class AppComposition
 		LocalFiles,
 		FilePickers );
 
-	public static HackSettingsViewModel CreateHackSettings() => new( Dialogs, FilePickers, Session, OnVaultPathChangedAsync );
-	public static OdooSettingsViewModel CreateOdooSettings() => new( Dialogs, Session, FileManagerState, SearchOdoo );
-	public static StatusSettingsViewModel CreateStatusSettings() => new( StatusLog, Dialogs, Session, Workflow );
+	public static HackSettingsViewModel CreateHackSettings() => new( Dialogs, FilePickers, Session, OnVaultPathChangedAsync, OperationLock );
+	public static OdooSettingsViewModel CreateOdooSettings() => new( Dialogs, Session, FileManagerState, SearchOdoo, operationLock: OperationLock );
+	public static StatusSettingsViewModel CreateStatusSettings() => new( StatusLog, Dialogs, Session, Workflow, OperationLock );
 	public static ThemeEditorViewModel CreateThemeEditor() => new( Theme, Session );
 
 	private static async Task<bool> RunTrackedOperationAsync( Func<Task> operation )
 	{
 		using StatusWindowReporter.OperationScope scope = Reporter.BeginTrackingScope();
 		await operation();
+		FileManagerState.MarkStale( FileManagerRefresh.All );
 		return scope.CompletedWithoutErrors;
 	}
 
@@ -170,13 +173,14 @@ public static class AppComposition
 
 	private static PdmWorkflowService CreateWorkflow()
 	{
-		PdmWorkflowService workflow = new( Reporter, LocalFiles );
+		PdmWorkflowService workflow = new( Reporter, LocalFiles, operationLock: OperationLock );
 		workflow.ResumableDownloadChanged += OnResumableDownloadChanged;
 		return workflow;
 	}
 
 	private static async Task ResumeSavedDownloadFromStatusAsync()
 	{
+		using IDisposable operationLease = OperationLock.AcquireOrThrow( "Resume Download" );
 		Reporter.ShowWindow();
 		await Workflow.ResumeDownloadAsync();
 		FileManagerState.MarkStale( FileManagerRefresh.All );
@@ -197,7 +201,8 @@ public static class AppComposition
 				else
 					DownloadResumeStore.Default.Clear();
 			},
-			() => _workflow is { } wf ? wf.GetResumableDownload() : PdmWorkflowService.GetStoredResumableDownload() );
+			() => _workflow is { } wf ? wf.GetResumableDownload() : PdmWorkflowService.GetStoredResumableDownload(),
+			OperationLock );
 		UiDispatcher.Post( vm.RefreshResumableDownloadState );
 		return vm;
 	}

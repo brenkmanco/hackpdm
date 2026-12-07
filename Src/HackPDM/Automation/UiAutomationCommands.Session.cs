@@ -39,9 +39,11 @@ internal static partial class UiAutomationCommands
 			AutomationHints.RequiresUi | AutomationHints.OpenWorld,
 			async ( a, ctx, token ) =>
 			{
+				AppComposition.OperationLock.ThrowIfLockedByOther( "Sign In" );
 				await SessionGate.WaitAsync( token );
 				try
 				{
+					AppComposition.OperationLock.ThrowIfLockedByOther( "Sign In" );
 					string? address = a.String( "address" );
 					string? port = a.String( "port" );
 					bool? https = a.Bool( "https" );
@@ -67,40 +69,43 @@ internal static partial class UiAutomationCommands
 					if( !ready )
 						throw new AutomationException( AutomationErrorCodes.Busy, "ProfileManagerViewModel is busy (login or connection test already in progress)" );
 
-					bool vaultChanged = await Task.Run( () =>
+					using( AppComposition.OperationLock.AcquireOrThrow( "Sign In" ) )
 					{
-						OdooDefaults odoo = OdooDefaults.Instance;
-						if( address is not null ) odoo.OdooAddress = address;
-						if( port is not null ) odoo.OdooPort = port;
-						if( https is bool useHttps ) odoo.OdooUseHttps = useHttps;
-						if( db is not null ) odoo.OdooDb = db;
-						if( user is not null ) odoo.OdooUser = user;
-						if( pass is not null ) odoo.OdooPass = pass;
-						if( hasEndpoint )
-							odoo.OdooUrl = OdooEndpoint.BuildUrl( odoo.OdooAddress?.Trim() ?? "", odoo.OdooPort?.Trim() ?? "", odoo.OdooUseHttps );
-
-						bool changed = false;
-						if( vault is { Length: > 0 } )
+						bool vaultChanged = await Task.Run( () =>
 						{
-							Directory.CreateDirectory( vault );
-							changed = !string.Equals( HackDefaults.Instance.PwaPathAbsolute, vault, PwaPaths.PathComparison );
-							HackDefaults.Instance.PwaPathAbsolute = vault;
-						}
+							OdooDefaults odoo = OdooDefaults.Instance;
+							if( address is not null ) odoo.OdooAddress = address;
+							if( port is not null ) odoo.OdooPort = port;
+							if( https is bool useHttps ) odoo.OdooUseHttps = useHttps;
+							if( db is not null ) odoo.OdooDb = db;
+							if( user is not null ) odoo.OdooUser = user;
+							if( pass is not null ) odoo.OdooPass = pass;
+							if( hasEndpoint )
+								odoo.OdooUrl = OdooEndpoint.BuildUrl( odoo.OdooAddress?.Trim() ?? "", odoo.OdooPort?.Trim() ?? "", odoo.OdooUseHttps );
 
-						// Reset cached login state so OdooDefaults.InitializeLoginAsync performs a fresh login
-						odoo.OdooId = 0;
-						odoo.Lookups = OdooLookupCache.Empty;
-						return changed;
-					}, token );
+							bool changed = false;
+							if( vault is { Length: > 0 } )
+							{
+								Directory.CreateDirectory( vault );
+								changed = !string.Equals( HackDefaults.Instance.PwaPathAbsolute, vault, PwaPaths.PathComparison );
+								HackDefaults.Instance.PwaPathAbsolute = vault;
+							}
 
-					await UiThread.RunAsync( () =>
-					{
-						AppComposition.Session.IsLoggedIn = false;
-						AppComposition.Session.VersionMismatchMessage = null;
-					}, token );
+							// Reset cached login state so OdooDefaults.InitializeLoginAsync performs a fresh login
+							odoo.OdooId = 0;
+							odoo.Lookups = OdooLookupCache.Empty;
+							return changed;
+						}, token );
 
-					if( vaultChanged )
-						await AppComposition.OnVaultPathChangedAsync().WaitAsync( token );
+						await UiThread.RunAsync( () =>
+						{
+							AppComposition.Session.IsLoggedIn = false;
+							AppComposition.Session.VersionMismatchMessage = null;
+						}, token );
+
+						if( vaultChanged )
+							await AppComposition.OnVaultPathChangedAsync().WaitAsync( token );
+					}
 
 					TimeSpan timeout = TimeSpan.FromMilliseconds( a.Int( "timeout_ms", 120_000 ) );
 					object? outcome = await RunInUiScopeAsync( a, ctx, token, () =>
@@ -143,9 +148,11 @@ internal static partial class UiAutomationCommands
 			AutomationHints.RequiresUi | AutomationHints.ChangesUi,
 			async ( a, ctx, token ) =>
 			{
+				AppComposition.OperationLock.ThrowIfLockedByOther( "Sign Out" );
 				await SessionGate.WaitAsync( token );
 				try
 				{
+					AppComposition.OperationLock.ThrowIfLockedByOther( "Sign Out" );
 					await UiThread.RunAsync( () => AppComposition.Navigation.NavigateTo( NavigatePageMenu.ProfileManager ), token );
 					bool active = await UiThread.WaitUntilAsync( () => HackApp.HomePage?.ContentFrame.Content is ProfileManagerView, TimeSpan.FromSeconds( 10 ), token );
 					if( !active )
@@ -175,9 +182,11 @@ internal static partial class UiAutomationCommands
 			AutomationHints.RequiresUi,
 			async ( a, _, token ) =>
 			{
+				AppComposition.OperationLock.ThrowIfLockedByOther( "Load Profile" );
 				await SessionGate.WaitAsync( token );
 				try
 				{
+					AppComposition.OperationLock.ThrowIfLockedByOther( "Load Profile" );
 					string path = a.RequiredString( "path" );
 					if( !File.Exists( path ) )
 						throw new AutomationException( AutomationErrorCodes.NotFound, $"profile file '{path}' does not exist" );
@@ -215,14 +224,17 @@ internal static partial class UiAutomationCommands
 						if( !ready )
 							throw new AutomationException( AutomationErrorCodes.Busy, "ProfileManagerViewModel is busy (login or connection test already in progress)" );
 					}
-					await ProfileStore.ApplyAsync( profile, token );
-					await UiThread.RunAsync( () =>
+					using( AppComposition.OperationLock.AcquireOrThrow( "Load Profile" ) )
 					{
-						AppComposition.Session.IsLoggedIn = false;
-						AppComposition.Session.VersionMismatchMessage = null;
-						AppComposition.SearchOdoo.ResetForSessionChange();
-					}, token );
-					await AppComposition.OnVaultPathChangedAsync().WaitAsync( token );
+						await ProfileStore.ApplyAsync( profile, token );
+						await UiThread.RunAsync( () =>
+						{
+							AppComposition.Session.IsLoggedIn = false;
+							AppComposition.Session.VersionMismatchMessage = null;
+							AppComposition.SearchOdoo.ResetForSessionChange();
+						}, token );
+						await AppComposition.OnVaultPathChangedAsync().WaitAsync( token );
+					}
 					OdooDefaults odoo = OdooDefaults.Instance;
 					return new { applied = true, odoo.OdooUrl, odoo.OdooDb, odoo.OdooUser, vault = PwaPaths.Vault, hasPassword = !string.IsNullOrEmpty( odoo.OdooPass ) };
 				}

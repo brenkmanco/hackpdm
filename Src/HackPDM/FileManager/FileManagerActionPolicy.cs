@@ -78,8 +78,8 @@ internal static class FileManagerActionPolicy
 	public static bool CanCommitDirectory( DirectoryRef? dir, bool isOperationBusy = false )
 		=> !isOperationBusy && dir is not null && !dir.IsRemoteOnly;
 
-	public static bool CanOpenDirectory( DirectoryRef? dir )
-		=> dir is not null && !dir.IsRemoteOnly;
+	public static bool CanOpenDirectory( DirectoryRef? dir, bool isOperationBusy = false )
+		=> !isOperationBusy && dir is not null && !dir.IsRemoteOnly;
 
 	public static bool CanLocalDeleteDirectory( DirectoryRef? dir, bool isOperationBusy = false )
 		=> !isOperationBusy && dir is not null && !dir.IsRemoteOnly;
@@ -109,23 +109,32 @@ internal static class FileManagerActionPolicy
 	public static bool CanLocalDeleteSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
 		=> !isOperationBusy && Any( selected, static e => e.ReprType is EntryReprType.Local or EntryReprType.Both || e.Status is not FileStatus.Ro and not FileStatus.Dt );
 
-	public static bool CanOpenSelected( IReadOnlyList<EntryRow> selected )
-		=> selected.Count > 0;
+	public static bool CanOpenSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
+		=> !isOperationBusy && selected.Count > 0;
 
-	public static bool CanOpenSelectedLatestLocal( IReadOnlyList<EntryRow> selected )
-		=> Any( selected, static e => e.ReprType is EntryReprType.Local or EntryReprType.Both );
+	public static bool CanOpenSelectedLatestLocal( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
+		=> !isOperationBusy && Any( selected, static e => e.ReprType is EntryReprType.Local or EntryReprType.Both );
 
-	public static bool CanOpenSelectedLatestRemote( IReadOnlyList<EntryRow> selected )
-		=> Any( selected, static e => e.Id is > 0 );
+	public static bool CanOpenSelectedLatestRemote( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
+		=> !isOperationBusy && Any( selected, static e => e.Id is > 0 );
 
-	public static bool CanOpenSelectedFolders( IReadOnlyList<EntryRow> selected )
-		=> Any( selected, static e => e.ReprType is EntryReprType.Local or EntryReprType.Both );
+	public static bool CanOpenSelectedFolders( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
+		=> !isOperationBusy && Any( selected, static e => e.ReprType is EntryReprType.Local or EntryReprType.Both );
 
 	public static bool CanShowInGraph( IReadOnlyList<EntryRow> selected )
 		=> Any( selected, static e => e.Id is > 0 );
 
-	public static bool CanUploadPreview( IReadOnlyList<EntryRow> selected, int? selectedHistoryVersionId = null )
-		=> selected.Count == 1 && ( selected[ 0 ].LatestId is > 0 || selectedHistoryVersionId is > 0 );
+	public static bool CanUploadPreview( IReadOnlyList<EntryRow> selected, int? selectedHistoryVersionId = null, bool isOperationBusy = false )
+		=> !isOperationBusy && selected.Count == 1 && ( selected[ 0 ].LatestId is > 0 || selectedHistoryVersionId is > 0 );
+
+	public static bool CanRunHistoryAction( bool isOperationBusy = false )
+		=> !isOperationBusy;
+
+	public static bool CanResumeSavedDownload( bool hasResumableDownload, bool isOperationBusy = false )
+		=> !isOperationBusy && hasResumableDownload;
+
+	public static bool CanClearSavedDownload( bool hasResumableDownload, bool isOperationBusy = false )
+		=> !isOperationBusy && hasResumableDownload;
 
 	private static bool Any( IReadOnlyList<EntryRow> rows, Func<EntryRow, bool> predicate )
 	{

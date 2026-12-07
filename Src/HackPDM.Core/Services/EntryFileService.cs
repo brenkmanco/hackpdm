@@ -36,13 +36,16 @@ public interface IEntryFileService
 	Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan );
 }
 
-public sealed class EntryFileService : IEntryFileService
+public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) : IEntryFileService
 {
+	private readonly IPdmOperationLock? _operationLock = operationLock;
+
 	public string? ResolveLocalDirectory( string? nodePath ) => PwaPaths.ToAbsolute( nodePath );
 
 	public async Task<IReadOnlyList<string>> OpenEntriesAsync( IEnumerable<EntryRow> entries, EntryOpenMode mode, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
+		_operationLock?.ThrowIfLockedByOther( mode == EntryOpenMode.LatestRemote ? "Preview Latest Remote" : "Open" );
 		List<string> errors = [];
 		List<string> localPaths = [];
 		List<int> remoteIds = [];
@@ -96,6 +99,7 @@ public sealed class EntryFileService : IEntryFileService
 	public async Task OpenLatestRemoteAsync( int entryId, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
+		_operationLock?.ThrowIfLockedByOther( "Preview Latest Remote" );
 		HpVersion? version = ( await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
 			[ entryId ], nameof( HpEntry.latest_version_id ), excludedFields: HpVersion.UsualExcludedFields, token: token ).ConfigureAwait( false ) )?.FirstOrDefault();
 		if( version is null || !LocalFileWriter.IsSingleSafeFileName( version.name ) )
@@ -108,6 +112,7 @@ public sealed class EntryFileService : IEntryFileService
 
 	public void OpenContainingFolders( IEnumerable<EntryRow> entries )
 	{
+		_operationLock?.ThrowIfLockedByOther( "Open Containing Folder" );
 		HashSet<string> opened = new( PwaPaths.PathComparer );
 		foreach( EntryRow entry in entries )
 		{
@@ -129,8 +134,17 @@ public sealed class EntryFileService : IEntryFileService
 		}
 	}
 
-	public bool OpenFolder( string path ) => Directory.Exists( path ) && ShellLauncher.OpenFolder( path );
-	public bool OpenFile( string path ) => ShellLauncher.OpenFile( path );
+	public bool OpenFolder( string path )
+	{
+		_operationLock?.ThrowIfLockedByOther( "Open Folder" );
+		return Directory.Exists( path ) && ShellLauncher.OpenFolder( path );
+	}
+
+	public bool OpenFile( string path )
+	{
+		_operationLock?.ThrowIfLockedByOther( "Open File" );
+		return ShellLauncher.OpenFile( path );
+	}
 
 	public List<FileInfo> FindLocalFiles( string directory, IEnumerable<EntryRow> entries )
 	{
@@ -153,6 +167,7 @@ public sealed class EntryFileService : IEntryFileService
 
 	public void DeleteFiles( IEnumerable<FileInfo> files )
 	{
+		_operationLock?.ThrowIfLockedByOther( "Delete Local Files" );
 		foreach( FileInfo file in files )
 		{
 			try
@@ -187,6 +202,7 @@ public sealed class EntryFileService : IEntryFileService
 
 	public void DeleteDirectory( string directory )
 	{
+		_operationLock?.ThrowIfLockedByOther( "Delete Local Directory" );
 		if( string.IsNullOrWhiteSpace( directory ) || PwaPaths.IsReparsePointOrSymlink( directory ) )
 			return;
 		try
@@ -303,6 +319,7 @@ public sealed class EntryFileService : IEntryFileService
 
 	public async Task<string> DownloadVersionAsync( HpVersion version, bool toTemp )
 	{
+		using IDisposable? operationLease = _operationLock?.AcquireOrThrow( "Download Version" );
 		if( !toTemp )
 		{
 			string? workingDir = ResolveWorkingDirectory( version );
@@ -327,6 +344,7 @@ public sealed class EntryFileService : IEntryFileService
 
 	public async Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan )
 	{
+		using IDisposable? operationLease = _operationLock?.AcquireOrThrow( "Move Version" );
 		if( !LocalFileWriter.IsSingleSafeFileName( version.name ) )
 			return;
 		if( version.windows_complete_name is { Length: > 0 } full && PwaPaths.ToAbsolute( full ) is null )

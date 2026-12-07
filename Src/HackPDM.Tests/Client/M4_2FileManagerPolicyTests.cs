@@ -262,6 +262,61 @@ public sealed class M4_2FileManagerPolicyTests
 	}
 
 	[Fact]
+	public void FileManagerActionPolicy_LocksAllMutatingAndOpenActions_WhileAllowingGraphInspection()
+	{
+		DirectoryRef syncedDir = new( "Asm", 10, @"root\Asm", IsRemoteOnly: false );
+		EntryRow availableRemote = new() { Id = 1, LatestId = 100, Name = "a.sldprt", ReprType = EntryReprType.Both, Status = FileStatus.Ok };
+		EntryRow checkedOutByMe = new() { Id = 2, LatestId = 101, Name = "b.sldprt", ReprType = EntryReprType.Both, Status = FileStatus.Cm, Checkout = new HpUser { id = 5 } };
+		EntryRow[] selection = [ availableRemote, checkedOutByMe ];
+
+		// Idle: all valid actions are enabled.
+		Assert.True( FileManagerActionPolicy.CanRunRemoteDirectoryOp( syncedDir, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanCommitDirectory( syncedDir, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanOpenDirectory( syncedDir, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanLocalDeleteDirectory( syncedDir, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanGetLatestSelected( selection, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanCheckoutSelected( selection, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanUndoCheckoutSelected( selection, currentUserId: 5, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanCommitSelected( selection, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanLogicalDeleteSelected( selection, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanPermanentDeleteSelected( selection, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanLocalDeleteSelected( selection, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanOpenSelected( selection, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanOpenSelectedLatestLocal( selection, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanOpenSelectedLatestRemote( selection, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanOpenSelectedFolders( selection, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanUploadPreview( [ availableRemote ], selectedHistoryVersionId: 100, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanRunHistoryAction( isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanResumeSavedDownload( hasResumableDownload: true, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanClearSavedDownload( hasResumableDownload: true, isOperationBusy: false ) );
+		Assert.True( FileManagerActionPolicy.CanShowInGraph( selection ) );
+
+		// Locked: every PDM mutation, open, preview-latest, upload-preview, history download/move, and resume/clear is disabled.
+		Assert.False( FileManagerActionPolicy.CanRunRemoteDirectoryOp( syncedDir, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanCommitDirectory( syncedDir, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanOpenDirectory( syncedDir, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanLocalDeleteDirectory( syncedDir, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanGetLatestSelected( selection, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanCheckoutSelected( selection, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanUndoCheckoutSelected( selection, currentUserId: 5, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanCommitSelected( selection, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanLogicalDeleteSelected( selection, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanPermanentDeleteSelected( selection, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanLocalDeleteSelected( selection, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanOpenSelected( selection, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanOpenSelectedLatestLocal( selection, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanOpenSelectedLatestRemote( selection, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanOpenSelectedFolders( selection, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanUploadPreview( [ availableRemote ], selectedHistoryVersionId: 100, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanRunHistoryAction( isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanResumeSavedDownload( hasResumableDownload: true, isOperationBusy: true ) );
+		Assert.False( FileManagerActionPolicy.CanClearSavedDownload( hasResumableDownload: true, isOperationBusy: true ) );
+
+		// Read-only graph inspection remains allowed while locked.
+		Assert.True( FileManagerActionPolicy.CanShowInGraph( selection ) );
+	}
+
+	[Fact]
 	public void WorkspaceLayoutPolicy_SanitizesNonFiniteInputsAndSplitterDeltas()
 	{
 		double[] nonFiniteValues = [ double.NaN, double.PositiveInfinity, double.NegativeInfinity ];

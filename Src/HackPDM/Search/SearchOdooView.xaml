@@ -322,7 +322,9 @@
                                 Click="LocateSelected_Click"
                                 Text="Show in File Manager" />
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutSubItem Text="Checkout">
+                            <MenuFlyoutSubItem
+                                IsEnabled="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}"
+                                Text="Checkout">
                                 <MenuFlyoutItem
                                     Command="{x:Bind ViewModel.CheckoutCommand}"
                                     Text="Checkout" />

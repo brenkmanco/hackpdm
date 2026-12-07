@@ -58,6 +58,8 @@ internal static partial class UiAutomationCommands
 					sort = vm.EntrySort is { } sort ? new { sort.Field, sort.Descending } : null,
 					vm.SelectedDetailTab,
 					vm.HasResumableDownload,
+					vm.IsOperationBusy,
+					vm.ActiveOperationName,
 					selectedEntries = vm.SelectedEntries.Select( CoreAutomationCommands.EntryToJson ).ToList(),
 					entryCount = vm.Entries.Count,
 					entries = vm.Entries.Take( rows ).Select( CoreAutomationCommands.EntryToJson ).ToList(),

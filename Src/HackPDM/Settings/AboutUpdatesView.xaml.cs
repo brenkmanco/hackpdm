@@ -6,7 +6,7 @@ namespace HackPDM.Settings;
 /// <summary>Displays application version, server update policy, and on-demand update checks.</summary>
 public sealed partial class AboutUpdatesView : Page
 {
-	public AboutUpdatesViewModel ViewModel { get; } = new();
+	public AboutUpdatesViewModel ViewModel { get; } = new( AppComposition.OperationLock );
 
 	public AboutUpdatesView()
 	{

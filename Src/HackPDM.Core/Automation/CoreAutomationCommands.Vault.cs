@@ -175,6 +175,7 @@ public static partial class CoreAutomationCommands
 			OdooWrite | AutomationHints.Destructive,
 			async ( a, _, token ) =>
 			{
+				services.Workflow().OperationLock.ThrowIfLockedByOther( "Upload Preview Image" );
 				byte[] bytes;
 				if( a.String( "file" ) is { Length: > 0 } file )
 				{
@@ -215,6 +216,7 @@ public static partial class CoreAutomationCommands
 			async ( a, _, token ) =>
 			{
 				token.ThrowIfCancellationRequested();
+				services.Workflow().OperationLock.ThrowIfLockedByOther( a.Int( "entry_id" ) is not null ? "Preview Latest Remote" : "Open File" );
 				if( a.Int( "entry_id" ) is int entryId )
 				{
 					await services.EntryFiles.OpenLatestRemoteAsync( entryId, token ).ConfigureAwait( false );
@@ -231,7 +233,11 @@ public static partial class CoreAutomationCommands
 			"Opens a local folder in the desktop's file manager.",
 			s => s.String( "path", "Absolute local folder path", required: true ),
 			AutomationHints.OpenWorld,
-			( a, _ ) => new { opened = services.EntryFiles.OpenFolder( a.RequiredString( "path" ) ) } );
+			( a, _ ) =>
+			{
+				services.Workflow().OperationLock.ThrowIfLockedByOther( "Open Folder" );
+				return new { opened = services.EntryFiles.OpenFolder( a.RequiredString( "path" ) ) };
+			} );
 
 		r.Register(
 			"files.list_local",
@@ -486,8 +492,11 @@ public static partial class CoreAutomationCommands
 				AutomationHints.Idempotent,
 				( a, _ ) =>
 				{
-					settings.Set( a.RequiredString( "key" ), a.Required( "value" ) );
-					return new { key = a.RequiredString( "key" ), written = true };
+					string key = a.RequiredString( "key" );
+					JsonElement value = a.Required( "value" );
+					using IDisposable lease = services.Workflow().OperationLock.AcquireOrThrow( "Save Settings" );
+					settings.Set( key, value );
+					return new { key, written = true };
 				} );
 		}
 

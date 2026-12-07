@@ -19,7 +19,8 @@ public sealed partial class OdooSettingsView : Page
 		AppComposition.FileManagerState,
 		AppComposition.SearchOdoo,
 		AppComposition.OnVaultPathChangedAsync,
-		() => UiDispatcher.RunOrPost( () => AppComposition.StatusLog.RefreshResumableDownloadState() ) );
+		() => UiDispatcher.RunOrPost( () => AppComposition.StatusLog.RefreshResumableDownloadState() ),
+		AppComposition.OperationLock );
 
 	public OdooSettingsView()
 	{
@@ -29,10 +30,16 @@ public sealed partial class OdooSettingsView : Page
 	}
 
 	private void OnLoaded( object sender, RoutedEventArgs e )
-		=> _ = ViewModel.LoadCredentialsAsync();
+	{
+		ViewModel.Attach();
+		_ = ViewModel.LoadCredentialsAsync();
+	}
 
 	private void OnUnloaded( object sender, RoutedEventArgs e )
-		=> ViewModel.CancelPendingLoads();
+	{
+		ViewModel.Detach();
+		ViewModel.CancelPendingLoads();
+	}
 
 	private async void TxtOdooPass_KeyDown( object sender, KeyRoutedEventArgs e )
 	{
