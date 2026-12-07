@@ -26,27 +26,20 @@ public class DownloadBatchingTests
 
 /// <summary>Downloads against the live server (seed data: root / Projects / Parts, 3 small files).</summary>
 [Collection( OdooCollection.Name )]
-public class GetLatestDownloadTests : IDisposable
+public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 {
 	private static readonly string[] Seeded = [ "bracket.txt", "plate.txt", "readme.txt" ];
 	private static readonly string[] LatestExcluded = [ "preview_image", "entry_id", "node_id", "file_modify_stamp", "attachment_id", "file_contents" ];
 
 	private readonly string _pwa = Path.Combine( Path.GetTempPath(), $"hackpdm-getlatest-{Guid.NewGuid():N}" );
-	private readonly HackPDM.Core.Configuration.ISettingsProvider? _previousSettings = HackDefaults.Instance.SettingsProvider;
 
 	public GetLatestDownloadTests()
 	{
-		OdooTestServer.ConfigureClient();
 		Directory.CreateDirectory( _pwa );
-		HackDefaults.Instance.SettingsProvider = new InMemorySettingsProvider();
-		HackDefaults.Instance.PwaPathAbsolute = _pwa;
+		UseTestServer( _pwa );
 	}
 
-	public void Dispose()
-	{
-		HackDefaults.Instance.SettingsProvider = _previousSettings;
-		try { Directory.Delete( _pwa, true ); } catch { }
-	}
+	public void Dispose() => RestoreDefaults( _pwa );
 
 	private async Task<HpVersion[]> SeededLatestVersionsAsync()
 	{

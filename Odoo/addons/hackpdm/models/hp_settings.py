@@ -1,9 +1,11 @@
-from odoo import fields, models
+from odoo import api, fields, models
+from odoo.exceptions import UserError
 
 
 class hp_settings(models.Model):
     _name = 'hp.settings'
     _description = 'hp settings'
+    _inherit = 'hp.domain.guard'
     _sql_constraints = [
         ('name_uniq', 'unique (name)', 'Setting names must be unique')
     ]
@@ -47,3 +49,10 @@ class hp_settings(models.Model):
     date_value = fields.Datetime(
         string='date value',
     )
+
+    @api.model
+    def get_bool(self, name, default=False):
+        if not isinstance(name, str) or not name:
+            raise UserError(f"Invalid setting name {name!r}.")
+        rec = self.sudo().search([("name", "=", name)], limit=1)
+        return bool(rec.bool_value) if rec else default

@@ -1,6 +1,8 @@
-from odoo import fields, models, api, Command
-import datetime as dt
-import numpy as np
+from odoo import api, fields, models
+from odoo.exceptions import AccessError, UserError
+
+from . import hp_guard
+
 
 class hp_node(models.Model):
     _name = 'hp.node'
@@ -16,21 +18,12 @@ class hp_node(models.Model):
         comodel_name='hp.version',
     )
 
-    @api.model
-    def update_node_latest_versions(self, version_ids):
-        """Replaces the node's list of versions it holds the latest of.
-
-        Declared ``@api.model``, so over RPC it runs on an empty recordset and changes nothing; the
-        client sets the list through ``hp.version.get_recursive_dependency_entries(update=True)``.
-        Regular users cannot write nodes (only administrators can).
-
-        Args:
-            version_ids (list[int]): hp.version ids.
-
-        Returns:
-            None: nothing.
-
-        Raises:
-            AccessError: The caller may not write hp.node records.
-        """
-        self.write({"node_latest_ids": [(Command.SET, 0, version_ids)]})
+    @api.model_create_multi
+    def create(self, vals_list):
+        is_admin = hp_guard.is_pdm_admin(self.env)
+        for vals in vals_list:
+            if not isinstance(vals, dict):
+                raise UserError("Node payload must be a dictionary.")
+            if not is_admin and "node_latest_ids" in vals and vals.get("node_latest_ids"):
+                raise AccessError("Non-administrators cannot set node_latest_ids when creating a node.")
+        return super().create(vals_list)

@@ -39,6 +39,7 @@ _SHA1 = re.compile(r"^[0-9a-f]{40}$")
 class hp_upload(models.Model):
     _name = "hp.upload"
     _description = "file being uploaded in pieces"
+    _inherit = "hp.domain.guard"
 
     size = fields.Integer(string="file size", required=True, readonly=True)
     checksum = fields.Char(string="expected SHA-1", required=True, readonly=True)
@@ -46,9 +47,23 @@ class hp_upload(models.Model):
     state = fields.Selection(
         [("open", "Receiving"), ("done", "Verified"), ("used", "Committed")],
         default="open", required=True, readonly=True)
-    token = fields.Char(readonly=True, copy=False)
+    token = fields.Char(readonly=True, copy=False, groups="hackpdm.group_pdm_admin")
 
     # ------------------------------------------------------------------ client API
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        if not hp_guard.is_pdm_admin(self.env):
+            raise AccessError("Uploads must be started with upload_begin.")
+        cleaned = []
+        for vals in vals_list:
+            if not isinstance(vals, dict):
+                raise UserError("Upload payload must be a dictionary.")
+            row = dict(vals)
+            if not row.get("token"):
+                row["token"] = secrets.token_hex(16)
+            cleaned.append(row)
+        return super().create(cleaned)
 
     @api.model
     def upload_begin(self, size, checksum):
@@ -62,16 +77,20 @@ class hp_upload(models.Model):
             dict: id (the upload to send chunks to) and chunk_size (the largest chunk accepted).
 
         Raises:
+            AccessError: The caller is not allowed to create uploads.
             UserError: The size or checksum is invalid, or the file is too large.
         """
+        self.check_access_rights("create")
         if not isinstance(size, int) or isinstance(size, bool) or size < 0:
             raise UserError(f"upload_begin: invalid size {size!r}")
         if size > MAX_FILE_BYTES:
             raise UserError(f"Files larger than {MAX_FILE_BYTES} bytes cannot be stored.")
-        checksum = (checksum or "").lower()
+        if not isinstance(checksum, str):
+            raise UserError("upload_begin: checksum must be a SHA-1 in hex")
+        checksum = checksum.lower()
         if not _SHA1.match(checksum):
             raise UserError("upload_begin: checksum must be a SHA-1 in hex")
-        upload = self.create({"size": size, "checksum": checksum, "token": secrets.token_hex(16)})
+        upload = self.sudo().create({"size": size, "checksum": checksum, "token": secrets.token_hex(16)})
         upload._spool_path(create_dir=True)
         open(upload._spool_path(), "wb").close()
         return {"id": upload.id, "chunk_size": MAX_CHUNK_BYTES}
@@ -98,12 +117,14 @@ class hp_upload(models.Model):
                 past the file's size.
         """
         upload = self._own_open_upload(upload_id)
-        if not isinstance(offset, int) or offset < 0:
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
             raise UserError(f"upload_chunk: invalid offset {offset!r}")
+        if not isinstance(data, str):
+            raise UserError("upload_chunk: data is not base64")
         if offset != upload.received:
             return upload.received
         try:
-            raw = base64.b64decode(data or "", validate=True)
+            raw = base64.b64decode(data, validate=True)
         except (binascii.Error, ValueError, TypeError):
             raise UserError("upload_chunk: data is not base64")
         if len(raw) > MAX_CHUNK_BYTES:
@@ -159,6 +180,9 @@ class hp_upload(models.Model):
         back, Odoo's filestore clean-up removes the unreferenced file.
         """
         self.ensure_one()
+        spool_path = self._spool_path()
+        if not os.path.isfile(spool_path):
+            raise UserError(f"Upload {self.id} spool file is missing.")
         Attachment = self.env["ir.attachment"].sudo()
         values = {
             "name": f"{version.id}.{version.name}",
@@ -186,9 +210,15 @@ class hp_upload(models.Model):
                 attachment = Attachment.create(dict(values, raw=spool.read()))
         version.sudo().write({"attachment_id": attachment.id})
         self.sudo().write({"state": "used"})
-        # only once the commit is saved: a commit rolled back after this still has its spool file
         path = self._spool_path()
-        self.env.cr.postcommit.add(lambda: _remove_file(path))
+        # Only delete the spool file once the surrounding savepoint & transaction truly commit in state='used'.
+        spool_paths = self.env.context.get("_commit_spool_paths")
+        if isinstance(spool_paths, list):
+            spool_paths.append((self.id, path))
+        else:
+            upload_id = self.id
+            dbname = self.env.cr.dbname
+            self.env.cr.postcommit.add(lambda uid=upload_id, db=dbname, p=path: _remove_file_if_used(db, uid, p))
         return attachment
 
     def _spool_mimetype(self):
@@ -203,8 +233,14 @@ class hp_upload(models.Model):
     @api.model
     def _committable(self, upload_id):
         """The verified, unused upload ``upload_id`` of the current user."""
-        upload = self.sudo().browse(upload_id).exists() if isinstance(upload_id, int) else self.browse()
-        if not upload or upload.state != "done":
+        if not isinstance(upload_id, int) or isinstance(upload_id, bool) or upload_id <= 0:
+            raise UserError(f"Upload {upload_id!r} is not a finished upload.")
+        upload = self.sudo().browse(upload_id).exists()
+        if not upload:
+            raise UserError(f"Upload {upload_id!r} is not a finished upload.")
+        self.env.cr.execute("SELECT id FROM hp_upload WHERE id = %s FOR UPDATE", [upload.id])
+        upload.invalidate_recordset(["state", "create_uid"])
+        if upload.state != "done":
             raise UserError(f"Upload {upload_id!r} is not a finished upload.")
         if upload.create_uid.id != self.env.uid and not hp_guard.is_pdm_admin(self.env):
             raise AccessError("You can only commit your own uploads.")
@@ -216,15 +252,37 @@ class hp_upload(models.Model):
     def _gc_uploads(self):
         """Removes uploads (and spool files) older than a day that were never committed, and committed
         upload records. Run daily by a scheduled action."""
-        stale = self.sudo().search([
-            "|", ("state", "=", "used"), ("create_date", "<", fields.Datetime.now() - UPLOAD_LIFETIME)])
-        for upload in stale:
-            upload._remove_spool()
+        cutoff = fields.Datetime.now() - UPLOAD_LIFETIME
+        self.env["hp.upload"].flush_model(["state", "create_date", "token"])
+        self.env.cr.execute(
+            """
+            SELECT id
+            FROM hp_upload
+            WHERE state = 'used' OR create_date < %s
+            ORDER BY id
+            FOR UPDATE SKIP LOCKED
+            """,
+            [cutoff],
+        )
+        locked_ids = [row[0] for row in self.env.cr.fetchall()]
+        if not locked_ids:
+            return 0
+        stale = self.sudo().browse(locked_ids)
+        stale.invalidate_recordset(["state", "create_date", "token"])
+        stale = stale.filtered(lambda u: u.state == "used" or (u.create_date and u.create_date < cutoff))
+        if not stale:
+            return 0
+        spool_paths = [upload._spool_path() for upload in stale if upload.token]
+        count = len(stale)
         stale.unlink()
-        return len(stale)
+        for path in spool_paths:
+            self.env.cr.postcommit.add(lambda p=path: _remove_file(p))
+        return count
 
     def _own_open_upload(self, upload_id):
-        upload = self.browse(upload_id).exists() if isinstance(upload_id, int) else self.browse()
+        if not isinstance(upload_id, int) or isinstance(upload_id, bool) or upload_id <= 0:
+            raise UserError(f"Upload {upload_id!r} does not exist.")
+        upload = self.browse(upload_id).exists()
         if not upload:
             raise UserError(f"Upload {upload_id!r} does not exist.")
         # record rules already hide other users' uploads; this also covers administrators
@@ -242,7 +300,7 @@ class hp_upload(models.Model):
         directory = os.path.join(config.filestore(self.env.cr.dbname), "hackpdm_uploads")
         if create_dir:
             os.makedirs(directory, exist_ok=True)
-        return os.path.join(directory, f"{self.id}-{self.token}")
+        return os.path.join(directory, f"{self.id}-{self.sudo().token}")
 
     def _spool_checksum(self):
         sha1 = hashlib.sha1()
@@ -270,3 +328,17 @@ def _remove_file(path):
         pass
     except OSError as exc:
         _logger.warning("could not remove upload spool %s: %s", path, exc)
+
+
+def _remove_file_if_used(dbname, upload_id, path):
+    try:
+        from odoo import registry
+        with registry(dbname).cursor() as cr:
+            cr.execute("SELECT state FROM hp_upload WHERE id = %s", [upload_id])
+            row = cr.fetchone()
+            if not row or row[0] != "used":
+                return
+    except Exception as exc:  # noqa: BLE001
+        _logger.warning("could not verify upload %s state before removing spool %s: %s", upload_id, path, exc)
+        return
+    _remove_file(path)

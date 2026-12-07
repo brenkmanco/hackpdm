@@ -26,6 +26,14 @@ public sealed class DirectoryNode( string name, int directoryId = 0 )
 			if( string.Equals( Children[ i ].Name, childName, PwaPaths.PathComparison ) )
 				return Children[ i ];
 		}
+		if( !OperatingSystem.IsWindows() )
+		{
+			for( int i = 0; i < Children.Count; i++ )
+			{
+				if( string.Equals( Children[ i ].Name, childName, StringComparison.OrdinalIgnoreCase ) )
+					return Children[ i ];
+			}
+		}
 		return null;
 	}
 
@@ -185,17 +193,23 @@ public static class DirectoryTreeMerger
 
 	public static void AddLocalDirectories( DirectoryNode root, IEnumerable<string> localTreePaths )
 	{
-		Dictionary<DirectoryNode, Dictionary<string, DirectoryNode>> childMaps = [];
+		Dictionary<DirectoryNode, (Dictionary<string, DirectoryNode> Exact, Dictionary<string, DirectoryNode> RemoteIgnoreCase)> childMaps = [];
 
-		Dictionary<string, DirectoryNode> ChildrenOf( DirectoryNode parent )
+		(Dictionary<string, DirectoryNode> Exact, Dictionary<string, DirectoryNode> RemoteIgnoreCase) ChildrenOf( DirectoryNode parent )
 		{
-			if( childMaps.TryGetValue( parent, out var map ) )
-				return map;
-			map = new Dictionary<string, DirectoryNode>( parent.Children.Count, PwaPaths.PathComparer );
+			if( childMaps.TryGetValue( parent, out var pair ) )
+				return pair;
+			Dictionary<string, DirectoryNode> exact = new( parent.Children.Count, PwaPaths.PathComparer );
+			Dictionary<string, DirectoryNode> remoteCi = new( StringComparer.OrdinalIgnoreCase );
 			foreach( DirectoryNode existing in parent.Children )
-				map.TryAdd( existing.Name, existing );
-			childMaps[ parent ] = map;
-			return map;
+			{
+				exact.TryAdd( existing.Name, existing );
+				if( existing.IsRemote )
+					remoteCi.TryAdd( existing.Name, existing );
+			}
+			pair = ( exact, remoteCi );
+			childMaps[ parent ] = pair;
+			return pair;
 		}
 
 		foreach( string path in localTreePaths )
@@ -205,12 +219,13 @@ public static class DirectoryTreeMerger
 			for( int i = 1; i < segments.Length; i++ )
 			{
 				string segment = segments[ i ];
-				var map = ChildrenOf( node );
-				if( !map.TryGetValue( segment, out DirectoryNode? child ) )
+				var (exact, remoteCi) = ChildrenOf( node );
+				if( !exact.TryGetValue( segment, out DirectoryNode? child )
+					&& !remoteCi.TryGetValue( segment, out child ) )
 				{
 					child = new DirectoryNode( segment );
 					node.Children.Add( child );
-					map[ segment ] = child;
+					exact[ segment ] = child;
 				}
 				child.ExistsLocally = true;
 				node = child;

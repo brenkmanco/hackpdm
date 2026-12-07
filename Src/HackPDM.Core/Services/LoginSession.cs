@@ -13,11 +13,20 @@ public sealed class LoginSession
 	private string? _versionMismatchMessage;
 	private string? _lastReadinessFingerprint;
 	private string? _account;
+	private string? _lastAccount;
 
 	public bool IsLoggedIn
 	{
 		get { lock( _gate ) return _isLoggedIn; }
-		set { lock( _gate ) _isLoggedIn = value; }
+		set
+		{
+			lock( _gate )
+			{
+				_isLoggedIn = value;
+				if( !value )
+					_account = null;
+			}
+		}
 	}
 
 	public string? VersionMismatchMessage
@@ -104,9 +113,19 @@ public sealed class LoginSession
 		lock( _gate )
 		{
 			_isLoggedIn = true;
-			bool changed = _account is not null && !string.Equals( _account, account, StringComparison.OrdinalIgnoreCase );
+			bool changed = _lastAccount is not null && !string.Equals( _lastAccount, account, StringComparison.OrdinalIgnoreCase );
 			_account = account;
+			_lastAccount = account;
 			return changed;
+		}
+	}
+
+	public void LoggedOut()
+	{
+		lock( _gate )
+		{
+			_isLoggedIn = false;
+			_account = null;
 		}
 	}
 }

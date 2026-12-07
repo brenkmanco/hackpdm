@@ -16,12 +16,13 @@ namespace HackPDM.Settings;
 
 /// <summary>Configures status log retention, auto-close behavior, download persistence, and log clearing.</summary>
 [Bindable]
-public sealed partial class StatusSettingsViewModel : ObservableObject
+public sealed partial class StatusSettingsViewModel : ObservableObject, IDisposable
 {
 	private readonly StatusDialogViewModel _statusLog;
 	private readonly IDialogService _dialogs;
 	private readonly LoginSession? _session;
 	private readonly IPdmWorkflowService? _workflow;
+	private bool _attached;
 
 	[ObservableProperty] public partial string HistoryLengthText { get; set; }
 	[ObservableProperty] public partial bool AutoClose { get; set; }
@@ -46,7 +47,43 @@ public sealed partial class StatusSettingsViewModel : ObservableObject
 		HistoryLengthText = StatusDialogViewModel.HistoryLength.ToString();
 		AutoClose = statusLog.AutoClose;
 		PersistDownloadResume = HackDefaults.Instance.PersistDownloadResume;
+		Attach();
+	}
+
+	public void Attach()
+	{
+		if( !_attached )
+		{
+			_statusLog.PropertyChanged += OnStatusLogPropertyChanged;
+			_attached = true;
+		}
+		ClearSavedDownloadCommand.NotifyCanExecuteChanged();
 		RefreshSavedDownloadState();
+	}
+
+	public void Detach()
+	{
+		if( !_attached )
+			return;
+		_statusLog.PropertyChanged -= OnStatusLogPropertyChanged;
+		_attached = false;
+	}
+
+	public void Dispose() => Detach();
+
+	private void OnStatusLogPropertyChanged( object? sender, System.ComponentModel.PropertyChangedEventArgs e )
+	{
+		if( e.PropertyName is not (null or "" or nameof( StatusDialogViewModel.IsInProcess ) or nameof( StatusDialogViewModel.HasResumableDownload )) )
+			return;
+
+		UiDispatcher.RunOrPost( () =>
+		{
+			if( !_attached )
+				return;
+			ClearSavedDownloadCommand.NotifyCanExecuteChanged();
+			if( !_statusLog.IsInProcess )
+				RefreshSavedDownloadState();
+		} );
 	}
 
 	[RelayCommand]

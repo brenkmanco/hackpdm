@@ -24,6 +24,7 @@ public sealed partial class PipWindow : Window
 
 	private void ConfigureWindow()
 	{
+		X11WindowInterop.KeepRenderChildInSync( this );
 		bool compactOverlay = false;
 #if WINDOWS
 		if( this.SetWindowType( AppWindowPresenterKind.CompactOverlay ) )
@@ -34,11 +35,31 @@ public sealed partial class PipWindow : Window
 			SetTitleBar( PipTitleBar );
 		}
 #endif
+
+		try
+		{
+			WindowHelper.TrackWindow( this, WindowHelper.Presets.PipWindow );
+			WindowPreset preset = WindowHelper.Preset( WindowHelper.Presets.PipWindow );
+			WindowHelper.ApplyPreset(
+				this,
+				preset with
+				{
+					Title = string.IsNullOrWhiteSpace( Title ) ? preset.Title : Title,
+					Kind = compactOverlay ? AppWindowPresenterKind.CompactOverlay : AppWindowPresenterKind.Overlapped,
+					IsMaximized = false,
+				} );
+		}
+		catch
+		{
+			// Non-fatal in headless/restricted environments
+		}
+
 		if( !compactOverlay )
 		{
 			try
 			{
-				this.SetWindowType( AppWindowPresenterKind.Overlapped );
+				if( AppWindow?.Presenter?.Kind != AppWindowPresenterKind.Overlapped )
+					this.SetWindowType( AppWindowPresenterKind.Overlapped );
 				if( AppWindow?.Presenter is OverlappedPresenter presenter )
 				{
 					presenter.IsAlwaysOnTop = true;
@@ -50,24 +71,6 @@ public sealed partial class PipWindow : Window
 			{
 				// Some window managers restrict presenter flags; leave defaults intact
 			}
-		}
-
-		try
-		{
-			WindowPreset preset = WindowHelper.Preset( WindowHelper.Presets.PipWindow );
-			WindowHelper.ApplyPreset(
-				this,
-				preset with
-				{
-					Title = string.IsNullOrWhiteSpace( Title ) ? preset.Title : Title,
-					Kind = compactOverlay ? AppWindowPresenterKind.CompactOverlay : AppWindowPresenterKind.Overlapped,
-					IsMaximized = false,
-				} );
-			WindowHelper.TrackWindow( this, WindowHelper.Presets.PipWindow );
-		}
-		catch
-		{
-			// Non-fatal in headless/restricted environments
 		}
 
 		WindowHelper.ApplyAppIcon( this );

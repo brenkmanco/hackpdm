@@ -25,6 +25,7 @@ public sealed partial class HackApp : Application
 
 	private bool _closeSaveCompleted;
 	private bool _closeSaveInProgress;
+	private static int _terminating;
 
 	/// <summary>Roboto, the Material type face the design (Penpot) uses; shipped by Uno.Fonts.Roboto with the Material feature.</summary>
 	internal const string RobotoFontFamily = "ms-appx:///Uno.Fonts.Roboto/Fonts/Roboto-Regular.ttf#Roboto";
@@ -40,11 +41,13 @@ public sealed partial class HackApp : Application
 		SupplementalBindableMetadataProvider.Install();
 #endif
 		RegisterCrashHandlers();
-		ThemeSettings savedTheme = ThemeService.ReadSavedSettings();
-		var (palette, form) = ThemeService.StartupTheme( savedTheme );
+		// before RequestedTheme is set below it still holds the system's light/dark setting
+		ThemeService.SystemIsDark = RequestedTheme == ApplicationTheme.Dark;
+		var (palette, form) = ThemeService.StartupTheme( new ThemeSettings() );
 		bool dark = ThemePresets.Palette( palette ).IsDark;
 		RequestedTheme = dark ? ApplicationTheme.Dark : ApplicationTheme.Light;
-		ThemeService.ApplyStartupResources( Resources, palette, form, savedTheme.OverridesFor( dark ) );
+		ThemeService.ApplyStartupResources( Resources, palette, form, overrides: null, highContrastText: false, deferCompactRemoval: true );
+		AppSettingsStore.StartPreload();
 	}
 
 	private void RegisterCrashHandlers()
@@ -106,44 +109,124 @@ public sealed partial class HackApp : Application
 	{
 		if( IsSmokeTestActive() )
 			return;
+		if( Interlocked.Exchange( ref _terminating, 1 ) != 0 )
+			return;
+		try { Automation.AutomationHost.Stop(); } catch { }
 		try { AppComposition.DisposeLocalFilesIfCreated(); } catch { }
 		Environment.Exit( 1 );
 	}
 
-	protected override void OnLaunched( LaunchActivatedEventArgs args )
+	internal static async Task ShutdownForUpdateAsync( CancellationToken ct = default )
 	{
-		MainWindow mainWindow = new();
-		Window = mainWindow;
-		AppComposition.Initialize( Window.DispatcherQueue );
-		_ = AppComposition.Settings;
-		AppComposition.InitializeDefaults();
-
-		Window.SetWindowType( AppWindowPresenterKind.Overlapped );
-		if( Window.AppWindow is { } appWindow )
-			appWindow.Closing += MainWindow_Closing;
-		Window.Closed += Window_Closed;
-
-		WindowPreset startupPreset = WindowHelper.ApplyMainWindowStartupState( Window, WindowHelper.Presets.ProfileManager );
-		WindowHelper.TrackWindow( Window, WindowHelper.Presets.MainWindow );
-		Window.Activate();
-		WindowHelper.FinishActivation( Window, startupPreset );
-
-		if( !string.IsNullOrEmpty( PdmConstants.TemporaryPath ) )
+		try
 		{
-			string tempPath = PdmConstants.TemporaryPath;
-			_ = Task.Run( () =>
-			{
-				try { Directory.CreateDirectory( tempPath ); }
-				catch( Exception ex ) { HackLogger.Warn( "App", $"Could not create temporary directory '{tempPath}': {ex.Message}", ex ); }
-			} );
+			if( UiDispatcher.Current.HasThreadAccess )
+				WindowStateTracker.CaptureAllTrackedLayouts();
+			else
+				await UiDispatcher.Current.RunAsync( WindowStateTracker.CaptureAllTrackedLayouts, ct ).ConfigureAwait( false );
 		}
-		HackLogger.Info( "App", $"HackPDM {ClientUpdate.CurrentText} started (UI config loaded={UIStorage.GlobalData.IsLoadedFromFile}, logs={HackLogger.LogDirectory})" );
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "App", $"Could not capture layout state before update exit: {ex.Message}", ex );
+		}
 
-		HomePage = new HomeView();
-		mainWindow.ContentFrame.Content = HomePage;
-		AppComposition.Theme.Attach( Window );
+		try
+		{
+			await UIStorage.FlushAsync( ct ).ConfigureAwait( false );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "App", $"Could not flush UI config before update exit: {ex.Message}", ex );
+		}
 
-		StartSmokeTestsIfEnabled();
+		try
+		{
+			await Automation.AutomationHost.StopAsync( ct ).WaitAsync( TimeSpan.FromSeconds( 3 ), ct ).ConfigureAwait( false );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "App", $"Could not stop automation host before update exit: {ex.Message}", ex );
+		}
+
+		try { AppComposition.DisposeLocalFilesIfCreated(); } catch { }
+
+		try
+		{
+			await HackLogger.FlushAsync().ConfigureAwait( false );
+		}
+		catch
+		{
+		}
+	}
+
+	protected override async void OnLaunched( LaunchActivatedEventArgs args )
+	{
+		try
+		{
+			MainWindow mainWindow = new();
+			Window = mainWindow;
+			AppComposition.Initialize( Window.DispatcherQueue );
+			Window.SetWindowType( AppWindowPresenterKind.Overlapped );
+			X11WindowInterop.KeepRenderChildInSync( Window );
+			if( Window.AppWindow is { } appWindow )
+				appWindow.Closing += MainWindow_Closing;
+			Window.Closed += Window_Closed;
+
+			await AppSettingsStore.EnsureLoadedAsync();
+
+			ThemeSettings savedTheme = UIStorage.GlobalData.Theme;
+			AccessibilitySettings accessibility = UIStorage.GlobalData.Accessibility;
+#if !WINDOWS
+			var (palette, _) = ThemeService.StartupTheme( savedTheme );
+			bool dark = ThemePresets.Palette( palette ).IsDark;
+			ApplicationTheme targetTheme = dark ? ApplicationTheme.Dark : ApplicationTheme.Light;
+			try
+			{
+				if( RequestedTheme != targetTheme )
+					RequestedTheme = targetTheme;
+			}
+			catch
+			{
+			}
+#endif
+			ThemeService.ApplyStartupResources( Resources, savedTheme, accessibility, deferCompactRemoval: false );
+			AccessibilityService.ApplyStartupTextScale( accessibility );
+			AppComposition.InitializeDefaults();
+
+			WindowPreset startupPreset = WindowHelper.ApplyMainWindowStartupState( Window, WindowHelper.Presets.ProfileManager );
+			Window.Activate();
+			WindowHelper.FinishActivation( Window, startupPreset );
+
+			if( !string.IsNullOrEmpty( PdmConstants.TemporaryPath ) )
+			{
+				string tempPath = PdmConstants.TemporaryPath;
+				_ = Task.Run( () =>
+				{
+					try { Directory.CreateDirectory( tempPath ); }
+					catch( Exception ex ) { HackLogger.Warn( "App", $"Could not create temporary directory '{tempPath}': {ex.Message}", ex ); }
+				} );
+			}
+			HackLogger.Info( "App", $"HackPDM {ClientUpdate.CurrentText} started (UI config loaded={UIStorage.GlobalData.IsLoadedFromFile}, logs={HackLogger.LogDirectory})" );
+
+			HomePage = new HomeView();
+			mainWindow.ContentFrame.Content = HomePage;
+			AppComposition.Theme.Attach( Window );
+			Automation.AutomationHost.Initialize( Window );
+
+			StartSmokeTestsIfEnabled();
+		}
+		catch( Exception ex )
+		{
+			try
+			{
+				HackLogger.WriteCrashDump( "App.OnLaunched", ex, ClientUpdate.CurrentText );
+				HackLogger.Critical( "App", $"Fatal error during application launch: {ex.Message}", ex );
+			}
+			catch
+			{
+			}
+			TerminateIfNotSmokeTest();
+		}
 	}
 
 	private async void MainWindow_Closing( AppWindow sender, AppWindowClosingEventArgs args )
@@ -196,12 +279,28 @@ public sealed partial class HackApp : Application
 
 		try
 		{
-			await Task.Run( UIStorage.Flush );
-			await HackLogger.FlushAsync();
+			await UIStorage.FlushAsync();
 		}
 		catch( Exception ex )
 		{
 			HackLogger.Warn( "App", $"Could not save UI config on close: {ex.Message}", ex );
+		}
+
+		try
+		{
+			await Automation.AutomationHost.StopAsync().WaitAsync( TimeSpan.FromSeconds( 3 ) );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "App", $"Could not stop automation host cleanly on close: {ex.Message}", ex );
+		}
+
+		try
+		{
+			await HackLogger.FlushAsync();
+		}
+		catch
+		{
 		}
 		finally
 		{
@@ -216,6 +315,7 @@ public sealed partial class HackApp : Application
 		try { AppComposition.DisposeLocalFilesIfCreated(); } catch { }
 		if( IsSmokeTestActive() )
 		{
+			try { Automation.AutomationHost.Stop(); } catch { }
 			if( !_closeSaveCompleted )
 			{
 				_closeSaveCompleted = true;
@@ -225,37 +325,63 @@ public sealed partial class HackApp : Application
 					WindowHelper.CaptureAllTrackedWindows();
 				}
 				catch { }
-				_ = Task.Run( UIStorage.Flush );
+				_ = UIStorage.BeginFlushFromUiThread();
 			}
 			return;
 		}
 
 		if( _closeSaveCompleted )
 		{
+			try { Automation.AutomationHost.Stop(); } catch { }
 			Environment.Exit( 0 );
 			return;
 		}
 
-		// Fallback if Closed arrived without AppWindow.Closing: capture & flush synchronously before exiting.
-		try
-		{
-			if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow ) && workflow is not null )
-			{
-				workflow.PrepareForShutdown();
-				AppComposition.Reporter.CancelSilent();
-			}
-		}
-		catch { }
+		if( _closeSaveInProgress )
+			return;
+		_closeSaveInProgress = true;
+		_closeSaveCompleted = true;
+
+		// Fallback if Closed arrived without AppWindow.Closing: snapshot on UI thread and start async stop/flush before exiting.
 		try
 		{
 			HomePage?.CaptureLayoutState();
 			WindowHelper.CaptureAllTrackedWindows();
 		}
 		catch { }
-		_closeSaveCompleted = true;
-		Thread saveThread = new( static () =>
+
+		Task flushTask = Task.CompletedTask;
+		try { flushTask = UIStorage.BeginFlushFromUiThread(); } catch { }
+		Task stopAutomationTask = Task.CompletedTask;
+		try { stopAutomationTask = Automation.AutomationHost.StopAsync(); } catch { }
+
+		Thread saveThread = new( () =>
 		{
-			UIStorage.Flush();
+			try
+			{
+				Task.Run( async () =>
+				{
+					try
+					{
+						if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow ) && workflow is not null )
+						{
+							bool wait = workflow.PrepareForShutdown();
+							AppComposition.Reporter.CancelSilent();
+							if( wait )
+								await workflow.WaitActiveCommitCleanupAsync( TimeSpan.FromSeconds( 3 ) ).ConfigureAwait( false );
+						}
+					}
+					catch { }
+					try
+					{
+						await Task.WhenAll( flushTask, stopAutomationTask, HackLogger.FlushAsync() )
+							.WaitAsync( TimeSpan.FromSeconds( 4 ) )
+							.ConfigureAwait( false );
+					}
+					catch { }
+				} ).GetAwaiter().GetResult();
+			}
+			catch { }
 			Environment.Exit( 0 );
 		} )
 		{

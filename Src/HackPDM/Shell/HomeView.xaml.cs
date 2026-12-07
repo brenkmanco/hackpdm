@@ -45,22 +45,50 @@ public sealed partial class HomeView : Page
 
 	private NavigatePageMenu _currentMenu = NavigatePageMenu.ProfileManager;
 	private ColumnDefinition? _searchColumn;
+	private readonly IDisposable _layoutCaptureRegistration;
 
 	public HomeView()
 	{
 		InitializeComponent();
 		AppComposition.Navigation.Attach( this );
-		Select( NavigatePageMenu.ProfileManager );
+		_layoutCaptureRegistration = WindowStateTracker.RegisterLayoutCapture( CaptureLayoutState );
 		NavFrame.Navigated += ( _, _ ) => RailBackButton.IsEnabled = NavFrame.CanGoBack;
+		Loaded += HomeView_Loaded;
 		Unloaded += HomeView_Unloaded;
 		ArrangeSearchDrawer();
 	}
 
+	private void HomeView_Loaded( object sender, RoutedEventArgs e )
+	{
+		Loaded -= HomeView_Loaded;
+		if( NavFrame.Content is not null )
+			return;
+		if( DispatcherQueue is { } dq )
+		{
+			dq.TryEnqueue( Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+			{
+				if( IsLoaded && NavFrame.Content is null )
+					Select( NavigatePageMenu.ProfileManager );
+			} );
+		}
+		else
+		{
+			Select( NavigatePageMenu.ProfileManager );
+		}
+	}
+
 	private void HomeView_Unloaded( object sender, RoutedEventArgs e )
 	{
+		_layoutCaptureRegistration.Dispose();
 		HideOverlay( _overlayElement );
 		ShellOverlayCanvas.Children.Clear();
 	}
+
+	/// <summary>The rail page last navigated to (for automation).</summary>
+	internal NavigatePageMenu CurrentMenu => _currentMenu;
+
+	/// <summary>The page type each rail item shows (for automation).</summary>
+	internal static Type PageTypeOf( NavigatePageMenu page ) => Pages[ page ].Page;
 
 	/// <summary>The frame that hosts the page selected in the navigation menu.</summary>
 	internal Frame ContentFrame => NavFrame;
@@ -94,14 +122,18 @@ public sealed partial class HomeView : Page
 
 	private void SearchRail_Click( object sender, RoutedEventArgs e ) => AppComposition.Dialogs.ToggleSearchWindow();
 	private void StatusRail_Click( object sender, RoutedEventArgs e ) => AppComposition.Dialogs.ToggleStatusWindow();
-	private void RailBack_Click( object sender, RoutedEventArgs e ) => GoBack();
+	private void RailBack_Click( object sender, RoutedEventArgs e ) => _ = GoBackAsync();
 
 	private void Show( NavigatePageMenu page )
 	{
-		if( AppComposition.Session.IsVersionMismatch && page is not NavigatePageMenu.ProfileManager and not NavigatePageMenu.Configuration )
+		if( AppComposition.Session.IsVersionMismatch )
 		{
-			Navigate( typeof( NotLoggedInView ), WindowHelper.Presets.NotLoggedIn, page, NavigationSlideAxis.Up );
-			return;
+			AppComposition.Dialogs.CloseSearchWindow();
+			if( page is not NavigatePageMenu.ProfileManager and not NavigatePageMenu.Configuration and not NavigatePageMenu.Settings )
+			{
+				Navigate( typeof( NotLoggedInView ), WindowHelper.Presets.NotLoggedIn, page, NavigationSlideAxis.Up );
+				return;
+			}
 		}
 		if( page is NavigatePageMenu.HackFileManager or NavigatePageMenu.DependencyGraph && !AppComposition.Session.IsLoggedIn )
 		{
@@ -124,28 +156,76 @@ public sealed partial class HomeView : Page
 		return NavigationSlideAxis.Up;
 	}
 
-	private void Navigate( Type page, string config, NavigatePageMenu menu, NavigationSlideAxis slide )
+	private async void Navigate( Type page, string config, NavigatePageMenu menu, NavigationSlideAxis slide )
 	{
-		// Resize before navigating so the destination page lays out once at its target dimensions.
-		if( HackApp.Window is { } window )
-			ApplyWindowPreset( window, config );
+		try
+		{
+			// Resize first, then show the page once the new size has reached the app, so the page lays out once at its
+			// own size. Shown straight away, it laid out at the old size and was stretched (or left a strip unpainted)
+			// when the size arrived a few milliseconds later.
+			int request = ++_navigationRequest;
+			bool sizeChanging = HackApp.Window is { } window && ApplyWindowPreset( window, config );
 
-		if( NavFrame.CurrentSourcePageType == page )
-			return;
+			if( NavFrame.CurrentSourcePageType == page )
+			{
+				if( NavFrame.Content is NotLoggedInView existing )
+					existing.RefreshMessage();
+				return;
+			}
+			if( sizeChanging && HackApp.Window is { } resized )
+			{
+				await WhenSizeChangedAsync( resized, TimeSpan.FromMilliseconds( 250 ) );
+				if( request != _navigationRequest || NavFrame.CurrentSourcePageType == page )
+					return; // another page was picked meanwhile
+			}
 
-		bool firstPage = NavFrame.Content is null;
-		_currentMenu = menu;
-		NavFrame.Navigate( page, null, new SuppressNavigationTransitionInfo() );
-		if( !firstPage )
-			NavigationTransitions.Play( NavFrame.Content, slide );
-		PruneStaleBackStack( AppComposition.Session.IsLoggedIn );
-		RailBackButton.IsEnabled = NavFrame.CanGoBack;
+			bool firstPage = NavFrame.Content is null;
+			if( !firstPage )
+			{
+				await UiDispatcher.YieldSliceAsync();
+				if( request != _navigationRequest || NavFrame.CurrentSourcePageType == page )
+					return;
+			}
+			_currentMenu = menu;
+			NavFrame.Navigate( page, null, new SuppressNavigationTransitionInfo() );
+			if( !firstPage )
+			{
+				await UiDispatcher.YieldSliceAsync();
+				if( request == _navigationRequest )
+					NavigationTransitions.Play( NavFrame.Content, slide );
+			}
+			PruneStaleBackStack( AppComposition.Session.IsLoggedIn && !AppComposition.Session.IsVersionMismatch );
+			RailBackButton.IsEnabled = NavFrame.CanGoBack;
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Error( "Shell", $"Navigation to '{page.Name}' failed: {ex.Message}", ex );
+		}
 	}
 
-	private void ApplyWindowPreset( Window window, string config )
+	private int _navigationRequest;
+
+	/// <returns>Whether the window's size is changing (see <see cref="WindowHelper.SwitchMainWindowPage"/>).</returns>
+	private bool ApplyWindowPreset( Window window, string config )
 	{
 		var (minWidth, minHeight) = ActiveDrawerMinimums();
-		WindowHelper.ApplyMainWindowPagePreset( window, config, minWidth, minHeight );
+		return WindowHelper.SwitchMainWindowPage( window, config, minWidth, minHeight );
+	}
+
+	/// <summary>Completes on the window's next size change, or after <paramref name="timeout"/> if none comes.</summary>
+	private static async Task WhenSizeChangedAsync( Window window, TimeSpan timeout )
+	{
+		TaskCompletionSource changed = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		void OnSizeChanged( object sender, WindowSizeChangedEventArgs e ) => changed.TrySetResult();
+		window.SizeChanged += OnSizeChanged;
+		try
+		{
+			await Task.WhenAny( changed.Task, Task.Delay( timeout ) );
+		}
+		finally
+		{
+			window.SizeChanged -= OnSizeChanged;
+		}
 	}
 
 	internal void CaptureLayoutState()
@@ -171,38 +251,74 @@ public sealed partial class HomeView : Page
 		}
 	}
 
-	private void GoBack()
+	internal void GoBack() => _ = GoBackAsync();
+
+	internal async Task GoBackAsync()
 	{
-		PruneStaleBackStack( AppComposition.Session.IsLoggedIn );
-		if( !NavFrame.CanGoBack )
+		try
 		{
-			RailBackButton.IsEnabled = false;
-			return;
+			PruneStaleBackStack( AppComposition.Session.IsLoggedIn && !AppComposition.Session.IsVersionMismatch );
+			if( !NavFrame.CanGoBack )
+			{
+				RailBackButton.IsEnabled = false;
+				return;
+			}
+
+			int request = ++_navigationRequest;
+			NavFrame.GoBack();
+			RailBackButton.IsEnabled = NavFrame.CanGoBack;
+
+			string? targetConfig = null;
+			Type? current = NavFrame.CurrentSourcePageType;
+			if( current == typeof( NotLoggedInView ) )
+			{
+				if( NavFrame.Content is NotLoggedInView notLoggedIn )
+					notLoggedIn.RefreshMessage();
+				SetRailSelection( null );
+				targetConfig = WindowHelper.Presets.NotLoggedIn;
+			}
+			else
+			{
+				foreach( var (menu, entry) in Pages )
+				{
+					if( entry.Page != current )
+						continue;
+					_currentMenu = menu;
+					SetRailSelection( menu );
+					targetConfig = entry.Config;
+					break;
+				}
+			}
+
+			await UiDispatcher.YieldSliceAsync();
+			if( request != _navigationRequest )
+				return;
+
+			if( targetConfig is not null && HackApp.Window is { } window && ApplyWindowPreset( window, targetConfig ) )
+			{
+				await WhenSizeChangedAsync( window, TimeSpan.FromMilliseconds( 250 ) );
+				if( request != _navigationRequest )
+					return;
+			}
+			if( current != typeof( NotLoggedInView ) )
+				NavigationTransitions.Play( NavFrame.Content, NavigationSlideAxis.Right );
 		}
-
-		NavFrame.GoBack();
-		RailBackButton.IsEnabled = NavFrame.CanGoBack;
-
-		Type? current = NavFrame.CurrentSourcePageType;
-		if( current == typeof( NotLoggedInView ) )
+		catch( Exception ex )
 		{
-			SetRailSelection( null );
-			if( HackApp.Window is { } win )
-				ApplyWindowPreset( win, WindowHelper.Presets.NotLoggedIn );
-			return;
+			HackLogger.Error( "Shell", $"Navigating back failed: {ex.Message}", ex );
 		}
+	}
 
-		foreach( var (menu, entry) in Pages )
+	private static string? ResolvePresetConfig( Type? page )
+	{
+		if( page == typeof( NotLoggedInView ) )
+			return WindowHelper.Presets.NotLoggedIn;
+		foreach( var entry in Pages.Values )
 		{
-			if( entry.Page != current )
-				continue;
-			_currentMenu = menu;
-			SetRailSelection( menu );
-			if( HackApp.Window is { } window )
-				ApplyWindowPreset( window, entry.Config );
-			NavigationTransitions.Play( NavFrame.Content, NavigationSlideAxis.Right );
-			break;
+			if( entry.Page == page )
+				return entry.Config;
 		}
+		return null;
 	}
 
 	private void HomeView_KeyDown( object sender, KeyRoutedEventArgs e )
@@ -213,7 +329,7 @@ public sealed partial class HomeView : Page
 		if( alt && e.Key == VirtualKey.Left )
 		{
 			e.Handled = true;
-			GoBack();
+			_ = GoBackAsync();
 			return;
 		}
 		if( alt && e.Key == VirtualKey.S )

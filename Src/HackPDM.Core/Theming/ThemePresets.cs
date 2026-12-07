@@ -134,6 +134,30 @@ public static class ThemePresets
 		return ( Math.Max( la, lb ) + 0.05 ) / ( Math.Min( la, lb ) + 0.05 );
 	}
 
+	/// <summary>
+	/// A scheme with stronger text for Settings → Accessibility → High-contrast text: body text becomes pure white
+	/// (dark) or black (light), secondary text nearly so, and outlines and dividers move toward the text color. Only
+	/// colors change, never sizes, so layouts are untouched. Accent, container and surface roles are kept.
+	/// </summary>
+	/// <param name="scheme">Role → color; every role in <see cref="MaterialRoles.Names"/> must be present.</param>
+	/// <param name="dark">Whether the scheme draws light text on dark surfaces.</param>
+	public static IReadOnlyDictionary<string, uint> HighContrastText( IReadOnlyDictionary<string, uint> scheme, bool dark )
+	{
+		Dictionary<string, uint> result = new( scheme, StringComparer.Ordinal );
+		uint text = dark ? 0xFFFFFFFF : 0xFF000000;
+		uint surface = scheme[ MaterialRoles.Surface ] | 0xFF000000;
+		uint Over( byte alpha ) => Blend( (uint)alpha << 24 | ( text & 0x00FFFFFF ), surface );
+		result[ MaterialRoles.OnSurface ] = text;
+		result[ MaterialRoles.OnBackground ] = text;
+		// secondary text (captions, column headers, counts): about 90 % of the text color
+		result[ MaterialRoles.OnSurfaceVariant ] = Over( 0xE6 );
+		// tertiary text and strong strokes (input borders)
+		result[ MaterialRoles.Outline ] = Over( 0xB8 );
+		// dividers and card borders: visible lines instead of faint ones
+		result[ MaterialRoles.OutlineVariant ] = Over( 0x73 );
+		return result;
+	}
+
 	/// <summary><paramref name="front"/> drawn over the opaque <paramref name="back"/>.</summary>
 	public static uint Blend( uint front, uint back )
 	{

@@ -1,9 +1,12 @@
 using System;
+using System.Threading;
 
 using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Themes;
 
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Animation;
 
@@ -14,23 +17,62 @@ public sealed partial class ApplicationSettingsView : Page
 {
 	public const string ThemeSectionKey = "Theme";
 	public const string StatusSectionKey = "Status";
+	public const string AccessibilitySectionKey = "Accessibility";
 	public const string AboutSectionKey = "About";
+
+	private CancellationTokenSource? _loadCts;
+	private bool _unloaded;
+	private bool _initialSectionReady;
 
 	public ApplicationSettingsView()
 	{
 		InitializeComponent();
-		Loaded += ( _, _ ) => ShowSection( SettingsSections.SelectedItem );
+		Loaded += OnLoaded;
+		Unloaded += OnUnloaded;
 	}
 
-	private void SettingsSections_SelectionChanged( SelectorBar sender, SelectorBarSelectionChangedEventArgs args )
-		=> ShowSection( sender.SelectedItem );
+	private async void OnLoaded( object sender, RoutedEventArgs e )
+	{
+		Loaded -= OnLoaded;
+		_unloaded = false;
+		CancellationTokenSource cts = CtsHelper.Replace( ref _loadCts );
+		try
+		{
+			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, cts.Token );
+			if( _unloaded || cts.Token.IsCancellationRequested )
+				return;
+			_initialSectionReady = true;
+			SettingsSections.SelectedItem ??= ThemeSection;
+			ShowSection( SettingsSections.SelectedItem as TabViewItem );
+		}
+		catch( OperationCanceledException ) { }
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "Settings", $"Loading initial settings section failed: {ex.Message}", ex );
+		}
+	}
 
-	/// <summary>Switches the active tab (for example <see cref="StatusSectionKey"/>, <see cref="ThemeSectionKey"/>, or <see cref="AboutSectionKey"/>).</summary>
+	private void OnUnloaded( object sender, RoutedEventArgs e )
+	{
+		_unloaded = true;
+		CtsHelper.CancelAndDispose( ref _loadCts );
+	}
+
+	private void SettingsSections_SelectionChanged( object sender, SelectionChangedEventArgs args )
+	{
+		if( !_initialSectionReady )
+			return;
+		ShowSection( SettingsSections.SelectedItem as TabViewItem );
+	}
+
+	/// <summary>Switches the active tab (for example <see cref="StatusSectionKey"/>, <see cref="AccessibilitySectionKey"/>, or <see cref="AboutSectionKey"/>).</summary>
 	public void SelectSection( string sectionName )
 	{
-		SelectorBarItem target = sectionName switch
+		_initialSectionReady = true;
+		TabViewItem target = sectionName switch
 		{
 			StatusSectionKey => StatusSection,
+			AccessibilitySectionKey => AccessibilitySection,
 			AboutSectionKey => AboutSection,
 			_ => ThemeSection,
 		};
@@ -38,12 +80,13 @@ public sealed partial class ApplicationSettingsView : Page
 		ShowSection( target );
 	}
 
-	private void ShowSection( SelectorBarItem? item )
+	private void ShowSection( TabViewItem? item )
 	{
 		Type? page = item?.Name switch
 		{
 			nameof( ThemeSection ) => typeof( ThemeEditorView ),
 			nameof( StatusSection ) => typeof( StatusSettingsView ),
+			nameof( AccessibilitySection ) => typeof( AccessibilitySettingsView ),
 			nameof( AboutSection ) => typeof( AboutUpdatesView ),
 			_ => null,
 		};
@@ -66,9 +109,13 @@ public sealed partial class ApplicationSettingsView : Page
 		catch( Exception e )
 		{
 			HackLogger.Error( "Settings", $"Settings page {page.Name} failed to open: {e.Message}", e );
-			SectionFrame.Content = new TextBlock { Text = $"Could not open {item?.Text}: {e.Message}", Margin = new( 12 ) };
+			SectionFrame.Content = new TextBlock { Text = $"Could not open {item?.Header}: {e.Message}", Margin = new( 12 ) };
 		}
 	}
 
-	private static int SectionOrder( Type? page ) => page == typeof( ThemeEditorView ) ? 0 : page == typeof( StatusSettingsView ) ? 1 : 2;
+	private static int SectionOrder( Type? page )
+		=> page == typeof( ThemeEditorView ) ? 0
+			: page == typeof( StatusSettingsView ) ? 1
+			: page == typeof( AccessibilitySettingsView ) ? 2
+			: 3;
 }

@@ -17,12 +17,12 @@ public sealed record VersionMovePlan( FileInfo From, FileInfo To, bool ToTemp );
 /// <summary>Local file-system actions for the file manager: opening files, deleting local copies, and historical version downloads/moves.</summary>
 public interface IEntryFileService
 {
-	string ResolveLocalDirectory( string? nodePath );
-	Task<IReadOnlyList<string>> OpenEntriesAsync( IEnumerable<EntryRow> entries, EntryOpenMode mode );
+	string? ResolveLocalDirectory( string? nodePath );
+	Task<IReadOnlyList<string>> OpenEntriesAsync( IEnumerable<EntryRow> entries, EntryOpenMode mode, CancellationToken token = default );
 	void OpenContainingFolders( IEnumerable<EntryRow> entries );
 	bool OpenFolder( string path );
 	bool OpenFile( string path );
-	Task OpenLatestRemoteAsync( int entryId );
+	Task OpenLatestRemoteAsync( int entryId, CancellationToken token = default );
 	List<FileInfo> FindLocalFiles( string directory, IEnumerable<EntryRow> entries );
 	void DeleteFiles( IEnumerable<FileInfo> files );
 	int? CountFiles( string directory );
@@ -38,10 +38,11 @@ public interface IEntryFileService
 
 public sealed class EntryFileService : IEntryFileService
 {
-	public string ResolveLocalDirectory( string? nodePath ) => PwaPaths.ToAbsolute( nodePath ) ?? PwaPaths.Vault;
+	public string? ResolveLocalDirectory( string? nodePath ) => PwaPaths.ToAbsolute( nodePath );
 
-	public async Task<IReadOnlyList<string>> OpenEntriesAsync( IEnumerable<EntryRow> entries, EntryOpenMode mode )
+	public async Task<IReadOnlyList<string>> OpenEntriesAsync( IEnumerable<EntryRow> entries, EntryOpenMode mode, CancellationToken token = default )
 	{
+		token.ThrowIfCancellationRequested();
 		List<string> errors = [];
 		List<string> localPaths = [];
 		List<int> remoteIds = [];
@@ -58,7 +59,9 @@ public sealed class EntryFileService : IEntryFileService
 			switch( target )
 			{
 				case EntryOpenTarget.Local when entry.FullName is not null:
-					localPaths.Add( hasRemoteId ? PwaPaths.ToAbsolute( entry.FullName ) ?? entry.FullName : entry.FullName );
+					string? localTarget = hasRemoteId ? PwaPaths.ToAbsolute( entry.FullName ) : entry.FullName;
+					if( localTarget is not null )
+						localPaths.Add( localTarget );
 					break;
 				case EntryOpenTarget.Remote:
 					remoteIds.Add( entry.Id ?? 0 );
@@ -77,28 +80,29 @@ public sealed class EntryFileService : IEntryFileService
 
 		if( remoteIds.Count == 1 )
 		{
-			await OpenLatestRemoteAsync( remoteIds[ 0 ] ).ConfigureAwait( false );
+			await OpenLatestRemoteAsync( remoteIds[ 0 ], token ).ConfigureAwait( false );
 		}
 		else if( remoteIds.Count > 1 )
 		{
 			int parallelism = Math.Clamp( OdooDefaults.Instance?.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 2, 4 );
 			await Parallel.ForEachAsync(
 				remoteIds,
-				new ParallelOptions { MaxDegreeOfParallelism = parallelism },
-				async ( id, ct ) => await OpenLatestRemoteAsync( id ).ConfigureAwait( false ) ).ConfigureAwait( false );
+				new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
+				async ( id, ct ) => await OpenLatestRemoteAsync( id, ct ).ConfigureAwait( false ) ).ConfigureAwait( false );
 		}
 		return errors;
 	}
 
-	public async Task OpenLatestRemoteAsync( int entryId )
+	public async Task OpenLatestRemoteAsync( int entryId, CancellationToken token = default )
 	{
+		token.ThrowIfCancellationRequested();
 		HpVersion? version = ( await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
-			[ entryId ], nameof( HpEntry.latest_version_id ), excludedFields: HpVersion.UsualExcludedFields ).ConfigureAwait( false ) )?.FirstOrDefault();
+			[ entryId ], nameof( HpEntry.latest_version_id ), excludedFields: HpVersion.UsualExcludedFields, token: token ).ConfigureAwait( false ) )?.FirstOrDefault();
 		if( version is null || !LocalFileWriter.IsSingleSafeFileName( version.name ) )
 			return;
 
-		string tempDir = Path.GetTempPath();
-		if( await version.DownloadFileAsync( tempDir ).ConfigureAwait( false ) )
+		string tempDir = PdmConstants.TemporaryPath;
+		if( await version.DownloadFileAsync( tempDir, token ).ConfigureAwait( false ) )
 			OpenFile( Path.Combine( tempDir, version.name ) );
 	}
 
@@ -144,6 +148,7 @@ public sealed class EntryFileService : IEntryFileService
 	{
 		RecurseSubdirectories = true,
 		IgnoreInaccessible = true,
+		AttributesToSkip = FileAttributes.ReparsePoint,
 	};
 
 	public void DeleteFiles( IEnumerable<FileInfo> files )
@@ -164,7 +169,7 @@ public sealed class EntryFileService : IEntryFileService
 
 	public int? CountFiles( string directory )
 	{
-		if( !Directory.Exists( directory ) )
+		if( string.IsNullOrWhiteSpace( directory ) || PwaPaths.IsReparsePointOrSymlink( directory ) || !Directory.Exists( directory ) )
 			return null;
 		try
 		{
@@ -182,6 +187,8 @@ public sealed class EntryFileService : IEntryFileService
 
 	public void DeleteDirectory( string directory )
 	{
+		if( string.IsNullOrWhiteSpace( directory ) || PwaPaths.IsReparsePointOrSymlink( directory ) )
+			return;
 		try
 		{
 			FileOps.ClearReadOnlyRecursive( directory );
@@ -193,6 +200,33 @@ public sealed class EntryFileService : IEntryFileService
 		}
 	}
 
+	private static string? ResolveWorkingDirectory( HpVersion version )
+	{
+		if( version.windows_complete_name is { Length: > 0 } full )
+		{
+			string? abs = PwaPaths.ToAbsolute( full );
+			return abs is not null && Path.GetDirectoryName( abs ) is { Length: > 0 } dir ? dir : null;
+		}
+		string vault = PwaPaths.Vault;
+		if( string.IsNullOrWhiteSpace( vault ) )
+			return null;
+		if( version.WinPathway is { Length: > 0 } wp )
+		{
+			if( Path.IsPathFullyQualified( wp ) )
+				return PwaPaths.IsInsideDirectory( wp, vault, allowRoot: true )
+					? Path.TrimEndingDirectorySeparator( Path.GetFullPath( wp ) )
+					: null;
+			string rel = wp
+				.Replace( '\\', Path.DirectorySeparatorChar )
+				.Replace( '/', Path.DirectorySeparatorChar )
+				.TrimStart( Path.DirectorySeparatorChar );
+			if( Path.IsPathRooted( rel ) || PwaPaths.ContainsTraversalSegment( rel ) )
+				return null;
+			return PwaPaths.ResolveRelativeInRoot( vault, rel, matchExistingCase: true, allowRoot: true );
+		}
+		return PwaPaths.ResolveRelativeInRoot( vault, "", matchExistingCase: true, allowRoot: true );
+	}
+
 	public async Task<HpVersion?> GetVersionAsync( int versionId )
 	{
 		if( versionId is 0 )
@@ -202,7 +236,19 @@ public sealed class EntryFileService : IEntryFileService
 		if( version is null )
 			return null;
 
-		version.WinPathway = Path.Combine( HackDefaults.Instance.PwaPathAbsolute, version.WinPathway ?? "" );
+		if( version.checkout_user?.id is null && version.entry_id?.id is int entryId and > 0 )
+		{
+			HpEntry? parentEntry = await HpEntry.GetRecordByIdAsync(
+				entryId,
+				includedFields: [ nameof( HpEntry.id ), nameof( HpEntry.checkout_user ) ] ).ConfigureAwait( false );
+			if( parentEntry is not null )
+				version.IsEntryCheckedOutToCurrentUser = parentEntry.checkout_user?.id is int holder && holder == OdooDefaults.Instance?.OdooId;
+		}
+
+		string? resolvedDir = ResolveWorkingDirectory( version );
+		if( resolvedDir is null )
+			return null;
+		version.WinPathway = resolvedDir;
 		return version;
 	}
 
@@ -210,7 +256,13 @@ public sealed class EntryFileService : IEntryFileService
 	{
 		if( !LocalFileWriter.IsSingleSafeFileName( version.name ) )
 			return false;
-		FileInfo file = new( Path.Combine( version.WinPathway ?? "", version.name ) );
+		string? workingDir = ResolveWorkingDirectory( version );
+		if( workingDir is null )
+			return false;
+		string? targetPath = PwaPaths.ResolveInsideRoot( workingDir, version.name, allowRoot: false );
+		if( targetPath is null )
+			return false;
+		FileInfo file = new( targetPath );
 		if( !file.Exists )
 			return false;
 		string? expectedChecksum = DownloadOperations.ExpectedChecksum( version );
@@ -253,38 +305,85 @@ public sealed class EntryFileService : IEntryFileService
 	{
 		if( !toTemp )
 		{
-			await version.DownloadFileAsync( version.WinPathway ?? "" ).ConfigureAwait( false );
-			return version.WinPathway ?? "";
+			string? workingDir = ResolveWorkingDirectory( version );
+			if( workingDir is null )
+				return "";
+			return await version.DownloadFileAsync( workingDir ).ConfigureAwait( false ) ? workingDir : "";
 		}
 
 		string tempPath = TempDirectoryFor( version );
-		await version.DownloadFileAsync( tempPath ).ConfigureAwait( false );
-		return tempPath;
+		return await version.DownloadFileAsync( tempPath ).ConfigureAwait( false ) ? tempPath : "";
 	}
 
 	public VersionMovePlan PlanMove( HpVersion version, bool toTemp )
 	{
-		FileInfo temp = new( Path.Combine( TempDirectoryFor( version ), version.name ?? "" ) );
-		FileInfo working = new( Path.Combine( version.WinPathway ?? "", version.name ?? "" ) );
+		string safeName = LocalFileWriter.IsSingleSafeFileName( version.name ) ? version.name : "__invalid__";
+		string tempDir = TempDirectoryFor( version );
+		string? workingDir = ResolveWorkingDirectory( version );
+		FileInfo temp = new( Path.Combine( tempDir, safeName ) );
+		FileInfo working = new( Path.Combine( workingDir ?? Path.Combine( PdmConstants.TemporaryPath, "__invalid__" ), safeName ) );
 		return toTemp ? new( working, temp, true ) : new( temp, working, false );
 	}
 
 	public async Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan )
 	{
+		if( !LocalFileWriter.IsSingleSafeFileName( version.name ) )
+			return;
+		if( version.windows_complete_name is { Length: > 0 } full && PwaPaths.ToAbsolute( full ) is null )
+			return;
+		if( !plan.ToTemp && ResolveWorkingDirectory( version ) is null )
+			return;
+
+		string allowedSourceRoot = plan.ToTemp ? PwaPaths.Vault : PdmConstants.TemporaryPath;
+		string allowedDestRoot = plan.ToTemp ? PdmConstants.TemporaryPath : PwaPaths.Vault;
 		string destinationDir = plan.To.DirectoryName ?? "";
+		if( !PwaPaths.IsInsideDirectory( plan.To.FullName, allowedDestRoot, allowRoot: false )
+			|| PwaPaths.IsReparsePointOrSymlink( plan.To.FullName ) )
+			return;
+
 		if( plan.From.Exists )
-			MoveFile( plan.From, destinationDir );
+		{
+			if( plan.ToTemp && ResolveWorkingDirectory( version ) is null )
+				return;
+			MoveFile( plan.From, destinationDir, allowedSourceRoot, allowedDestRoot );
+			if( !plan.ToTemp )
+			{
+				bool isOwner = version.IsEntryCheckedOutToCurrentUser
+					?? ( version.checkout_user?.id is int holder && holder == OdooDefaults.Instance?.OdooId );
+				if( !isOwner )
+					CheckoutOperations.SetLocalReadOnly( plan.To.FullName, true );
+			}
+		}
 		else
+		{
 			await version.DownloadFileAsync( destinationDir ).ConfigureAwait( false );
+		}
 	}
 
-	private static void MoveFile( FileInfo source, string destinationDir )
+	private static void MoveFile( FileInfo source, string destinationDir, string allowedSourceRoot, string allowedDestRoot )
 	{
 		try
 		{
+			if( !LocalFileWriter.IsSingleSafeFileName( source.Name )
+				|| string.IsNullOrWhiteSpace( destinationDir )
+				|| !PwaPaths.IsInsideDirectory( source.FullName, allowedSourceRoot, allowRoot: false )
+				|| PwaPaths.IsReparsePointOrSymlink( source.FullName )
+				|| !PwaPaths.IsInsideDirectory( destinationDir, allowedDestRoot, allowRoot: true )
+				|| PwaPaths.IsReparsePointOrSymlink( destinationDir ) )
+			{
+				HackLogger.Warn( nameof( EntryFileService ), $"Refused moving '{source.FullName}' to unsafe or symlinked destination '{destinationDir}'" );
+				return;
+			}
+			string rawTarget = Path.Combine( destinationDir, source.Name );
+			if( !PwaPaths.IsInsideDirectory( rawTarget, allowedDestRoot, allowRoot: false )
+				|| PwaPaths.IsReparsePointOrSymlink( rawTarget ) )
+			{
+				HackLogger.Warn( nameof( EntryFileService ), $"Refused moving '{source.FullName}' outside allowed root '{allowedDestRoot}'" );
+				return;
+			}
 			if( !Directory.Exists( destinationDir ) && !Directory.CreateDirectory( destinationDir ).Exists )
 				return;
-			string target = Path.Combine( destinationDir, source.Name );
+			string target = Path.GetFullPath( rawTarget );
 			FileOps.ClearReadOnlyIfPresent( target );
 			File.Move( source.FullName, target, overwrite: true );
 		}

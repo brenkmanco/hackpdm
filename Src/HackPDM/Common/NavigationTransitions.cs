@@ -28,6 +28,11 @@ internal static class NavigationTransitions
 		if( content is not UIElement element || direction == NavigationSlideAxis.None )
 			return;
 
+#if !WINDOWS
+		element.Opacity = 1.0;
+		element.RenderTransform = null;
+		return;
+#else
 		if( ActiveStories.TryGetValue( element, out Storyboard? previous ) )
 			previous.Stop();
 
@@ -88,5 +93,6 @@ internal static class NavigationTransitions
 			}
 		};
 		story.Begin();
+#endif
 	}
 }

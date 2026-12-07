@@ -47,4 +47,28 @@ public sealed class ProfileStatusSessionTests
 		Assert.Equal( "Check 30", session.LastErrors[ 0 ].Message );
 		Assert.Equal( "Check 229", session.LastErrors[ ^1 ].Message );
 	}
+
+	[Fact]
+	public void Logout_ClearsAccount_WhilePreservingAccountSwitchDetectionAcrossReLogin()
+	{
+		LoginSession session = new();
+		Assert.False( session.LoggedInAs( "alice@db1" ) );
+		Assert.True( session.IsLoggedIn );
+		Assert.Equal( "alice@db1", session.Account );
+
+		session.IsLoggedIn = false;
+		Assert.False( session.IsLoggedIn );
+		Assert.Null( session.Account );
+
+		Assert.False( session.LoggedInAs( "alice@db1" ) );
+		Assert.Equal( "alice@db1", session.Account );
+
+		session.LoggedOut();
+		Assert.False( session.IsLoggedIn );
+		Assert.Null( session.Account );
+
+		Assert.True( session.LoggedInAs( "bob@db1" ) );
+		Assert.True( session.IsLoggedIn );
+		Assert.Equal( "bob@db1", session.Account );
+	}
 }

@@ -277,8 +277,14 @@ public sealed class HackFile
 		bool initWithFileInfo = true,
 		bool computeChecksum = true )
 	{
-		if( path is null )
+		if( string.IsNullOrWhiteSpace( path ) )
 			return null;
+		if( PwaPaths.IsReparsePointOrSymlink( path )
+			|| ( PwaPaths.IsLexicallyInsideVault( path ) && !PwaPaths.IsInside( path ) ) )
+		{
+			HackLogger.Warn( nameof( HackFile ), $"Refused reading symlink or vault-escaping path '{path}'" );
+			return null;
+		}
 
 		HackFile hack;
 		if( initWithFileInfo )

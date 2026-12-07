@@ -2,7 +2,10 @@ import logging
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError, ValidationError
 
+from . import hp_guard
+
 _logger = logging.getLogger(__name__)
+
 
 class hp_release_review(models.Model):
     _name = 'hp.release.review'
@@ -11,14 +14,16 @@ class hp_release_review(models.Model):
 
     review_stamp = fields.Datetime(
         string='review started date',
-        default=lambda self:fields.Datetime.now(),
+        default=lambda self: fields.Datetime.now(),
     )
     review_release_version_id = fields.Many2one(
         comodel_name='hp.version',
+        ondelete='cascade',
         string='release version',
     )
     review_user_id = fields.Many2one(
         comodel_name='res.users',
+        ondelete='set null',
         string='review user',
     )
     review_deadline = fields.Datetime(
@@ -41,10 +46,12 @@ class hp_release_review(models.Model):
     )
     release_user_id = fields.Many2one(
         comodel_name='res.users',
+        ondelete='set null',
         string='release user',
     )
     release_id = fields.Many2one(
         comodel_name='hp.release',
+        ondelete='set null',
         string='release',
     )
     release_date = fields.Datetime(
@@ -60,14 +67,27 @@ class hp_release_review(models.Model):
         comodel_name='hp.entry',
         string='entry',
     )
-    #
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        hp_guard.require_admin(self.env, "create hp.release.review")
+        return super().create(vals_list)
+
+    def write(self, vals):
+        hp_guard.require_admin(self.env, "write hp.release.review")
+        return super().write(vals)
+
+    def unlink(self):
+        hp_guard.require_admin(self.env, "unlink hp.release.review")
+        return super().unlink()
+
     @api.model
-    def reviewer_decision(self, review_id, accepted, note:str=None):
+    def reviewer_decision(self, review_id, accepted, note: str = None):
         """Records an administrator's decision on a release review.
 
         When accepted, creates the hp.release for the reviewed version and persists
         the decision (accepted, reviewed, note, release_reviewed, cleared deadline,
-        and release_id) onto the hp.release.review record in the same transaction.
+        release_id, and version release_id) in the same transaction.
 
         Args:
             review_id (int): The hp.release.review id.
@@ -81,10 +101,11 @@ class hp_release_review(models.Model):
         Raises:
             AccessError: The caller is not a PDM administrator.
             ValidationError: ``review_id`` is not an int or ``accepted`` is not a bool.
-            UserError: No review has that id, or the review was already decided.
+            UserError: No review has that id, the review was already decided, or the
+                target version/entry is missing or deleted.
         """
         userCaller = self.env.user
-        if not userCaller.has_group('hackpdm.group_pdm_admin'):
+        if not hp_guard.is_pdm_admin(self.env):
             raise AccessError(_("%s attempted to review a release with insufficient permissions.", userCaller.name))
 
         if not isinstance(review_id, int) or isinstance(review_id, bool) or not isinstance(accepted, bool):
@@ -105,14 +126,20 @@ class hp_release_review(models.Model):
             'review_deadline': False,
         }
         if accepted:
+            version = review.review_release_version_id
+            if not version or not version.exists():
+                raise UserError(_("Release review %s does not reference a valid version.", review_id))
+            if not version.entry_id or version.entry_id.deleted or version.entry_id._has_deleted_directory():
+                raise UserError(_("Cannot release a version whose entry or directory is missing or deleted."))
             release_values = {
                 'release_review_id': review.id,
-                'release_user_id': review.review_user_id.id,
-                'release_version_id': review.review_release_version_id.id,
+                'release_user_id': review.release_user_id.id or review.review_user_id.id,
+                'release_version_id': version.id,
                 'release_stamp': now,
                 'reviewer_user_id': userCaller.id,
             }
             record = self.env['hp.release'].create(release_values)
+            version.sudo().write({'release_id': record.id})
             review_update['release_id'] = record.id
 
         review.write(review_update)

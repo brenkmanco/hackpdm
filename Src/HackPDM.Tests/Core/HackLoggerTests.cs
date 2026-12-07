@@ -1,7 +1,9 @@
+using HackPDM.Tests.Characterization;
 using HackPDM.Tests.Integration;
 
 namespace HackPDM.Tests.Core;
 
+[Collection( SharedStateCollection.Name )]
 public sealed class HackLoggerTests : IDisposable
 {
 	private readonly string _tempDir = Path.Combine( Path.GetTempPath(), $"hackpdm-log-test-{Guid.NewGuid():N}" );
@@ -9,12 +11,20 @@ public sealed class HackLoggerTests : IDisposable
 	public HackLoggerTests()
 	{
 		Directory.CreateDirectory( _tempDir );
+		HackLogger.FlushAsync().GetAwaiter().GetResult();
 		HackLogger.Configure( _tempDir, HackLogLevel.Debug, maxFileBytes: 4096, maxRetainedFiles: 3 );
 	}
 
 	public void Dispose()
 	{
+		try { HackLogger.FlushAsync().GetAwaiter().GetResult(); } catch { }
 		HackLogger.ResetToDefaults();
+		try
+		{
+			if( !OperatingSystem.IsWindows() && Directory.Exists( _tempDir ) )
+				File.SetUnixFileMode( _tempDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
+		}
+		catch { }
 		try { Directory.Delete( _tempDir, recursive: true ); } catch { }
 	}
 
@@ -178,5 +188,33 @@ public sealed class HackLoggerTests : IDisposable
 		string combined = string.Concat( logFiles.Select( File.ReadAllText ) );
 		Assert.Contains( "Queued line 0", combined );
 		Assert.Contains( "Queued line 39", combined );
+	}
+
+	[Fact]
+	public async Task RotateLogFile_WhenMoveFails_FallsBackToAppendWithoutDroppingBatch()
+	{
+		if( OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable( "USER" ) == "root" )
+			return;
+
+		string day = DateTimeOffset.UtcNow.ToString( "yyyyMMdd" );
+		string activePath = Path.Combine( _tempDir, $"hackpdm-{day}.log" );
+		await File.WriteAllTextAsync( activePath, new string( 'X', 5000 ) );
+		File.SetUnixFileMode( activePath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
+		File.SetUnixFileMode( _tempDir, UnixFileMode.UserRead | UnixFileMode.UserExecute );
+		try
+		{
+			HackLogger.Configure( _tempDir, HackLogLevel.Information, maxFileBytes: 1024, maxRetainedFiles: 3 );
+			HackLogger.Info( "RotFallback", "must-not-be-dropped-1" );
+			HackLogger.Info( "RotFallback", "must-not-be-dropped-2" );
+			await HackLogger.FlushAsync();
+
+			string contents = await File.ReadAllTextAsync( activePath );
+			Assert.Contains( "must-not-be-dropped-1", contents );
+			Assert.Contains( "must-not-be-dropped-2", contents );
+		}
+		finally
+		{
+			File.SetUnixFileMode( _tempDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
+		}
 	}
 }

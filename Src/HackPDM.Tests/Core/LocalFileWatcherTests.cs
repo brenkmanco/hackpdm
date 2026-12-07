@@ -18,6 +18,7 @@ public class LocalFileWatcherTests
 	[Theory]
 	[InlineData( null, LocalChangeKind.Created, LocalChangeKind.Created )]
 	[InlineData( LocalChangeKind.Created, LocalChangeKind.Updated, LocalChangeKind.Created )]
+	[InlineData( LocalChangeKind.Updated, LocalChangeKind.Created, LocalChangeKind.Created )]
 	[InlineData( LocalChangeKind.Created, LocalChangeKind.Deleted, null )]
 	[InlineData( LocalChangeKind.Deleted, LocalChangeKind.Created, LocalChangeKind.Updated )] // saved by rename
 	[InlineData( LocalChangeKind.Updated, LocalChangeKind.Deleted, LocalChangeKind.Deleted )]

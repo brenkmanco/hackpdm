@@ -89,68 +89,46 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 	{
 		lock( _gate )
 		{
-			if( _count < _capacity )
+			bool evicted = _count >= _capacity;
+			if( !evicted )
 			{
 				EnsureBufferFor( _count + 1 );
-				int addedIndex;
-				if( NewestFirst )
-				{
-					_head = _head == 0 ? _buffer.Length - 1 : _head - 1;
-					_buffer[ _head ] = item;
-					addedIndex = 0;
-				}
-				else
-				{
-					addedIndex = _count;
-					_buffer[ PhysicalIndex( addedIndex ) ] = item;
-				}
-				_count++;
-
-				OnPropertyChanged( CountChangedArgs );
-				OnPropertyChanged( IndexerChangedArgs );
-				if( CollectionChanged is not null )
-					OnCollectionChanged( new NotifyCollectionChangedEventArgs(
-						NotifyCollectionChangedAction.Add, item, addedIndex ) );
-				return;
-			}
-
-			// Capacity reached: evict oldest first so Count stays consistent during Remove and Add events.
-			if( NewestFirst )
-			{
-				int slot = _head == 0 ? _buffer.Length - 1 : _head - 1;
-				T removed = _buffer[ slot ];
-				_buffer[ slot ] = default!;
-				_count--;
-				if( CollectionChanged is not null )
-					OnCollectionChanged( new NotifyCollectionChangedEventArgs(
-						NotifyCollectionChangedAction.Remove, removed, _count ) );
-
-				_head = slot;
-				_buffer[ _head ] = item;
-				_count++;
-				OnPropertyChanged( IndexerChangedArgs );
-				if( CollectionChanged is not null )
-					OnCollectionChanged( new NotifyCollectionChangedEventArgs(
-						NotifyCollectionChangedAction.Add, item, 0 ) );
 			}
 			else
 			{
-				T removed = _buffer[ _head ];
-				_buffer[ _head ] = default!;
-				_head = _head + 1 == _buffer.Length ? 0 : _head + 1;
+				// Capacity reached: evict oldest first so Count stays consistent during Remove and Add events.
+				int removedIndex = NewestFirst ? _count - 1 : 0;
+				int slot = NewestFirst ? ( _head == 0 ? _buffer.Length - 1 : _head - 1 ) : _head;
+				T removed = _buffer[ slot ];
+				_buffer[ slot ] = default!;
+				if( !NewestFirst )
+					_head = _head + 1 == _buffer.Length ? 0 : _head + 1;
 				_count--;
 				if( CollectionChanged is not null )
 					OnCollectionChanged( new NotifyCollectionChangedEventArgs(
-						NotifyCollectionChangedAction.Remove, removed, 0 ) );
-
-				int tail = PhysicalIndex( _count );
-				_buffer[ tail ] = item;
-				_count++;
-				OnPropertyChanged( IndexerChangedArgs );
-				if( CollectionChanged is not null )
-					OnCollectionChanged( new NotifyCollectionChangedEventArgs(
-						NotifyCollectionChangedAction.Add, item, _count - 1 ) );
+						NotifyCollectionChangedAction.Remove, removed, removedIndex ) );
 			}
+
+			int addedIndex;
+			if( NewestFirst )
+			{
+				_head = _head == 0 ? _buffer.Length - 1 : _head - 1;
+				_buffer[ _head ] = item;
+				addedIndex = 0;
+			}
+			else
+			{
+				addedIndex = _count;
+				_buffer[ PhysicalIndex( addedIndex ) ] = item;
+			}
+			_count++;
+
+			if( !evicted )
+				OnPropertyChanged( CountChangedArgs );
+			OnPropertyChanged( IndexerChangedArgs );
+			if( CollectionChanged is not null )
+				OnCollectionChanged( new NotifyCollectionChangedEventArgs(
+					NotifyCollectionChangedAction.Add, item, addedIndex ) );
 		}
 	}
 

@@ -1,8 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Threading;
+using System.Threading.Tasks;
 
 using HackPDM.Common;
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Graph;
 using HackPDM.Core.Pdm;
 
@@ -11,9 +17,11 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 
 using Windows.Foundation;
+using Windows.System;
 using Windows.UI;
 
 using Path = Microsoft.UI.Xaml.Shapes.Path;
@@ -24,40 +32,100 @@ namespace HackPDM.Graph;
 /// Draws a laid-out dependency graph as a node editor: a box per file (colored by file type, with its
 /// size and folder), ports and links from a parent's output to a child's input. Colors and shapes come
 /// from <see cref="Theme"/>. Drag anywhere to pan, use the mouse wheel to zoom around the pointer.
+/// <para>
+/// Large graphs stay responsive because few elements are built: boxes are created as they come into view
+/// and removed once they are well outside it, and links are drawn in the background into one image (plus
+/// one for the selected file's links, see <see cref="LinkRaster"/>). When more than
+/// <see cref="MaxDetailedNodes"/> boxes would be on screen at once (a big graph zoomed out), the view
+/// switches to an overview that draws every box as a plain rectangle into an image too.
+/// </para>
 /// </summary>
 public sealed partial class NodeGraphView : Grid
 {
 	/// <summary>The zoom range.</summary>
 	public const double MinZoom = 0.1, MaxZoom = 4;
 
-	private const double GridSpacing = 32, GridReach = 3000;
+	/// <summary>
+	/// Above this many boxes on screen the view draws the overview instead of full boxes. Each full box is
+	/// about ten elements; Uno's Skia renderer redraws every element each frame on the CPU (about 0.3 ms
+	/// each on a large window), so the desktop build keeps fewer than WinUI, which composites on the GPU.
+	/// </summary>
+#if WINDOWS
+	public const int MaxDetailedNodes = 150;
+#else
+	public const int MaxDetailedNodes = 60;
+#endif
+
+	/// <summary>The overview switches back to full boxes only below this many on screen, so zooming around the limit doesn't flip back and forth.</summary>
+	private const int DetailedNodesToLeaveOverview = MaxDetailedNodes * 2 / 3;
+
+	private const double GridSpacing = 32;
+
+	/// <summary>How far past the view (as a fraction of its size) boxes and links are kept built, so small pans build nothing.</summary>
+	private const double RealizeMargin = 0.25;
+
+	/// <summary>Room around a link's end and bend points that its curve and glow may reach.</summary>
+	private const double LinkBoundsPad = 60;
+
+	private sealed class NodeVisual( NodeBox box, bool hasInput, bool hasOutput )
+	{
+		public NodeBox Box { get; } = box;
+		public bool HasInput { get; } = hasInput;
+		public bool HasOutput { get; } = hasOutput;
+		public Border? Border;
+		public Border? Shadow;
+		public Ellipse? InPort;
+		public Ellipse? OutPort;
+		public bool IsLive => Border is not null;
+	}
+
+	private sealed record LinkVisual( EdgeRoute Route, Rect Bounds );
 
 	private readonly Canvas _canvas = new();
+	private readonly Canvas _nodeLayer = new();
+	private readonly Canvas _overviewLayer = new();
+	private readonly Image _linkImage = new() { IsHitTestVisible = false, Stretch = Stretch.Fill };
+	private readonly Image _boxImage = new() { IsHitTestVisible = false, Stretch = Stretch.Fill };
+	private readonly Image _litImage = new() { IsHitTestVisible = false, Stretch = Stretch.Fill };
+	private CancellationTokenSource? _litCts;
+	private double _rasterScale;
 	private readonly CompositeTransform _transform = new();
 	private readonly RectangleGeometry _clip = new();
-	private readonly Dictionary<int, (Border Border, bool IsRoot)> _boxes = [];
-	private readonly List<(EdgeRoute Route, Path Line, Path? Glow)> _links = [];
+	private NodeVisual[] _nodes = [];
+	private LinkVisual[] _links = [];
+	private readonly Dictionary<int, NodeVisual> _nodesById = [];
+	private readonly List<NodeVisual> _liveNodes = [];
 	private readonly Dictionary<int, List<int>> _incidentLinks = [];
 	private readonly List<int> _litLinks = [];
+	private Rect _realizedArea = Rect.Empty;
+	private bool _overview;
+	private bool _rasterOverview;
+	private Rect _drawExtent = Rect.Empty;
+	private Rect _rasterArea = Rect.Empty;
+	private double _rasterZoom;
+	private CancellationTokenSource? _rasterCts;
+	private CancellationTokenSource? _realizeCts;
+	private readonly Path _overviewSelection = new() { IsHitTestVisible = false };
 	private readonly Dictionary<uint, SolidColorBrush> _brushCache = [];
 	private readonly Dictionary<uint, LinearGradientBrush> _gradientCache = [];
 	private int? _selectedId;
+	private readonly HashSet<int> _selectedIds = [];
+	private bool _ctrlAtPress;
 	private GraphLayoutResult _layout = GraphLayoutResult.Empty;
 	private GraphTheme _theme = GraphTheme.Default;
 
 	private Point? _pressAt;
 	private Point _translateAtPress;
 	private bool _panning;
-	private PathGeometry? _gridGeometry;
-	private Path? _gridPath;
-	private double _gridWidth = double.NaN;
-	private double _gridHeight = double.NaN;
 
 	/// <summary>A file's box was clicked (null when the background was clicked).</summary>
 	public event Action<GraphNode?>? NodeSelected;
 
 	/// <summary>A file's box was double-clicked.</summary>
 	public event Action<GraphNode>? NodeInvoked;
+
+	/// <summary>The links image was redrawn (they are drawn in the background after <see cref="Show"/>, zooms and pans).</summary>
+	public event Action? LinksDrawn;
 
 	/// <summary>The zoom changed (the new zoom, 1 = 100%).</summary>
 	public event Action<double>? ZoomChanged;
@@ -69,16 +137,38 @@ public sealed partial class NodeGraphView : Grid
 		_canvas.RenderTransform = _transform;
 		_canvas.HorizontalAlignment = HorizontalAlignment.Left;
 		_canvas.VerticalAlignment = VerticalAlignment.Top;
+		_overviewLayer.Visibility = Visibility.Collapsed;
 		Children.Add( _canvas );
 
-		SizeChanged += ( _, e ) => _clip.Rect = new Rect( 0, 0, e.NewSize.Width, e.NewSize.Height );
+		SizeChanged += ( _, e ) =>
+		{
+			_clip.Rect = new Rect( 0, 0, e.NewSize.Width, e.NewSize.Height );
+			UpdateRealized();
+			UpdateLinkRaster();
+		};
 		PointerPressed += OnPointerPressed;
 		PointerMoved += OnPointerMoved;
 		PointerReleased += OnPointerReleased;
 		PointerCaptureLost += ( _, _ ) => EndPress();
 		PointerWheelChanged += OnPointerWheelChanged;
-		Tapped += ( _, _ ) => Select( null );
+		// boxes handle their own taps; in the overview there are no boxes, so find the one under the pointer
+		Tapped += ( _, e ) => Click( _overview ? NodeAt( e.GetPosition( this ) )?.Node : null );
+		RightTapped += OnRightTapped;
+		DoubleTapped += ( _, e ) =>
+		{
+			if( _overview && NodeAt( e.GetPosition( this ) ) is { } box )
+				NodeInvoked?.Invoke( box.Node );
+		};
 	}
+
+	/// <summary>Every selected file's id; it includes <see cref="SelectedNode"/>'s. Ctrl+click adds or removes a file.</summary>
+	public IReadOnlyCollection<int> SelectedIds => _selectedIds;
+
+	/// <summary>
+	/// Right-click: the box under the pointer (null for the background) and where, in this view's coordinates.
+	/// A box that is not selected is selected alone first; one that is selected keeps the selection.
+	/// </summary>
+	public event Action<GraphNode?, Point>? NodeContextRequested;
 
 	/// <summary>
 	/// The colors and shapes. Setting it recolors the background; the boxes change on the next
@@ -103,35 +193,80 @@ public sealed partial class NodeGraphView : Grid
 	/// <summary>The selected file; null when none.</summary>
 	public GraphNode? SelectedNode { get; private set; }
 
+	/// <summary>Atomically updates <see cref="Theme"/> and draws <paramref name="layout"/> together on the UI thread.</summary>
+	public void Show( GraphLayoutResult layout, GraphTheme theme )
+	{
+		_theme = theme;
+		Background = Brush( theme.Palette.Backdrop );
+		Show( layout );
+	}
+
+	/// <summary>Cancels any in-flight background link or highlight rasterization.</summary>
+	internal void CancelPendingRenders()
+	{
+		CancelLinkRaster();
+		CtsHelper.CancelAndDispose( ref _realizeCts );
+		CtsHelper.CancelAndDispose( ref _litCts );
+	}
+
 	/// <summary>Replaces the drawing with <paramref name="layout"/> (made with <see cref="Theme"/>'s form) and fits it to the view.</summary>
 	public void Show( GraphLayoutResult layout )
 	{
 		_layout = layout;
+		CtsHelper.CancelAndDispose( ref _realizeCts );
 		_canvas.Children.Clear();
-		_boxes.Clear();
-		_links.Clear();
+		_nodeLayer.Children.Clear();
+		_overviewLayer.Children.Clear();
+		_overviewLayer.Visibility = Visibility.Collapsed;
+		_overview = false;
+		_overviewSelection.Data = null;
+		_boxImage.Source = null;
+		CancelLinkRaster();
+		_linkImage.Source = null;
+		_rasterArea = Rect.Empty;
+		_rasterZoom = 0;
+		_rasterScale = 0;
+		_liveNodes.Clear();
+		_nodesById.Clear();
 		_incidentLinks.Clear();
 		_litLinks.Clear();
+		_realizedArea = Rect.Empty;
 		_selectedId = null;
+		_selectedIds.Clear();
 		SelectedNode = null;
 		_canvas.Width = layout.Width;
 		_canvas.Height = layout.Height;
 
-		if( _theme.Form.ShowGrid && layout.Nodes.Count > 0 )
-			_canvas.Children.Add( GridLines( layout ) );
+		GraphPalette p = _theme.Palette;
+		CtsHelper.CancelAndDispose( ref _litCts );
+		_litImage.Source = null;
 
-		// links under the boxes, building incident link indices and port sets in a single pass
+		// the background grid is drawn into the link image: as one shape of hundreds of long lines it stalled drawing
+		// links under the boxes, the selected file's links over the others
+		_canvas.Children.Add( _linkImage );
+		_canvas.Children.Add( _litImage );
+		_canvas.Children.Add( _nodeLayer );
+		_canvas.Children.Add( _overviewLayer );
+		// the overview: every box drawn into one image, the selection outlined over it
+		_overviewLayer.Children.Add( _boxImage );
+		_overviewSelection.Stroke = Brush( p.SelectedBorder );
+		_overviewSelection.StrokeThickness = 10;
+		_overviewLayer.Children.Add( _overviewSelection );
+
+		// only the bookkeeping here; boxes are built when they come into view (UpdateRealized)
 		HashSet<int> withInput = new( layout.Edges.Count );
 		HashSet<int> withOutput = new( layout.Edges.Count );
+		_links = new LinkVisual[ layout.Edges.Count ];
+		_drawExtent = Rect.Empty;
 		for( int i = 0; i < layout.Edges.Count; i++ )
 		{
 			EdgeRoute route = layout.Edges[ i ];
-			var (line, glow) = Link( route );
-			_links.Add( (route, line, glow) );
-			if( glow is not null )
-				_canvas.Children.Add( glow );
-			_canvas.Children.Add( line );
-
+			Rect bounds = LinkBounds( route );
+			_links[ i ] = new LinkVisual( route, bounds );
+			if( _drawExtent.IsEmpty )
+				_drawExtent = bounds;
+			else
+				_drawExtent.Union( bounds );
 			int parent = route.Edge.Parent;
 			int child = route.Edge.Child;
 			withOutput.Add( parent );
@@ -141,20 +276,260 @@ public sealed partial class NodeGraphView : Grid
 				AddIncident( child, i );
 		}
 
+		_nodes = new NodeVisual[ layout.Nodes.Count ];
 		for( int i = 0; i < layout.Nodes.Count; i++ )
 		{
 			NodeBox box = layout.Nodes[ i ];
-			if( _theme.Form.ShadowDepth > 0 )
-				_canvas.Children.Add( DropShadow( box ) );
-			Border border = Box( box );
-			_boxes[ box.Node.Id ] = ( border, box.IsRoot );
-			_canvas.Children.Add( border );
-			if( withInput.Contains( box.Node.Id ) )
-				_canvas.Children.Add( Port( box.InPort ) );
-			if( withOutput.Contains( box.Node.Id ) )
-				_canvas.Children.Add( Port( box.OutPort ) );
+			NodeVisual visual = new( box, withInput.Contains( box.Node.Id ), withOutput.Contains( box.Node.Id ) );
+			Rect boxBounds = new( box.X - 8, box.Y - 8, box.Width + 16, box.Height + 16 );
+			if( _drawExtent.IsEmpty )
+				_drawExtent = boxBounds;
+			else
+				_drawExtent.Union( boxBounds );
+			_nodes[ i ] = visual;
+			_nodesById[ box.Node.Id ] = visual;
 		}
-		Fit();
+		FitCore( forceRender: true );
+	}
+
+	private static Rect LinkBounds( EdgeRoute r )
+	{
+		double minX = Math.Min( r.FromX, r.ToX ), maxX = Math.Max( r.FromX, r.ToX );
+		double minY = Math.Min( r.FromY, r.ToY ), maxY = Math.Max( r.FromY, r.ToY );
+		foreach( var (x, y) in r.BendPoints )
+		{
+			minX = Math.Min( minX, x );
+			maxX = Math.Max( maxX, x );
+			minY = Math.Min( minY, y );
+			maxY = Math.Max( maxY, y );
+		}
+		return new Rect( minX - LinkBoundsPad, minY - LinkBoundsPad, maxX - minX + 2 * LinkBoundsPad, maxY - minY + 2 * LinkBoundsPad );
+	}
+
+	// ------------------------------------------------------------------ building what is in view
+
+	/// <summary>The part of the drawing (in layout coordinates) the view shows, grown by <paramref name="margin"/> of its size on each side.</summary>
+	private Rect VisibleArea( double margin )
+	{
+		double z = Zoom;
+		double w = ActualWidth / z, h = ActualHeight / z;
+		double x = -_transform.TranslateX / z, y = -_transform.TranslateY / z;
+		return new Rect( x - w * margin, y - h * margin, w * ( 1 + 2 * margin ), h * ( 1 + 2 * margin ) );
+	}
+
+	private static bool Intersects( Rect a, double x, double y, double w, double h )
+		=> x < a.X + a.Width && x + w > a.X && y < a.Y + a.Height && y + h > a.Y;
+
+	private static bool Intersects( Rect a, Rect b ) => Intersects( a, b.X, b.Y, b.Width, b.Height );
+
+	private static bool Contains( Rect outer, Rect inner )
+		=> !outer.IsEmpty && inner.X >= outer.X && inner.Y >= outer.Y
+			&& inner.X + inner.Width <= outer.X + outer.Width && inner.Y + inner.Height <= outer.Y + outer.Height;
+
+	/// <summary>
+	/// Builds the boxes and links near the view and removes those far outside it, or switches to the
+	/// overview when too many boxes would be on screen. Cheap when the view is still inside the area built last time.
+	/// </summary>
+	private void UpdateRealized( bool force = false )
+	{
+		if( _nodes.Length == 0 || ActualWidth <= 0 || ActualHeight <= 0 )
+			return;
+
+		Rect view = VisibleArea( 0 );
+		int onScreen = 0;
+		foreach( NodeVisual n in _nodes )
+		{
+			NodeBox b = n.Box;
+			if( Intersects( view, b.X, b.Y, b.Width, b.Height ) && ++onScreen > MaxDetailedNodes )
+				break;
+		}
+
+		if( onScreen > MaxDetailedNodes || ( _overview && onScreen >= DetailedNodesToLeaveOverview ) )
+		{
+			if( !_overview )
+				EnterOverview();
+			return;
+		}
+		if( _overview )
+		{
+			_overview = false;
+			_overviewLayer.Visibility = Visibility.Collapsed;
+			UpdateLitLinks();
+			force = true;
+		}
+		if( !force && Contains( _realizedArea, view ) )
+			return;
+
+		CtsHelper.CancelAndDispose( ref _realizeCts );
+		Rect area = VisibleArea( RealizeMargin );
+		for( int i = _liveNodes.Count - 1; i >= 0; i-- )
+		{
+			NodeBox b = _liveNodes[ i ].Box;
+			if( !Intersects( area, b.X, b.Y, b.Width, b.Height ) )
+			{
+				Unrealize( _liveNodes[ i ] );
+				_liveNodes.RemoveAt( i );
+			}
+		}
+
+		List<NodeVisual>? pending = null;
+		const int immediateLimit = 3;
+		const long sliceBudgetMs = 4;
+		Stopwatch sw = Stopwatch.StartNew();
+		int builtNow = 0;
+		foreach( NodeVisual n in _nodes )
+		{
+			NodeBox b = n.Box;
+			if( !n.IsLive && Intersects( area, b.X, b.Y, b.Width, b.Height ) )
+			{
+				if( builtNow < immediateLimit && sw.ElapsedMilliseconds < sliceBudgetMs )
+				{
+					Realize( n );
+					_liveNodes.Add( n );
+					builtNow++;
+				}
+				else
+				{
+					( pending ??= [] ).Add( n );
+				}
+			}
+		}
+		_realizedArea = area;
+		if( pending is { Count: > 0 } )
+		{
+			CancellationTokenSource cts = CtsHelper.Replace( ref _realizeCts );
+			_ = RealizePendingSlicedAsync( pending, _nodes, cts.Token );
+		}
+	}
+
+	private async Task RealizePendingSlicedAsync( List<NodeVisual> pending, NodeVisual[] expectedNodes, CancellationToken token )
+	{
+		const int maxPerSlice = 3;
+		const long sliceBudgetMs = 4;
+		try
+		{
+			int index = 0;
+			while( index < pending.Count )
+			{
+				await UiDispatcher.YieldSliceAsync( token );
+				if( token.IsCancellationRequested || _overview || !ReferenceEquals( _nodes, expectedNodes ) )
+					return;
+
+				Stopwatch sw = Stopwatch.StartNew();
+				int count = 0;
+				while( index < pending.Count && count < maxPerSlice )
+				{
+					NodeVisual n = pending[ index++ ];
+					if( !n.IsLive && Intersects( _realizedArea, n.Box.X, n.Box.Y, n.Box.Width, n.Box.Height ) )
+					{
+						Realize( n );
+						_liveNodes.Add( n );
+						count++;
+					}
+					if( count > 0 && sw.ElapsedMilliseconds >= sliceBudgetMs )
+						break;
+				}
+			}
+		}
+		catch( OperationCanceledException ) { }
+		catch( ObjectDisposedException ) { }
+	}
+
+	private void EnterOverview()
+	{
+		CtsHelper.CancelAndDispose( ref _realizeCts );
+		_overview = true;
+		foreach( NodeVisual n in _liveNodes )
+			ClearRefs( n );
+		_liveNodes.Clear();
+		_nodeLayer.Children.Clear();
+		_realizedArea = Rect.Empty;
+		UpdateOverviewSelection();
+		UpdateLitLinks();
+		_overviewLayer.Visibility = Visibility.Visible;
+	}
+
+	private void Realize( NodeVisual n )
+	{
+		NodeBox box = n.Box;
+		GraphPalette p = _theme.Palette;
+		if( _theme.Form.ShadowDepth > 0 )
+			_nodeLayer.Children.Add( n.Shadow = DropShadow( box ) );
+		n.Border = Box( box );
+		if( _selectedIds.Contains( box.Node.Id ) )
+			n.Border.BorderBrush = Brush( p.SelectedBorder );
+		_nodeLayer.Children.Add( n.Border );
+		if( n.HasInput )
+			_nodeLayer.Children.Add( n.InPort = Port( box.InPort ) );
+		if( n.HasOutput )
+			_nodeLayer.Children.Add( n.OutPort = Port( box.OutPort ) );
+	}
+
+	private void Unrealize( NodeVisual n )
+	{
+		Remove( _nodeLayer, n.Shadow );
+		Remove( _nodeLayer, n.Border );
+		Remove( _nodeLayer, n.InPort );
+		Remove( _nodeLayer, n.OutPort );
+		ClearRefs( n );
+	}
+
+	private static void ClearRefs( NodeVisual n )
+	{
+		n.Shadow = null;
+		n.Border = null;
+		n.InPort = null;
+		n.OutPort = null;
+	}
+
+	private static void Remove( Canvas layer, UIElement? element )
+	{
+		if( element is not null )
+			layer.Children.Remove( element );
+	}
+
+	/// <summary>The box under <paramref name="at"/> (view coordinates), if any.</summary>
+	private NodeBox? NodeAt( Point at )
+	{
+		double z = Zoom;
+		double x = ( at.X - _transform.TranslateX ) / z, y = ( at.Y - _transform.TranslateY ) / z;
+		for( int i = _nodes.Length - 1; i >= 0; i-- )
+		{
+			NodeBox b = _nodes[ i ].Box;
+			if( x >= b.X && x <= b.X + b.Width && y >= b.Y && y <= b.Y + b.Height )
+				return b;
+		}
+		return null;
+	}
+
+	// ------------------------------------------------------------------ overview
+
+	private double OverviewLinkThickness => Math.Max( _theme.Form.LinkThickness, 2 );
+
+	/// <summary>Every box as a plain rectangle in its header color, roots outlined, for the overview image.</summary>
+	private static List<RasterBox> OverviewBoxes( NodeVisual[] nodes, GraphPalette p )
+	{
+		List<RasterBox> boxes = new( nodes.Length );
+		foreach( NodeVisual n in nodes )
+		{
+			NodeBox b = n.Box;
+			uint header = p.Header( GraphThemes.KindOf( b.Node ) );
+			boxes.Add( b.IsRoot
+				? new RasterBox( b.X, b.Y, b.Width, b.Height, header, p.RootBorder, 6 )
+				: new RasterBox( b.X, b.Y, b.Width, b.Height, header ) );
+		}
+		return boxes;
+	}
+
+	private void UpdateOverviewSelection()
+	{
+		PathMarkup m = new();
+		foreach( int id in _selectedIds )
+		{
+			if( _nodesById.TryGetValue( id, out NodeVisual? n ) )
+				m.Rectangle( n.Box.X, n.Box.Y, n.Box.Width, n.Box.Height );
+		}
+		_overviewSelection.Data = m.ToGeometry();
 	}
 
 	private void AddIncident( int nodeId, int linkIndex )
@@ -165,15 +540,17 @@ public sealed partial class NodeGraphView : Grid
 	}
 
 	/// <summary>Zooms and moves the drawing so the whole graph is visible and centered (never above 100%).</summary>
-	public void Fit()
+	public void Fit() => FitCore( forceRender: false );
+
+	private void FitCore( bool forceRender )
 	{
 		if( ActualWidth <= 0 || ActualHeight <= 0 || _layout.Width <= 0 )
 		{
-			SetView( 1, 0, 0 );
+			SetView( 1, 0, 0, forceRender );
 			return;
 		}
 		double zoom = Math.Clamp( Math.Min( ActualWidth / _layout.Width, ActualHeight / _layout.Height ), MinZoom, 1 );
-		SetView( zoom, ( ActualWidth - _layout.Width * zoom ) / 2, ( ActualHeight - _layout.Height * zoom ) / 2 );
+		SetView( zoom, ( ActualWidth - _layout.Width * zoom ) / 2, ( ActualHeight - _layout.Height * zoom ) / 2, forceRender );
 	}
 
 	/// <summary>Zooms by <paramref name="factor"/> around the view's center.</summary>
@@ -222,12 +599,14 @@ public sealed partial class NodeGraphView : Grid
 	/// <summary>The header color of <paramref name="node"/> in the current palette.</summary>
 	public Color HeaderColor( GraphNode node ) => UiColors.ToUiColor( _theme.Palette.Header( GraphThemes.KindOf( node ) ) );
 
-	private void SetView( double zoom, double x, double y )
+	private void SetView( double zoom, double x, double y, bool forceRender = false )
 	{
 		bool zoomed = Math.Abs( zoom - _transform.ScaleX ) > 1e-9;
 		_transform.ScaleX = _transform.ScaleY = zoom;
 		_transform.TranslateX = x;
 		_transform.TranslateY = y;
+		UpdateRealized( forceRender );
+		UpdateLinkRaster( forceRender );
 		if( zoomed )
 			ZoomChanged?.Invoke( zoom );
 	}
@@ -236,6 +615,8 @@ public sealed partial class NodeGraphView : Grid
 
 	private void OnPointerPressed( object sender, PointerRoutedEventArgs e )
 	{
+		// taps carry no key state, so the click handler reads it from the press
+		_ctrlAtPress = ( e.KeyModifiers & VirtualKeyModifiers.Control ) != 0 || KeyboardHelper.IsDown( VirtualKey.Control );
 		var point = e.GetCurrentPoint( this );
 		if( !point.Properties.IsLeftButtonPressed && !point.Properties.IsMiddleButtonPressed )
 			return;
@@ -288,56 +669,147 @@ public sealed partial class NodeGraphView : Grid
 
 	// ------------------------------------------------------------------ drawing
 
+	/// <summary>A click on a box (null for the background): selects only it, or with Ctrl adds or removes it.</summary>
+	private void Click( GraphNode? node )
+	{
+		bool ctrl = _ctrlAtPress;
+		_ctrlAtPress = false;
+		if( !ctrl )
+		{
+			Select( node );
+			return;
+		}
+		if( node is null )
+			return;
+		if( _selectedIds.Remove( node.Id ) )
+		{
+			StyleSelection( node.Id );
+			if( node.Id == _selectedId )
+			{
+				GraphNode? next = null;
+				foreach( int id in _selectedIds )
+				{
+					if( _nodesById.TryGetValue( id, out NodeVisual? n ) )
+					{
+						next = n.Box.Node;
+						break;
+					}
+				}
+				SetPrimary( next );
+			}
+			else if( _overview )
+				UpdateOverviewSelection();
+			return;
+		}
+		_selectedIds.Add( node.Id );
+		StyleSelection( node.Id );
+		SetPrimary( node );
+	}
+
+	private void OnRightTapped( object sender, RightTappedRoutedEventArgs e )
+	{
+		e.Handled = true;
+		Point at = e.GetPosition( this );
+		GraphNode? node = NodeAt( at )?.Node;
+		if( node is not null && !_selectedIds.Contains( node.Id ) )
+			Select( node );
+		NodeContextRequested?.Invoke( node, at );
+	}
+
+	/// <summary>Selects only <paramref name="node"/> (nothing when null).</summary>
 	private void Select( GraphNode? node )
+	{
+		int[] previous = [ .. _selectedIds ];
+		_selectedIds.Clear();
+		if( node is not null )
+			_selectedIds.Add( node.Id );
+		foreach( int id in previous )
+			StyleSelection( id );
+		if( node is not null )
+			StyleSelection( node.Id );
+		SetPrimary( node );
+	}
+
+	/// <summary>Gives a built box the selected or normal border; boxes built later get it when built.</summary>
+	private void StyleSelection( int id )
+	{
+		if( !_nodesById.TryGetValue( id, out NodeVisual? n ) || n.Border is not { } border )
+			return;
+		GraphPalette p = _theme.Palette;
+		border.BorderBrush = Brush( _selectedIds.Contains( id ) ? p.SelectedBorder : n.Box.IsRoot ? p.RootBorder : p.BodyBorder );
+	}
+
+	/// <summary>Makes <paramref name="node"/> the primary selection: it alone lights its links and is reported by <see cref="NodeSelected"/>.</summary>
+	private void SetPrimary( GraphNode? node )
 	{
 		int? nextId = node?.Id;
 		SelectedNode = node;
-		if( nextId == _selectedId )
+		if( nextId != _selectedId )
 		{
-			NodeSelected?.Invoke( node );
+			_litLinks.Clear();
+			_selectedId = nextId;
+			if( nextId is int id && _incidentLinks.TryGetValue( id, out List<int>? incident ) )
+				_litLinks.AddRange( incident );
+			UpdateLitLinks();
+		}
+		if( _overview )
+			UpdateOverviewSelection();
+		NodeSelected?.Invoke( node );
+	}
+
+	/// <summary>
+	/// Redraws the primary selection's links over the others, as an image like the other links (a file
+	/// can have hundreds; as vector shapes they stalled drawing), over the area of the current link image.
+	/// </summary>
+	private void UpdateLitLinks()
+	{
+		CtsHelper.CancelAndDispose( ref _litCts );
+		if( _litLinks.Count == 0 || _rasterArea.IsEmpty || _rasterScale <= 0 )
+		{
+			_litImage.Source = null;
 			return;
 		}
-
 		GraphPalette p = _theme.Palette;
-		double normalThickness = _theme.Form.LinkThickness;
-		SolidColorBrush normalLinkBrush = Brush( p.Link );
-		SolidColorBrush normalGlowBrush = Brush( WithAlpha( p.Link, 0x38u ) );
-
-		// Restore previous selection in O(degree)
-		if( _selectedId is int prevId && _boxes.TryGetValue( prevId, out var prevBox ) )
-			prevBox.Border.BorderBrush = Brush( prevBox.IsRoot ? p.RootBorder : p.BodyBorder );
-		for( int i = 0; i < _litLinks.Count; i++ )
+		GraphForm form = _theme.Form;
+		List<EdgeRoute> routes = new( _litLinks.Count );
+		Rect area = Rect.Empty;
+		foreach( int i in _litLinks )
 		{
-			var (_, line, glow) = _links[ _litLinks[ i ] ];
-			line.Stroke = normalLinkBrush;
-			line.StrokeThickness = normalThickness;
-			glow?.Stroke = normalGlowBrush;
+			LinkVisual lv = _links[ i ];
+			routes.Add( lv.Route );
+			if( area.IsEmpty )
+				area = lv.Bounds;
+			else
+				area.Union( lv.Bounds );
 		}
-		_litLinks.Clear();
-
-		// Highlight new selection in O(degree)
-		_selectedId = nextId;
-		if( nextId is int id )
+		area.Intersect( _rasterArea );
+		if( area.IsEmpty )
 		{
-			if( _boxes.TryGetValue( id, out var curBox ) )
-				curBox.Border.BorderBrush = Brush( p.SelectedBorder );
-			if( _incidentLinks.TryGetValue( id, out List<int>? incident ) )
-			{
-				SolidColorBrush litLinkBrush = Brush( p.LinkHighlight );
-				SolidColorBrush litGlowBrush = Brush( WithAlpha( p.LinkHighlight, 0x70u ) );
-				double litThickness = normalThickness * 1.5;
-				for( int i = 0; i < incident.Count; i++ )
-				{
-					int idx = incident[ i ];
-					var (_, line, glow) = _links[ idx ];
-					line.Stroke = litLinkBrush;
-					line.StrokeThickness = litThickness;
-					glow?.Stroke = litGlowBrush;
-					_litLinks.Add( idx );
-				}
-			}
+			_litImage.Source = null;
+			return;
 		}
-		NodeSelected?.Invoke( node );
+		LinkStyle style = !_overview || form.Links == LinkStyle.Elbow ? form.Links : LinkStyle.Curve;
+		LinkRasterRequest request = new( routes, style, area.X, area.Y, area.Width, area.Height, _rasterScale,
+			_overview ? OverviewLinkThickness * 2 : form.LinkThickness * 1.5, p.LinkHighlight, WithAlpha( p.LinkHighlight, 0x70u ) );
+		CancellationTokenSource cts = new();
+		_litCts = cts;
+		_ = RenderLitAsync( _links, request, area, cts.Token );
+	}
+
+	private async Task RenderLitAsync( LinkVisual[] links, LinkRasterRequest request, Rect area, CancellationToken token )
+	{
+		try
+		{
+			LinkRasterImage image = await Task.Run( () => LinkRaster.Render( request, token ), token );
+			if( token.IsCancellationRequested || !ReferenceEquals( links, _links ) )
+				return;
+			Place( _litImage, image, area );
+		}
+		catch( OperationCanceledException ) { }
+		catch( Exception ex )
+		{
+			HackLogger.Warn( nameof( NodeGraphView ), $"Drawing the selected file's links failed: {ex.Message}", ex );
+		}
 	}
 
 	private Border Box( NodeBox box )
@@ -411,7 +883,7 @@ public sealed partial class NodeGraphView : Grid
 		border.Tapped += ( _, e ) =>
 		{
 			e.Handled = true;
-			Select( node );
+			Click( node );
 		};
 		border.DoubleTapped += ( _, e ) =>
 		{
@@ -504,173 +976,176 @@ public sealed partial class NodeGraphView : Grid
 		return port;
 	}
 
-	/// <summary>The link's line, and for glowing links a wide soft line drawn under it.</summary>
-	private (Path Line, Path? Glow) Link( EdgeRoute r )
+	// ------------------------------------------------------------------ link image
+
+	/// <summary>
+	/// Keeps the links drawn as one image (see <see cref="LinkRaster"/>): the whole graph when it fits in
+	/// an image at the current zoom, otherwise the area around the view. It is redrawn in the background
+	/// when the zoom has changed enough to blur it or the view moves past its edge; until then the old one stays.
+	/// </summary>
+	private void UpdateLinkRaster( bool force = false )
 	{
-		GraphForm form = _theme.Form;
-		if( form.Links == LinkStyle.Elbow )
-		{
-			Path elbowLine = new()
-			{
-				Data = Elbow( r ),
-				Stroke = Brush( _theme.Palette.Link ),
-				StrokeThickness = form.LinkThickness,
-				IsHitTestVisible = false,
-			};
-			return (elbowLine, null);
-		}
-
-		bool glowCurve = form.Links == LinkStyle.GlowCurve;
-		(PathGeometry lineGeo, PathGeometry? glowGeo) = Curve( r, withSecondary: glowCurve );
-		Path line = new()
-		{
-			Data = lineGeo,
-			Stroke = Brush( _theme.Palette.Link ),
-			StrokeThickness = form.LinkThickness,
-			IsHitTestVisible = false,
-		};
-		if( !glowCurve )
-			return (line, null);
-		Path glow = new()
-		{
-			Data = glowGeo,
-			Stroke = Brush( WithAlpha( _theme.Palette.Link, 0x38 ) ),
-			StrokeThickness = form.LinkThickness * 4,
-			IsHitTestVisible = false,
-		};
-		return (line, glow);
-	}
-
-	/// <summary>A cubic curve leaving the parent to the right and entering the child from the left, routing through any bend points.</summary>
-	private static (PathGeometry Primary, PathGeometry? Secondary) Curve( EdgeRoute r, bool withSecondary )
-	{
-		PathFigure primary = new() { StartPoint = new Point( r.FromX, r.FromY ), IsClosed = false, IsFilled = false };
-		PathFigure? secondary = withSecondary ? new() { StartPoint = new Point( r.FromX, r.FromY ), IsClosed = false, IsFilled = false } : null;
-
-		if( r.BendPoints.Count == 0 )
-		{
-			double bend = Math.Max( 50, Math.Abs( r.ToX - r.FromX ) / 2 );
-			Point p1 = new( r.FromX + bend, r.FromY );
-			Point p2 = new( r.ToX - bend, r.ToY );
-			Point p3 = new( r.ToX, r.ToY );
-			primary.Segments.Add( new BezierSegment { Point1 = p1, Point2 = p2, Point3 = p3 } );
-			secondary?.Segments.Add( new BezierSegment { Point1 = p1, Point2 = p2, Point3 = p3 } );
-			return (Geometry( primary ), secondary is not null ? Geometry( secondary ) : null);
-		}
-
-		double x0 = r.FromX, y0 = r.FromY;
-		int bendCount = r.BendPoints.Count;
-		for( int i = 0; i <= bendCount; i++ )
-		{
-			var (x1, y1) = i < bendCount ? r.BendPoints[ i ] : (r.ToX, r.ToY);
-			double dx = x1 - x0;
-			double dy = y1 - y0;
-			if( Math.Abs( dy ) < 0.5 || Math.Abs( dx ) < 0.5 )
-			{
-				Point end = new( x1, y1 );
-				primary.Segments.Add( new LineSegment { Point = end } );
-				secondary?.Segments.Add( new LineSegment { Point = end } );
-			}
-			else
-			{
-				double bend = Math.Max( 20, Math.Abs( dx ) * 0.5 );
-				double dir = Math.Sign( dx );
-				Point p1 = new( x0 + dir * bend, y0 );
-				Point p2 = new( x1 - dir * bend, y1 );
-				Point p3 = new( x1, y1 );
-				primary.Segments.Add( new BezierSegment { Point1 = p1, Point2 = p2, Point3 = p3 } );
-				secondary?.Segments.Add( new BezierSegment { Point1 = p1, Point2 = p2, Point3 = p3 } );
-			}
-			x0 = x1;
-			y0 = y1;
-		}
-		return (Geometry( primary ), secondary is not null ? Geometry( secondary ) : null);
-	}
-
-	/// <summary>Orthogonal routed link with rounded bends placed cleanly inside empty column gaps.</summary>
-	private static PathGeometry Elbow( EdgeRoute r )
-	{
-		PathFigure figure = new() { StartPoint = new Point( r.FromX, r.FromY ), IsClosed = false, IsFilled = false };
-		if( r.BendPoints.Count == 0 )
-		{
-			double span = r.ToX - r.FromX;
-			double stagger = ( ( ( r.Edge.Parent * 31 + r.Edge.Child * 17 ) & 7 ) - 3.5 ) * 3.5;
-			double maxStagger = Math.Abs( span ) * 0.2;
-			double mid = r.FromX + span / 2 + Math.Clamp( stagger, -maxStagger, maxStagger );
-			AppendElbowSegment( figure, r.FromX, r.FromY, r.ToX, r.ToY, mid );
-			return Geometry( figure );
-		}
-
-		double x0 = r.FromX, y0 = r.FromY;
-		int bendCount = r.BendPoints.Count;
-		for( int i = 0; i <= bendCount; i++ )
-		{
-			var (x1, y1) = i < bendCount ? r.BendPoints[ i ] : ( r.ToX, r.ToY );
-			if( Math.Abs( y1 - y0 ) < 0.5 || Math.Abs( x1 - x0 ) < 0.5 )
-				figure.Segments.Add( new LineSegment { Point = new Point( x1, y1 ) } );
-			else
-				AppendElbowSegment( figure, x0, y0, x1, y1, x0 + ( x1 - x0 ) / 2 );
-			x0 = x1;
-			y0 = y1;
-		}
-		return Geometry( figure );
-	}
-
-	private static void AppendElbowSegment( PathFigure figure, double x0, double y0, double x1, double y1, double mid )
-	{
-		double dx = x1 - x0;
-		double dy = y1 - y0;
-		double bend = Math.Min( 12, Math.Min( Math.Abs( dy ) / 2, Math.Abs( dx ) / 4 ) );
-		if( bend < 0.5 )
-		{
-			figure.Segments.Add( new LineSegment { Point = new Point( x1, y1 ) } );
+		bool grid = _theme.Form.ShowGrid;
+		if( _drawExtent.IsEmpty || ActualWidth <= 0 || ActualHeight <= 0 || ( _links.Length == 0 && !_overview && !grid ) )
 			return;
-		}
-		double signX = Math.Sign( dx );
-		double signY = Math.Sign( dy );
-		figure.Segments.Add( new LineSegment { Point = new Point( mid - signX * bend, y0 ) } );
-		figure.Segments.Add( new QuadraticBezierSegment { Point1 = new Point( mid, y0 ), Point2 = new Point( mid, y0 + signY * bend ) } );
-		figure.Segments.Add( new LineSegment { Point = new Point( mid, y1 - signY * bend ) } );
-		figure.Segments.Add( new QuadraticBezierSegment { Point1 = new Point( mid, y1 ), Point2 = new Point( mid + signX * bend, y1 ) } );
-		figure.Segments.Add( new LineSegment { Point = new Point( x1, y1 ) } );
+		Rect viewport = VisibleArea( 0 );
+		Rect paddedViewport = VisibleArea( 0.15 );
+		Rect extent = _drawExtent;
+		if( grid )
+			extent.Union( paddedViewport );
+		double zoom = Zoom;
+		Rect needed = viewport;
+		needed.Intersect( extent );
+		if( needed.IsEmpty )
+			return;
+		bool sharp = _rasterZoom > 0 && zoom / _rasterZoom is >= 0.67 and <= 1.5;
+		if( !force && sharp && _rasterOverview == _overview && Contains( _rasterArea, needed ) )
+			return;
+
+		double scale = zoom * ( XamlRoot?.RasterizationScale ?? 1 );
+		Rect area = paddedViewport;
+		area.Intersect( extent );
+		if( area.IsEmpty )
+			area = needed;
+		if( area.Width * scale > LinkRaster.MaxSide || area.Height * scale > LinkRaster.MaxSide )
+			scale = Math.Min( scale, Math.Min( LinkRaster.MaxSide / area.Width, LinkRaster.MaxSide / area.Height ) );
+
+		CancelLinkRaster();
+		CancellationTokenSource cts = new();
+		_rasterCts = cts;
+		_rasterArea = area;
+		_rasterZoom = zoom;
+		_rasterScale = scale;
+		_rasterOverview = _overview;
+		GraphPalette p = _theme.Palette;
+		GraphForm form = _theme.Form;
+		LinkRasterRequest request = new( [], form.Links, area.X, area.Y, area.Width, area.Height, scale,
+			form.LinkThickness, p.Link, WithAlpha( p.Link, 0x38u ), GridSpacing: grid ? GridSpacing : 0, GridColor: p.GridLine );
+		_ = RenderLinksAsync( _links, request, _overview ? _nodes : null, _overview ? p : null, area, cts.Token );
+		UpdateLitLinks();
 	}
 
-	/// <summary>Grid lines behind the graph, reaching well past it so panning does not run off the grid at once.</summary>
-	private Path GridLines( GraphLayoutResult layout )
+	private async Task RenderLinksAsync(
+		LinkVisual[] links,
+		LinkRasterRequest request,
+		NodeVisual[]? overviewNodes,
+		GraphPalette? overviewPalette,
+		Rect area,
+		CancellationToken token )
 	{
-		if( _gridGeometry is null || _gridWidth != layout.Width || _gridHeight != layout.Height )
+		try
 		{
-			PathGeometry geometry = new();
-			double left = Math.Floor( -GridReach / GridSpacing ) * GridSpacing, top = left;
-			double right = layout.Width + GridReach, bottom = layout.Height + GridReach;
-			for( double x = left; x <= right; x += GridSpacing )
-				geometry.Figures.Add( Segment( new Point( x, top ), new Point( x, bottom ) ) );
-			for( double y = top; y <= bottom; y += GridSpacing )
-				geometry.Figures.Add( Segment( new Point( left, y ), new Point( right, y ) ) );
-			_gridGeometry = geometry;
-			_gridWidth = layout.Width;
-			_gridHeight = layout.Height;
+			// let a burst of wheel steps or drag moves settle first
+			await Task.Delay( 40, token );
+			// the overview's boxes first: they take milliseconds, the links can take seconds
+			if( overviewNodes is not null && overviewPalette is not null )
+			{
+				LinkRasterImage boxImage = await Task.Run(
+					() => LinkRaster.Render( request with { Boxes = OverviewBoxes( overviewNodes, overviewPalette ) }, token ),
+					token );
+				if( token.IsCancellationRequested || !ReferenceEquals( links, _links ) )
+					return;
+				Place( _boxImage, boxImage, area );
+			}
+			if( links.Length == 0 && request.GridSpacing <= 0 )
+			{
+				_linkImage.Source = null;
+				return;
+			}
+			LinkRasterImage image = await Task.Run( () =>
+			{
+				List<EdgeRoute> routes = [];
+				foreach( LinkVisual l in links )
+				{
+					if( Intersects( area, l.Bounds ) )
+						routes.Add( l.Route );
+				}
+				return LinkRaster.Render( request with { Routes = routes }, token );
+			}, token );
+			if( token.IsCancellationRequested || !ReferenceEquals( links, _links ) )
+				return;
+			Place( _linkImage, image, area );
+			LinksDrawn?.Invoke();
 		}
-
-		_gridPath ??= new Path { StrokeThickness = 1, IsHitTestVisible = false };
-		if( !ReferenceEquals( _gridPath.Data, _gridGeometry ) )
-			_gridPath.Data = _gridGeometry;
-		_gridPath.Stroke = Brush( _theme.Palette.GridLine );
-		return _gridPath;
-
-		static PathFigure Segment( Point from, Point to )
+		catch( OperationCanceledException ) { }
+		catch( Exception ex )
 		{
-			PathFigure f = new() { StartPoint = from, IsClosed = false, IsFilled = false };
-			f.Segments.Add( new LineSegment { Point = to } );
-			return f;
+			HackLogger.Warn( nameof( NodeGraphView ), $"Drawing the graph's links failed: {ex.Message}", ex );
 		}
 	}
 
-	private static PathGeometry Geometry( PathFigure figure )
+	/// <summary>Shows <paramref name="image"/> in <paramref name="target"/>, stretched over <paramref name="area"/> (layout coordinates).</summary>
+	private static void Place( Image target, LinkRasterImage image, Rect area )
 	{
-		PathGeometry geometry = new();
-		geometry.Figures.Add( figure );
-		return geometry;
+		WriteableBitmap? bitmap = target.Source as WriteableBitmap;
+		if( bitmap is null || bitmap.PixelWidth != image.Width || bitmap.PixelHeight != image.Height )
+		{
+			bitmap = new WriteableBitmap( image.Width, image.Height );
+			target.Source = bitmap;
+		}
+		using( Stream pixels = bitmap.PixelBuffer.AsStream() )
+			pixels.Write( image.Bgra, 0, image.Bgra.Length );
+		bitmap.Invalidate();
+		target.Width = area.Width;
+		target.Height = area.Height;
+		Canvas.SetLeft( target, area.X );
+		Canvas.SetTop( target, area.Y );
+	}
+
+	private void CancelLinkRaster()
+	{
+		_rasterCts?.Cancel();
+		_rasterCts?.Dispose();
+		_rasterCts = null;
+	}
+
+	/// <summary>
+	/// Builds one shape from many figures as path markup ("M 0,0 C ..."). Uno parses markup straight into
+	/// a native Skia path, which is far cheaper than a PathGeometry of PathFigure and segment objects:
+	/// those are full dependency objects, and every one added to a live geometry rebuilds the whole shape.
+	/// </summary>
+	private sealed class PathMarkup
+	{
+		private readonly System.Text.StringBuilder _text = new();
+
+		public bool IsEmpty => _text.Length == 0;
+
+		public void MoveTo( double x, double y ) => Command( 'M' ).Point( x, y );
+		public void LineTo( double x, double y ) => Command( 'L' ).Point( x, y );
+		public void Close() => Command( 'Z' );
+
+		public void Rectangle( double x, double y, double w, double h )
+		{
+			MoveTo( x, y );
+			LineTo( x + w, y );
+			LineTo( x + w, y + h );
+			LineTo( x, y + h );
+			Close();
+		}
+
+		/// <summary>The shape, or null when nothing was added.</summary>
+		public Geometry? ToGeometry() => IsEmpty ? null : Parse( _text.ToString() );
+
+		private PathMarkup Command( char c )
+		{
+			if( _text.Length > 0 )
+				_text.Append( ' ' );
+			_text.Append( c );
+			return this;
+		}
+
+		private PathMarkup Point( double x, double y )
+		{
+			_text.Append( System.Globalization.CultureInfo.InvariantCulture, $" {x:0.##},{y:0.##}" );
+			return this;
+		}
+
+		private static Geometry Parse( string markup )
+#if WINDOWS
+			=> (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue( typeof( Geometry ), markup );
+#else
+			=> markup;
+#endif
 	}
 
 	// ------------------------------------------------------------------ colors

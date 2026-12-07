@@ -250,34 +250,7 @@ public static unsafe partial class CrossPlatformCredentialManager
 		byte[] plainBytes = Encoding.UTF8.GetBytes( plainText );
 		try
 		{
-			DataBlob dataIn = default;
-			DataBlob entropyBlob = default;
-			DataBlob dataOut = default;
-			fixed( byte* pPlain = plainBytes )
-			fixed( byte* pEntropy = Entropy )
-			{
-				dataIn.cbData = (uint)plainBytes.Length;
-				dataIn.pbData = (IntPtr)pPlain;
-				entropyBlob.cbData = (uint)Entropy.Length;
-				entropyBlob.pbData = (IntPtr)pEntropy;
-				const uint CRYPTPROTECT_UI_FORBIDDEN = 0x1;
-				if( CryptProtectData( ref dataIn, IntPtr.Zero, ref entropyBlob, IntPtr.Zero, IntPtr.Zero, CRYPTPROTECT_UI_FORBIDDEN, out dataOut ) )
-				{
-					try
-					{
-						byte[] result = new byte[ DpapiHeader.Length + (int)dataOut.cbData ];
-						Buffer.BlockCopy( DpapiHeader, 0, result, 0, DpapiHeader.Length );
-						if( dataOut.cbData > 0 )
-							Marshal.Copy( dataOut.pbData, result, DpapiHeader.Length, (int)dataOut.cbData );
-						return result;
-					}
-					finally
-					{
-						if( dataOut.pbData != IntPtr.Zero )
-							_ = LocalFree( dataOut.pbData );
-					}
-				}
-			}
+			return [ .. DpapiHeader, .. ProtectedData.Protect( plainBytes, Entropy, DataProtectionScope.CurrentUser ) ];
 		}
 		catch
 		{
@@ -294,36 +267,14 @@ public static unsafe partial class CrossPlatformCredentialManager
 	{
 		if( cipherText.IsEmpty )
 			throw new CryptographicException( "Empty DPAPI credential payload." );
-		byte[] cipherCopy = cipherText.ToArray();
-		DataBlob dataIn = default;
-		DataBlob entropyBlob = default;
-		DataBlob dataOut = default;
-		fixed( byte* pCipher = cipherCopy )
-		fixed( byte* pEntropy = Entropy )
+		byte[] plainBytes = ProtectedData.Unprotect( cipherText.ToArray(), Entropy, DataProtectionScope.CurrentUser );
+		try
 		{
-			dataIn.cbData = (uint)cipherCopy.Length;
-			dataIn.pbData = (IntPtr)pCipher;
-			entropyBlob.cbData = (uint)Entropy.Length;
-			entropyBlob.pbData = (IntPtr)pEntropy;
-			const uint CRYPTPROTECT_UI_FORBIDDEN = 0x1;
-			if( !CryptUnprotectData( ref dataIn, IntPtr.Zero, ref entropyBlob, IntPtr.Zero, IntPtr.Zero, CRYPTPROTECT_UI_FORBIDDEN, out dataOut ) )
-				throw new CryptographicException( Marshal.GetLastPInvokeError() );
-			try
-			{
-				if( dataOut.cbData > int.MaxValue )
-					throw new CryptographicException( "Invalid DPAPI payload size." );
-				return dataOut.cbData == 0
-					? string.Empty
-					: Encoding.UTF8.GetString( (byte*)dataOut.pbData, (int)dataOut.cbData );
-			}
-			finally
-			{
-				if( dataOut.pbData != IntPtr.Zero )
-				{
-					NativeMemory.Clear( (void*)dataOut.pbData, dataOut.cbData );
-					_ = LocalFree( dataOut.pbData );
-				}
-			}
+			return Encoding.UTF8.GetString( plainBytes );
+		}
+		finally
+		{
+			Array.Clear( plainBytes );
 		}
 	}
 
@@ -353,38 +304,6 @@ public static unsafe partial class CrossPlatformCredentialManager
 		}
 	}
 
-	[StructLayout( LayoutKind.Sequential )]
-	private struct DataBlob
-	{
-		public uint cbData;
-		public IntPtr pbData;
-	}
-
-	[LibraryImport( "crypt32.dll", SetLastError = true )]
-	[return: MarshalAs( UnmanagedType.Bool )]
-	private static partial bool CryptProtectData(
-		ref DataBlob pDataIn,
-		IntPtr szDataDescr,
-		ref DataBlob pOptionalEntropy,
-		IntPtr pvReserved,
-		IntPtr pPromptStruct,
-		uint dwFlags,
-		out DataBlob pDataOut );
-
-	[LibraryImport( "crypt32.dll", SetLastError = true )]
-	[return: MarshalAs( UnmanagedType.Bool )]
-	private static partial bool CryptUnprotectData(
-		ref DataBlob pDataIn,
-		IntPtr ppszDataDescr,
-		ref DataBlob pOptionalEntropy,
-		IntPtr pvReserved,
-		IntPtr pPromptStruct,
-		uint dwFlags,
-		out DataBlob pDataOut );
-
-	[LibraryImport( "kernel32.dll" )]
-	private static partial IntPtr LocalFree( IntPtr hMem );
-
 	[LibraryImport( "advapi32.dll", StringMarshalling = StringMarshalling.Utf16 )]
 	private static partial uint SetNamedSecurityInfoW(
 		string pObjectName,
@@ -401,27 +320,18 @@ public static unsafe partial class CrossPlatformCredentialManager
 
 	internal static byte[] Encrypt( string plainText )
 	{
-		byte[] data = Encoding.UTF8.GetBytes( plainText );
-		using var aes = Aes.Create();
+		using Aes aes = Aes.Create();
 		aes.Key = AesKey;
 		aes.GenerateIV();
-		using var encryptor = aes.CreateEncryptor( aes.Key, aes.IV );
-		byte[] encryptedData = encryptor.TransformFinalBlock( data, 0, data.Length );
-		byte[] result = new byte[ aes.IV.Length + encryptedData.Length ];
-		Buffer.BlockCopy( aes.IV, 0, result, 0, aes.IV.Length );
-		Buffer.BlockCopy( encryptedData, 0, result, aes.IV.Length, encryptedData.Length );
-		return result;
+		byte[] iv = aes.IV;
+		return [ .. iv, .. aes.EncryptCbc( Encoding.UTF8.GetBytes( plainText ), iv ) ];
 	}
 
 	internal static string Decrypt( byte[] encrypted )
 	{
-		using var aes = Aes.Create();
+		using Aes aes = Aes.Create();
 		aes.Key = AesKey;
-		byte[] iv = new byte[ aes.BlockSize / 8 ];
-		Buffer.BlockCopy( encrypted, 0, iv, 0, iv.Length );
-		aes.IV = iv;
-		using var decryptor = aes.CreateDecryptor( aes.Key, aes.IV );
-		byte[] decrypted = decryptor.TransformFinalBlock( encrypted, iv.Length, encrypted.Length - iv.Length );
-		return Encoding.UTF8.GetString( decrypted );
+		int ivLength = aes.BlockSize / 8;
+		return Encoding.UTF8.GetString( aes.DecryptCbc( encrypted.AsSpan( ivLength ), encrypted.AsSpan( 0, ivLength ) ) );
 	}
 }

@@ -1,0 +1,159 @@
+using HackPDM.Core.Configuration;
+using HackPDM.Core.Odoo;
+using HackPDM.Core.Pdm;
+using HackPDM.Core.Services;
+
+namespace HackPDM.Core.Automation;
+
+/// <summary>Outcome of a tracked PDM operation as reported by the host's operation reporter.</summary>
+public sealed record OperationOutcome( bool CompletedWithoutErrors, bool HadErrors, bool WasCancelled );
+
+/// <summary>The services the UI-independent commands run against. The desktop app passes its composition-root instances.</summary>
+public sealed class CoreAutomationServices
+{
+	public required Func<IPdmWorkflowService> Workflow { get; init; }
+	public IEntryDetailsService EntryDetails { get; init; } = new EntryDetailsService();
+	public IEntrySearchService Search { get; init; } = new EntrySearchService();
+	public IDirectoryTreeService DirectoryTree { get; init; } = new DirectoryTreeService();
+	public IEntryListService EntryList { get; init; } = new EntryListService();
+	public IEntryFileService EntryFiles { get; init; } = new EntryFileService();
+	public ISettingsProvider? Settings { get; init; }
+	public LoginSession? Session { get; init; }
+
+	/// <summary>
+	/// Runs a workflow call inside the host's operation tracking (status window, error/cancel capture).
+	/// Default: runs it and reports success unless it throws.
+	/// </summary>
+	public Func<Func<Task>, Task<OperationOutcome>> TrackOperation { get; init; } = static async op =>
+	{
+		await op().ConfigureAwait( false );
+		return new OperationOutcome( true, false, false );
+	};
+
+	/// <summary>Cancels the currently tracked PDM operation without raising confirmation UI (used when an automation token cancels).</summary>
+	public Action? CancelOperation { get; init; }
+
+	/// <summary>Called after an operation that changed server or vault state, so open views can refresh.</summary>
+	public Action? AfterStateChange { get; init; }
+}
+
+/// <summary>
+/// Registers the commands that need no UI: raw Odoo access, PDM workflows, entries, search, dependency graph,
+/// paths, settings and logs.
+/// </summary>
+public static partial class CoreAutomationCommands
+{
+	private const AutomationHints Read = AutomationHints.ReadOnly | AutomationHints.Idempotent;
+	private const AutomationHints OdooRead = Read | AutomationHints.OpenWorld | AutomationHints.RequiresLogin;
+	private const AutomationHints OdooWrite = AutomationHints.OpenWorld | AutomationHints.RequiresLogin;
+
+	private const string DialogsArgDescription =
+		"How dialogs raised by the operation are handled: 'auto_ok' (default; OK-only notices are answered, questions are shown and must be answered with dialogs.respond), "
+		+ "'auto_accept' (answer Yes/OK to everything), 'auto_decline' (answer No/Cancel to everything), 'show' (show all; answer each with dialogs.respond).";
+
+	public static void Register( AutomationRegistry registry, CoreAutomationServices services )
+	{
+		RegisterSession( registry, services );
+		RegisterOdoo( registry );
+		RegisterPdm( registry, services );
+		RegisterDirectoriesAndEntries( registry, services );
+		RegisterSearchAndGraph( registry, services );
+		RegisterPathsSettingsLogs( registry, services );
+	}
+
+	/// <summary>
+	/// Runs a workflow call with the requested dialog policy and the host's operation tracking, and returns the outcome
+	/// together with the status log lines and dialogs it produced.
+	/// </summary>
+	public static async Task<object> RunOperationAsync(
+		AutomationArgs a,
+		AutomationContext ctx,
+		CoreAutomationServices services,
+		Func<Task> operation,
+		object? subject,
+		CancellationToken token = default )
+	{
+		token.ThrowIfCancellationRequested();
+		AutomationDialogMode mode = AutomationDialogScope.TryParseMode( a.String( "dialogs" ), out AutomationDialogMode parsed ) ? parsed : AutomationDialogMode.AutoOk;
+		List<CapturedDialog> dialogs = [];
+		long startSeq = ctx.Registry.Events.LastSequence;
+		ctx.Emit( "operation.started", subject );
+		OperationOutcome outcome = new( false, false, false );
+		string? error = null;
+		bool cancelledByToken = false;
+		int cancelInvoked = 0;
+		void TriggerCancel()
+		{
+			if( Interlocked.Exchange( ref cancelInvoked, 1 ) == 0 )
+				services.CancelOperation?.Invoke();
+		}
+		try
+		{
+			using( AutomationDialogScope.Begin( mode, dialogs ) )
+			{
+				try
+				{
+					using CancellationTokenRegistration cancelReg = token.Register( static cb => ( (Action)cb! )(), (Action)TriggerCancel );
+					outcome = await services.TrackOperation( operation ).WaitAsync( token ).ConfigureAwait( false );
+				}
+				catch( OperationCanceledException ) when( token.IsCancellationRequested )
+				{
+					TriggerCancel();
+					cancelledByToken = true;
+					outcome = new OperationOutcome( false, false, true );
+					throw;
+				}
+				catch( OperationCanceledException )
+				{
+					outcome = new OperationOutcome( false, false, true );
+				}
+				catch( Exception e )
+				{
+					error = e.Message;
+					outcome = new OperationOutcome( false, true, false );
+				}
+			}
+			try { services.AfterStateChange?.Invoke(); }
+			catch { }
+			var log = ctx.Registry.Events.Since( startSeq, 500, "status.log" ).Select( e => e.Payload ).ToList();
+			return new
+			{
+				completedWithoutErrors = outcome.CompletedWithoutErrors && error is null,
+				hadErrors = outcome.HadErrors || error is not null,
+				cancelled = outcome.WasCancelled,
+				error,
+				subject,
+				dialogs = dialogs.Select( d => new { d.Caption, d.Message, buttons = d.Buttons.ToString(), autoAnswer = d.AutoAnswer?.ToString() } ).ToList(),
+				log,
+			};
+		}
+		finally
+		{
+			ctx.Emit( "operation.completed", new
+			{
+				completedWithoutErrors = !cancelledByToken && outcome.CompletedWithoutErrors && error is null,
+				WasCancelled = cancelledByToken || outcome.WasCancelled,
+				error,
+			} );
+		}
+	}
+
+	private static T Unwrap<T>( Result<T> result )
+		=> result.Ok ? result.Value! : throw new AutomationException( AutomationErrorCodes.ServerError, result.Error );
+
+	public static object EntryToJson( EntryRow e )
+		=> new
+		{
+			id = e.Id,
+			name = e.Name,
+			status = e.StatusText,
+			checkout = e.Checkout?.name,
+			size = e.Size,
+			type = e.Type,
+			category = e.Category?.name,
+			localDate = e.LocalDate,
+			remoteDate = e.RemoteDate,
+			latestVersionId = e.LatestId,
+			fullName = e.FullName,
+		};
+}

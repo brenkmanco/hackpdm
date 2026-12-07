@@ -1,170 +1,189 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <Page
-    x:Class="HackPDM.Settings.OdooFileTypeManagerView"
-    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:rep="using:HackPDM.Core.Services"
-    xmlns:tv="using:WinUI.TableView"
-    Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
-    mc:Ignorable="d">
+	x:Class="HackPDM.Settings.OdooFileTypeManagerView"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	xmlns:pp="urn:wyrmpdm:penpot-sync"
+	xmlns:rep="using:HackPDM.Core.Services"
+	xmlns:tv="using:WinUI.TableView"
+	Background="{ThemeResource BackgroundBrush}"
+	mc:Ignorable="d pp">
+	<!--
+		File Types & Filters window (File Manager → Tools), on the shared Material styles: a page header, a filter
+		row (outlined text field + Refresh), the two lists as tabs in an outlined pane, and a footer with the counts
+		and Close. Its Penpot frames ("File Types — Light" / "— Dark") are owed; the pp:Id markers are ready for the
+		link (see design/README.md).
+	-->
+	<Page.Resources>
+		<Style x:Key="FileTypeCellTextStyle" BasedOn="{StaticResource BodyMedium}" TargetType="TextBlock">
+						<Setter Property="VerticalAlignment" Value="Center" />
+			<Setter Property="TextTrimming" Value="CharacterEllipsis" />
+		</Style>
+	</Page.Resources>
 
-    <Grid Padding="16" RowSpacing="12">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
+	<Grid Padding="24,20,24,16" RowSpacing="16">
+		<Grid.RowDefinitions>
+			<RowDefinition Height="Auto" />
+			<RowDefinition Height="Auto" />
+			<RowDefinition Height="*" />
+			<RowDefinition Height="Auto" />
+		</Grid.RowDefinitions>
 
-        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="12">
-            <StackPanel Spacing="2">
-                <TextBlock
-                    FontSize="20"
-                    FontWeight="SemiBold"
-                    Text="Registered File Types &amp; Filters" />
-                <TextBlock
-                    FontSize="12"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="{x:Bind ViewModel.PolicySummaryText, Mode=OneWay}" />
-            </StackPanel>
+		<StackPanel Spacing="4">
+			<TextBlock
+				pp:Id="fileTypes.title"
+				Style="{StaticResource HeadlineSmall}"
+				Text="File Types &amp; Filters" />
+			<TextBlock
+				Foreground="{ThemeResource OnSurfaceVariantBrush}"
+				Style="{StaticResource BodyMedium}"
+				Text="{x:Bind ViewModel.PolicySummaryText, Mode=OneWay}"
+				TextWrapping="Wrap" />
+			<TextBlock
+				Style="{StaticResource HackCaptionStyle}"
+				Text="Read-only view of server file types and ignore filters; manage rules in Odoo."
+				TextWrapping="Wrap" />
+		</StackPanel>
 
-            <StackPanel
-                Grid.Column="1"
-                VerticalAlignment="Center"
-                Orientation="Horizontal"
-                Spacing="8">
-                <TextBox
-                    Width="260"
-                    PlaceholderText="Filter types or patterns…"
-                    Text="{x:Bind ViewModel.FilterQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                <ProgressRing
-                    Width="20"
-                    Height="20"
-                    VerticalAlignment="Center"
-                    IsActive="{x:Bind ViewModel.IsRefreshing, Mode=OneWay}" />
-                <Button
-                    Command="{x:Bind ViewModel.RefreshCommand}"
-                    Content="Refresh" />
-            </StackPanel>
-        </Grid>
+		<Grid
+			pp:Id="fileTypes.filterRow"
+			Grid.Row="1"
+			ColumnSpacing="12">
+			<Grid.ColumnDefinitions>
+				<ColumnDefinition Width="*" MaxWidth="480" />
+				<ColumnDefinition Width="*" />
+				<ColumnDefinition Width="Auto" />
+				<ColumnDefinition Width="Auto" />
+			</Grid.ColumnDefinitions>
+			<TextBox
+				HorizontalAlignment="Stretch"
+				Header="Filter"
+				PlaceholderText="Types, categories or patterns…"
+				Style="{StaticResource OutlinedTextBoxStyle}"
+				Text="{x:Bind ViewModel.FilterQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+			<ProgressRing
+				Grid.Column="2"
+				Width="20"
+				Height="20"
+				VerticalAlignment="Center"
+				IsActive="{x:Bind ViewModel.IsRefreshing, Mode=OneWay}" />
+			<Button
+				Grid.Column="3"
+				VerticalAlignment="Center"
+				Command="{x:Bind ViewModel.RefreshCommand}"
+				Style="{StaticResource OutlinedButtonStyle}">
+				<StackPanel Orientation="Horizontal" Spacing="8">
+					<FontIcon FontSize="16" Glyph="&#xE72C;" />
+					<TextBlock Text="Refresh" />
+				</StackPanel>
+			</Button>
+		</Grid>
 
-        <TabView
-            Grid.Row="1"
-            IsAddTabButtonVisible="False">
-            <TabViewItem
-                Header="{x:Bind ViewModel.TypesTabHeader, Mode=OneWay}"
-                IsClosable="False">
-                <tv:TableView
-                    AutoGenerateColumns="False"
-                    IsReadOnly="True"
-                    ItemsSource="{x:Bind ViewModel.FilteredTypes, Mode=OneWay}">
-                    <tv:TableView.Columns>
-                        <tv:TableViewTemplateColumn Width="115" Header="Extension" SortMemberPath="Extension">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:FileTypeRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind Extension}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
-                        <tv:TableViewTemplateColumn Width="170" Header="Category" SortMemberPath="Category">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:FileTypeRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind Category}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
-                        <tv:TableViewTemplateColumn Width="220" Header="Regex" SortMemberPath="RegEx">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:FileTypeRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind RegEx}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
-                        <tv:TableViewTemplateColumn Width="*" Header="Description" SortMemberPath="Description">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:FileTypeRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind Description}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
-                    </tv:TableView.Columns>
-                </tv:TableView>
-            </TabViewItem>
+		<Border
+			pp:Id="fileTypes.lists"
+			Grid.Row="2"
+			BorderThickness="{StaticResource HackPanelBorderThickness}"
+			CornerRadius="{StaticResource HackPanelCornerRadius}"
+			Style="{StaticResource HackPaneOutlinedStyle}">
+			<TabView
+				Margin="8,0,8,8"
+				IsAddTabButtonVisible="False"
+				TabWidthMode="SizeToContent">
+				<TabViewItem Header="{x:Bind ViewModel.TypesTabHeader, Mode=OneWay}" IsClosable="False">
+					<TabViewItem.IconSource>
+						<FontIconSource Glyph="&#xE8A5;" />
+					</TabViewItem.IconSource>
+					<tv:TableView
+						AutoGenerateColumns="False"
+						BorderThickness="0"
+						IsReadOnly="True"
+						ItemsSource="{x:Bind ViewModel.FilteredTypes, Mode=OneWay}">
+						<tv:TableView.Columns>
+							<tv:TableViewTemplateColumn Width="115" Header="Extension" SortMemberPath="Extension">
+								<tv:TableViewTemplateColumn.CellTemplate>
+									<DataTemplate x:DataType="rep:FileTypeRow">
+										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind Extension}" />
+									</DataTemplate>
+								</tv:TableViewTemplateColumn.CellTemplate>
+							</tv:TableViewTemplateColumn>
+							<tv:TableViewTemplateColumn Width="170" Header="Category" SortMemberPath="Category">
+								<tv:TableViewTemplateColumn.CellTemplate>
+									<DataTemplate x:DataType="rep:FileTypeRow">
+										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind Category}" />
+									</DataTemplate>
+								</tv:TableViewTemplateColumn.CellTemplate>
+							</tv:TableViewTemplateColumn>
+							<tv:TableViewTemplateColumn Width="220" Header="Regex" SortMemberPath="RegEx">
+								<tv:TableViewTemplateColumn.CellTemplate>
+									<DataTemplate x:DataType="rep:FileTypeRow">
+										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind RegEx}" />
+									</DataTemplate>
+								</tv:TableViewTemplateColumn.CellTemplate>
+							</tv:TableViewTemplateColumn>
+							<tv:TableViewTemplateColumn Width="*" Header="Description" SortMemberPath="Description">
+								<tv:TableViewTemplateColumn.CellTemplate>
+									<DataTemplate x:DataType="rep:FileTypeRow">
+										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind Description}" />
+									</DataTemplate>
+								</tv:TableViewTemplateColumn.CellTemplate>
+							</tv:TableViewTemplateColumn>
+						</tv:TableView.Columns>
+					</tv:TableView>
+				</TabViewItem>
 
-            <TabViewItem
-                Header="{x:Bind ViewModel.FiltersTabHeader, Mode=OneWay}"
-                IsClosable="False">
-                <tv:TableView
-                    AutoGenerateColumns="False"
-                    IsReadOnly="True"
-                    ItemsSource="{x:Bind ViewModel.FilteredEntryFilters, Mode=OneWay}">
-                    <tv:TableView.Columns>
-                        <tv:TableViewTemplateColumn Width="160" Header="Pattern" SortMemberPath="Proto">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind Proto}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
-                        <tv:TableViewTemplateColumn Width="240" Header="Regular Expression" SortMemberPath="RegEx">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind RegEx}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
-                        <tv:TableViewTemplateColumn Width="*" Header="Description" SortMemberPath="Description">
-                            <tv:TableViewTemplateColumn.CellTemplate>
-                                <DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
-                                    <TextBlock
-                                        Padding="6,0"
-                                        VerticalAlignment="Center"
-                                        Text="{x:Bind Description}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </tv:TableViewTemplateColumn.CellTemplate>
-                        </tv:TableViewTemplateColumn>
-                    </tv:TableView.Columns>
-                </tv:TableView>
-            </TabViewItem>
-        </TabView>
+				<TabViewItem Header="{x:Bind ViewModel.FiltersTabHeader, Mode=OneWay}" IsClosable="False">
+					<TabViewItem.IconSource>
+						<FontIconSource Glyph="&#xE71C;" />
+					</TabViewItem.IconSource>
+					<tv:TableView
+						AutoGenerateColumns="False"
+						BorderThickness="0"
+						IsReadOnly="True"
+						ItemsSource="{x:Bind ViewModel.FilteredEntryFilters, Mode=OneWay}">
+						<tv:TableView.Columns>
+							<tv:TableViewTemplateColumn Width="160" Header="Pattern" SortMemberPath="Proto">
+								<tv:TableViewTemplateColumn.CellTemplate>
+									<DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
+										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind Proto}" />
+									</DataTemplate>
+								</tv:TableViewTemplateColumn.CellTemplate>
+							</tv:TableViewTemplateColumn>
+							<tv:TableViewTemplateColumn Width="240" Header="Regular Expression" SortMemberPath="RegEx">
+								<tv:TableViewTemplateColumn.CellTemplate>
+									<DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
+										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind RegEx}" />
+									</DataTemplate>
+								</tv:TableViewTemplateColumn.CellTemplate>
+							</tv:TableViewTemplateColumn>
+							<tv:TableViewTemplateColumn Width="*" Header="Description" SortMemberPath="Description">
+								<tv:TableViewTemplateColumn.CellTemplate>
+									<DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
+										<TextBlock Style="{StaticResource FileTypeCellTextStyle}" Text="{x:Bind Description}" />
+									</DataTemplate>
+								</tv:TableViewTemplateColumn.CellTemplate>
+							</tv:TableViewTemplateColumn>
+						</tv:TableView.Columns>
+					</tv:TableView>
+				</TabViewItem>
+			</TabView>
+		</Border>
 
-        <Grid Grid.Row="2" ColumnDefinitions="*,Auto">
-            <TextBlock
-                VerticalAlignment="Center"
-                FontSize="12"
-                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                Text="{x:Bind ViewModel.CountSummaryText, Mode=OneWay}" />
-            <Button
-                Grid.Column="1"
-                MinWidth="96"
-                Click="CloseButton_Click"
-                Content="Close" />
-        </Grid>
-    </Grid>
+		<Grid
+			Grid.Row="3"
+			ColumnDefinitions="*,Auto"
+			ColumnSpacing="12">
+			<TextBlock
+				VerticalAlignment="Center"
+				Style="{StaticResource HackCaptionStyle}"
+				Text="{x:Bind ViewModel.CountSummaryText, Mode=OneWay}" />
+			<Button
+				Grid.Column="1"
+				MinWidth="96"
+				Click="CloseButton_Click"
+				Content="Close"
+				Style="{StaticResource FilledButtonStyle}" />
+		</Grid>
+	</Grid>
 </Page>

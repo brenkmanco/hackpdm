@@ -98,10 +98,6 @@ internal sealed class PenpotClient : IDisposable
 		await SendAsync( "update-file", TransitWriter.Encode( body ), "application/transit+json", "application/json", ct );
 	}
 
-	/// <summary>A piece of a large file stored apart from its main data (Penpot's "pointer map" feature).</summary>
-	public async Task<JsonNode?> GetFileFragmentAsync( Guid fileId, Guid fragmentId, CancellationToken ct = default )
-		=> ( await CallAsync( "get-file-fragment", new { fileId, fragmentId }, ct ) )?[ "content" ];
-
 	private static string Describe( string method, HttpStatusCode status, string body )
 	{
 		string detail = body.Length > 400 ? body[ ..400 ] + "…" : body;

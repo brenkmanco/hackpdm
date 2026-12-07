@@ -1,4 +1,7 @@
-from odoo import models, fields, api
+from odoo import api, fields, models
+
+from . import hp_guard
+
 
 class hp_category(models.Model):
     _name = 'hp.category'
@@ -25,6 +28,19 @@ class hp_category(models.Model):
         string='track depends',
     )
 
+    @api.model_create_multi
+    def create(self, vals_list):
+        hp_guard.require_admin(self.env, "create hp.category")
+        return super().create(vals_list)
+
+    def write(self, vals):
+        hp_guard.require_admin(self.env, "write hp.category")
+        return super().write(vals)
+
+    def unlink(self):
+        hp_guard.require_admin(self.env, "unlink hp.category")
+        return super().unlink()
+
 
 class hp_category_property(models.Model):
     _name = 'hp.category.property'
@@ -39,3 +55,16 @@ class hp_category_property(models.Model):
         comodel_name='hp.property',
         string='property',
     )
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        hp_guard.require_admin(self.env, "create hp.category.property")
+        return super().create(vals_list)
+
+    def write(self, vals):
+        hp_guard.require_admin(self.env, "write hp.category.property")
+        return super().write(vals)
+
+    def unlink(self):
+        hp_guard.require_admin(self.env, "unlink hp.category.property")
+        return super().unlink()

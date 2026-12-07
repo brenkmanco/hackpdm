@@ -33,4 +33,31 @@
     <ProjectReference Include="..\HackPDM.Core\HackPDM.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\HackPDM\Common\AppSettingsBackend.cs" Link="LinkedClient\AppSettingsBackend.cs" />
+    <Compile Include="..\HackPDM\Common\WindowPresetPolicy.cs" Link="LinkedClient\WindowPresetPolicy.cs" />
+    <Compile Include="..\HackPDM\Common\DialogPolicy.cs" Link="LinkedClient\DialogPolicy.cs" />
+    <Compile Include="..\HackPDM\Themes\ThemeLogic.cs" Link="LinkedClient\ThemeLogic.cs" />
+    <Compile Include="..\HackPDM\Graph\GraphViewLogic.cs" Link="LinkedClient\GraphViewLogic.cs" />
+    <Compile Include="..\HackPDM\Login\ProfileStatusLogic.cs" Link="LinkedClient\ProfileStatusLogic.cs" />
+    <Compile Include="..\HackPDM\Login\UpdatePolicyLogic.cs" Link="LinkedClient\UpdatePolicyLogic.cs" />
+    <Compile Include="..\HackPDM\Settings\OdooFileTypeLogic.cs" Link="LinkedClient\OdooFileTypeLogic.cs" />
+    <Compile Include="..\HackPDM\Settings\HackSettingsLogic.cs" Link="LinkedClient\HackSettingsLogic.cs" />
+    <Compile Include="..\HackPDM\Settings\OdooSettingsLogic.cs" Link="LinkedClient\OdooSettingsLogic.cs" />
+    <Compile Include="..\HackPDM\Common\TreeBranchGeometry.cs" Link="LinkedClient\TreeBranchGeometry.cs" />
+    <Compile Include="..\HackPDM\Common\EntrySelectionLogic.cs" Link="LinkedClient\EntrySelectionLogic.cs" />
+    <Compile Include="..\HackPDM\FileManager\WorkspaceLayoutPolicy.cs" Link="LinkedClient\WorkspaceLayoutPolicy.cs" />
+    <Compile Include="..\HackPDM\FileManager\EntryColumnLayoutPolicy.cs" Link="LinkedClient\EntryColumnLayoutPolicy.cs" />
+    <Compile Include="..\HackPDM\FileManager\SelectionRangePlanner.cs" Link="LinkedClient\SelectionRangePlanner.cs" />
+    <Compile Include="..\HackPDM\FileManager\FolderBadgePolicy.cs" Link="LinkedClient\FolderBadgePolicy.cs" />
+    <Compile Include="..\HackPDM\FileManager\DirectoryTreePlan.cs" Link="LinkedClient\DirectoryTreePlan.cs" />
+    <Compile Include="..\HackPDM\FileManager\WatcherBatchPolicy.cs" Link="LinkedClient\WatcherBatchPolicy.cs" />
+    <Compile Include="..\HackPDM\FileManager\EntryListPresentationLogic.cs" Link="LinkedClient\EntryListPresentationLogic.cs" />
+    <Compile Include="..\HackPDM\FileManager\FileManagerActionPolicy.cs" Link="LinkedClient\FileManagerActionPolicy.cs" />
+    <Compile Include="..\HackPDM\Status\LogDrainBuffer.cs" Link="LinkedClient\LogDrainBuffer.cs" />
+    <Compile Include="..\HackPDM\Status\TransferProgressModel.cs" Link="LinkedClient\TransferProgressModel.cs" />
+    <Compile Include="..\HackPDM\Search\SearchQueryLogic.cs" Link="LinkedClient\SearchQueryLogic.cs" />
+    <Compile Include="..\HackPDM\Automation\ViewModelDiscoveryPolicy.cs" Link="LinkedClient\ViewModelDiscoveryPolicy.cs" />
+  </ItemGroup>
+
 </Project>

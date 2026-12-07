@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+	x:Class="HackPDM.Settings.AccessibilitySettingsView"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	Background="{ThemeResource BackgroundBrush}"
+	mc:Ignorable="d">
+	<!--
+		Settings → Accessibility: text size, contrast and row spacing. Everything applies at once in every open window
+		and is saved right away. Rows grow with the text, and cards stack their parts vertically, so nothing here
+		overlaps or clips at Extra large. Same card pattern as Settings → Status.
+	-->
+	<ScrollViewer>
+		<StackPanel
+			MaxWidth="820"
+			Margin="24,20"
+			HorizontalAlignment="Left"
+			Spacing="16">
+			<StackPanel Spacing="4">
+				<TextBlock Style="{StaticResource TitleLarge}" Text="Accessibility" />
+				<TextBlock
+					Foreground="{ThemeResource OnSurfaceVariantBrush}"
+					Style="{StaticResource BodyMedium}"
+					Text="Make text and lists easier to read. Changes apply immediately to every open window."
+					TextWrapping="Wrap" />
+			</StackPanel>
+
+			<!--  Text size  -->
+			<Border
+				Padding="20"
+				BorderThickness="{StaticResource HackPanelBorderThickness}"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Style="{StaticResource HackPaneOutlinedStyle}">
+				<StackPanel Spacing="8">
+					<StackPanel Spacing="2">
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Text size" />
+						<TextBlock
+							x:Name="TextSizeCaption"
+							Style="{StaticResource HackCaptionStyle}"
+							Text="Large and Extra large enlarge all text; rows in lists, trees and tables grow to fit. Small makes file lists, trees and tables denser so more rows fit."
+							TextWrapping="Wrap" />
+					</StackPanel>
+					<!--  one choice per line, so the labels never run into each other at any size  -->
+					<RadioButtons
+						x:Name="TextSizeChoices"
+						AutomationProperties.Name="Text size"
+						MaxColumns="1"
+						SelectionChanged="TextSizeChoices_SelectionChanged">
+						<RadioButton Content="Small" Tag="Small" />
+						<RadioButton Content="Medium (default)" Tag="Medium" />
+						<RadioButton Content="Large" Tag="Large" />
+						<RadioButton Content="Extra large" Tag="ExtraLarge" />
+					</RadioButtons>
+				</StackPanel>
+			</Border>
+
+			<!--  High-contrast text  -->
+			<Border
+				Padding="20"
+				BorderThickness="{StaticResource HackPanelBorderThickness}"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Style="{StaticResource HackPaneOutlinedStyle}">
+				<Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+					<StackPanel VerticalAlignment="Center" Spacing="2">
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="High-contrast text" />
+						<TextBlock
+							Style="{StaticResource HackCaptionStyle}"
+							Text="Draws all text in full-strength colors, including secondary text such as captions, column headers and counts, and makes outlines and dividers easier to see. Sizes stay the same."
+							TextWrapping="Wrap" />
+					</StackPanel>
+					<ToggleSwitch
+						x:Name="HighContrastToggle"
+						Grid.Column="1"
+						MinWidth="0"
+						VerticalAlignment="Center"
+						AutomationProperties.Name="High-contrast text"
+						OffContent=""
+						OnContent=""
+						Toggled="HighContrastToggle_Toggled" />
+				</Grid>
+			</Border>
+
+			<!--  Comfortable row spacing  -->
+			<Border
+				Padding="20"
+				BorderThickness="{StaticResource HackPanelBorderThickness}"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Style="{StaticResource HackPaneOutlinedStyle}">
+				<Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+					<StackPanel VerticalAlignment="Center" Spacing="2">
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Comfortable row spacing" />
+						<TextBlock
+							Style="{StaticResource HackCaptionStyle}"
+							Text="Adds space between rows in folder trees, file lists and tables, so each line is easier to follow across the screen. Fewer rows fit at once."
+							TextWrapping="Wrap" />
+					</StackPanel>
+					<ToggleSwitch
+						x:Name="RowSpacingToggle"
+						Grid.Column="1"
+						MinWidth="0"
+						VerticalAlignment="Center"
+						AutomationProperties.Name="Comfortable row spacing"
+						OffContent=""
+						OnContent=""
+						Toggled="RowSpacingToggle_Toggled" />
+				</Grid>
+			</Border>
+		</StackPanel>
+	</ScrollViewer>
+</Page>

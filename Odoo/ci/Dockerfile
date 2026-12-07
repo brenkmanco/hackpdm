@@ -3,9 +3,5 @@
 FROM odoo:16.0
 
 USER root
-RUN pip3 install --no-cache-dir \
-        "numpy<2.1" \
-        "sqlalchemy>=2,<3" \
-        webdavclient3 \
-        python-magic
+RUN pip3 install --no-cache-dir python-magic
 USER odoo

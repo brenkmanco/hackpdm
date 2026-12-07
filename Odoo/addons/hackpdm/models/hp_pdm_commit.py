@@ -3,10 +3,13 @@ from __future__ import annotations
 import logging
 import re
 
+from psycopg2 import OperationalError
+
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, UserError
 
 from . import hp_guard
+from .hp_upload import _remove_file_if_used
 
 def _like_literal(value):
     """value for an =ilike domain that matches only itself (case-insensitively, as Windows and
@@ -56,19 +59,6 @@ class hp_pdm_commit(models.Model):
         string="list of records staged",
     )
 
-    @api.depends('staged_ids')
-    def _compute_total_files(self):
-        for commit in self:
-            commit.progress_total = len(commit.staged_ids)
-
-    @api.depends('committed_at', 'commit_finished_at')
-    def _compute_duration(self):
-        for rec in self:
-            if rec.committed_at and rec.commit_finished_at:
-                rec.duration_seconds = (rec.commit_finished_at - rec.committed_at).total_seconds()
-            else:
-                rec.duration_seconds = 0
-
     def write(self, vals):
         """Writes commit fields; only the commit's creator (or an administrator) may.
 
@@ -116,8 +106,12 @@ class hp_pdm_commit(models.Model):
             UserError: The commit does not exist, or it is already committed.
             AccessError: The commit belongs to another user.
         """
-        if isinstance(rec_id, list):
+        if isinstance(rec_id, (list, tuple)):
+            if not rec_id or not all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in rec_id):
+                raise UserError(f"clear_commit expects a commit id or list of commit ids, got {rec_id!r}")
             rec_id = rec_id[0]
+        elif not isinstance(rec_id, int) or isinstance(rec_id, bool) or rec_id <= 0:
+            raise UserError(f"clear_commit expects a commit id or list of commit ids, got {rec_id!r}")
         record = self.browse([rec_id]).exists()
         if not record:
             raise UserError(f"Commit {rec_id} does not exist.")
@@ -162,8 +156,16 @@ class hp_pdm_commit(models.Model):
         Raises:
             AccessError: A commit belongs to another user.
         """
-        if isinstance(commit_ids, int):
+        if isinstance(commit_ids, int) and not isinstance(commit_ids, bool):
+            if commit_ids <= 0:
+                raise UserError(f"start_commit expects commit id(s), got {commit_ids!r}")
             commit_ids = [commit_ids]
+        elif isinstance(commit_ids, (list, tuple)):
+            if not commit_ids or not all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in commit_ids):
+                raise UserError(f"start_commit expects commit id(s), got {commit_ids!r}")
+            commit_ids = list(commit_ids)
+        else:
+            raise UserError(f"start_commit expects commit id(s), got {commit_ids!r}")
         records = self.browse(commit_ids).exists()
         records._check_commit_owner()
 
@@ -171,17 +173,28 @@ class hp_pdm_commit(models.Model):
             if record.committed or not record.staged_ids:
                 continue
 
+            spool_paths = []
             try:
                 # Savepoint isolates this record and rolls back all its children if it fails
                 with self.env.cr.savepoint():
                     record.write({
                         "committed_at": fields.Datetime.now(),
                     })
-                    record.run_commit_job()
+                    record.with_context(_commit_spool_paths=spool_paths).run_commit_job()
+                dbname = self.env.cr.dbname
+                for upload_id, path in spool_paths:
+                    self.env.cr.postcommit.add(
+                        lambda uid=upload_id, db=dbname, p=path: _remove_file_if_used(db, uid, p)
+                    )
                 logging.info(
                     "PDM commit finalized: commit_id=%s uid=%s node_id=%s",
                     record.id, self.env.uid, record.node_by.id or 0,
                 )
+            except OperationalError as exc:
+                if getattr(exc, "pgcode", None) in ("40001", "40P01", "55P03"):
+                    raise
+                logging.exception("Commit failed for record %s (uid=%s)", record.id, self.env.uid)
+                record.handle_commit_failure(exc)
             except Exception as exc:
                 logging.exception("Commit failed for record %s (uid=%s)", record.id, self.env.uid)
                 record.handle_commit_failure(exc)
@@ -281,18 +294,23 @@ class hp_pdm_commit(models.Model):
         entry_name = payload.get("name")
         dir_id = payload.get("dir_id")
 
-        if not entry_name:
-            raise UserError("Cannot commit an entry without a file name.")
-        if not dir_id:
-            raise UserError(f"Cannot commit '{entry_name}': it is not in a folder.")
+        if not entry_name or not isinstance(entry_name, str):
+            raise UserError("Cannot commit an entry without a valid file name.")
+        if not dir_id or not isinstance(dir_id, int) or isinstance(dir_id, bool) or dir_id <= 0:
+            raise UserError(f"Cannot commit '{entry_name}': invalid folder ID {dir_id!r}.")
 
         # Check: Directory existence and status
         if dir_id:
-            dir_rec = self.env["hp.directory"].browse(dir_id)
-            if not dir_rec.exists():
+            dir_rec = self.env["hp.directory"].browse(dir_id).exists()
+            if not dir_rec:
                 raise UserError(f"Directory with ID {dir_id} for entry '{entry_name}' does not exist.")
-            if dir_rec.deleted:
-                raise UserError(f"Directory '{dir_rec.complete_name}' for entry '{entry_name}' has been deleted.")
+            cur = dir_rec
+            seen = set()
+            while cur and cur.id not in seen:
+                seen.add(cur.id)
+                if cur.deleted:
+                    raise UserError(f"Directory '{cur.complete_name}' for entry '{entry_name}' has been deleted.")
+                cur = cur.parent_id
 
         # Check: Entry name filter check (If / Ft)
         filters = self.env["hp.entry.name.filter"].search([])
@@ -304,6 +322,9 @@ class hp_pdm_commit(models.Model):
                         raise UserError(f"Entry '{entry_name}' matches filter pattern '{desc}' and cannot be committed.")
                 except re.error as e:
                     logging.warning("Invalid regex filter ID %s (%s): %s", flt.id, flt.name_regex, e)
+
+        if not hp_guard.is_pdm_admin(self.env) and self.env["hp.settings"].get_bool("restrict_types"):
+            self.env["hp.entry"]._check_restricted_type(entry_name, payload.get("type_id"))
 
         # Check: Collision check (Lo vs existing)
         if dir_id and entry_name:
@@ -357,6 +378,8 @@ class hp_pdm_commit(models.Model):
         # Check: Deleted check (Dt)
         if entry_rec.deleted:
             raise UserError(f"Cannot commit version: entry '{entry_rec.name}' is marked as deleted (Dt).")
+        if entry_rec._has_deleted_directory():
+            raise UserError(f"Cannot commit version: directory of '{entry_rec.name}' has been deleted.")
 
         # Check: Checkout check (Co vs Cm vs No checkout)
         if entry_rec.checkout_user and entry_rec.checkout_user.id != self.env.uid:
@@ -388,31 +411,86 @@ class hp_pdm_commit(models.Model):
                 f"Cannot create version property: version {staged_version_id} is not one this commit creates."
             )
         payload["version_id"] = resolved_version_id
+        if self.env["hp.settings"].get_bool("restrict_properties"):
+            prop_id = payload.get("prop_id")
+            if not prop_id or not isinstance(prop_id, int) or isinstance(prop_id, bool) or prop_id <= 0:
+                raise UserError("Unknown or missing property (restrict_properties is enabled).")
+            prop = self.env["hp.property"].sudo().browse(prop_id).exists()
+            if not prop or not prop.active:
+                raise UserError(f"Unknown or inactive property ID {prop_id} (restrict_properties is enabled).")
 
     def _handle_version_relationship(self, row, payload: dict, summary_model: dict):
         """Handles staged CAD relationships by linking parent and child versions."""
-        version_info = payload.get("version", {})
+        version_info = payload.get("version") or {}
         parent_staged_id = version_info.get("version_staged_id")
         parent_version_id = summary_model.get("hp.version", {}).get(parent_staged_id)
         dep_path = payload.get("path")
+        dep_windows_name = payload.get("windows_complete_name")
 
-        if parent_version_id and dep_path:
-            parent_version = self.env["hp.version"].browse(parent_version_id)
+        if not parent_version_id:
+            raise UserError(
+                f"Cannot link dependency '{dep_path or ''}': parent version {parent_staged_id!r} was not created."
+            )
+        if not dep_path and not dep_windows_name:
+            logging.warning("commit %s: relationship row %s has no dependency path", self.id, row.id)
+            row.write({"payload": {"complete": False, "skipped": True, "reason": "missing dependency path"}})
+            return
+
+        parent_version = self.env["hp.version"].browse(parent_version_id)
+        child_entry = self.env["hp.entry"]
+        # Exact vault path lookup using the functional lower(windows_complete_name) index;
+        # never fall back to cross-folder basename matching when an explicit vault path was given.
+        if dep_windows_name:
+            self.env["hp.entry"].flush_model(["windows_complete_name", "deleted"])
+            self.env.cr.execute(
+                """
+                SELECT id
+                FROM hp_entry
+                WHERE lower(windows_complete_name) = lower(%s)
+                  AND COALESCE(deleted, false) = false
+                LIMIT 1
+                """,
+                (dep_windows_name,),
+            )
+            hit = self.env.cr.fetchone()
+            if hit:
+                child_entry = self.env["hp.entry"].browse(hit[0])
+        elif dep_path:
             dep_filename = dep_path.replace("\\", "/").split("/")[-1]
-            child_entry = self.env["hp.entry"]
-            # the exact file when the client could place it in the vault; the name alone matched
-            # any file of that name, in any folder
-            dep_windows_name = payload.get("windows_complete_name")
-            if dep_windows_name:
-                child_entry = self.env["hp.entry"].search(
-                    [("windows_complete_name", "=ilike", _like_literal(dep_windows_name)), ("deleted", "=", False)], limit=1)
-            if not child_entry:
-                child_entry = self.env["hp.entry"].search([("name", "=ilike", _like_literal(dep_filename)), ("deleted", "=", False)], limit=1)
-            # a file that references itself (its latest version is the one just created) is no dependency
-            if child_entry and child_entry.latest_version_id and child_entry.latest_version_id != parent_version:
-                # links are fixed for users once committed; this version is the one this commit just created
-                parent_version.sudo().write({"child_ids": [(4, child_entry.latest_version_id.id)]})
-        row.write({"payload": {"complete": True}})
+            if dep_filename:
+                if parent_version.entry_id.dir_id:
+                    child_entry = self.env["hp.entry"].search(
+                        [
+                            ("dir_id", "=", parent_version.entry_id.dir_id.id),
+                            ("name", "=ilike", _like_literal(dep_filename)),
+                            ("deleted", "=", False),
+                        ],
+                        limit=1,
+                    )
+                if not child_entry:
+                    matches = self.env["hp.entry"].search(
+                        [("name", "=ilike", _like_literal(dep_filename)), ("deleted", "=", False)],
+                        limit=2,
+                    )
+                    if len(matches) == 1:
+                        child_entry = matches
+
+        # a file that references itself (its latest version is the one just created) is no dependency
+        if child_entry and child_entry.latest_version_id and child_entry.latest_version_id != parent_version:
+            # links are fixed for users once committed; this version is the one this commit just created
+            parent_version.sudo().write({"child_ids": [(4, child_entry.latest_version_id.id)]})
+            row.write({"payload": {"complete": True}})
+        else:
+            reason = (
+                "self-reference skipped"
+                if (child_entry and child_entry.latest_version_id == parent_version)
+                else "target entry or version not found"
+            )
+            logging.warning(
+                "commit %s: unresolved relationship row %s (parent_version=%s, windows_complete_name=%r, path=%r): %s",
+                self.id, row.id, parent_version_id, dep_windows_name, dep_path, reason,
+            )
+            row.write({"payload": {"complete": False, "skipped": True, "reason": reason}})
 
     def _post_create_version(self, version_rec):
         """Checks the entry in after a new version: the checkout is kept on the version that was
@@ -421,7 +499,7 @@ class hp_pdm_commit(models.Model):
         if entry_rec:
             held = entry_rec.version_ids.filtered(lambda v: v.checkout_user and v != version_rec)
             if held:
-                held.write({"checkout_user": False, "checkout_date": False, "checkout_node": False})
+                held.sudo().write({"checkout_user": False, "checkout_date": False, "checkout_node": False})
 
     @staticmethod
     def _own_fields_only(model, payload: dict):
@@ -467,7 +545,7 @@ class hp_pdm_commit(models.Model):
                 # validated above (a version this commit created); users cannot create them directly
                 model = model.sudo()
             payload = self._own_fields_only(model, payload)
-            payload["commit_id"] = row.commit_id.id if row.commit_id else self.id
+            payload["commit_id"] = self.id
             rec = model.create(payload)
             summary_model.setdefault(target_model, {}).setdefault(row.id, rec.id)
             logging.info("\nCreated record for model %s :: summary: %s\n", target_model, summary_model)
@@ -489,7 +567,6 @@ class hp_pdm_commit(models.Model):
         summary_model = {}
         logging.info("Starting atomic record creation for commit %s", self.id)
         staged = self.staged_ids
-        total = len(staged)
 
         for model_name in self.model_order:
             logging.info("Processing model %s for commit %s", model_name, self.id)

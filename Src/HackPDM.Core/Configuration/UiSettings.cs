@@ -362,14 +362,14 @@ public sealed class WindowSettingsData
 	private static Dictionary<string, WindowConfigData> DefaultPresets() => new()
 	{
 		[ WindowPresetKeys.MainWindow ] = new() { Title = "HackPDM", PositionAndSize = ( 0, 0, 1280, 820 ) },
-		[ WindowPresetKeys.ProfileManager ] = new() { Title = "Profile Manager", PositionAndSize = ( 0, 0, 960, 660 ) },
+		[ WindowPresetKeys.ProfileManager ] = new() { Title = "Profile Manager", PositionAndSize = ( 0, 0, 1000, 600 ) },
 		[ WindowPresetKeys.OdooSettings ] = new() { Title = "Odoo Settings", PositionAndSize = ( 0, 0, 660, 560 ) },
 		[ WindowPresetKeys.OdooSettingsView ] = new() { Title = "Odoo Settings", PositionAndSize = ( 0, 0, 660, 560 ) },
 		[ WindowPresetKeys.HackSettings ] = new() { Title = "Hack Settings", PositionAndSize = ( 0, 0, 620, 340 ) },
 		[ WindowPresetKeys.HackSettingsView ] = new() { Title = "Hack Settings", PositionAndSize = ( 0, 0, 620, 340 ) },
-		[ WindowPresetKeys.ConfigSettings ] = new() { Title = "Configuration Settings", PositionAndSize = ( 0, 0, 960, 800 ) },
-		[ WindowPresetKeys.HackFileManager ] = new() { Title = "Hack File Manager", PositionAndSize = ( 0, 0, 1480, 880 ) },
-		[ WindowPresetKeys.DependencyGraph ] = new() { Title = "Dependency Graph", PositionAndSize = ( 0, 0, 1480, 880 ) },
+		[ WindowPresetKeys.ConfigSettings ] = new() { Title = "Configuration Settings", PositionAndSize = ( 0, 0, 1000, 900 ) },
+		[ WindowPresetKeys.HackFileManager ] = new() { Title = "Hack File Manager", PositionAndSize = ( 0, 0, 1480, 880 ), IsMaximized = true },
+		[ WindowPresetKeys.DependencyGraph ] = new() { Title = "Dependency Graph", PositionAndSize = ( 0, 0, 1480, 880 ), IsMaximized = true },
 		[ WindowPresetKeys.NotLoggedIn ] = new() { Title = "Not Logged In", PositionAndSize = ( 0, 0, 900, 560 ) },
 		[ WindowPresetKeys.MessageBox ] = new() { Title = "Info", PositionAndSize = ( 0, 0, 520, 280 ) },
 		[ WindowPresetKeys.StatusDialogView ] = new() { Title = "Status", PositionAndSize = ( 0, 0, 1180, 700 ) },
@@ -415,6 +415,10 @@ public sealed class WorkspaceLayoutSettings
 	public bool ShowGraphFilesPane { get; set; } = true;
 	public double GraphFoldersWidth { get; set; } = 264;
 	public double GraphFilesWidth { get; set; } = 260;
+	/// <summary>Dependency graph cutoffs (0 = no limit): steps from the selected files, files under each file, and side-branch length off the main trunk.</summary>
+	public int GraphMaxDepth { get; set => field = Math.Clamp( value, 0, 99 ); }
+	public int GraphMaxBreadth { get; set => field = Math.Clamp( value, 0, 999 ); }
+	public int GraphMaxBranchDepth { get; set => field = Math.Clamp( value, 0, 99 ); }
 
 	public FolderDockSide SearchDock
 	{
@@ -464,6 +468,67 @@ public sealed class WorkspaceLayoutSettings
 	}
 }
 
+/// <summary>Settings → Accessibility → Text size. <see cref="Medium"/> is the app's normal size.</summary>
+[JsonConverter( typeof( TextSizeJsonConverter ) )]
+public enum TextSize { Small, Medium, Large, ExtraLarge }
+
+internal sealed class TextSizeJsonConverter() : SafeEnumJsonConverter<TextSize>( TextSize.Medium );
+
+/// <summary>Reading aids from Settings → Accessibility; all apply at once, without a restart.</summary>
+public sealed class AccessibilitySettings
+{
+	/// <summary>Secondary text, icons and outlines drawn in stronger colors (sizes and layout unchanged).</summary>
+	public bool HighContrastText { get; set; }
+
+	/// <summary>Taller rows in the folder tree, entry lists and tables (<see cref="ComfortableRowExtra"/> more each).</summary>
+	public bool ComfortableRowSpacing { get; set; }
+
+	public TextSize TextSize
+	{
+		get;
+		set => field = Enum.IsDefined( value ) ? value : TextSize.Medium;
+	} = TextSize.Medium;
+
+	/// <summary>Pixels a row grows by with <see cref="ComfortableRowSpacing"/> on.</summary>
+	public const double ComfortableRowExtra = 8;
+
+	/// <summary>
+	/// How much all text grows (1 = normal). Applied to every text element by the UI framework's text scaling, which
+	/// grows small text a little more than large text and cannot shrink it, so <see cref="TextSize.Small"/> is 1 here.
+	/// </summary>
+	public static double TextScaleFor( TextSize size ) => size switch
+	{
+		TextSize.Large => 1.25,
+		TextSize.ExtraLarge => 1.5,
+		_ => 1.0,
+	};
+
+	/// <summary>
+	/// Font size change for file lists, trees and tables: <see cref="TextSize.Small"/> makes these dense views smaller
+	/// (other text stays at its normal size); larger sizes come from <see cref="TextScaleFor"/> instead.
+	/// </summary>
+	public static double ListFontDeltaFor( TextSize size ) => size == TextSize.Small ? -2 : 0;
+
+	/// <summary>Row height factor for lists, trees and tables, so rows fit their text at every size.</summary>
+	public static double RowScaleFor( TextSize size ) => size switch
+	{
+		TextSize.Small => 0.9,
+		TextSize.Large => 1.2,
+		TextSize.ExtraLarge => 1.4,
+		_ => 1.0,
+	};
+
+	[JsonIgnore]
+	public double TextScale => TextScaleFor( TextSize );
+
+	[JsonIgnore]
+	public double ListFontDelta => ListFontDeltaFor( TextSize );
+
+	/// <summary>A row's height for its normal (Medium, not comfortable) height under the current settings.</summary>
+	public double RowHeight( double baseHeight )
+		=> Math.Round( baseHeight * RowScaleFor( TextSize ) ) + ( ComfortableRowSpacing ? ComfortableRowExtra : 0 );
+}
+
 [JsonSourceGenerationOptions(
 	PropertyNameCaseInsensitive = true,
 	Converters = [ typeof( ArgbColorJsonConverter ), typeof( Vector4IntJsonConverter ) ] )]
@@ -477,6 +542,7 @@ public sealed class WorkspaceLayoutSettings
 [JsonSerializable( typeof( GroupByField ) )]
 [JsonSerializable( typeof( ThemeSettings ) )]
 [JsonSerializable( typeof( WorkspaceLayoutSettings ) )]
+[JsonSerializable( typeof( AccessibilitySettings ) )]
 internal sealed partial class AppUiConfigJsonContext : JsonSerializerContext;
 
 /// <summary>Unified UI settings section persisted inside <c>settings.json</c> under <c>UiConfig</c>.</summary>
@@ -501,4 +567,7 @@ public sealed class AppUiConfig
 
 	[JsonPropertyName( nameof( WorkspaceLayout ) )]
 	public WorkspaceLayoutSettings WorkspaceLayout { get; set => field = value ?? new(); } = new();
+
+	[JsonPropertyName( nameof( Accessibility ) )]
+	public AccessibilitySettings Accessibility { get; set => field = value ?? new(); } = new();
 }

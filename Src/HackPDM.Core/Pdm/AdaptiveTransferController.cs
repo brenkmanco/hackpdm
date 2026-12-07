@@ -304,8 +304,16 @@ internal sealed class InterleavedDownloadQueue
 			else
 				_inlineAscending.Add( v );
 		}
-		_largeDescending.Sort( static ( a, b ) => ( b.file_size ?? 0 ).CompareTo( a.file_size ?? 0 ) );
-		_inlineAscending.Sort( static ( a, b ) => ( a.file_size ?? 0 ).CompareTo( b.file_size ?? 0 ) );
+		_largeDescending.Sort( static ( a, b ) =>
+		{
+			int sizeCmp = ( b.file_size ?? 0 ).CompareTo( a.file_size ?? 0 );
+			return sizeCmp != 0 ? sizeCmp : ( a.id ?? 0 ).CompareTo( b.id ?? 0 );
+		} );
+		_inlineAscending.Sort( static ( a, b ) =>
+		{
+			int sizeCmp = ( a.file_size ?? 0 ).CompareTo( b.file_size ?? 0 );
+			return sizeCmp != 0 ? sizeCmp : ( a.id ?? 0 ).CompareTo( b.id ?? 0 );
+		} );
 		_inlineLargeIndex = _inlineAscending.Count - 1;
 	}
 

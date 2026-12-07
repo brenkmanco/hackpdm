@@ -19,6 +19,14 @@ public static class DependencyScanner
 	public static Task<(List<HackFile> Files, List<BrokenDependency> Broken)> GetFolderWithDependenciesAsync( string folderPath, CancellationToken token = default )
 		=> Task.Run( () => ScanFolder( folderPath, token ), token );
 
+	private static readonly EnumerationOptions FolderFilesOptions = new()
+	{
+		RecurseSubdirectories = false,
+		IgnoreInaccessible = true,
+		ReturnSpecialDirectories = false,
+		AttributesToSkip = FileAttributes.ReparsePoint,
+	};
+
 	private static (List<HackFile> Files, List<BrokenDependency> Broken) ScanFolder( string folderPath, CancellationToken token )
 	{
 		token.ThrowIfCancellationRequested();
@@ -37,7 +45,7 @@ public static class DependencyScanner
 		IEnumerable<string> paths;
 		try
 		{
-			paths = Directory.EnumerateFiles( folderPath, "*", SearchOption.TopDirectoryOnly );
+			paths = Directory.EnumerateFiles( folderPath, "*", FolderFilesOptions );
 		}
 		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException )
 		{

@@ -1,395 +1,25 @@
 using System;
-using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.IO;
-using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Tests.Characterization;
 using HackPDM.Tests.Core;
+using HackPDM.Tests.Integration;
 using HackPDM.Tests.Mocks;
+
+using static HackPDM.Tests.Operations.JsonRpc;
 
 namespace HackPDM.Tests.Operations;
 
 [Collection( SharedStateCollection.Name )]
 public sealed class RpcAndWorkflowProductionTests
 {
-	#region Mock Odoo loopback server and scoped test fixtures
-
-	internal sealed record RpcCall( string Service, string Method, string? Model, string? ModelMethod, JsonElement Args );
-
-	internal sealed record MockHttpResponse( int StatusCode, string StatusText, string Body, bool CloseConnection = false, bool TruncateBody = false );
-
-	private sealed class MockOdooServer : IAsyncDisposable
-	{
-		private readonly TcpListener _listener = new( IPAddress.Loopback, 0 );
-		private readonly CancellationTokenSource _stop = new();
-		private readonly Task _acceptLoop;
-		private readonly Func<RpcCall, MockHttpResponse> _handler;
-
-		public ConcurrentQueue<RpcCall> Calls { get; } = new();
-
-		public MockOdooServer( Func<RpcCall, object?> jsonResultHandler )
-			: this( call =>
-			{
-				object? payload = jsonResultHandler( call );
-				if( payload is MockHttpResponse raw )
-					return raw;
-				string json = SerializeJsonRpcResult( payload );
-				return new MockHttpResponse( 200, "OK", json );
-			} )
-		{
-		}
-
-		public MockOdooServer( Func<RpcCall, MockHttpResponse> handler )
-		{
-			_handler = handler;
-			_listener.Start();
-			_acceptLoop = AcceptLoopAsync();
-		}
-
-		public string BaseUrl => $"http://127.0.0.1:{( (IPEndPoint)_listener.LocalEndpoint ).Port}";
-
-		private async Task AcceptLoopAsync()
-		{
-			try
-			{
-				while( !_stop.IsCancellationRequested )
-				{
-					TcpClient client = await _listener.AcceptTcpClientAsync( _stop.Token );
-					_ = Task.Run( () => ServeClientAsync( client ), _stop.Token );
-				}
-			}
-			catch( OperationCanceledException ) { }
-			catch( SocketException ) { }
-		}
-
-		private async Task ServeClientAsync( TcpClient client )
-		{
-			using TcpClient owned = client;
-			NetworkStream stream = client.GetStream();
-			byte[] buffer = new byte[ 64 * 1024 ];
-			List<byte> pending = [];
-
-			while( !_stop.IsCancellationRequested )
-			{
-				int headerEnd = -1;
-				int contentLength = 0;
-
-				while( true )
-				{
-					headerEnd = FindHeaderEnd( pending );
-					if( headerEnd >= 0 )
-					{
-						string headers = Encoding.ASCII.GetString( [ .. pending.GetRange( 0, headerEnd ) ] );
-						contentLength = ParseContentLength( headers );
-						int needed = headerEnd + 4 + contentLength;
-						if( pending.Count >= needed )
-							break;
-					}
-
-					int read;
-					try { read = await stream.ReadAsync( buffer, _stop.Token ); }
-					catch { return; }
-					if( read == 0 )
-						return;
-					for( int i = 0; i < read; i++ )
-						pending.Add( buffer[ i ] );
-				}
-
-				int bodyStart = headerEnd + 4;
-				byte[] bodyBytes = [ .. pending.GetRange( bodyStart, contentLength ) ];
-				pending.RemoveRange( 0, bodyStart + contentLength );
-
-				MockHttpResponse response;
-				try
-				{
-					using JsonDocument doc = JsonDocument.Parse( bodyBytes );
-					JsonElement p = doc.RootElement.GetProperty( "params" );
-					string service = p.GetProperty( "service" ).GetString() ?? "";
-					string method = p.GetProperty( "method" ).GetString() ?? "";
-					JsonElement args = p.GetProperty( "args" ).Clone();
-					string? model = service == "object" && args.GetArrayLength() > 3 ? args[ 3 ].GetString() : null;
-					string? modelMethod = service == "object" && args.GetArrayLength() > 4 ? args[ 4 ].GetString() : null;
-					RpcCall call = new( service, method, model, modelMethod, args );
-					Calls.Enqueue( call );
-					response = _handler( call );
-				}
-				catch( Exception ex )
-				{
-					response = new MockHttpResponse( 200, "OK", JsonRpcErrorBody( "ServerError", ex.Message ) );
-				}
-
-				byte[] respBody = Encoding.UTF8.GetBytes( response.Body );
-				int advertisedLength = response.TruncateBody ? respBody.Length + 50 : respBody.Length;
-				string connHeader = response.CloseConnection || response.TruncateBody ? "Connection: close\r\n" : "Connection: keep-alive\r\n";
-				byte[] head = Encoding.ASCII.GetBytes(
-					$"HTTP/1.1 {response.StatusCode} {response.StatusText}\r\nContent-Type: application/json\r\nContent-Length: {advertisedLength}\r\n{connHeader}\r\n" );
-				await stream.WriteAsync( head, _stop.Token );
-				await stream.WriteAsync( respBody, _stop.Token );
-				await stream.FlushAsync( _stop.Token );
-
-				if( response.CloseConnection || response.TruncateBody )
-					return;
-			}
-		}
-
-		private static int FindHeaderEnd( List<byte> bytes )
-		{
-			for( int i = 0; i <= bytes.Count - 4; i++ )
-			{
-				if( bytes[ i ] == '\r' && bytes[ i + 1 ] == '\n' && bytes[ i + 2 ] == '\r' && bytes[ i + 3 ] == '\n' )
-					return i;
-			}
-			return -1;
-		}
-
-		private static int ParseContentLength( string headers )
-		{
-			foreach( string line in headers.Split( "\r\n", StringSplitOptions.RemoveEmptyEntries ) )
-			{
-				if( line.StartsWith( "Content-Length:", StringComparison.OrdinalIgnoreCase )
-					&& int.TryParse( line[ "Content-Length:".Length.. ].Trim(), out int len ) )
-					return len;
-			}
-			return 0;
-		}
-
-		public async ValueTask DisposeAsync()
-		{
-			_stop.Cancel();
-			_listener.Stop();
-			try { await _acceptLoop; } catch { }
-			_stop.Dispose();
-		}
-	}
-
-	private static string SerializeJsonRpcResult( object? result )
-	{
-		using MemoryStream ms = new();
-		using( Utf8JsonWriter writer = new( ms ) )
-		{
-			writer.WriteStartObject();
-			writer.WriteString( "jsonrpc", "2.0" );
-			writer.WriteNull( "id" );
-			writer.WritePropertyName( "result" );
-			WriteValue( writer, result );
-			writer.WriteEndObject();
-		}
-		return Encoding.UTF8.GetString( ms.ToArray() );
-	}
-
-	private static string JsonRpcErrorBody( string name, string message )
-	{
-		using MemoryStream ms = new();
-		using( Utf8JsonWriter writer = new( ms ) )
-		{
-			writer.WriteStartObject();
-			writer.WriteString( "jsonrpc", "2.0" );
-			writer.WriteNull( "id" );
-			writer.WriteStartObject( "error" );
-			writer.WriteNumber( "code", 200 );
-			writer.WriteString( "message", "Odoo Server Error" );
-			writer.WriteStartObject( "data" );
-			writer.WriteString( "name", name );
-			writer.WriteString( "message", message );
-			writer.WriteEndObject();
-			writer.WriteEndObject();
-			writer.WriteEndObject();
-		}
-		return Encoding.UTF8.GetString( ms.ToArray() );
-	}
-
-	private static void WriteValue( Utf8JsonWriter writer, object? value )
-	{
-		switch( value )
-		{
-			case null:
-				writer.WriteNullValue();
-				break;
-			case bool b:
-				writer.WriteBooleanValue( b );
-				break;
-			case string s:
-				writer.WriteStringValue( s );
-				break;
-			case int i:
-				writer.WriteNumberValue( i );
-				break;
-			case long l:
-				writer.WriteNumberValue( l );
-				break;
-			case double d:
-				writer.WriteNumberValue( d );
-				break;
-			case JsonElement je:
-				je.WriteTo( writer );
-				break;
-			case IReadOnlyDictionary<string, object?> roDict:
-				writer.WriteStartObject();
-				foreach( var (k, v) in roDict )
-				{
-					writer.WritePropertyName( k );
-					WriteValue( writer, v );
-				}
-				writer.WriteEndObject();
-				break;
-			case IDictionary dict:
-				writer.WriteStartObject();
-				foreach( DictionaryEntry entry in dict )
-				{
-					writer.WritePropertyName( entry.Key?.ToString() ?? "" );
-					WriteValue( writer, entry.Value );
-				}
-				writer.WriteEndObject();
-				break;
-			case IEnumerable items:
-				writer.WriteStartArray();
-				foreach( object? item in items )
-					WriteValue( writer, item );
-				writer.WriteEndArray();
-				break;
-			default:
-				writer.WriteStringValue( value.ToString() );
-				break;
-		}
-	}
-
-	private sealed class ScopedOdooEnvironment : IDisposable
-	{
-		private readonly HackPDM.Core.Configuration.ISettingsProvider? _prevHackSettings;
-		private readonly string _prevPwaAbs;
-		private readonly string _prevPwaRel;
-		private readonly HackPDM.Core.Configuration.ISettingsProvider? _prevOdooSettings;
-		private readonly string? _prevAddress;
-		private readonly string? _prevPort;
-		private readonly string? _prevDb;
-		private readonly bool _prevHttps;
-		private readonly string? _prevUrl;
-		private readonly string? _prevUser;
-		private readonly string? _prevPass;
-		private readonly int _prevId;
-		private readonly OdooLookupCache _prevLookups;
-		private readonly string _prevTempPath;
-
-		public string Vault { get; }
-		public string TempDir { get; }
-
-		public ScopedOdooEnvironment( string? baseUrl = null )
-		{
-			string root = Path.Combine( Path.GetTempPath(), $"hackpdm-prodtest-{Guid.NewGuid():N}" );
-			Vault = Directory.CreateDirectory( Path.Combine( root, "PWA" ) ).FullName;
-			TempDir = Directory.CreateDirectory( Path.Combine( root, "Temp" ) ).FullName;
-
-			_prevHackSettings = HackDefaults.Instance.SettingsProvider;
-			_prevPwaAbs = HackDefaults.Instance.PwaPathAbsolute;
-			_prevPwaRel = HackDefaults.Instance.PwaPathRelative;
-
-			OdooDefaults odoo = OdooDefaults.Instance;
-			_prevOdooSettings = odoo.Settings;
-			_prevAddress = odoo.OdooAddress;
-			_prevPort = odoo.OdooPort;
-			_prevDb = odoo.OdooDb;
-			_prevHttps = odoo.OdooUseHttps;
-			_prevUrl = odoo.OdooUrl;
-			_prevUser = odoo.OdooUser;
-			_prevPass = odoo.OdooPass;
-			_prevId = odoo.OdooId;
-			_prevLookups = odoo.Lookups;
-			_prevTempPath = PdmConstants.TemporaryPath;
-
-			HackDefaults.Instance.SettingsProvider = new InMemorySettings();
-			HackDefaults.Instance.PwaPathAbsolute = Vault;
-			HackDefaults.Instance.PwaPathRelative = "PWA";
-			PdmConstants.TemporaryPath = TempDir;
-
-			odoo.Settings = new InMemorySettings();
-			odoo.OdooUseHttps = false;
-			odoo.OdooAddress = "127.0.0.1";
-			odoo.OdooPort = "";
-			odoo.OdooUrl = baseUrl;
-			odoo.OdooDb = "testdb";
-			odoo.OdooUser = "alice";
-			odoo.OdooPass = "secret";
-			odoo.OdooId = 10;
-			odoo.Lookups = OdooLookupCache.Empty;
-		}
-
-		public void Dispose()
-		{
-			OdooDefaults odoo = OdooDefaults.Instance;
-			odoo.Settings = _prevOdooSettings;
-			odoo.OdooAddress = _prevAddress;
-			odoo.OdooPort = _prevPort;
-			odoo.OdooDb = _prevDb;
-			odoo.OdooUseHttps = _prevHttps;
-			odoo.OdooUrl = _prevUrl;
-			odoo.OdooUser = _prevUser;
-			odoo.OdooPass = _prevPass;
-			odoo.OdooId = _prevId;
-			odoo.Lookups = _prevLookups;
-
-			HackDefaults.Instance.SettingsProvider = _prevHackSettings;
-			HackDefaults.Instance.PwaPathAbsolute = _prevPwaAbs;
-			HackDefaults.Instance.PwaPathRelative = _prevPwaRel;
-			PdmConstants.TemporaryPath = _prevTempPath;
-
-			try { Directory.Delete( Path.GetDirectoryName( Vault )!, recursive: true ); } catch { }
-		}
-	}
-
-	private sealed class InMemorySettings : HackPDM.Core.Configuration.ISettingsProvider
-	{
-		private readonly ConcurrentDictionary<string, object?> _values = new();
-		public T? Get<T>( string key, T? defaultValue = default )
-			=> _values.TryGetValue( key, out object? v ) && v is T t ? t : defaultValue;
-		public void Set<T>( string key, T value )
-		{
-			if( value is null )
-				_values.TryRemove( key, out _ );
-			else
-				_values[ key ] = value;
-		}
-		public bool Contains( string key ) => _values.ContainsKey( key );
-		public void Remove( string key ) => _values.TryRemove( key, out _ );
-	}
-
-	private sealed class RecordingReporter : IOperationReporter
-	{
-		public ConcurrentQueue<(StatusMessage Status, string Message)> Logs { get; } = new();
-		public ConcurrentQueue<(string Caption, string Message)> Notices { get; } = new();
-		public int Total { get; private set; }
-		public int Processed { get; private set; }
-		public int CompletedCount { get; private set; }
-		public long DownloadedBytes { get; private set; }
-		public long UploadedBytes { get; private set; }
-
-		public void Log( StatusMessage status, string message ) => Logs.Enqueue( ( status, message ) );
-		public void ShowWindow() { }
-		public CancellationTokenSource BeginOperation() => new();
-		public void Cancel() { }
-		public void SetTotal( int total ) => Total = total;
-		public void Advance( int processed, int skipped = 0 ) => Processed += processed + skipped;
-		public void SetProcessed( int processed ) => Processed = processed;
-		public void AddDownloadedBytes( long bytes ) => DownloadedBytes += bytes;
-		public void AddUploadedBytes( long bytes ) => UploadedBytes += bytes;
-		public void Complete() => CompletedCount++;
-		public Task NotifyAsync( string message, string caption = "Status" )
-		{
-			Notices.Enqueue( ( caption, message ) );
-			return Task.CompletedTask;
-		}
-	}
-
-	#endregion
-
 	#region P0 / P1 Odoo Lookup, Login, Transport, and Schema Tests
 
 	[Fact]
@@ -1056,7 +686,62 @@ public sealed class RpcAndWorkflowProductionTests
 
 		bool perm = await DeleteOperations.PermanentDeleteEntry( [ 1 ], log );
 		Assert.True( perm );
-		Assert.Contains( server.Calls, c => c.Model == HpEntry.ModelName && c.ModelMethod == "unlink" );
+		// audit S1-04: one atomic server call, no client-side chain of unlinks
+		Assert.Contains( server.Calls, c => c.Model == HpEntry.ModelName && c.ModelMethod == "permanent_delete" );
+		Assert.DoesNotContain( server.Calls, c => c.ModelMethod == "unlink" );
+	}
+
+	// audit S6-02: a start_commit that fails in transit is not reported as failed while the server finishes it
+	[Fact]
+	public async Task ServerCommit_FailedStartCall_RetriesUntilTheServerReportsTheOutcome()
+	{
+		int starts = 0;
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "start_commit" )
+			{
+				return Interlocked.Increment( ref starts ) == 1
+					? new MockHttpResponse( 502, "Bad Gateway", "upstream timed out" )
+					: new object[] { new Dictionary<string, object?> { [ "id" ] = 900, [ "committed" ] = true, [ "errored" ] = false } };
+			}
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "read" )
+				return new object[] { new Dictionary<string, object?> { [ "id" ] = 900, [ "committed" ] = false, [ "errored" ] = false } };
+			return true;
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		int[] savedDelays = HpPDMCommit.OutcomeRetryDelaysMs;
+		HpPDMCommit.OutcomeRetryDelaysMs = [ 1, 1 ];
+		try
+		{
+			HpPDMCommit commit = new() { id = 900 };
+			(bool committed, string? error) = await commit.ServerCommit();
+			Assert.True( committed, error );
+			Assert.True( commit.committed );
+			Assert.Equal( 2, starts );
+		}
+		finally
+		{
+			HpPDMCommit.OutcomeRetryDelaysMs = savedDelays;
+		}
+	}
+
+	[Fact]
+	public async Task ServerCommit_FailedStartCall_ReportsTheServersErrorOnceDecided()
+	{
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "start_commit" )
+				return new MockHttpResponse( 502, "Bad Gateway", "upstream timed out" );
+			if( call.Model == HpPDMCommit.ModelName && call.ModelMethod == "read" )
+				return new object[] { new Dictionary<string, object?> { [ "id" ] = 901, [ "committed" ] = false, [ "errored" ] = true, [ "message_exception" ] = "duplicate entry" } };
+			return true;
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		HpPDMCommit commit = new() { id = 901 };
+		(bool committed, string? error) = await commit.ServerCommit();
+		Assert.False( committed );
+		Assert.Equal( "duplicate entry", error );
+		Assert.Single( server.Calls, c => c.ModelMethod == "start_commit" );
 	}
 
 	[Fact]
@@ -1209,7 +894,7 @@ public sealed class RpcAndWorkflowProductionTests
 	}
 
 	[Fact]
-	public async Task EntrySearchService_PropertyFilters_QueryHpVersionPropertyEntryId()
+	public async Task EntrySearchService_PropertyFilters_QueryHpVersionPropertyVersionId()
 	{
 		await using MockOdooServer server = new( call =>
 		{
@@ -1217,7 +902,12 @@ public sealed class RpcAndWorkflowProductionTests
 			{
 				return new object[]
 				{
-					new Dictionary<string, object?> { [ "id" ] = 1, [ nameof( HpVersionProperty.entry_id ) ] = new object[] { 55, "Part.sldprt" } },
+					new Dictionary<string, object?>
+					{
+						[ "id" ] = 1,
+						[ nameof( HpVersionProperty.version_id ) ] = new object[] { 101, "v1" },
+						[ nameof( HpVersionProperty.entry_id ) ] = new object[] { 55, "Part.sldprt" },
+					},
 				};
 			}
 			if( call.Model == HpEntry.ModelName && call.ModelMethod == "search_read" )
@@ -1243,7 +933,57 @@ public sealed class RpcAndWorkflowProductionTests
 		SearchRow row = Assert.Single( rows );
 		Assert.Equal( 55, row.Id );
 		RpcCall propCall = Assert.Single( server.Calls, c => c.Model == HpVersionProperty.ModelName );
-		Assert.Contains( nameof( HpVersionProperty.entry_id ), propCall.Args[ 6 ].GetRawText() );
+		Assert.Contains( nameof( HpVersionProperty.version_id ), propCall.Args[ 6 ].GetRawText() );
+		RpcCall entryCall = Assert.Single( server.Calls, c => c.Model == HpEntry.ModelName );
+		Assert.Contains( nameof( HpEntry.latest_version_id ), entryCall.Args[ 5 ].GetRawText() );
+	}
+
+	// audit S4-01: "Local only" must ask the server about the local names themselves, not the typed text with
+	// the selected comparer, or files that are on the server are listed as local-only
+	[Fact]
+	public async Task EntrySearchService_LocalOnly_MatchesServerByLocalNames_WhateverTheComparer()
+	{
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpEntry.ModelName && call.ModelMethod == "search_read" )
+			{
+				return new object[]
+				{
+					new Dictionary<string, object?> { [ "id" ] = 5, [ "name" ] = "bracket-a.sldprt", [ "directory_complete_name" ] = "root / Parts" },
+				};
+			}
+			return Array.Empty<object>();
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		string parts = Path.Combine( env.Vault, "Parts" );
+		Directory.CreateDirectory( parts );
+		File.WriteAllText( Path.Combine( parts, "Bracket-A.sldprt" ), "on the server" );
+		File.WriteAllText( Path.Combine( parts, "Local-B.txt" ), "only here" );
+
+		List<SearchRow> rows = await new EntrySearchService().SearchAsync( new EntrySearchQuery(
+			"-", "=", false, false, LocalOnly: true, 50, [] ) );
+
+		SearchRow row = Assert.Single( rows );
+		Assert.Equal( "Local-B.txt", row.Name );
+		RpcCall lookup = Assert.Single( server.Calls, c => c.Model == HpEntry.ModelName && c.ModelMethod == "search_read" );
+		string domain = lookup.Args[ 5 ].GetRawText();
+		Assert.Contains( "=ilike", domain );
+		Assert.Contains( "Bracket-A.sldprt", domain );
+		Assert.DoesNotContain( "\"-\"", domain );
+	}
+
+	[Fact]
+	public async Task EntrySearchService_LocalOnly_ServerFailure_IsReportedNotTreatedAsNoMatches()
+	{
+		await using MockOdooServer server = new( call =>
+			call.Model == HpEntry.ModelName && call.ModelMethod == "search_read"
+				? new MockHttpResponse( 200, "OK", JsonRpcErrorBody( "AccessError", "denied" ) )
+				: Array.Empty<object>() );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		File.WriteAllText( Path.Combine( env.Vault, "anything.txt" ), "x" );
+
+		await Assert.ThrowsAsync<InvalidOperationException>( () => new EntrySearchService().SearchAsync(
+			new EntrySearchQuery( "", "=", false, false, LocalOnly: true, 50, [] ) ) );
 	}
 
 	[Fact]
@@ -1452,7 +1192,7 @@ public sealed class RpcAndWorkflowProductionTests
 		try
 		{
 			Directory.CreateDirectory( Path.Combine( pwa, "Parts" ) );
-			HackDefaults.Instance.SettingsProvider = new HackPDM.Tests.Integration.InMemorySettingsProvider();
+			HackDefaults.Instance.SettingsProvider = new InMemorySettingsProvider();
 			HackDefaults.Instance.PwaPathAbsolute = pwa;
 
 			string localPath = Path.Combine( pwa, "Parts", "bolt.txt" );

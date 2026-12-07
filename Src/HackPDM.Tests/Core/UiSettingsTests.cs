@@ -53,6 +53,9 @@ public sealed class UiSettingsTests
 		config.Theme.Mode = AppThemeMode.Dark;
 		config.Theme.Dark[ "AccentFillColorDefaultBrush" ] = "#FFF2B134";
 		config.WorkspaceLayout.ApplyPreset( WorkspaceLayoutPreset.RightInspector );
+		config.Accessibility.HighContrastText = true;
+		config.Accessibility.ComfortableRowSpacing = true;
+		config.Accessibility.TextSize = TextSize.ExtraLarge;
 
 		string json = JsonSerializer.Serialize( config, AppUiConfig.JsonOptions );
 		AppUiConfig? parsed = JsonSerializer.Deserialize<AppUiConfig>( json, AppUiConfig.JsonOptions );
@@ -63,6 +66,10 @@ public sealed class UiSettingsTests
 		Assert.Equal( "#FFF2B134", parsed.Theme.Dark[ "AccentFillColorDefaultBrush" ] );
 		Assert.Equal( DetailsDockPosition.Right, parsed.WorkspaceLayout.DetailsDock );
 		Assert.Equal( PreviewDockPlacement.BeforeDetails, parsed.WorkspaceLayout.PreviewPlacement );
+		Assert.True( parsed.Accessibility.HighContrastText );
+		Assert.True( parsed.Accessibility.ComfortableRowSpacing );
+		Assert.Equal( TextSize.ExtraLarge, parsed.Accessibility.TextSize );
+		Assert.Equal( TextSize.Medium, new AccessibilitySettings().TextSize );
 		Assert.Equal( config.EColors.OrangeEntry, parsed.EColors.OrangeEntry );
 		Assert.Equal( config.Win.PresetWindowConfig[ WindowPresetKeys.HackFileManager ].PositionAndSize,
 			parsed.Win.PresetWindowConfig[ WindowPresetKeys.HackFileManager ].PositionAndSize );
@@ -97,7 +104,7 @@ public sealed class UiSettingsTests
 
 		AppUiConfig parsed = JsonSerializer.Deserialize<AppUiConfig>( json, AppUiConfig.JsonOptions )!;
 
-		Assert.Equal( AppThemeMode.Dark, parsed.Theme.Mode );
+		Assert.Equal( AppThemeMode.System, parsed.Theme.Mode );
 		Assert.Null( parsed.Theme.Palette );
 		Assert.Equal( FormName.Default, parsed.Theme.Form );
 		Assert.Equal( EntrySortDirection.Ascending, parsed.ColumnsSettings.GroupBy.SortDirection );
@@ -108,9 +115,9 @@ public sealed class UiSettingsTests
 		Assert.Equal( FolderDockSide.Left, parsed.WorkspaceLayout.SearchDock );
 
 		// Startup preset resolution must succeed without throwing
-		AppPalette appPalette = ThemePresets.Palette( parsed.Theme.EffectivePalette );
+		AppPalette appPalette = ThemePresets.Palette( parsed.Theme.ResolvePalette( systemIsDark: false ) );
 		AppForm appForm = ThemePresets.Form( parsed.Theme.Form );
-		GraphTheme graphTheme = GraphThemes.From( parsed.Theme.EffectivePalette, parsed.Theme.Form );
+		GraphTheme graphTheme = GraphThemes.From( parsed.Theme.ResolvePalette( systemIsDark: false ), parsed.Theme.Form );
 		Assert.NotNull( appPalette );
 		Assert.NotNull( appForm );
 		Assert.NotNull( graphTheme );
@@ -159,10 +166,12 @@ public sealed class UiSettingsTests
 			Dark = null!,
 		};
 
-		Assert.Equal( AppThemeMode.Dark, ts.Mode );
+		Assert.Equal( AppThemeMode.System, ts.Mode );
 		Assert.Null( ts.Palette );
 		Assert.Equal( FormName.Default, ts.Form );
-		Assert.Equal( PaletteName.Dark, ts.EffectivePalette );
+		Assert.True( ts.FollowsSystem );
+		Assert.Equal( PaletteName.Dark, ts.ResolvePalette( systemIsDark: true ) );
+		Assert.Equal( PaletteName.Light, ts.ResolvePalette( systemIsDark: false ) );
 		Assert.NotNull( ts.Light );
 		Assert.NotNull( ts.Dark );
 	}
@@ -206,8 +215,8 @@ public sealed class UiSettingsTests
 		AppUiConfig parsed = JsonSerializer.Deserialize<AppUiConfig>( json, AppUiConfig.JsonOptions )!;
 		var windows = parsed.Win.PresetWindowConfig;
 
-		Assert.Equal( 960, windows[ WindowPresetKeys.ProfileManager ].PositionAndSize.z );
-		Assert.Equal( 660, windows[ WindowPresetKeys.ProfileManager ].PositionAndSize.w );
+		Assert.Equal( 1000, windows[ WindowPresetKeys.ProfileManager ].PositionAndSize.z );
+		Assert.Equal( 600, windows[ WindowPresetKeys.ProfileManager ].PositionAndSize.w );
 		Assert.Equal( 1480, windows[ WindowPresetKeys.HackFileManager ].PositionAndSize.z );
 		Assert.Equal( 880, windows[ WindowPresetKeys.HackFileManager ].PositionAndSize.w );
 		Assert.Equal( 520, windows[ WindowPresetKeys.MessageBox ].PositionAndSize.z );
@@ -283,5 +292,31 @@ public sealed class UiSettingsTests
 		Assert.False( parsed.WorkspaceLayout.ShowGraphFilesPane );
 		Assert.Equal( 0.72, parsed.WorkspaceLayout.StatusTopSplitRatio, 3 );
 		Assert.Equal( 0.38, parsed.WorkspaceLayout.StatusLeftSplitRatio, 3 );
+	}
+
+	[Fact]
+	public void AccessibilitySettings_TextSizesScaleRowsAndText_MediumIsTheNormalSize()
+	{
+		AccessibilitySettings a = new();
+		Assert.Equal( 36, a.RowHeight( 36 ) );
+		Assert.Equal( 1.0, a.TextScale );
+		Assert.Equal( 0, a.ListFontDelta );
+
+		a.ComfortableRowSpacing = true;
+		Assert.Equal( 36 + AccessibilitySettings.ComfortableRowExtra, a.RowHeight( 36 ) );
+
+		double previous = 0;
+		foreach( TextSize size in new[] { TextSize.Small, TextSize.Medium, TextSize.Large, TextSize.ExtraLarge } )
+		{
+			a.TextSize = size;
+			double row = a.RowHeight( 36 );
+			Assert.True( row > previous, $"{size} rows should be taller than the size before" );
+			previous = row;
+		}
+		Assert.True( AccessibilitySettings.TextScaleFor( TextSize.ExtraLarge ) > AccessibilitySettings.TextScaleFor( TextSize.Large ) );
+		Assert.True( AccessibilitySettings.ListFontDeltaFor( TextSize.Small ) < 0 );
+
+		a.TextSize = (TextSize)99;
+		Assert.Equal( TextSize.Medium, a.TextSize );
 	}
 }

@@ -21,6 +21,56 @@ public static class FileOps
 		}
 	}
 
+	/// <summary>Writes <paramref name="bytes"/> to a unique temp file beside <paramref name="path"/>, then moves it over
+	/// <paramref name="path"/>; the temp file is deleted if any step fails. <paramref name="unixMode"/> is applied to the
+	/// temp file before the move.</summary>
+	public static void WriteAtomic( string path, ReadOnlySpan<byte> bytes, bool flushToDisk = false, UnixFileMode? unixMode = null )
+	{
+		string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+		try
+		{
+			using( FileStream stream = new( tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096 ) )
+			{
+				stream.Write( bytes );
+				stream.Flush( flushToDisk );
+			}
+			MoveOver( tempPath, path, unixMode );
+		}
+		catch
+		{
+			TryDelete( tempPath );
+			throw;
+		}
+	}
+
+	/// <inheritdoc cref="WriteAtomic"/>
+	public static async Task WriteAtomicAsync( string path, byte[] bytes, UnixFileMode? unixMode = null, CancellationToken token = default )
+	{
+		string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+		try
+		{
+			FileStream stream = new( tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true );
+			await using( stream.ConfigureAwait( false ) )
+			{
+				await stream.WriteAsync( bytes, token ).ConfigureAwait( false );
+				await stream.FlushAsync( token ).ConfigureAwait( false );
+			}
+			MoveOver( tempPath, path, unixMode );
+		}
+		catch
+		{
+			TryDelete( tempPath );
+			throw;
+		}
+	}
+
+	private static void MoveOver( string tempPath, string path, UnixFileMode? unixMode )
+	{
+		if( unixMode is { } mode && !OperatingSystem.IsWindows() )
+			File.SetUnixFileMode( tempPath, mode );
+		File.Move( tempPath, path, overwrite: true );
+	}
+
 	public static void ClearReadOnlyIfPresent( string path )
 	{
 		if( string.IsNullOrEmpty( path ) || !Path.Exists( path ) )
@@ -43,7 +93,12 @@ public static class FileOps
 			if( !Directory.Exists( directory ) )
 				return;
 			ClearReadOnlyIfPresent( directory );
-			EnumerationOptions opts = new() { RecurseSubdirectories = true, IgnoreInaccessible = true };
+			EnumerationOptions opts = new()
+			{
+				RecurseSubdirectories = true,
+				IgnoreInaccessible = true,
+				AttributesToSkip = FileAttributes.ReparsePoint,
+			};
 			foreach( string entry in Directory.EnumerateFileSystemEntries( directory, "*", opts ) )
 				ClearReadOnlyIfPresent( entry );
 		}
@@ -79,25 +134,16 @@ public static class LocalFileWriter
 		}
 		try
 		{
-			string target = Path.GetFullPath( Path.Combine( dir, file.Name ) );
-			if( !PwaPaths.IsInsideDirectory( target, allowedRoot ) )
+			string rawTarget = Path.Combine( dir, file.Name );
+			if( !PwaPaths.IsInsideDirectory( rawTarget, allowedRoot ) )
 			{
 				HackLogger.Warn( nameof( LocalFileWriter ), $"Refused writing '{file.Name}' outside allowed root '{allowedRoot}'" );
 				return null;
 			}
+			string target = Path.GetFullPath( rawTarget );
 			Directory.CreateDirectory( Path.GetDirectoryName( target )! );
 			FileOps.ClearReadOnlyIfPresent( target );
-			string tempPath = $"{target}.{Guid.NewGuid():N}.tmp";
-			try
-			{
-				File.WriteAllBytes( tempPath, file.FileContents );
-				File.Move( tempPath, target, overwrite: true );
-			}
-			catch
-			{
-				FileOps.TryDelete( tempPath );
-				throw;
-			}
+			FileOps.WriteAtomic( target, file.FileContents );
 
 			file.FullPath = target;
 			file.Info = null;
@@ -151,9 +197,9 @@ public static class LocalFileWriter
 			return null;
 		try
 		{
-			string target = Path.GetFullPath( Path.Combine( dir, name ) );
-			if( PwaPaths.IsInsideDirectory( target, allowedRoot ) )
-				return target;
+			string rawTarget = Path.Combine( dir, name );
+			if( PwaPaths.IsInsideDirectory( rawTarget, allowedRoot ) )
+				return Path.GetFullPath( rawTarget );
 			if( warnOnReject )
 				HackLogger.Warn( nameof( LocalFileWriter ), $"Refused writing '{name}' outside allowed root '{allowedRoot}'" );
 			return null;
@@ -237,7 +283,9 @@ public static class LocalFileWriter
 		if( Path.IsPathRooted( relative ) )
 			return null;
 		string combined = relative.Length == 0 ? file.Name : Path.Combine( relative, file.Name );
-		return PwaPaths.ResolveInsideRoot( rawRoot, combined );
+		if( PwaPaths.ContainsTraversalSegment( combined ) )
+			return null;
+		return PwaPaths.ResolveRelativeInRoot( rawRoot, combined, matchExistingCase: true, allowRoot: false );
 	}
 
 	private static async Task<bool> WriteBytesAtomicAsync( string path, byte[] bytes, CancellationToken token = default )
@@ -246,20 +294,13 @@ public static class LocalFileWriter
 			throw new ArgumentException( "Empty path", nameof( path ) );
 		ArgumentNullException.ThrowIfNull( bytes );
 
-		string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
 		try
 		{
-			FileStream stream = new( tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true );
-			await using( stream.ConfigureAwait( false ) )
-			{
-				await stream.WriteAsync( bytes, token ).ConfigureAwait( false );
-			}
-			File.Move( tempPath, path, overwrite: true );
+			await FileOps.WriteAtomicAsync( path, bytes, token: token ).ConfigureAwait( false );
 			return true;
 		}
 		catch( Exception e ) when( e is UnauthorizedAccessException or IOException )
 		{
-			FileOps.TryDelete( tempPath );
 			HackLogger.Error( nameof( LocalFileWriter ), $"Failed writing '{path}': {e.Message}", e );
 			return false;
 		}

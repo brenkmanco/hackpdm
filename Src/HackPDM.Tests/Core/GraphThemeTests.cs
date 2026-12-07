@@ -27,15 +27,15 @@ public class GraphThemeTests
 	{
 		GraphPalette p = GraphThemes.Palette( name );
 		foreach( NodeKind kind in Enum.GetValues<NodeKind>() )
-			Assert.True( GraphThemes.Contrast( p.HeaderText, p.Header( kind ) ) >= 4.5, $"{name}: header text on {kind}" );
-		Assert.True( GraphThemes.Contrast( p.Text, p.Body ) >= 7, $"{name}: text" );
-		Assert.True( GraphThemes.Contrast( p.SubText, p.Body ) >= 4.5, $"{name}: folder line" );
-		Assert.True( GraphThemes.Contrast( p.Link | 0xFF000000, p.Backdrop ) >= 3, $"{name}: links" );
-		Assert.True( GraphThemes.Contrast( p.LinkHighlight, p.Backdrop ) >= 3, $"{name}: highlighted links" );
-		Assert.True( GraphThemes.Contrast( p.Port, p.Backdrop ) >= 2.5, $"{name}: ports" );
-		Assert.True( GraphThemes.Contrast( p.SelectedBorder, p.Body ) >= 3, $"{name}: selected border" );
-		Assert.True( GraphThemes.Contrast( p.RootBorder, p.Body ) >= 2.5, $"{name}: selected-file border" );
-		Assert.True( GraphThemes.Contrast( p.GridLine, p.Backdrop ) < 1.5, $"{name}: the grid stays in the background" );
+			Assert.True( ThemePresets.Contrast( p.HeaderText, p.Header( kind ) ) >= 4.5, $"{name}: header text on {kind}" );
+		Assert.True( ThemePresets.Contrast( p.Text, p.Body ) >= 7, $"{name}: text" );
+		Assert.True( ThemePresets.Contrast( p.SubText, p.Body ) >= 4.5, $"{name}: folder line" );
+		Assert.True( ThemePresets.Contrast( p.Link | 0xFF000000, p.Backdrop ) >= 3, $"{name}: links" );
+		Assert.True( ThemePresets.Contrast( p.LinkHighlight, p.Backdrop ) >= 3, $"{name}: highlighted links" );
+		Assert.True( ThemePresets.Contrast( p.Port, p.Backdrop ) >= 2.5, $"{name}: ports" );
+		Assert.True( ThemePresets.Contrast( p.SelectedBorder, p.Body ) >= 3, $"{name}: selected border" );
+		Assert.True( ThemePresets.Contrast( p.RootBorder, p.Body ) >= 2.5, $"{name}: selected-file border" );
+		Assert.True( ThemePresets.Contrast( p.GridLine, p.Backdrop ) < 1.5, $"{name}: the grid stays in the background" );
 	}
 
 	[Theory]
@@ -76,7 +76,7 @@ public class GraphThemeTests
 	[InlineData( "7", "-1", PaletteName.Dark, FormName.Default )]
 	public void From_SavedNames_FallsBackToDarkDefault( string? palette, string? form, PaletteName p, FormName f )
 	{
-		GraphTheme theme = GraphThemes.From( palette, form );
+		GraphTheme theme = GraphThemes.From( ThemePresets.ParsePalette( palette ), ThemePresets.ParseForm( form ) );
 		Assert.Equal( (p, f), (theme.Palette.Name, theme.Form.Name) );
 	}
 
@@ -95,8 +95,8 @@ public class GraphThemeTests
 	[Fact]
 	public void Contrast_KnownValues()
 	{
-		Assert.Equal( 21, GraphThemes.Contrast( 0xFF000000, 0xFFFFFFFF ), 3 );
-		Assert.Equal( 1, GraphThemes.Contrast( 0xFF336699, 0xFF336699 ), 6 );
+		Assert.Equal( 21, ThemePresets.Contrast( 0xFF000000, 0xFFFFFFFF ), 3 );
+		Assert.Equal( 1, ThemePresets.Contrast( 0xFF336699, 0xFF336699 ), 6 );
 	}
 
 	[Fact]

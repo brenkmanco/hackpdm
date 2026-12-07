@@ -90,3 +90,37 @@ public class TransitTests
 		Assert.Equal( 1.5, (double)list[ 5 ]! );
 	}
 }
+
+public class ObjectsMapTests
+{
+	[Fact]
+	public void Parse_DecodesShapesSentAsTransitStrings()
+	{
+		// With "fdata/objects-map" a page's objects come back as a tagged map whose values are each a Transit string
+		// with its own key cache (^0 below is "~:name" inside that string, not in the outer document).
+		const string shapeId = "394343ae-7425-8033-8009-00318b6b8c83";
+		const string pageId = "394343ae-7425-8033-8009-002baedf0d3e";
+		string shape = $$"""["~#shape",["^ ","~:name","Settings — Light","~:type","~:frame","~:id","~u{{shapeId}}","~:shapes",[]]]""";
+		PenpotFile file = PenpotFile.Parse( new JsonObject
+		{
+			[ "id" ] = "3db45ae8-1dfd-81ce-8009-0028caf8f15e",
+			[ "data" ] = new JsonObject
+			{
+				[ "pages" ] = new JsonArray( pageId ),
+				[ "pages-index" ] = new JsonObject
+				{
+					[ pageId ] = new JsonObject
+					{
+						[ "name" ] = "Settings",
+						[ "objects" ] = new JsonObject { [ "~tag" ] = "penpot/objects-map/v2", [ shapeId ] = shape },
+					},
+				},
+			},
+		} );
+		(PenpotPage page, JsonObject found) = Assert.NotNull( file.FindShape( Guid.Parse( shapeId ) ) );
+		Assert.Equal( "Settings", page.Name );
+		Assert.Equal( "Settings — Light", (string?)found[ "name" ] );
+		Assert.Equal( "frame", (string?)found[ "type" ] );
+		Assert.Single( page.Objects );
+	}
+}

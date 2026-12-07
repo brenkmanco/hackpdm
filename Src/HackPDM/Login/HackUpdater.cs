@@ -107,26 +107,17 @@ internal static class HackUpdater
 
 	private static UpdateInfo? GetServerUpdateInfo( bool isMandatory )
 	{
-		string? url = Setting( PdmConstants.ClientDownloadUrlKey );
-		string? sha = ClientUpdate.ParseSha256File( Setting( PdmConstants.ClientDownloadSha256Key ) );
-		if( string.IsNullOrWhiteSpace( url ) || sha is null )
-			return null;
-
-		string? latest = LatestServerVersion?.Trim();
-		if( !isMandatory && !ClientUpdate.IsOutdated( ClientUpdate.Current, latest ) )
-			return null;
-
-		string versionLabel = !string.IsNullOrWhiteSpace( latest )
-			? latest
-			: ( RequiredVersionRequirement?.Trim() ?? "latest" );
-
-		return new UpdateInfo(
-			Version: versionLabel,
-			DownloadUrl: url.Trim(),
-			Sha256: sha,
-			ReleaseNotesUrl: "https://github.com/moonxbears/wyrmpdm/releases",
-			Source: "Odoo Server",
-			IsMandatory: isMandatory );
+		UpdateInfo? info = UpdatePolicyLogic.ResolveServerUpdateInfo(
+			ClientUpdate.Current,
+			RequiredVersionRequirement,
+			LatestServerVersion,
+			Setting( PdmConstants.ClientDownloadUrlKey ),
+			Setting( PdmConstants.ClientDownloadSha256Key ),
+			isMandatory,
+			out string? rejectionReason );
+		if( rejectionReason is not null )
+			HackLogger.Warn( "Updater", rejectionReason );
+		return info;
 	}
 
 	public static Task<bool> InstallUpdateAsync( UpdateInfo update, CancellationToken token = default )
@@ -161,8 +152,7 @@ internal static class HackUpdater
 		if( OperatingSystem.IsWindows() )
 		{
 			HackLogger.Info( "Updater", "Installer launched; exiting HackPDM for upgrade." );
-			await Task.Run( UIStorage.SaveSafe );
-			try { AppComposition.DisposeLocalFilesIfCreated(); } catch { }
+			await HackApp.ShutdownForUpdateAsync( CancellationToken.None );
 			Environment.Exit( 0 );
 		}
 		else

@@ -51,12 +51,31 @@ services:
       PORT: "5432"
       USER: ${POSTGRES_USER:-odoo}
       PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      ODOO_ADMIN_PASSWD: ${ODOO_ADMIN_PASSWD:?set ODOO_ADMIN_PASSWD in .env}
+      ODOO_RC: /var/lib/odoo/.odoo-prod.conf
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        set -euo pipefail
+        umask 077
+        python3 -c '
+        import os
+        pw = os.environ["ODOO_ADMIN_PASSWD"]
+        if "\n" in pw or "\r" in pw:
+            raise SystemExit("ODOO_ADMIN_PASSWD must not contain newlines")
+        with open(os.environ["ODOO_RC"], "w") as f:
+            f.write(
+                "[options]\n"
+                "addons_path = /usr/lib/python3/dist-packages/odoo/addons,/mnt/extra-addons\n"
+                "data_dir = /var/lib/odoo\n"
+                f"admin_passwd = {pw}\n"
+            )
+        '
+        exec /entrypoint.sh "$@"
+      - --
     command:
       - odoo
-      - --db_host=postgres
-      - --db_port=5432
-      - --db_user=${POSTGRES_USER:-odoo}
-      - --db_password=${POSTGRES_PASSWORD}
       - --database=${ODOO_DB:?set ODOO_DB in .env}
       - --db-filter=^${ODOO_DB}$
       - --without-demo=all

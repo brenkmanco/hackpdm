@@ -4,10 +4,23 @@ using HackPDM.Core.Odoo.Models;
 
 namespace HackPDM.Core.Pdm;
 
+/// <summary>Summary of releasing checkouts on a set of entries.</summary>
+public readonly record struct UnCheckoutSummary( int ReleasedCount, int KeptModifiedCount );
+
 /// <summary>Checks entries out to this user/node and releases checkouts, toggling local read-only state.</summary>
 public static class CheckoutOperations
 {
 	private const int UnCheckoutBatchSize = 500;
+	private static readonly string[] VersionChecksumFields =
+	[
+		nameof( HpVersion.id ),
+		nameof( HpVersion.name ),
+		nameof( HpVersion.checksum ),
+		nameof( HpVersion.file_size ),
+		nameof( HpVersion.windows_complete_name ),
+		nameof( HpVersion.file_modify_stamp ),
+		nameof( HpVersion.checkout_user ),
+	];
 	private static readonly Dictionary<string, object?> ClearCheckoutValues = new()
 	{
 		[ nameof( HpEntry.checkout_user ) ] = null,
@@ -71,18 +84,34 @@ public static class CheckoutOperations
 		progress?.Invoke( processed, eligible.Count );
 	}
 
-	public static async Task UnCheckOutEntriesAsync(
+	public static Task UnCheckOutEntriesAsync(
 		HpEntry[] entries,
 		int currentUserId,
 		Action<StatusMessage, string>? log = null,
 		Action<int, int>? progress = null,
 		CancellationToken token = default )
+		=> UnCheckOutEntriesDetailedAsync( entries, currentUserId, log, progress, verifyLocalChanges: true, revertLocalChanges: false, token );
+
+	internal static async Task<UnCheckoutSummary> UnCheckOutEntriesDetailedAsync(
+		HpEntry[] entries,
+		int currentUserId,
+		Action<StatusMessage, string>? log = null,
+		Action<int, int>? progress = null,
+		bool verifyLocalChanges = true,
+		bool revertLocalChanges = false,
+		CancellationToken token = default )
 	{
 		List<HpEntry> eligible = FilterUnCheckoutEntries( entries, currentUserId );
 		log?.Invoke( StatusMessage.INFO, $"{eligible.Count} uncheck outs" );
 		if( eligible.Count == 0 )
-			return;
+			return new UnCheckoutSummary( 0, 0 );
 
+		Dictionary<int, HpVersion> latestVersionsById = ( verifyLocalChanges || revertLocalChanges )
+			? await FetchLatestVersionsForExistingLocalsAsync( eligible, token ).ConfigureAwait( false )
+			: [];
+
+		int releasedCount = 0;
+		int keptModifiedCount = 0;
 		int processed = 0;
 		for( int offset = 0; offset < eligible.Count; offset += UnCheckoutBatchSize )
 		{
@@ -103,18 +132,21 @@ public static class CheckoutOperations
 			if( ids.Count > 0 )
 			{
 				log?.Invoke( StatusMessage.PROCESSING, $"Unchecking out {ids.Count} entry(ies)..." );
-				Result<bool> written = await OdooRpc.WriteAsync( HpEntry.ModelName, ids, ClearCheckoutValues, token: token ).ConfigureAwait( false );
+				Result<bool> written = await OdooRpc.WriteAsync( HpEntry.ModelName, ids, ClearCheckoutValues, OdooRpc.BulkTimeout, token ).ConfigureAwait( false );
 				bool ok = written.ValueOr( false );
 				foreach( HpEntry entry in valid )
 				{
 					entry.LastError = written.Error;
 					if( ok )
 					{
+						releasedCount++;
 						entry.checkout_user = null;
 						entry.checkout_date = null;
 						entry.checkout_node = null;
 						entry.is_checked_out = false;
-						SetLocalReadOnly( entry, true );
+
+						if( await HandlePostUnCheckoutLocalFileAsync( entry, latestVersionsById, revertLocalChanges, log, token ).ConfigureAwait( false ) )
+							keptModifiedCount++;
 					}
 					else
 					{
@@ -126,6 +158,80 @@ public static class CheckoutOperations
 			processed += chunk.Length;
 			progress?.Invoke( processed, eligible.Count );
 		}
+
+		return new UnCheckoutSummary( releasedCount, keptModifiedCount );
+	}
+
+	private static async Task<Dictionary<int, HpVersion>> FetchLatestVersionsForExistingLocalsAsync( List<HpEntry> eligible, CancellationToken token )
+	{
+		Dictionary<int, HpVersion> map = [];
+		List<int> versionIds = [];
+		HashSet<int> seenIds = [];
+		for( int i = 0; i < eligible.Count; i++ )
+		{
+			HpEntry entry = eligible[ i ];
+			if( entry.latest_version_id?.id is not int vid || vid <= 0 || !seenIds.Add( vid ) )
+				continue;
+			string? localPath = string.IsNullOrEmpty( entry.windows_complete_name ) ? null : PwaPaths.ToAbsolute( entry.windows_complete_name );
+			if( localPath is not null && File.Exists( localPath ) )
+				versionIds.Add( vid );
+		}
+		if( versionIds.Count == 0 )
+			return map;
+
+		HpVersion[]?[] pages = await OdooRpc.FetchChunksAsync(
+			versionIds,
+			UnCheckoutBatchSize,
+			pause: null,
+			async ( chunk, ct ) => await HpVersion.GetRecordsByIdsAsync( chunk, includedFields: VersionChecksumFields, token: ct ).ConfigureAwait( false ),
+			token ).ConfigureAwait( false );
+		foreach( HpVersion v in OdooRpc.Flatten( pages ) )
+		{
+			if( v.id is int vid and > 0 )
+				map[ vid ] = v;
+		}
+		return map;
+	}
+
+	private static async Task<bool> HandlePostUnCheckoutLocalFileAsync(
+		HpEntry entry,
+		Dictionary<int, HpVersion> latestVersionsById,
+		bool revertLocalChanges,
+		Action<StatusMessage, string>? log,
+		CancellationToken token )
+	{
+		string? localPath = string.IsNullOrEmpty( entry.windows_complete_name ) ? null : PwaPaths.ToAbsolute( entry.windows_complete_name );
+		if( localPath is null || !File.Exists( localPath ) )
+			return false;
+
+		if( entry.latest_version_id?.id is int vid
+			&& latestVersionsById.TryGetValue( vid, out HpVersion? latestVer )
+			&& DownloadOperations.ExpectedChecksum( latestVer ) is { } expectedChecksum )
+		{
+			string? localChecksum = Checksums.OfFile( localPath );
+			if( localChecksum is not null && !string.Equals( localChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) )
+			{
+				if( revertLocalChanges )
+				{
+					latestVer.IsEntryCheckedOutToCurrentUser = false;
+					if( await latestVer.DownloadFileAsync( token ).ConfigureAwait( false ) )
+					{
+						SetLocalReadOnly( localPath, true );
+						return false;
+					}
+					SetLocalReadOnly( localPath, false );
+					log?.Invoke( StatusMessage.WARNING, $"Kept uncommitted local changes to {entry.name} writable after failing to revert." );
+					return true;
+				}
+
+				SetLocalReadOnly( localPath, false );
+				log?.Invoke( StatusMessage.WARNING, $"Kept uncommitted local changes to {entry.name} writable after releasing checkout." );
+				return true;
+			}
+		}
+
+		SetLocalReadOnly( localPath, true );
+		return false;
 	}
 
 	public static List<HpEntry> FilterUnCheckoutEntries( IEnumerable<HpEntry> entries, int currentUserId )
@@ -155,7 +261,7 @@ public static class CheckoutOperations
 			return false;
 		}
 
-		Result<bool> checkedOut = await OdooRpc.ExecuteAsync<bool>( HpVersion.ModelName, "checkout_entry", [ versionId, nodeId ], token: token ).ConfigureAwait( false );
+		Result<bool> checkedOut = await OdooRpc.ExecuteAsync<bool>( HpVersion.ModelName, "checkout_entry", [ versionId, nodeId ], OdooRpc.LongTimeout, token ).ConfigureAwait( false );
 		entry.LastError = checkedOut.Error;
 		if( !checkedOut.ValueOr( false ) )
 			return false;
@@ -172,6 +278,13 @@ public static class CheckoutOperations
 	{
 		string? serverName = entry.windows_complete_name;
 		if( string.IsNullOrEmpty( serverName ) || PwaPaths.ToAbsolute( serverName ) is not { Length: > 0 } localPath )
+			return;
+		SetLocalReadOnly( localPath, readOnly );
+	}
+
+	internal static void SetLocalReadOnly( string? localPath, bool readOnly )
+	{
+		if( string.IsNullOrEmpty( localPath ) )
 			return;
 		if( !readOnly )
 		{

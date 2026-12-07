@@ -46,7 +46,7 @@ public class SafeEnumJsonConverter<TEnum>( TEnum fallback = default ) : JsonConv
 		=> writer.WriteStringValue( Enum.GetName( value ) ?? Enum.GetName( fallback ) );
 }
 
-internal sealed class AppThemeModeJsonConverter() : SafeEnumJsonConverter<AppThemeMode>( AppThemeMode.Dark );
+internal sealed class AppThemeModeJsonConverter() : SafeEnumJsonConverter<AppThemeMode>( AppThemeMode.System );
 internal sealed class PaletteNameJsonConverter() : SafeEnumJsonConverter<PaletteName>( PaletteName.Dark );
 internal sealed class FormNameJsonConverter() : SafeEnumJsonConverter<FormName>( FormName.Default );
 
@@ -142,14 +142,17 @@ public enum AppThemeMode
 /// </summary>
 public sealed class ThemeSettings
 {
-	/// <summary>The base light/dark theme; it follows <see cref="Palette"/> (kept for settings saved before the presets).</summary>
+	/// <summary>
+	/// The base light/dark theme. With no <see cref="Palette"/>, <see cref="AppThemeMode.System"/> (the default) follows
+	/// the operating system's light/dark setting; Light and Dark come from settings saved before the presets.
+	/// </summary>
 	public AppThemeMode Mode
 	{
 		get;
-		set => field = Enum.IsDefined( value ) ? value : AppThemeMode.Dark;
-	} = AppThemeMode.Dark;
+		set => field = Enum.IsDefined( value ) ? value : AppThemeMode.System;
+	} = AppThemeMode.System;
 
-	/// <summary>The color preset; null in settings saved before the presets, which then follow <see cref="Mode"/>.</summary>
+	/// <summary>The color preset the user chose; null to follow <see cref="Mode"/> (by default the system setting).</summary>
 	[JsonConverter( typeof( NullablePaletteNameJsonConverter ) )]
 	public PaletteName? Palette
 	{
@@ -168,9 +171,23 @@ public sealed class ThemeSettings
 	/// <summary>Whether folder trees draw branching guide lines connecting parent and child folders.</summary>
 	public bool ShowTreeBranchLines { get; set; } = true;
 
-	/// <summary>The color preset in use: <see cref="Palette"/>, or for older settings Light when the mode was Light, else Dark.</summary>
+	/// <summary>True when no preset is chosen and the theme follows the system's light/dark setting.</summary>
 	[JsonIgnore]
-	public PaletteName EffectivePalette => Palette is { } p && Enum.IsDefined( p ) ? p : ( Mode == AppThemeMode.Light ? PaletteName.Light : PaletteName.Dark );
+	public bool FollowsSystem => Palette is null && Mode == AppThemeMode.System;
+
+	/// <summary>
+	/// The color preset in use: <see cref="Palette"/> when one is chosen; otherwise Light or Dark from <see cref="Mode"/>,
+	/// and for <see cref="AppThemeMode.System"/> the one matching the system setting.
+	/// </summary>
+	/// <param name="systemIsDark">Whether the operating system is in dark mode.</param>
+	public PaletteName ResolvePalette( bool systemIsDark ) => Palette is { } p && Enum.IsDefined( p )
+		? p
+		: Mode switch
+		{
+			AppThemeMode.Light => PaletteName.Light,
+			AppThemeMode.Dark => PaletteName.Dark,
+			_ => systemIsDark ? PaletteName.Dark : PaletteName.Light,
+		};
 
 	/// <summary>Material color role → color as "#AARRGGBB", used while the light theme is active.</summary>
 	public Dictionary<string, string> Light { get; set => field = value ?? []; } = [];

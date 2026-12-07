@@ -1,4 +1,7 @@
-from odoo import models, fields, api
+from odoo import api, fields, models
+
+from . import hp_guard
+
 
 class hp_type(models.Model):
     #base fields
@@ -26,3 +29,16 @@ class hp_type(models.Model):
         comodel_name='hp.category',
         string='default category',
     )
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        hp_guard.require_admin(self.env, "create hp.type")
+        return super().create(vals_list)
+
+    def write(self, vals):
+        hp_guard.require_admin(self.env, "write hp.type")
+        return super().write(vals)
+
+    def unlink(self):
+        hp_guard.require_admin(self.env, "unlink hp.type")
+        return super().unlink()

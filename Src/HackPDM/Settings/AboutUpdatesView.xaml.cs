@@ -16,8 +16,8 @@ public sealed partial class AboutUpdatesView : Page
 	}
 
 	private void OnLoaded( object sender, RoutedEventArgs e )
-		=> ViewModel.RefreshServerPolicy();
+		=> ViewModel.Attach();
 
 	private void OnUnloaded( object sender, RoutedEventArgs e )
-		=> ViewModel.CancelPendingUpdates();
+		=> ViewModel.Detach();
 }

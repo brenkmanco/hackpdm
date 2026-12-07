@@ -26,7 +26,8 @@ public static class VersionFileService
 			HpVersion.ModelName,
 			"read",
 			[ new[] { id }, new[] { FileContents } ],
-			token: token ).ConfigureAwait( false );
+			OdooRpc.BulkTimeout,
+			token ).ConfigureAwait( false );
 		if( !raw.Ok || raw.Value.ValueKind != JsonValueKind.Array || raw.Value.GetArrayLength() == 0 )
 			return null;
 		JsonElement first = raw.Value[ 0 ];
@@ -34,39 +35,88 @@ public static class VersionFileService
 			|| !first.TryGetProperty( FileContents, out JsonElement data )
 			|| data.ValueKind != JsonValueKind.String )
 			return null;
+		byte[]? decodedBytes = null;
 		if( data.TryGetBytesFromBase64( out byte[]? decoded ) )
-			return decoded.Length > 0 || ( version.file_size ?? 0 ) == 0 ? decoded : null;
-		string? b64 = data.GetString();
-		if( b64 is null )
-			return null;
-		if( b64.Length == 0 )
-			return ( version.file_size ?? 0 ) == 0 ? [] : null;
-		try
 		{
-			return Convert.FromBase64String( b64 );
+			decodedBytes = decoded.Length > 0 || ( version.file_size ?? 0 ) == 0 ? decoded : null;
 		}
-		catch( FormatException ex )
+		else
 		{
-			HackLogger.Warn( nameof( VersionFileService ), $"Invalid base64 payload for version {id}: {ex.Message}", ex );
-			return null;
+			string? b64 = data.GetString();
+			if( b64 is null )
+				return null;
+			if( b64.Length == 0 )
+			{
+				decodedBytes = ( version.file_size ?? 0 ) == 0 ? [] : null;
+			}
+			else
+			{
+				try
+				{
+					decodedBytes = Convert.FromBase64String( b64 );
+				}
+				catch( FormatException ex )
+				{
+					HackLogger.Warn( nameof( VersionFileService ), $"Invalid base64 payload for version {id}: {ex.Message}", ex );
+					return null;
+				}
+			}
 		}
+
+		if( decodedBytes is null )
+			return null;
+		if( DownloadOperations.ExpectedChecksum( version ) is { } expected )
+		{
+			string actual = Checksums.OfBytes( decodedBytes );
+			if( !string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase ) )
+			{
+				HackLogger.Warn( nameof( VersionFileService ), $"Inline download checksum mismatch for version {id} (expected {expected}, got {actual})." );
+				return null;
+			}
+		}
+		return decodedBytes;
 	}
 
-	public static string LocalDirectory( this HpVersion version )
+	public static string? LocalDirectory( this HpVersion version )
 	{
-		if( version.windows_complete_name is { Length: > 0 } full
-			&& Path.GetDirectoryName( PwaPaths.ToAbsolute( full ) ) is { Length: > 0 } dir )
-			return dir;
-		return Path.Combine( HackDefaults.Instance.PwaPathAbsolute, version.WinPathway ?? "" );
+		if( version.windows_complete_name is { Length: > 0 } full )
+		{
+			string? abs = PwaPaths.ToAbsolute( full );
+			return abs is not null && Path.GetDirectoryName( abs ) is { Length: > 0 } dir ? dir : null;
+		}
+		string vault = PwaPaths.Vault;
+		if( string.IsNullOrWhiteSpace( vault ) )
+			return null;
+		string rel = ( version.WinPathway ?? "" )
+			.Replace( '\\', Path.DirectorySeparatorChar )
+			.Replace( '/', Path.DirectorySeparatorChar )
+			.TrimStart( Path.DirectorySeparatorChar );
+		if( Path.IsPathRooted( rel ) || PwaPaths.ContainsTraversalSegment( rel ) )
+			return null;
+		return PwaPaths.ResolveRelativeInRoot( vault, rel, matchExistingCase: true, allowRoot: true );
 	}
 
-	public static Task<bool> DownloadFileAsync( this HpVersion version, CancellationToken token = default )
-		=> version.DownloadFileAsync( version.LocalDirectory(), token );
+	public static async Task<bool> DownloadFileAsync( this HpVersion version, CancellationToken token = default )
+		=> version.LocalDirectory() is { } localDir
+			&& await version.DownloadFileAsync( localDir, token ).ConfigureAwait( false );
 
-	public static async Task<bool> DownloadFileAsync( this HpVersion version, string toPath, CancellationToken token = default )
+	public static async Task<bool> DownloadFileAsync( this HpVersion version, string? toPath, CancellationToken token = default )
 	{
 		if( !LocalFileWriter.IsSingleSafeFileName( version.name ) || string.IsNullOrWhiteSpace( toPath ) )
 			return false;
+		if( version.windows_complete_name is { Length: > 0 } full && PwaPaths.ToAbsolute( full ) is null )
+			return false;
+
+		string? allowedRoot = null;
+		string vault = PwaPaths.Vault;
+		string tempRoot = PdmConstants.TemporaryPath;
+		if( !string.IsNullOrWhiteSpace( vault ) && PwaPaths.IsInsideDirectory( toPath, vault, allowRoot: true ) )
+			allowedRoot = vault;
+		else if( !string.IsNullOrWhiteSpace( tempRoot ) && PwaPaths.IsInsideDirectory( toPath, tempRoot, allowRoot: true ) )
+			allowedRoot = tempRoot;
+		if( allowedRoot is null )
+			return false;
+
 		token.ThrowIfCancellationRequested();
 
 		if( version.file_contents is null && ContentTransfer.IsLarge( version.file_size ) )
@@ -76,7 +126,7 @@ public static class VersionFileService
 				return false;
 			HackFile large = version.ToHackFile( contentsInFile: true );
 			large.DirectoryName = toPath;
-			bool moved = await LocalFileWriter.WriteFromFileInRootAsync( large, temp.Value, toPath ).ConfigureAwait( false );
+			bool moved = await LocalFileWriter.WriteFromFileInRootAsync( large, temp.Value, allowedRoot ).ConfigureAwait( false );
 			if( !moved )
 			{
 				FileOps.TryDelete( temp.Value );
@@ -92,10 +142,10 @@ public static class VersionFileService
 		{
 			FileContents = contents,
 			DirectoryName = toPath,
-			Owner = version.checkout_user?.id is not null ? OdooDefaults.Instance?.OdooId == version.checkout_user.id : null,
+			Owner = version.IsEntryCheckedOutToCurrentUser ?? ( version.checkout_user?.id is not null ? OdooDefaults.Instance?.OdooId == version.checkout_user.id : null ),
 		};
 		hack.SetModifiedDate( version.file_modify_stamp ?? default );
-		bool wrote = await LocalFileWriter.WriteInRootAsync( hack, toPath, token ).ConfigureAwait( false ) is not null;
+		bool wrote = await LocalFileWriter.WriteInRootAsync( hack, allowedRoot, token ).ConfigureAwait( false ) is not null;
 		version.file_contents = null;
 		return wrote;
 	}
@@ -115,23 +165,25 @@ public static class VersionFileService
 
 		return Task.Run( async () =>
 		{
-			ConcurrentBag<HpVersion> failed = [];
-			ConcurrentBag<(HpVersion Version, string LocalPath, string LocalChecksum)> conflictsToVerify = [];
-			ConcurrentBag<HpVersion> ready = [];
+			HpVersion?[] failedSlots = new HpVersion?[ versionList.Length ];
+			(HpVersion Version, string LocalPath, string LocalChecksum)?[] conflictSlots = new (HpVersion, string, string)?[ versionList.Length ];
+			HpVersion?[] readySlots = new HpVersion?[ versionList.Length ];
 
 			int diskParallelism = Math.Clamp( Environment.ProcessorCount, 2, 8 );
-			Parallel.ForEach(
-				versionList,
+			Parallel.For(
+				0,
+				versionList.Length,
 				new ParallelOptions { MaxDegreeOfParallelism = diskParallelism, CancellationToken = token },
-				version =>
+				i =>
 				{
-					string localDir = version.LocalDirectory();
-					string? localPath = LocalFileWriter.IsSingleSafeFileName( version.name )
-						? Path.Combine( localDir, version.name )
+					HpVersion version = versionList[ i ];
+					string? localDir = version.LocalDirectory();
+					string? localPath = localDir is not null && LocalFileWriter.IsSingleSafeFileName( version.name )
+						? PwaPaths.ResolveInsideRoot( localDir, version.name, allowRoot: false )
 						: null;
 					if( localPath is null )
 					{
-						failed.Add( version );
+						failedSlots[ i ] = version;
 						onProgress?.Invoke( 1, 0 );
 						return;
 					}
@@ -149,23 +201,42 @@ public static class VersionFileService
 						}
 						if( localChecksum is null )
 						{
-							failed.Add( version );
+							failedSlots[ i ] = version;
 							onProgress?.Invoke( 1, 0 );
 							return;
 						}
-						conflictsToVerify.Add( ( version, localPath, localChecksum ) );
+						conflictSlots[ i ] = ( version, localPath, localChecksum );
 					}
 					else
 					{
-						ready.Add( version );
+						readySlots[ i ] = version;
 					}
 				} );
 
-			if( !conflictsToVerify.IsEmpty )
+			List<HpVersion> failed = [];
+			for( int i = 0; i < failedSlots.Length; i++ )
 			{
-				if( pause is not null )
-					await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
-				var conflictList = conflictsToVerify.ToList();
+				if( failedSlots[ i ] is { } f )
+					failed.Add( f );
+			}
+
+			List<HpVersion> ready = [];
+			for( int i = 0; i < readySlots.Length; i++ )
+			{
+				if( readySlots[ i ] is { } r )
+					ready.Add( r );
+			}
+
+			List<(HpVersion Version, string LocalPath, string LocalChecksum)> conflictList = [];
+			for( int i = 0; i < conflictSlots.Length; i++ )
+			{
+				if( conflictSlots[ i ] is { } c )
+					conflictList.Add( c );
+			}
+
+			if( conflictList.Count > 0 )
+			{
+				await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 				HashSet<string> known;
 				try
 				{
@@ -203,7 +274,7 @@ public static class VersionFileService
 				}
 			}
 
-			if( !ready.IsEmpty )
+			if( ready.Count > 0 )
 			{
 				List<HpVersion> remoteReady = [];
 				List<HpVersion> inlineReady = [];
@@ -243,26 +314,32 @@ public static class VersionFileService
 
 				if( inlineReady.Count > 0 )
 				{
+					bool[] inlineFailed = new bool[ inlineReady.Count ];
 					await Parallel.ForEachAsync(
-						inlineReady,
+						Enumerable.Range( 0, inlineReady.Count ),
 						new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = token },
-						async ( version, ct ) =>
+						async ( idx, ct ) =>
 						{
-							if( pause is not null )
-								await pause.WaitIfPausedAsync( ct ).ConfigureAwait( false );
+							HpVersion version = inlineReady[ idx ];
+							await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
 							bool ok;
 							using( OperationPauseController.EnterScope( pause ) )
 								ok = await version.DownloadFileAsync( ct ).ConfigureAwait( false );
 							if( !ok )
-								failed.Add( version );
+								inlineFailed[ idx ] = true;
 							else if( version.id is int id and > 0 )
 								onVersionCompleted?.Invoke( id, version.file_size ?? 0 );
 							onProgress?.Invoke( 1, 0 );
 						} ).ConfigureAwait( false );
+					for( int i = 0; i < inlineFailed.Length; i++ )
+					{
+						if( inlineFailed[ i ] )
+							failed.Add( inlineReady[ i ] );
+					}
 				}
 			}
 
-			return failed.ToList();
+			return failed;
 		}, token );
 	}
 
@@ -270,7 +347,7 @@ public static class VersionFileService
 	{
 		HackFile hack = new( version.name!, null )
 		{
-			Owner = version.checkout_user?.id is not null ? OdooDefaults.Instance?.OdooId == version.checkout_user.id : null,
+			Owner = version.IsEntryCheckedOutToCurrentUser ?? ( version.checkout_user?.id is not null ? OdooDefaults.Instance?.OdooId == version.checkout_user.id : null ),
 		};
 		if( version.file_contents is not { Length: > 0 } && !contentsInFile && ( version.file_size ?? 0 ) > 0 )
 			return hack;

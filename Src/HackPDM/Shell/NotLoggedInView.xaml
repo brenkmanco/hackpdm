@@ -13,12 +13,14 @@
 			VerticalAlignment="Center"
 			Spacing="16">
 			<TextBlock
+				x:Name="TitleText"
 				HorizontalAlignment="Center"
 				Style="{StaticResource HeadlineMedium}"
 				Text="Not Logged In"
 				TextAlignment="Center"
 				TextWrapping="Wrap" />
 			<TextBlock
+				x:Name="MessageText"
 				HorizontalAlignment="Center"
 				Style="{StaticResource BodyLarge}"
 				Foreground="{ThemeResource OnSurfaceVariantBrush}"

@@ -74,15 +74,6 @@ public static class CommitStaging
 			preReadPreview,
 			hasPreReadPreview );
 
-	public static Task<HpRecordStaged?> StageVersionAsync(
-		HackFile hack,
-		HpEntry entry,
-		int commitId,
-		Action<string>? reportError = null,
-		Action<long>? onBytesUploaded = null,
-		CancellationToken token = default )
-		=> StageAsync( PrepareVersion( hack, entry, commitId ), existingEntry: true, reportError, onBytesUploaded, token );
-
 	internal static Task<HpRecordStaged?> StageVersionAsync(
 		HackFile hack,
 		HpEntry entry,
@@ -94,14 +85,6 @@ public static class CommitStaging
 		CancellationToken token = default,
 		OperationPauseController? pause = null )
 		=> StageAsync( PrepareVersion( hack, entry, commitId, preReadPreview, hasPreReadPreview ), existingEntry: true, reportError, onBytesUploaded, token, pause );
-
-	public static Task<HpRecordStaged?> StageVersionAsync(
-		HackFile hack,
-		HpRecordStaged stagedEntry,
-		Action<string>? reportError = null,
-		Action<long>? onBytesUploaded = null,
-		CancellationToken token = default )
-		=> StageAsync( PrepareVersion( hack, stagedEntry ), existingEntry: false, reportError, onBytesUploaded, token );
 
 	internal static Task<HpRecordStaged?> StageVersionAsync(
 		HackFile hack,
@@ -124,8 +107,7 @@ public static class CommitStaging
 	{
 		if( version is null )
 			return null;
-		if( pause is not null )
-			await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 		token.ThrowIfCancellationRequested();
 		if( existingEntry )
 			version.HashedValues[ "__internal__existing" ] = true;
@@ -144,8 +126,7 @@ public static class CommitStaging
 			uploadId = uploaded.Value;
 		}
 
-		if( pause is not null )
-			await pause.WaitIfPausedAsync( token ).ConfigureAwait( false );
+		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 
 		HpRecordStaged? staged = version.PreStageRec();
 		int inlineBytes = version.file_contents?.Length ?? 0;
@@ -270,9 +251,6 @@ public static class CommitStaging
 		return PwaPaths.ToAbsolute( serverName );
 	}
 
-	public static Task<bool> StageRelationshipsAsync( params HpRecordStaged[] versions )
-		=> StageRelationshipsInternalAsync( versions, preReadDependencies: null, CancellationToken.None );
-
 	internal static Task<bool> StageRelationshipsAsync( HpRecordStaged version, List<string[]>? preReadDependencies, CancellationToken token = default )
 		=> StageRelationshipsInternalAsync( [ version ], preReadDependencies, token );
 
@@ -342,9 +320,6 @@ public static class CommitStaging
 			return false;
 		}
 	}
-
-	public static Task<bool> StagePropertiesAsync( params HpRecordStaged[] versions )
-		=> StagePropertiesInternalAsync( versions, preOpenedStore: null, preReadProperties: null, CancellationToken.None );
 
 	internal static Task<bool> StagePropertiesAsync(
 		HpRecordStaged version,

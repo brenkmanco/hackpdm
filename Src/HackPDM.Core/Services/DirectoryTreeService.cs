@@ -19,7 +19,7 @@ public sealed class DirectoryTreeService : IDirectoryTreeService
 		RecurseSubdirectories = true,
 		IgnoreInaccessible = true,
 		ReturnSpecialDirectories = false,
-		AttributesToSkip = FileAttributes.None,
+		AttributesToSkip = FileAttributes.ReparsePoint,
 	};
 
 	public Task<DirectoryNode?> LoadAsync() => LoadAsync( progress: null, token: CancellationToken.None );
@@ -49,8 +49,9 @@ public sealed class DirectoryTreeService : IDirectoryTreeService
 			return await Task.Run( () =>
 			{
 				token.ThrowIfCancellationRequested();
-				HashSet<string> remotePaths = new( PwaPaths.PathComparer );
-				DirectoryNode root = FromRemote( remote, parentPath: null, rootExists, localPaths, remotePaths );
+				HashSet<string> remotePaths = new( StringComparer.OrdinalIgnoreCase );
+				HashSet<string> localPathsIgnoreCase = new( localPaths, StringComparer.OrdinalIgnoreCase );
+				DirectoryNode root = FromRemote( remote, parentPath: null, rootExists, localPaths, localPathsIgnoreCase, remotePaths );
 				DirectoryTreeMerger.AddLocalDirectories( root, localPaths.Where( p => !remotePaths.Contains( p ) ) );
 				root.SortRecursive();
 				return root;
@@ -72,6 +73,7 @@ public sealed class DirectoryTreeService : IDirectoryTreeService
 		string? parentPath,
 		bool rootExistsLocally,
 		HashSet<string> localPaths,
+		HashSet<string> localPathsIgnoreCase,
 		HashSet<string> remotePaths )
 	{
 		string name = directory.Name is { Length: > 0 } n ? n : PwaPaths.Root;
@@ -80,10 +82,12 @@ public sealed class DirectoryTreeService : IDirectoryTreeService
 
 		DirectoryNode node = new( name, directory.Id )
 		{
-			ExistsLocally = parentPath is null ? rootExistsLocally : localPaths.Contains( treePath ),
+			ExistsLocally = parentPath is null
+				? rootExistsLocally
+				: ( localPaths.Contains( treePath ) || localPathsIgnoreCase.Contains( treePath ) ),
 		};
 		for( int i = 0; i < directory.Directories.Count; i++ )
-			node.Children.Add( FromRemote( directory.Directories[ i ], treePath, rootExistsLocally, localPaths, remotePaths ) );
+			node.Children.Add( FromRemote( directory.Directories[ i ], treePath, rootExistsLocally, localPaths, localPathsIgnoreCase, remotePaths ) );
 		return node;
 	}
 

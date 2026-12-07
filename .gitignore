@@ -403,8 +403,6 @@ __pycache__/
 *.egg-info
 *~
 *#
-/Src/HackPDM.Abstractions/colornames.csv
-/Src/HackPDM.Abstractions/macro.py
 /Odoo/odoo-app/*
 /Odoo/odoo-venv/*
 Odoo/addons/hackpdm/models/.__init__.py.swp
@@ -421,7 +419,6 @@ Odoo/addons/queue_job
 /.idea
 /desktop.ini
 
-/Odoo/updater/vers_relationship.sql
 LATER_USE_READ.md
 /Odoo/.venv
 /Odoo/config/odoo.conf
@@ -434,3 +431,6 @@ LATER_USE_READ.md
 # Penpot sync: personal access token and fetched-file cache
 /design/.penpot-token
 /design/.cache/
+
+# Smoke-test report written to the working directory by a local run (CI writes it under TestResults/)
+/smoke-report.json

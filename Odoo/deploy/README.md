@@ -12,13 +12,12 @@ This directory provides production-ready deployment, reverse-proxy TLS, backup/D
 cd Odoo/deploy
 cp .env.example .env
 chmod 600 .env
-# Edit .env: set HACKPDM_DOMAIN, ODOO_DB, and a strong random POSTGRES_PASSWORD
+# Edit .env: set HACKPDM_DOMAIN, ODOO_DB, POSTGRES_PASSWORD, and ODOO_ADMIN_PASSWD
 
 # 1. Start PostgreSQL and initialize the database with the production hackpdm addon
 docker compose -f docker-compose.prod.yml up -d postgres
 docker compose -f docker-compose.prod.yml run --rm odoo \
-  odoo --db_host=postgres --db_user=odoo --db_password="$POSTGRES_PASSWORD" \
-  -d "$ODOO_DB" -i hackpdm --without-demo=all --stop-after-init
+  odoo -d "$ODOO_DB" -i hackpdm --without-demo=all --stop-after-init
 
 # 2. Start Odoo + Caddy TLS reverse proxy
 docker compose -f docker-compose.prod.yml up -d --build

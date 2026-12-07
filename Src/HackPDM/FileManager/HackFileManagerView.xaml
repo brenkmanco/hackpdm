@@ -7,7 +7,6 @@
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:conv="using:HackPDM.Common"
 	xmlns:controls="using:HackPDM.Common"
-	xmlns:graph="using:HackPDM.Graph"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	xmlns:rep="using:HackPDM.Core.Services"
@@ -28,7 +27,6 @@
 		<conv:FileStatusDescriptionConverter x:Key="StatusDescription" />
 		<conv:StatusRowBackgroundConverter x:Key="StatusRowBackground" />
 		<conv:StatusTextBrushConverter x:Key="StatusTextBrush" />
-		<graph:ValueTextConverter x:Key="ValueFormatter" />
 		<!--  Icon Column Template  -->
 		<DataTemplate x:Key="IconCellTemplate" x:DataType="rep:EntryRow">
 			<Canvas
@@ -125,24 +123,6 @@
 				VerticalAlignment="Center"
 				Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}" />
 		</DataTemplate>
-		<DataTemplate x:Key="ParentVersionCellTemplate" x:DataType="rep:ParentRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind Version}" />
-		</DataTemplate>
-		<DataTemplate x:Key="ParentNameCellTemplate" x:DataType="rep:ParentRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-		</DataTemplate>
-		<DataTemplate x:Key="ParentPathCellTemplate" x:DataType="rep:ParentRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind BasePath}" TextTrimming="CharacterEllipsis" />
-		</DataTemplate>
-		<DataTemplate x:Key="ChildVersionCellTemplate" x:DataType="rep:ChildrenRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind Version}" />
-		</DataTemplate>
-		<DataTemplate x:Key="ChildNameCellTemplate" x:DataType="rep:ChildrenRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-		</DataTemplate>
-		<DataTemplate x:Key="ChildPathCellTemplate" x:DataType="rep:ChildrenRow">
-			<TextBlock VerticalAlignment="Center" Text="{x:Bind BasePath}" TextTrimming="CharacterEllipsis" />
-		</DataTemplate>
 		<!--  Grouped Entry List Templates  -->
 		<DataTemplate x:Key="GroupHeaderTemplate" x:DataType="types:EntryGroupHeader">
 			<Border
@@ -183,6 +163,7 @@
 				</Grid>
 			</Border>
 		</DataTemplate>
+		<controls:GroupedEntryColumnWidths x:Key="GroupedColWidths" />
 		<DataTemplate x:Key="GroupedEntryRowTemplate" x:DataType="rep:EntryRow">
 			<Grid
 				MinHeight="26"
@@ -190,14 +171,14 @@
 				Background="{x:Bind Status, Converter={StaticResource StatusRowBackground}}"
 				ColumnSpacing="8">
 				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="36" />
+					<ColumnDefinition Width="{Binding Icon, Source={StaticResource GroupedColWidths}}" />
 					<ColumnDefinition Width="*" MinWidth="160" />
-					<ColumnDefinition Width="75" />
-					<ColumnDefinition Width="75" />
-					<ColumnDefinition Width="105" />
-					<ColumnDefinition Width="95" />
-					<ColumnDefinition Width="140" />
-					<ColumnDefinition Width="140" />
+					<ColumnDefinition Width="{Binding Type, Source={StaticResource GroupedColWidths}}" />
+					<ColumnDefinition Width="{Binding Size, Source={StaticResource GroupedColWidths}}" />
+					<ColumnDefinition Width="{Binding Status, Source={StaticResource GroupedColWidths}}" />
+					<ColumnDefinition Width="{Binding Checkout, Source={StaticResource GroupedColWidths}}" />
+					<ColumnDefinition Width="{Binding LocalDate, Source={StaticResource GroupedColWidths}}" />
+					<ColumnDefinition Width="{Binding RemoteDate, Source={StaticResource GroupedColWidths}}" />
 				</Grid.ColumnDefinitions>
 				<Canvas
 					Grid.Column="0"
@@ -625,7 +606,9 @@
 								</TreeView.Resources>
 							<TreeView.ContextFlyout>
 								<MenuFlyout>
-									<MenuFlyoutSubItem x:Name="TreeDownload" Text="Download">
+									<MenuFlyoutItem Text="Download Latest (All)"
+										Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
+									<MenuFlyoutSubItem x:Name="TreeDownload" Text="Download Options">
 										<MenuFlyoutItem Text="All"
 										Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
 										<MenuFlyoutItem Text="Top Directory"
@@ -646,7 +629,9 @@
 										<MenuFlyoutItem Text="Logical"
 										Command="{x:Bind ViewModel.LogicalDeleteDirectoryCommand}" />
 									</MenuFlyoutSubItem>
-									<MenuFlyoutSubItem x:Name="TreeUndelete" Text="Restore">
+									<MenuFlyoutItem Text="Restore All"
+										Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
+									<MenuFlyoutSubItem x:Name="TreeUndelete" Text="Restore Options">
 										<MenuFlyoutItem Text="All"
 										Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
 										<MenuFlyoutItem Text="Top Directory"
@@ -660,7 +645,7 @@
 							<TreeView.ItemTemplate>
 								<DataTemplate x:DataType="types:TreeData">
 									<TreeViewItem
-										MinHeight="32"
+										controls:RowSizing.BaseHeight="32"
 										Margin="0"
 										Padding="0"
 										HorizontalContentAlignment="Stretch"
@@ -687,7 +672,6 @@
 											<TextBlock
 												Margin="0,0,8,0"
 												VerticalAlignment="Center"
-												FontSize="14"
 												FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
 												Text="{x:Bind Name}" />
 											<TextBlock
@@ -737,7 +721,7 @@
 								<ProgressBar
 									Grid.Row="0"
 									Margin="6,6,6,0"
-									IsIndeterminate="True" />
+									IsIndeterminate="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}" />
 								<StackPanel
 									Grid.Row="1"
 									Padding="16"
@@ -883,6 +867,7 @@
 								<!--  headers and widths come from the saved column settings (ApplyColumnSettings), matched by SortMemberPath  -->
 								<controls:EntryTableView
 									x:Name="OdooEntryList"
+									x:Load="{x:Bind ViewModel.IsFlatTableLoaded, Mode=OneWay}"
 									VerticalAlignment="Stretch"
 									VerticalContentAlignment="Stretch"
 									AutoGenerateColumns="False"
@@ -909,24 +894,27 @@
 									</tv:TableView.Columns>
 									<tv:TableView.ContextFlyout>
 										<MenuFlyout>
-											<MenuFlyoutSubItem x:Name="EntryOpen" Text="Open">
+											<MenuFlyoutItem Text="Open" Command="{x:Bind ViewModel.OpenSelectedCommand}" />
+											<MenuFlyoutSubItem x:Name="EntryOpen" Text="Open Options">
 												<MenuFlyoutItem Text="Preview Latest Remote" Command="{x:Bind ViewModel.OpenSelectedLatestRemoteCommand}" />
 												<MenuFlyoutItem Text="Latest Local" Command="{x:Bind ViewModel.OpenSelectedLatestLocalCommand}" />
 												<MenuFlyoutItem Text="File Directory" Command="{x:Bind ViewModel.OpenSelectedFoldersCommand}" />
 											</MenuFlyoutSubItem>
+											<MenuFlyoutItem Text="Show in Dependency Graph" Command="{x:Bind ViewModel.ShowSelectedInGraphCommand}" />
 											<MenuFlyoutItem Text="Download" Command="{x:Bind ViewModel.GetLatestSelectedCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Checkout" Command="{x:Bind ViewModel.CheckoutSelectedCommand}" />
 											<MenuFlyoutItem Text="Undo Checkout" Command="{x:Bind ViewModel.UndoCheckoutSelectedCommand}" />
 											<MenuFlyoutSeparator />
-											<!--  one item per EntryRowKeys.Names, added by the view  -->
+											<!--  one item per EntryRowKeys.Names, added lazily by the view  -->
 											<MenuFlyoutSubItem x:Name="EntryGroupBy" Text="Group By" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Commit" Command="{x:Bind ViewModel.CommitSelectedCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Upload Preview Image" Command="{x:Bind ViewModel.UploadPreviewImageCommand}" />
 											<MenuFlyoutSeparator />
-											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete">
+											<MenuFlyoutItem Text="Delete Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
+											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete Options">
 												<MenuFlyoutItem Text="Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
 												<MenuFlyoutItem Text="Logical" Command="{x:Bind ViewModel.LogicalDeleteSelectedCommand}" />
 												<MenuFlyoutItem Text="Permanent" Command="{x:Bind ViewModel.PermanentDeleteSelectedCommand}" />
@@ -938,6 +926,8 @@
 								<!--  Grouped entry list (used on non-Windows targets where TableView.GroupDescriptions is unavailable)  -->
 								<Grid
 									x:Name="GroupedEntryContainer"
+									x:Load="{x:Bind ViewModel.IsGroupedListLoaded, Mode=OneWay}"
+									Background="{ThemeResource SurfaceBrush}"
 									Visibility="Collapsed">
 									<Grid.RowDefinitions>
 										<RowDefinition Height="Auto" />
@@ -1002,7 +992,7 @@
 										Padding="14,3,6,3"
 										BorderBrush="{ThemeResource OutlineVariantBrush}"
 										BorderThickness="0,0,0,1">
-										<Grid ColumnSpacing="8">
+										<Grid controls:RowSizing.ScalesColumns="True" ColumnSpacing="8">
 											<Grid.ColumnDefinitions>
 												<ColumnDefinition Width="36" />
 												<ColumnDefinition Width="*" MinWidth="160" />
@@ -1030,10 +1020,61 @@
 										ItemTemplateSelector="{StaticResource EntryGroupTemplateSelector}"
 										SelectionMode="Extended">
 										<ListView.ItemContainerStyle>
-											<Style BasedOn="{StaticResource DefaultListViewItemStyle}" TargetType="ListViewItem">
+											<Style TargetType="ListViewItem">
 												<Setter Property="HorizontalContentAlignment" Value="Stretch" />
+												<Setter Property="VerticalContentAlignment" Value="Stretch" />
 												<Setter Property="Padding" Value="4,0" />
-												<Setter Property="MinHeight" Value="0" />
+												<Setter Property="Background" Value="Transparent" />
+												<!--  not 0: on Uno a row measures 0 px tall until its template loads, so a 0 floor makes the
+												     virtualizing panel realize every item to fill the viewport (5 900 containers for 2 000 rows)  -->
+												<Setter Property="MinHeight" Value="26" />
+												<!--  26 and 14px text, resized by Settings → Accessibility (Text size, row spacing)  -->
+												<Setter Property="controls:RowSizing.BaseHeight" Value="26" />
+												<Setter Property="controls:RowSizing.BaseFontSize" Value="14" />
+												<Setter Property="Template">
+													<Setter.Value>
+														<ControlTemplate TargetType="ListViewItem">
+															<Border
+																x:Name="RootBorder"
+																Padding="{TemplateBinding Padding}"
+																Background="{TemplateBinding Background}">
+																<VisualStateManager.VisualStateGroups>
+																	<VisualStateGroup x:Name="CommonStates">
+																		<VisualState x:Name="Normal" />
+																		<VisualState x:Name="PointerOver">
+																			<VisualState.Setters>
+																				<Setter Target="RootBorder.Background" Value="{ThemeResource TableViewRowBackgroundPointerOver}" />
+																			</VisualState.Setters>
+																		</VisualState>
+																		<VisualState x:Name="Pressed">
+																			<VisualState.Setters>
+																				<Setter Target="RootBorder.Background" Value="{ThemeResource TableViewRowBackgroundPressed}" />
+																			</VisualState.Setters>
+																		</VisualState>
+																		<VisualState x:Name="Selected">
+																			<VisualState.Setters>
+																				<Setter Target="RootBorder.Background" Value="{ThemeResource TableViewRowBackgroundSelected}" />
+																			</VisualState.Setters>
+																		</VisualState>
+																		<VisualState x:Name="PointerOverSelected">
+																			<VisualState.Setters>
+																				<Setter Target="RootBorder.Background" Value="{ThemeResource TableViewRowBackgroundSelectedPointerOver}" />
+																			</VisualState.Setters>
+																		</VisualState>
+																		<VisualState x:Name="PressedSelected">
+																			<VisualState.Setters>
+																				<Setter Target="RootBorder.Background" Value="{ThemeResource TableViewRowBackgroundSelectedPressed}" />
+																			</VisualState.Setters>
+																		</VisualState>
+																	</VisualStateGroup>
+																</VisualStateManager.VisualStateGroups>
+																<ContentPresenter
+																	HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+																	VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+															</Border>
+														</ControlTemplate>
+													</Setter.Value>
+												</Setter>
 											</Style>
 										</ListView.ItemContainerStyle>
 									</ListView>
@@ -1044,7 +1085,7 @@
 									Height="3"
 									VerticalAlignment="Top"
 									IsHitTestVisible="False"
-									IsIndeterminate="{x:Bind ViewModel.IsEntriesProgressIndeterminate, Mode=OneWay}"
+									IsIndeterminate="{x:Bind ViewModel.IsEntriesProgressAnimating, Mode=OneWay}"
 									Maximum="100"
 									Minimum="0"
 									Visibility="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}"
@@ -1075,7 +1116,7 @@
 											TextAlignment="Center" />
 										<ProgressBar
 											Width="240"
-											IsIndeterminate="{x:Bind ViewModel.IsEntriesProgressIndeterminate, Mode=OneWay}"
+											IsIndeterminate="{x:Bind ViewModel.IsEntriesProgressAnimating, Mode=OneWay}"
 											Maximum="100"
 											Minimum="0"
 											Value="{x:Bind ViewModel.EntriesLoadingPercent, Mode=OneWay}" />
@@ -1091,13 +1132,35 @@
 									IsHitTestVisible="False"
 									Text="This folder has no entries"
 									Visibility="{x:Bind ViewModel.ShowEmptyState, Mode=OneWay}" />
+
+								<InfoBar
+									x:Name="EntriesLoadErrorBanner"
+									VerticalAlignment="Top"
+									Margin="12"
+									IsClosable="False"
+									IsOpen="{x:Bind ViewModel.HasLoadError, Mode=OneWay}"
+									Message="{x:Bind ViewModel.LoadErrorMessage, Mode=OneWay}"
+									Severity="Error"
+									Title="Unable to load vault entries"
+									Visibility="{x:Bind ViewModel.HasLoadError, Mode=OneWay}">
+									<InfoBar.ActionButton>
+										<Button
+											Command="{x:Bind ViewModel.RetryLoadCommand}"
+											Content="Retry"
+											Style="{StaticResource FilledTonalButtonStyle}" />
+									</InfoBar.ActionButton>
+								</InfoBar>
 							</Grid>
 						</TabViewItem>
 						<TabViewItem
 							x:Name="ChangesTab"
 							Header="{x:Bind ViewModel.ChangesTabHeader, Mode=OneWay}"
 							IsClosable="False">
-							<Grid Padding="8" ColumnSpacing="10">
+							<Grid
+								x:Name="ChangesTabContent"
+								Padding="8"
+								x:Load="{x:Bind ViewModel.IsChangesTabLoaded, Mode=OneWay}"
+								ColumnSpacing="10">
 								<Grid.ColumnDefinitions>
 									<ColumnDefinition Width="*" />
 									<ColumnDefinition Width="*" />
@@ -1250,9 +1313,9 @@
 						<Grid>
 							<TabView
 								x:Name="VersionTabs"
+								x:Load="{x:Bind ViewModel.IsInspectorLoaded, Mode=OneWay}"
 								VerticalAlignment="Stretch"
 								IsAddTabButtonVisible="False"
-								SelectionChanged="VersionTabs_SelectionChanged"
 								TabWidthMode="SizeToContent">
 								<TabView.Resources>
 									<!--  Figma: secondary tabs keep the label in On Surface when selected  -->
@@ -1329,6 +1392,7 @@
 								<TabViewItem x:Name="HistoryTab" Header="History" IsClosable="False">
 									<controls:EntryTableView
 										x:Name="OdooHistory"
+										x:Load="{x:Bind ViewModel.IsHistoryTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OHistories}"
@@ -1336,45 +1400,17 @@
 										SelectionUnit="Row"
 										ShowDragRectangle="False">
 										<tv:TableView.Columns>
-											<tv:TableViewTemplateColumn Width="95" Header="Version">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:HistoryRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Version}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="135" Header="Mod User">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:HistoryRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind ModUser}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="155" Header="Mod Date">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:HistoryRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind ModDate, Converter={StaticResource LocalDateFormatter}}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="105" Header="Size">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:HistoryRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn MinWidth="115" Width="*" Header="Rel Date">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:HistoryRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind RelDate, Converter={StaticResource LocalDateFormatter}}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource HistoryVersionCellTemplate}" Header="Version" />
+											<tv:TableViewTemplateColumn Width="135" CellTemplate="{StaticResource HistoryModUserCellTemplate}" Header="Mod User" />
+											<tv:TableViewTemplateColumn Width="155" CellTemplate="{StaticResource HistoryModDateCellTemplate}" Header="Mod Date" />
+											<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource HistorySizeCellTemplate}" Header="Size" />
+											<tv:TableViewTemplateColumn MinWidth="115" Width="*" CellTemplate="{StaticResource HistoryRelDateCellTemplate}" Header="Rel Date" />
 										</tv:TableView.Columns>
 										<tv:TableView.ContextFlyout>
 											<MenuFlyout>
-												<MenuFlyoutSubItem x:Name="HistoryDownload" Text="Download">
+												<MenuFlyoutItem Text="Download (Conflict Check)"
+													Command="{x:Bind ViewModel.DownloadHistoryCommand}" />
+												<MenuFlyoutSubItem x:Name="HistoryDownload" Text="Download Options">
 													<MenuFlyoutItem Text="Temporary"
 													Command="{x:Bind ViewModel.DownloadHistoryToTempCommand}" />
 													<MenuFlyoutItem Text="Overwrite"
@@ -1386,7 +1422,9 @@
 													<MenuFlyoutItem Text="Overwrite"
 													Command="{x:Bind ViewModel.OpenHistoryOverwriteCommand}" />
 												</MenuFlyoutSubItem>
-												<MenuFlyoutSubItem x:Name="HistoryMove" Text="Move">
+												<MenuFlyoutItem Text="Move to Temporary"
+													Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
+												<MenuFlyoutSubItem x:Name="HistoryMove" Text="Move Options">
 													<MenuFlyoutItem Text="Temporary"
 													Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
 													<MenuFlyoutItem Text="Overwrite"
@@ -1399,6 +1437,7 @@
 								<TabViewItem x:Name="ParentTab" Header="Where Used" IsClosable="False">
 									<controls:EntryTableView
 										x:Name="OdooParents"
+										x:Load="{x:Bind ViewModel.IsParentTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										CanSortColumns="False"
 										IsReadOnly="True"
@@ -1417,6 +1456,7 @@
 								<TabViewItem x:Name="ChildTab" Header="Dependents" IsClosable="False">
 									<controls:EntryTableView
 										x:Name="OdooChildren"
+										x:Load="{x:Bind ViewModel.IsChildTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OChildren}"
@@ -1433,119 +1473,39 @@
 								</TabViewItem>
 								<TabViewItem x:Name="PropertiesTab" Header="Properties" IsClosable="False">
 									<tv:TableView
+										x:Name="OdooPropertiesTable"
+										x:Load="{x:Bind ViewModel.IsPropertiesTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OProperties}"
 										RowDetailsVisibilityMode="Collapsed">
 										<tv:TableView.Columns>
-											<tv:TableViewTemplateColumn Width="95" Header="Version">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:PropertiesRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Version}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="160" Header="Property">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:PropertiesRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="150" Header="Configuration">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:PropertiesRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Configuration}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="95" Header="Type">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:PropertiesRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Type}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="*" Header="Value">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:PropertiesRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind ValueData, Converter={StaticResource ValueFormatter}}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyVersionCellTemplate}" Header="Version" />
+											<tv:TableViewTemplateColumn Width="160" CellTemplate="{StaticResource PropertyNameCellTemplate}" Header="Property" />
+											<tv:TableViewTemplateColumn Width="150" CellTemplate="{StaticResource PropertyConfigurationCellTemplate}" Header="Configuration" />
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyTypeCellTemplate}" Header="Type" />
+											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource PropertyValueCellTemplate}" Header="Value" />
 										</tv:TableView.Columns>
 									</tv:TableView>
 								</TabViewItem>
 								<TabViewItem x:Name="InfoTab" Header="Info" IsClosable="False">
 									<tv:TableView
+										x:Name="OdooInfoTable"
+										x:Load="{x:Bind ViewModel.IsInfoTabLoaded, Mode=OneWay}"
 										AutoGenerateColumns="False"
 										IsReadOnly="True"
 										ItemsSource="{x:Bind ViewModel.OVersions}"
 										RowDetailsVisibilityMode="Collapsed">
 										<tv:TableView.Columns>
-											<tv:TableViewTemplateColumn Width="105" Header="Version Id">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Id}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="105" Header="File Size">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind FileSize, Converter={StaticResource FileSizeFormatter}}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="115" Header="Directory Id">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind DirectoryId}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="95" Header="Node Id">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind NodeId}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="95" Header="Entry Id">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind EntryId}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="125" Header="Attachment Id">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind AttachmentId}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="155" Header="Modify Date">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind ModifyDate, Converter={StaticResource LocalDateFormatter}}" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="180" Header="Checksum">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind Checksum}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
-											<tv:TableViewTemplateColumn Width="260" Header="Odoo Complete Path">
-												<tv:TableViewTemplateColumn.CellTemplate>
-													<DataTemplate x:DataType="rep:VersionRow">
-														<TextBlock VerticalAlignment="Center" Text="{x:Bind OdooCompletePath}" TextTrimming="CharacterEllipsis" />
-													</DataTemplate>
-												</tv:TableViewTemplateColumn.CellTemplate>
-											</tv:TableViewTemplateColumn>
+											<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource VersionIdCellTemplate}" Header="Version Id" />
+											<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource VersionFileSizeCellTemplate}" Header="File Size" />
+											<tv:TableViewTemplateColumn Width="115" CellTemplate="{StaticResource VersionDirectoryIdCellTemplate}" Header="Directory Id" />
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource VersionNodeIdCellTemplate}" Header="Node Id" />
+											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource VersionEntryIdCellTemplate}" Header="Entry Id" />
+											<tv:TableViewTemplateColumn Width="125" CellTemplate="{StaticResource VersionAttachmentIdCellTemplate}" Header="Attachment Id" />
+											<tv:TableViewTemplateColumn Width="155" CellTemplate="{StaticResource VersionModifyDateCellTemplate}" Header="Modify Date" />
+											<tv:TableViewTemplateColumn Width="180" CellTemplate="{StaticResource VersionChecksumCellTemplate}" Header="Checksum" />
+											<tv:TableViewTemplateColumn Width="260" CellTemplate="{StaticResource VersionOdooPathCellTemplate}" Header="Odoo Complete Path" />
 										</tv:TableView.Columns>
 									</tv:TableView>
 								</TabViewItem>
@@ -1554,7 +1514,7 @@
 								Height="3"
 								VerticalAlignment="Top"
 								IsHitTestVisible="False"
-								IsIndeterminate="True"
+								IsIndeterminate="{x:Bind ViewModel.IsDetailsLoading, Mode=OneWay}"
 								Visibility="{x:Bind ViewModel.IsDetailsLoading, Mode=OneWay}" />
 						</Grid>
 					</Grid>
@@ -1634,6 +1594,8 @@
 
 						<!--  Preview image well  -->
 						<Border
+							x:Name="PreviewWell"
+							x:Load="{x:Bind ViewModel.IsInspectorLoaded, Mode=OneWay}"
 							Grid.Row="1"
 							Margin="12"
 							Background="{ThemeResource HackSurfaceContainerHighBrush}"
@@ -1693,84 +1655,38 @@
 				<RowDefinition Height="*" />
 				<RowDefinition Height="*" />
 			</Grid.RowDefinitions>
+			<Grid.Resources>
+				<Style TargetType="Border">
+					<Setter Property="Margin" Value="8" />
+					<Setter Property="Background" Value="#334CC2FF" />
+					<Setter Property="BorderBrush" Value="{ThemeResource PrimaryBrush}" />
+					<Setter Property="BorderThickness" Value="2" />
+					<Setter Property="CornerRadius" Value="8" />
+					<Setter Property="Opacity" Value="0.25" />
+					<Setter Property="Visibility" Value="Collapsed" />
+				</Style>
+				<Style TargetType="TextBlock">
+					<Setter Property="HorizontalAlignment" Value="Center" />
+					<Setter Property="VerticalAlignment" Value="Center" />
+					<Setter Property="FontSize" Value="14" />
+					<Setter Property="FontWeight" Value="SemiBold" />
+				</Style>
+			</Grid.Resources>
 
-			<Border
-				x:Name="ZoneLeft"
-				Grid.Row="0"
-				Grid.RowSpan="2"
-				Grid.Column="0"
-				Margin="8"
-				Background="#334CC2FF"
-				BorderBrush="{ThemeResource PrimaryBrush}"
-				BorderThickness="2"
-				CornerRadius="8"
-				Opacity="0.25"
-				Visibility="Collapsed">
-				<TextBlock
-					HorizontalAlignment="Center"
-					VerticalAlignment="Center"
-					FontSize="14"
-					FontWeight="SemiBold"
-					Text="Dock Left" />
+			<Border x:Name="ZoneLeft" Grid.Row="0" Grid.RowSpan="2" Grid.Column="0">
+				<TextBlock Text="Dock Left" />
 			</Border>
 
-			<Border
-				x:Name="ZoneRight"
-				Grid.Row="0"
-				Grid.RowSpan="2"
-				Grid.Column="2"
-				Margin="8"
-				Background="#334CC2FF"
-				BorderBrush="{ThemeResource PrimaryBrush}"
-				BorderThickness="2"
-				CornerRadius="8"
-				Opacity="0.25"
-				Visibility="Collapsed">
-				<TextBlock
-					HorizontalAlignment="Center"
-					VerticalAlignment="Center"
-					FontSize="14"
-					FontWeight="SemiBold"
-					Text="Dock Right" />
+			<Border x:Name="ZoneRight" Grid.Row="0" Grid.RowSpan="2" Grid.Column="2">
+				<TextBlock Text="Dock Right" />
 			</Border>
 
-			<Border
-				x:Name="ZoneBottom"
-				Grid.Row="1"
-				Grid.Column="0"
-				Grid.ColumnSpan="2"
-				Margin="8"
-				Background="#334CC2FF"
-				BorderBrush="{ThemeResource PrimaryBrush}"
-				BorderThickness="2"
-				CornerRadius="8"
-				Opacity="0.25"
-				Visibility="Collapsed">
-				<TextBlock
-					HorizontalAlignment="Center"
-					VerticalAlignment="Center"
-					FontSize="14"
-					FontWeight="SemiBold"
-					Text="Dock Bottom" />
+			<Border x:Name="ZoneBottom" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2">
+				<TextBlock Text="Dock Bottom" />
 			</Border>
 
-			<Border
-				x:Name="ZoneSwapPreview"
-				Grid.Row="1"
-				Grid.Column="1"
-				Margin="8"
-				Background="#334CC2FF"
-				BorderBrush="{ThemeResource PrimaryBrush}"
-				BorderThickness="2"
-				CornerRadius="8"
-				Opacity="0.25"
-				Visibility="Collapsed">
-				<TextBlock
-					HorizontalAlignment="Center"
-					VerticalAlignment="Center"
-					FontSize="14"
-					FontWeight="SemiBold"
-					Text="Swap Preview / Details" />
+			<Border x:Name="ZoneSwapPreview" Grid.Row="1" Grid.Column="1">
+				<TextBlock Text="Swap Preview / Details" />
 			</Border>
 		</Grid>
 	</Grid>

@@ -32,6 +32,58 @@ public static class UiDispatcher
 			Current.Post( action );
 		}
 	}
+
+	public static Task YieldAsync( DispatcherQueuePriority priority = DispatcherQueuePriority.Low, CancellationToken token = default )
+	{
+		if( token.IsCancellationRequested )
+			return Task.FromCanceled( token );
+		if( DispatcherQueue.GetForCurrentThread() is not { } queue )
+			return YieldFallbackAsync( token );
+
+		TaskCompletionSource tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		YieldState state = new( tcs, token );
+		CancellationTokenRegistration reg = token.CanBeCanceled
+			? token.Register( static s =>
+			{
+				var st = (YieldState)s!;
+				st.Tcs.TrySetCanceled( st.Token );
+			}, state )
+			: default;
+
+		if( !queue.TryEnqueue( priority, () =>
+		{
+			reg.Dispose();
+			if( token.IsCancellationRequested )
+				tcs.TrySetCanceled( token );
+			else
+				tcs.TrySetResult();
+		} ) )
+		{
+			reg.Dispose();
+			return token.IsCancellationRequested ? Task.FromCanceled( token ) : Task.CompletedTask;
+		}
+		return tcs.Task;
+	}
+
+	public static async Task YieldSliceAsync( CancellationToken token = default )
+	{
+		await YieldAsync( DispatcherQueuePriority.Low, token );
+#if !WINDOWS
+		await Task.Delay( 1, token );
+#endif
+	}
+
+	private static async Task YieldFallbackAsync( CancellationToken token )
+	{
+		await Task.Yield();
+		token.ThrowIfCancellationRequested();
+	}
+
+	private sealed class YieldState( TaskCompletionSource tcs, CancellationToken token )
+	{
+		public readonly TaskCompletionSource Tcs = tcs;
+		public readonly CancellationToken Token = token;
+	}
 }
 
 /// <summary>Forwards progress reports to the UI dispatcher thread, coalescing bursts to ~75ms.</summary>

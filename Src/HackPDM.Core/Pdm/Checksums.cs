@@ -43,6 +43,19 @@ public static class Checksums
 		}
 	}
 
+	public static string OfBytes( ReadOnlySpan<byte> bytes, ChecksumType type = ChecksumType.Sha1 )
+	{
+		Span<byte> hash = stackalloc byte[ SHA512.HashSizeInBytes ];
+		int written = type switch
+		{
+			ChecksumType.Md5 => MD5.HashData( bytes, hash ),
+			ChecksumType.Sha256 => SHA256.HashData( bytes, hash ),
+			ChecksumType.Sha512 => SHA512.HashData( bytes, hash ),
+			_ => SHA1.HashData( bytes, hash ),
+		};
+		return Convert.ToHexStringLower( hash[ ..written ] );
+	}
+
 	public static bool Matches( string? path, string? expected, ChecksumType type = ChecksumType.Sha1 )
 		=> OfFile( path, type ) is { Length: > 0 } actual && string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase );
 }

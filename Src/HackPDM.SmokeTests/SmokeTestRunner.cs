@@ -48,6 +48,11 @@ namespace HackPDM.SmokeTests;
 ///   HACKPDM_SMOKE_MIN_ENTRIES   minimum entries expected in that directory (default 1)
 ///   HACKPDM_SMOKE_REPORT        path of the JSON report (default smoke-report.json in the working dir)
 ///   HACKPDM_SMOKE_TIMEOUT       overall timeout in seconds (default 240)
+///   HACKPDM_SMOKE_PERF          1/true: after opening the directory, measure UI responsiveness and stop (read-only)
+///   HACKPDM_SMOKE_GROUPING      0/1: show the entries list as a table or grouped (default: the saved setting)
+///   HACKPDM_SMOKE_A11Y          1 (with HACKPDM_SMOKE_PERF): screenshot the main pages with accessibility settings changed
+///   HACKPDM_SMOKE_TEXT_SIZE     Small | Medium | Large | ExtraLarge for HACKPDM_SMOKE_A11Y (default ExtraLarge)
+///   HACKPDM_SMOKE_A11Y_EXTRAS   0: leave High-contrast text and Comfortable row spacing off for HACKPDM_SMOKE_A11Y
 /// </remarks>
 internal static class SmokeTestRunner
 {
@@ -130,7 +135,7 @@ internal static class SmokeTestRunner
 		{
 			try
 			{
-				code = await RunAsync() ? 0 : 1;
+				code = await RunAsync() || _stoppedEarly ? 0 : 1;
 			}
 			catch( Exception ex )
 			{
@@ -157,7 +162,7 @@ internal static class SmokeTestRunner
 		HackFileManagerView? page = null;
 		TreeData? directory = null;
 
-		return await Step( "configure", () =>
+		return await Step( "configure", async () =>
 			{
 				string address = Env( "HACKPDM_ODOO_ADDRESS", "localhost" );
 				string port = Env( "HACKPDM_ODOO_PORT", "8069" );
@@ -172,26 +177,52 @@ internal static class SmokeTestRunner
 				odoo.OdooUser = Env( "HACKPDM_ODOO_USER", "admin" );
 				odoo.OdooPass = Env( "HACKPDM_ODOO_PASSWORD", "admin" );
 				odoo.OdooId = 0;
+				// HACKPDM_SMOKE_GROUPING=0/1: the entries list as a table or grouped (default: the saved setting)
+				if( Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_GROUPING" ) is "0" or "1" )
+					UIStorage.ColumnsInfo.GroupingEnabled = Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_GROUPING" ) == "1";
 
 				string pwa = Env( "HACKPDM_SMOKE_PWA",
 					Path.Combine( Path.GetTempPath(), $"hackpdm-smoke-{Guid.NewGuid():N}" ) );
 				Directory.CreateDirectory( pwa );
 				HackDefaults.Instance.PwaPathAbsolute = pwa;
-				return Task.FromResult( $"{odoo.OdooUrl} db={db} user={odoo.OdooUser} pwa={pwa}" );
+
+				await WaitUntil(
+					() => HackApp.HomePage?.ContentFrame.Content is ProfileManagerView { IsLoaded: true },
+					"initial ProfileManagerView loaded" );
+				await UiDispatcher.YieldSliceAsync();
+				_ = AppComposition.StatusLog;
+				await UiDispatcher.YieldSliceAsync();
+				_ = AppComposition.LocalFiles;
+				await UiDispatcher.YieldSliceAsync();
+				_ = AppComposition.Workflow;
+				await UiDispatcher.YieldSliceAsync();
+				_ = AppComposition.SearchOdoo;
+				await UiDispatcher.YieldSliceAsync();
+
+				return $"{odoo.OdooUrl} db={db} user={odoo.OdooUser} pwa={pwa}";
 			} )
 			&& await Step( "login", async () =>
 			{
-				// same call the Profile Manager "Login" button makes
-				using var pm = AppComposition.CreateProfileManager();
-				pm.IsLoggedIn = await pm.AbleToLoginAsync();
-				if( !pm.IsLoggedIn )
+				// Reuse the active shell ProfileManagerViewModel instead of constructing a duplicate instance
+				ProfileManagerViewModel? owned = null;
+				ProfileManagerViewModel pm = ( HackApp.HomePage?.ContentFrame.Content as ProfileManagerView )?.ViewModel
+					?? ( owned = AppComposition.CreateProfileManager() );
+				try
 				{
-					string reasons = string.Join( "; ", pm.OStatus.Select( s => s.Message ) );
-					throw new InvalidOperationException(
-						$"login rejected: {( reasons.Length > 0 ? reasons : "no status" )}; login: {OdooDefaults.Instance.LoginError}" );
+					pm.IsLoggedIn = await pm.AbleToLoginAsync();
+					if( !pm.IsLoggedIn )
+					{
+						string reasons = string.Join( "; ", pm.OStatus.Select( s => s.Message ) );
+						throw new InvalidOperationException(
+							$"login rejected: {( reasons.Length > 0 ? reasons : "no status" )}; login: {OdooDefaults.Instance.LoginError}" );
+					}
+					var odoo = OdooDefaults.Instance;
+					return $"uid={odoo.OdooId} node={odoo.MyNode?.name} root={odoo.HpDirectoryRoot?.name}";
 				}
-				var odoo = OdooDefaults.Instance;
-				return $"uid={odoo.OdooId} node={odoo.MyNode?.name} root={odoo.HpDirectoryRoot?.name}";
+				finally
+				{
+					owned?.Dispose();
+				}
 			} )
 			&& await Step( "navigate to file manager", async () =>
 			{
@@ -256,6 +287,7 @@ internal static class SmokeTestRunner
 				string statuses = string.Join( " ", master.GroupBy( e => $"{e.Status}/{e.ReprType}" ).OrderBy( g => g.Key ).Select( g => $"{g.Key}={g.Count()}" ) );
 				return $"{master.Count} entries [{statuses}] grid rows={( grid.ItemsSource as System.Collections.ICollection )?.Count}; first: {string.Join( ", ", master.Take( 5 ).Select( e => e.Name ) )}";
 			} )
+			&& ( !IsPerfOnly || await Step( "entries list responsiveness", () => EntriesResponsivenessStepAsync( page!, directory! ) ) && Stop() )
 			&& await Step( "select entry (history)", async () =>
 			{
 				var vm = page!.ViewModel;
@@ -344,6 +376,124 @@ internal static class SmokeTestRunner
 			&& await Step( "pdm write ops (commit, checkout, get-latest, delete)", () => PdmWriteOperationsStepAsync( page! ) )
 			&& await Step( "dependency graph (children, parents, both, zoom)", DependencyGraphStepAsync )
 			&& await Step( "capture affected visuals", CaptureAffectedVisualsAsync );
+	}
+
+	/// <summary>HACKPDM_SMOKE_PERF=1: stop after measuring the entries list (no write operations, safe on a dev database).</summary>
+	private static bool IsPerfOnly
+		=> Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_PERF" ) is "1" or "true" or "TRUE" or "True";
+
+	private static bool _stoppedEarly;
+
+	/// <summary>Ends the step chain early; the run still counts as passed.</summary>
+	private static bool Stop()
+	{
+		_stoppedEarly = true;
+		return false;
+	}
+
+	/// <summary>
+	/// How the UI thread copes with a big folder (point HACKPDM_SMOKE_DIRECTORY at one with thousands of entries):
+	/// stalls after it is listed, while rows are selected and when it is opened again, plus the rows kept realized.
+	/// The grouped list used to realize every row (thousands of containers) and freeze the window for seconds.
+	/// </summary>
+	private static async Task<string> EntriesResponsivenessStepAsync( HackFileManagerView page, TreeData directory )
+	{
+		var vm = page.ViewModel;
+
+		// the worst stall in each 100 ms slice, and when the last slice with a visible (> 50 ms) stall ended
+		static async Task<(long Max, long LastBusyMs)> Watch( int ms )
+		{
+			var sw = Stopwatch.StartNew();
+			long max = 0, lastBusy = 0;
+			while( sw.ElapsedMilliseconds < ms )
+			{
+				Interlocked.Exchange( ref _maxUiStallMs, 0 );
+				await Task.Delay( 100 );
+				long stall = Interlocked.Read( ref _maxUiStallMs );
+				max = Math.Max( max, stall );
+				if( stall > 50 )
+					lastBusy = sw.ElapsedMilliseconds;
+			}
+			return (max, lastBusy);
+		}
+
+		var settle = await Watch( 3000 );
+
+		int realized = 0;
+		var queue = new Queue<DependencyObject>();
+		queue.Enqueue( page );
+		while( queue.Count > 0 )
+		{
+			DependencyObject d = queue.Dequeue();
+			if( d is Microsoft.UI.Xaml.Controls.Primitives.SelectorItem { DataContext: EntryRow } )
+				realized++;
+			int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount( d );
+			for( int i = 0; i < count; i++ )
+				queue.Enqueue( Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild( d, i ) );
+		}
+
+		long selectMax = 0;
+		for( int i = 0; i < 5 && i < vm.Entries.Count; i++ )
+		{
+			var sw = Stopwatch.StartNew();
+			page.SelectEntriesForTest( vm.Entries[ i * 7 % vm.Entries.Count ] );
+			selectMax = Math.Max( selectMax, sw.ElapsedMilliseconds );
+			selectMax = Math.Max( selectMax, ( await Watch( 300 ) ).Max );
+		}
+
+		// a picture of the list with a few rows selected (HACKPDM_SMOKE_SCREENSHOT)
+		page.SelectEntriesForTest( vm.Entries[ 1 ], vm.Entries[ 2 ], vm.Entries[ 4 ] );
+		string shot = await SaveScreenshotAsync( page, "entries" );
+
+		// HACKPDM_SMOKE_A11Y=1: the main pages with accessibility settings changed live (HACKPDM_SMOKE_TEXT_SIZE picks the
+		// text size, default Extra large; HACKPDM_SMOKE_A11Y_EXTRAS=0 leaves contrast and row spacing off)
+		if( Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_A11Y" ) == "1" )
+		{
+			TextSize size = Enum.TryParse( Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_TEXT_SIZE" ), out TextSize parsed ) ? parsed : TextSize.ExtraLarge;
+			bool extras = Environment.GetEnvironmentVariable( "HACKPDM_SMOKE_A11Y_EXTRAS" ) != "0";
+			AccessibilityService.SetTextSize( size );
+			AccessibilityService.SetHighContrastText( extras );
+			AccessibilityService.SetComfortableRowSpacing( extras );
+			await Task.Delay( 600 );
+			shot += await SaveScreenshotAsync( page, $"{size}-entries" );
+			var frame = HackApp.HomePage!.ContentFrame;
+			async Task Page<T>( NavigatePageMenu menu, string name, Action<T>? prepare = null ) where T : UIElement
+			{
+				AppComposition.Navigation.NavigateTo( menu );
+				await WaitUntil( () => frame.Content is T and FrameworkElement { IsLoaded: true }, $"{typeof( T ).Name} shown" );
+				prepare?.Invoke( (T)frame.Content );
+				await Task.Delay( 600 );
+				shot += await SaveScreenshotAsync( (UIElement)frame.Content, $"{size}-{name}" );
+			}
+			await Page<ApplicationSettingsView>( NavigatePageMenu.Settings, "accessibility-settings",
+				p => p.SelectSection( ApplicationSettingsView.AccessibilitySectionKey ) );
+			await Page<ApplicationSettingsView>( NavigatePageMenu.Settings, "theme-settings",
+				p => p.SelectSection( ApplicationSettingsView.ThemeSectionKey ) );
+			await Page<DependencyGraphView>( NavigatePageMenu.DependencyGraph, "graph" );
+			await Page<ProfileManagerView>( NavigatePageMenu.ProfileManager, "profile-manager" );
+			await Page<HackFileManagerView>( NavigatePageMenu.HackFileManager, "entries-again" );
+			AccessibilityService.SetTextSize( TextSize.Medium );
+			AccessibilityService.SetHighContrastText( false );
+			AccessibilityService.SetComfortableRowSpacing( false );
+			return shot;
+		}
+
+		// away to the parent folder and back (the rows come from the session cache)
+		string reopen = "no parent folder";
+		if( directory.Parent is { DirectoryId: > 0 } parent )
+		{
+			var tree = page.GetOdooDirectoryTree();
+			parent.EnsureVisible( tree );
+			await WaitUntil( () => page.LastSelectedNode == parent.Node, "parent folder selected" );
+			await Watch( 1500 );
+			directory.EnsureVisible( tree );
+			await WaitUntil( () => page.LastSelectedNode == directory.Node, "folder selected again" );
+			var again = await Watch( 3000 );
+			reopen = $"max stall {again.Max} ms, busy until +{again.LastBusyMs} ms";
+		}
+
+		return $"{vm.Entries.Count} rows ({( vm.IsGroupingEnabled ? "grouped" : "table" )}), {realized} realized; "
+			+ $"after open: max stall {settle.Max} ms, busy until +{settle.LastBusyMs} ms; select: max {selectMax} ms; re-open: {reopen}{shot}";
 	}
 
 	private static async Task<string> PdmWriteOperationsStepAsync( HackFileManagerView page )
@@ -468,7 +618,7 @@ internal static class SmokeTestRunner
 		fmPage.ViewModel.IsEntriesLoading = false;
 		fmPage.ViewModel.IsTreeLoading = false;
 
-		WindowHelper.CreateWindowAndPage<OdooFileTypeManagerView>( out var typesPage, out var typesWindow, presetName: WindowHelper.Presets.OdooFileTypeManagerView );
+		var (typesPage, typesWindow) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>( presetName: WindowHelper.Presets.OdooFileTypeManagerView );
 		typesPage.StoreWindowInstance( typesWindow );
 		await WaitUntil( () => typesPage.IsLoaded, "OdooFileTypeManagerView shown" );
 		await Task.Delay( 200 );
@@ -516,10 +666,14 @@ internal static class SmokeTestRunner
 		settingsPage.SelectSection( "Status" );
 		await Task.Delay( 250 );
 		saved.Add( await SaveScreenshotAsync( settingsPage, "status-settings" ) );
+		settingsPage.SelectSection( ApplicationSettingsView.AccessibilitySectionKey );
+		await Task.Delay( 250 );
+		saved.Add( await SaveScreenshotAsync( settingsPage, "accessibility-settings" ) );
 
 		// Exercise Graph -> FileManager locate navigation
 		AppComposition.Navigation.NavigateTo( NavigatePageMenu.DependencyGraph );
 		await WaitUntil( () => frame.Content is DependencyGraphView { IsLoaded: true }, "DependencyGraph shown for locate" );
+		await UiDispatcher.YieldSliceAsync();
 		await AppComposition.LocateInFileManagerAsync( PwaPaths.Segments( @"Projects\Assembly" ), "bolt.sldprt" );
 		await WaitUntil( () => frame.Content is HackFileManagerView { IsLoaded: true } locatedFm
 				&& locatedFm.ViewModel.IsListLoaded
@@ -543,6 +697,7 @@ internal static class SmokeTestRunner
 		dialogs.SetStatusMinimalMode( false );
 		dialogs.SetSearchMinimalMode( false );
 		dialogs.ShowStatusWindow();
+		await UiDispatcher.YieldSliceAsync();
 		dialogs.ShowSearchWindow();
 		await WaitUntil(
 			() => dialogs.CurrentStatusPage is { IsLoaded: true }
@@ -593,7 +748,7 @@ internal static class SmokeTestRunner
 		await WaitUntil( () => !statusPage.IsMinimalMode && !searchPage.IsMinimalMode, "Full Status and Search restored from minimal mode" );
 
 		// Detach Status Log into its own window, capture screenshot, exercise minimal-detach -> re-dock cleanly, then close
-		dialogs.DetachStatusWindow();
+		await dialogs.DetachStatusWindowAsync();
 		await WaitUntil( () => statusPage.ParentWindow is not null && statusPage.IsLoaded, "StatusDialogView detached" );
 		await Task.Delay( 200 );
 		saved.Add( await SaveScreenshotAsync( statusPage, "status-dialog" ) );
@@ -608,7 +763,7 @@ internal static class SmokeTestRunner
 		await WaitUntil( () => HackApp.HomePage is { IsStatusDrawerOpen: false }, "StatusDialogView closed" );
 
 		// Detach Search Vault into its own window, capture screenshot, re-dock back into HomeView, then close
-		dialogs.DetachSearchWindow();
+		await dialogs.DetachSearchWindowAsync();
 		await WaitUntil( () => dialogs.CurrentSearchPage is { IsLoaded: true }, "SearchOdooView detached" );
 		await Task.Delay( 200 );
 		saved.Add( await SaveScreenshotAsync( searchPage, "search" ) );
@@ -788,7 +943,10 @@ internal static class SmokeTestRunner
 			return $"; started as {startup}: density, corners, colors as the preset{shots}";
 		}
 
-		uint darkPage = Argb( "ApplicationPageBackgroundThemeBrush" );
+		PaletteName startPalette = theme.Palette;
+		FormName startForm = theme.Form;
+		GraphTheme startGraphTheme = theme.GraphTheme;
+		uint startPage = Argb( "ApplicationPageBackgroundThemeBrush" );
 		List<string> seen = [];
 		foreach( var (palette, form) in new[] { (PaletteName.NavyBlue, FormName.Fancy), (PaletteName.Light, FormName.Modern), (PaletteName.Dark, FormName.Compact) } )
 		{
@@ -801,7 +959,7 @@ internal static class SmokeTestRunner
 			Check( graph.SelectedNode?.Id == fileId && page.DetailsOpen, "the clicked file's details were lost" );
 			var box = graph.Layout.Find( fileId )!;
 			Check( Math.Abs( box.Width - GraphLayout.BoxSize( box.Node.Size, graph.Theme.Form.Layout ).Width ) < 0.01, "graph box size" );
-			bool live = p.IsDark == ( Application.Current.RequestedTheme == ApplicationTheme.Dark );
+			bool live = p.IsDark == ( ThemeService.StartupIsDark ?? ( Application.Current.RequestedTheme == ApplicationTheme.Dark ) );
 			Check( theme.NeedsRestart != live, live ? "asks for a restart" : "should ask for a restart (other base theme)" );
 			if( live )
 				CheckColors( p, f );
@@ -811,10 +969,10 @@ internal static class SmokeTestRunner
 			Check( theme.StyleNeedsRestart, "a style switch should ask for a restart (controls)" );
 			seen.Add( $"{palette}+{form}{( live ? " live" : " preview" )}" + await SaveScreenshotAsync( root, $"live-{palette}-{form}".ToLowerInvariant() ) );
 		}
-		theme.SetPalette( PaletteName.Dark );
-		theme.SetForm( FormName.Default );
-		await WaitUntil( () => graph.Theme == GraphTheme.Default, "back to Dark + Default" );
-		Check( Argb( "ApplicationPageBackgroundThemeBrush" ) == darkPage, "dark colors not restored" );
+		theme.SetPalette( startPalette );
+		theme.SetForm( startForm );
+		await WaitUntil( () => graph.Theme == startGraphTheme, $"back to {startPalette} + {startForm}" );
+		Check( Argb( "ApplicationPageBackgroundThemeBrush" ) == startPage, "startup colors not restored" );
 		Check( !theme.NeedsRestart && !theme.StyleNeedsRestart, "still asks for a restart after switching back" );
 		return "; themes: " + string.Join( ", ", seen );
 	}
@@ -830,13 +988,22 @@ internal static class SmokeTestRunner
 		try
 		{
 			await Task.Delay( 300 );
+			await UiDispatcher.YieldSliceAsync();
 			var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
 			await bitmap.RenderAsync( element );
+			await UiDispatcher.YieldSliceAsync();
 			var pixels = await bitmap.GetPixelsAsync();
+			await UiDispatcher.YieldSliceAsync();
 			byte[] bgra = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray( pixels );
-			Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( path ) )! );
-			await File.WriteAllBytesAsync( path, Png.FromBgra( bgra, bitmap.PixelWidth, bitmap.PixelHeight ) );
-			return $"; screenshot {bitmap.PixelWidth}x{bitmap.PixelHeight} at {path}";
+			int width = bitmap.PixelWidth;
+			int height = bitmap.PixelHeight;
+			await Task.Run( async () =>
+			{
+				Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( path ) )! );
+				byte[] png = HackPDM.Core.Automation.PngEncoder.FromBgra( bgra, width, height );
+				await File.WriteAllBytesAsync( path, png );
+			} );
+			return $"; screenshot {width}x{height} at {path}";
 		}
 		catch( Exception e )
 		{

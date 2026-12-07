@@ -1,8 +1,50 @@
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 
+using HackPDM.Core.Graph;
 using HackPDM.Core.Pdm;
 
 namespace HackPDM.Core.Services;
+
+public sealed record GraphViewSnapshot
+{
+	private readonly IReadOnlyList<int> _roots = ImmutableArray<int>.Empty;
+	private readonly IReadOnlyList<int> _pathTargets = ImmutableArray<int>.Empty;
+
+	public GraphViewSnapshot(
+		GraphDirection Direction,
+		IReadOnlyList<int> Roots,
+		IReadOnlyList<int> PathTargets,
+		string? SelectedFolderPath,
+		DependencyGraph? Graph )
+	{
+		this.Direction = Direction;
+		this.Roots = Roots;
+		this.PathTargets = PathTargets;
+		this.SelectedFolderPath = SelectedFolderPath;
+		this.Graph = Graph;
+	}
+
+	public GraphDirection Direction { get; init; }
+
+	public IReadOnlyList<int> Roots
+	{
+		get => _roots;
+		init => _roots = CopyIds( value );
+	}
+
+	public IReadOnlyList<int> PathTargets
+	{
+		get => _pathTargets;
+		init => _pathTargets = CopyIds( value );
+	}
+
+	public string? SelectedFolderPath { get; init; }
+	public DependencyGraph? Graph { get; init; }
+
+	private static IReadOnlyList<int> CopyIds( IReadOnlyList<int>? ids )
+		=> ids is null or { Count: 0 } ? ImmutableArray<int>.Empty : ImmutableArray.CreateRange( ids );
+}
 
 [Flags]
 public enum FileManagerRefresh
@@ -36,8 +78,29 @@ public sealed class FileManagerState
 	public FileManagerRefresh Stale { get; private set; }
 	public int LivePages { get; set; }
 
+	private sealed record PendingLocateRequest( IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure );
+
 	public event Func<IReadOnlyList<string>, string?, Task>? LocateRequested;
-	public (IReadOnlyList<string> Segments, string? FileName)? PendingLocate { get; private set; }
+	public event Func<IReadOnlyList<string>, string?, bool, Task>? LocateWithOptionsRequested;
+	private PendingLocateRequest? _pendingLocate;
+
+	public (IReadOnlyList<string> Segments, string? FileName)? PendingLocate
+		=> Volatile.Read( ref _pendingLocate ) is { } pending
+			? ( pending.Segments, pending.FileName )
+			: null;
+
+	/// <summary>Files the dependency graph should open with selected ("Show in Dependency Graph"); taken once by the graph page.</summary>
+	public IReadOnlyList<int>? PendingGraphRoots { get; set; }
+
+	/// <summary>Session-scoped dependency graph selection and cached graph preserved across <c>nav.back</c>.</summary>
+	public GraphViewSnapshot? SavedGraph { get; set; }
+
+	public IReadOnlyList<int>? TakePendingGraphRoots()
+	{
+		IReadOnlyList<int>? pending = PendingGraphRoots;
+		PendingGraphRoots = null;
+		return pending;
+	}
 
 	public void RememberEntries( string? treePath, bool includeDeleted, EntryListResult result )
 	{
@@ -62,6 +125,8 @@ public sealed class FileManagerState
 		Stale |= what;
 		if( ( what & FileManagerRefresh.Entries ) != 0 )
 			_entries = null;
+		if( what != FileManagerRefresh.None && SavedGraph is { Graph: not null } saved )
+			SavedGraph = saved with { Graph = null };
 	}
 
 	public void TreeRefreshed( DirectoryNode tree )
@@ -125,22 +190,32 @@ public sealed class FileManagerState
 		_entries = null;
 		_entriesPath = null;
 		SelectedEntryNames = [];
-		PendingLocate = null;
+		Interlocked.Exchange( ref _pendingLocate, null );
+		PendingGraphRoots = null;
+		SavedGraph = null;
 		Stale = FileManagerRefresh.None;
 	}
 
-	public Task RequestLocateAsync( IReadOnlyList<string> segmentsBelowRoot, string? fileName )
+	public Task RequestLocateAsync( IReadOnlyList<string> segmentsBelowRoot, string? fileName, bool notifyOnFailure = true )
 	{
+		if( LocateWithOptionsRequested is { } optionsHandler )
+			return optionsHandler( segmentsBelowRoot, fileName, notifyOnFailure );
 		if( LocateRequested is { } handler )
 			return handler( segmentsBelowRoot, fileName );
-		PendingLocate = ( segmentsBelowRoot, fileName );
+		IReadOnlyList<string> segmentsCopy = segmentsBelowRoot is null or { Count: 0 }
+			? ImmutableArray<string>.Empty
+			: ImmutableArray.CreateRange( segmentsBelowRoot );
+		Interlocked.Exchange( ref _pendingLocate, new PendingLocateRequest( segmentsCopy, fileName, notifyOnFailure ) );
 		return Task.CompletedTask;
 	}
 
 	public (IReadOnlyList<string> Segments, string? FileName)? TakePendingLocate()
-	{
-		var pending = PendingLocate;
-		PendingLocate = null;
-		return pending;
-	}
+		=> Interlocked.Exchange( ref _pendingLocate, null ) is { } pending
+			? ( pending.Segments, pending.FileName )
+			: null;
+
+	public (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? TakePendingLocateWithOptions()
+		=> Interlocked.Exchange( ref _pendingLocate, null ) is { } pending
+			? ( pending.Segments, pending.FileName, pending.NotifyOnFailure )
+			: null;
 }

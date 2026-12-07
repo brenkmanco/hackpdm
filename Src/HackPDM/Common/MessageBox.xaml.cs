@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
@@ -37,6 +39,29 @@ public sealed partial class MessageBox : Page
 	private Window? _window;
 	private Button? _defaultButton;
 
+	/// <summary>A message box that is open right now (for automation: <c>dialogs.list</c> / <c>dialogs.respond</c>).</summary>
+	internal sealed record OpenDialog( int Id, string Caption, string Message, MessageBoxButtons Buttons, DateTimeOffset OpenedAt, MessageBox Page );
+
+	private static readonly Lock OpenGate = new();
+	private static readonly List<OpenDialog> Open = [];
+	private static int _nextDialogId;
+
+	/// <summary>Raised on the UI thread when a message box opens (true) or closes (false, with its result).</summary>
+	internal static event Action<OpenDialog, bool, DialogResult?>? DialogChanged;
+
+	internal static IReadOnlyList<OpenDialog> OpenDialogs
+	{
+		get { lock( OpenGate ) return [ .. Open ]; }
+	}
+
+	/// <summary>The results the buttons of <paramref name="buttons"/> produce.</summary>
+	internal static IReadOnlyList<DialogResult> ResultsFor( MessageBoxButtons buttons )
+		=> [ .. ( Layouts.GetValueOrDefault( buttons ) ?? Layouts[ MessageBoxButtons.OK ] ).Select( s => s.Result ) ];
+
+	/// <summary>Answers an open message box as if its button had been clicked. Must run on the UI thread.</summary>
+	internal void RespondForAutomation( DialogResult result ) => Close( result );
+
+
 	public MessageBox()
 	{
 		InitializeComponent();
@@ -47,10 +72,26 @@ public sealed partial class MessageBox : Page
 	internal void CloseForTest( DialogResult result ) => Close( result );
 #endif
 
-	private void Populate( string message, MessageBoxButtons buttons, Window window, TaskCompletionSource<DialogResult> result )
+	private void Populate( string message, MessageBoxButtons buttons, MessageBoxIcon icon, Window window, TaskCompletionSource<DialogResult> result, string caption )
 	{
 		_window = window;
 		_result = result;
+		OpenDialog entry = new( Interlocked.Increment( ref _nextDialogId ), caption, message, buttons, DateTimeOffset.Now, this );
+		lock( OpenGate )
+			Open.Add( entry );
+		try { DialogChanged?.Invoke( entry, true, null ); }
+		catch { }
+		_ = result.Task.ContinueWith( t =>
+		{
+			lock( OpenGate )
+				Open.Remove( entry );
+			DialogResult? answer = t.IsCompletedSuccessfully ? t.Result : null;
+			UiDispatcher.RunOrPost( () =>
+			{
+				try { DialogChanged?.Invoke( entry, false, answer ); }
+				catch { }
+			} );
+		}, TaskScheduler.Default );
 
 		ScrollView text = new()
 		{
@@ -62,8 +103,23 @@ public sealed partial class MessageBox : Page
 				IsTextSelectionEnabled = true,
 			},
 		};
-		text.SetGrid( 0, 0, rowspan: 3, columnspan: 4 );
-		RootGrid.Children.Add( text );
+		if( TryBuildIconElement( icon ) is { } iconElement )
+		{
+			Grid body = new() { ColumnSpacing = 16 };
+			body.ColumnDefinitions.Add( new ColumnDefinition { Width = GridLength.Auto } );
+			body.ColumnDefinitions.Add( new ColumnDefinition { Width = new GridLength( 1, GridUnitType.Star ) } );
+			iconElement.SetGrid( 0, 0 );
+			text.SetGrid( 0, 1 );
+			body.Children.Add( iconElement );
+			body.Children.Add( text );
+			body.SetGrid( 0, 0, rowspan: 3, columnspan: 4 );
+			RootGrid.Children.Add( body );
+		}
+		else
+		{
+			text.SetGrid( 0, 0, rowspan: 3, columnspan: 4 );
+			RootGrid.Children.Add( text );
+		}
 
 		ButtonSpec[] specs = Layouts.GetValueOrDefault( buttons ) ?? Layouts[ MessageBoxButtons.OK ];
 		ButtonSpec defaultSpec = Array.Find( specs, s => s.IsDefault ) ?? specs[ ^1 ];
@@ -98,7 +154,6 @@ public sealed partial class MessageBox : Page
 		else
 			Loaded += ( _, _ ) => FocusDefault();
 
-		window.Closed += ( _, _ ) => result.TrySetResult( DialogResult.Cancel );
 		KeyDown += ( _, e ) =>
 		{
 			if( e.Handled )
@@ -124,6 +179,30 @@ public sealed partial class MessageBox : Page
 		_window?.Close();
 	}
 
+	private static FontIcon? TryBuildIconElement( MessageBoxIcon icon )
+	{
+		(string glyph, string brushKey)? spec = icon switch
+		{
+			MessageBoxIcon.Error => ( "\uEA39", "ErrorBrush" ),
+			MessageBoxIcon.Warning => ( "\uE7BA", "TertiaryBrush" ),
+			MessageBoxIcon.Question => ( "\uE9CE", "PrimaryBrush" ),
+			MessageBoxIcon.Information => ( "\uE946", "PrimaryBrush" ),
+			_ => null,
+		};
+		if( spec is not { } s )
+			return null;
+		FontIcon iconElement = new()
+		{
+			Glyph = s.glyph,
+			FontSize = 28,
+			VerticalAlignment = VerticalAlignment.Top,
+			Margin = new Thickness( 0, 2, 0, 0 ),
+		};
+		if( ThemeResources.TryGetBrush<Microsoft.UI.Xaml.Media.Brush>( s.brushKey ) is { } foreground )
+			iconElement.Foreground = foreground;
+		return iconElement;
+	}
+
 	internal static async Task<DialogResult> ShowAsync( string message, string? caption, MessageBoxButtons buttons, MessageBoxIcon icon )
 	{
 		TaskCompletionSource<DialogResult> result = new( TaskCreationOptions.RunContinuationsAsynchronously );
@@ -132,31 +211,44 @@ public sealed partial class MessageBox : Page
 			await UiDispatcher.Current.RunAsync( () =>
 			{
 				MessageBox page = new();
-				Window window = WindowHelper.CreateWindow<Window>( WindowHelper.Presets.MessageBox, persistBounds: false );
-				window.Title = string.IsNullOrWhiteSpace( caption ) ? "Info" : caption;
-				if( window.AppWindow?.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter )
+				Window window = WindowHelper.CreateWindow<Window>( WindowHelper.Presets.MessageBox, activated: false, persistBounds: false );
+				try
 				{
-					try
+					window.Title = string.IsNullOrWhiteSpace( caption ) ? "Info" : caption;
+					if( window.AppWindow?.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter )
 					{
-						presenter.IsMaximizable = false;
-						presenter.IsMinimizable = false;
+						try
+						{
+							presenter.IsMaximizable = false;
+							presenter.IsMinimizable = false;
+						}
+						catch
+						{
+						}
 					}
-					catch
+					var (width, height) = DialogPolicy.ComputeDialogSize( message, icon != MessageBoxIcon.None );
+					WindowHelper.ResizeWindow( window, width, height );
+					if( window.Content is Frame frame )
+						frame.Content = page;
+					else
+						window.Content = page;
+					page.Populate( message, buttons, icon, window, result, window.Title );
+					window.Activate();
+					WindowPreset activePreset = WindowHelper.Preset( WindowHelper.Presets.MessageBox ) with
 					{
-					}
+						Title = window.Title,
+						Width = width,
+						Height = height,
+						IsMaximized = false,
+					};
+					WindowHelper.FinishActivation( window, activePreset );
+					window.Closed += ( _, _ ) => result.TrySetResult( DialogResult.Cancel );
 				}
-				int lineBreaks = 0;
-				for( int i = 0; i < message.Length; i++ )
+				catch
 				{
-					if( message[ i ] == '\n' )
-						lineBreaks++;
+					try { window.Close(); } catch { }
+					throw;
 				}
-				int width = message.Length > 260 ? 580 : 520;
-				int wrappedLines = Math.Max( 3, lineBreaks + 1 + message.Length / 58 );
-				int height = Math.Clamp( 170 + wrappedLines * 22, 260, 480 );
-				WindowHelper.ResizeWindow( window, width, height );
-				( window.Content as Frame )?.Content = page;
-				page.Populate( message, buttons, window, result );
 			} );
 		}
 		catch( Exception ex )
@@ -172,8 +264,8 @@ public sealed partial class MessageBox : Page
 #if WINDOWS
 		return (DialogResult)MsgBox( HackApp.Window?.IntPtrHandle ?? 0, message, title, type );
 #else
-		HackLogger.Info( nameof( MessageBox ), $"[Native MessageBox Fallback] {title}: {message}" );
-		return DialogResult.OK;
+		HackLogger.Warn( nameof( MessageBox ), $"[Native MessageBox Fallback] XAML dialog unavailable for '{title}': {message}" );
+		return DialogPolicy.FailClosedNativeResult();
 #endif
 	}
 
