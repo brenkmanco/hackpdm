@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Input;
 
 using HackPDM.Controls;
 using HackPDM.Core.Configuration;
@@ -19,7 +21,10 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+
+using Windows.System;
 
 using WinUI.TableView;
 
@@ -29,8 +34,8 @@ using TreeView = Microsoft.UI.Xaml.Controls.TreeView;
 namespace HackPDM.FileManager;
 
 /// <summary>
-/// View for <see cref="HackFileManagerViewModel"/>. Delegates layout, columns, tree, grouping,
-/// badges, and preview/PiP concerns to dedicated controllers while keeping XAML and automation contracts intact.
+/// View for <see cref="HackFileManagerViewModel"/>. Splits layout, tree/badges, and entry-list/columns
+/// across focused partial files while coordinating lifecycle, detail tabs, preview/PiP, and shortcuts here.
 /// </summary>
 public sealed partial class HackFileManagerView : Page
 {
@@ -39,17 +44,14 @@ public sealed partial class HackFileManagerView : Page
 	/// <summary>Folders from the root to the selected one, shown in the breadcrumb bar.</summary>
 	public RangeObservableCollection<TreeData> BreadcrumbPath { get; } = [];
 
-	// TreeView items are built as nodes (see DirectoryTreeBuilder); this source stays empty.
+	// TreeView items are built as nodes (DirectoryTreeBuilder); this source stays empty.
 	private readonly ObservableCollection<TreeData> _treeItems = [];
 	private readonly CancellationTokenSource _leaveCts = new();
+	private readonly IPreviewImageLoader _previewLoader = new PreviewImageLoader();
 
-	private LayoutController? _layoutController;
-	private ColumnController? _columnController;
-	private EntryListController? _entryListController;
-	private FolderBadgeController? _badgeController;
-	private TreeController? _treeController;
-	private PreviewPipController? _previewController;
-
+	private CancellationTokenSource? _previewDecodeCts;
+	private PipWindow? _pipWindow;
+	private int _previewRequest;
 	private bool _loaded;
 	private bool _left;
 	private bool _restorePending = true;
@@ -57,36 +59,14 @@ public sealed partial class HackFileManagerView : Page
 	private bool _changesTabWired;
 	private bool _parentsTableWired;
 	private bool _childrenTableWired;
-
-	public TreeViewNode? LastSelectedNode
-	{
-		get => _treeController?.LastSelectedNode;
-		set
-		{
-			if( _treeController is not null )
-				_treeController.LastSelectedNode = value;
-		}
-	}
-
-	public Task? TreeSelectionTask => _treeController?.TreeSelectionTask;
-
-	internal int BadgesShown => _badgeController?.BadgesShown ?? 0;
+	private bool _modelEventsWired;
 
 	public HackFileManagerView()
 	{
 		InitializeComponent();
-		EnsureLayoutAndPreviewControllers();
+		WireLayoutControls();
 		Loaded += OnLoaded;
 		Unloaded += OnUnloaded;
-	}
-
-	internal Task SelectEntriesForAutomationAsync( IReadOnlyList<EntryRow> rows )
-	{
-		if( _entryListController is not null )
-			return _entryListController.SelectEntriesForAutomationAsync( rows );
-
-		ViewModel.SelectedEntries = rows;
-		return ViewModel.ShowEntryDetailsAsync( rows.Count == 1 ? rows[ 0 ] : null );
 	}
 
 	protected override void OnNavigatedTo( NavigationEventArgs e )
@@ -119,7 +99,7 @@ public sealed partial class HackFileManagerView : Page
 		if( _left )
 			return;
 
-		_columnController?.SaveColumnSettings();
+		SaveColumnSettings();
 		ViewModel.FlushPendingSettingsSave();
 		UIStorage.SaveSafe();
 		_left = true;
@@ -131,25 +111,15 @@ public sealed partial class HackFileManagerView : Page
 		if( VersionTabs is not null )
 			VersionTabs.SelectionChanged -= VersionTabs_SelectionChanged;
 
-		_columnController?.Detach();
-		_badgeController?.StopAll();
-		_treeController?.Dispose();
-		_entryListController?.Dispose();
-		_previewController?.Dispose();
+		DisposeTree();
+		DisposeEntryList();
+		CtsHelper.CancelAndDispose( ref _previewDecodeCts );
+		ReturnPreviewToPage();
 
 		try { _leaveCts.Cancel(); }
 		finally { _leaveCts.Dispose(); }
 
-		ViewModel.RefreshRequested -= OnRefreshRequested;
-		ViewModel.GroupingChanged -= OnGroupingChanged;
-		ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
-		ViewModel.TreeLoaded -= OnTreeLoadedAsync;
-		ViewModel.LocateRequested -= OnLocateRequestedAsync;
-		ViewModel.FolderChanged -= OnFolderChanged;
-		ViewModel.LiveBatchApplying -= OnLiveBatchApplying;
-		ViewModel.RowsReplaced -= OnRowsReplaced;
-		ViewModel.GraphRequested -= OnGraphRequested;
-		AppComposition.Theme.ThemeChanged -= OnThemeChanged;
+		SetModelEvents( attach: false );
 		ViewModel.Dispose();
 	}
 
@@ -158,69 +128,38 @@ public sealed partial class HackFileManagerView : Page
 		if( _loaded || _left )
 			return;
 		_loaded = true;
-
 		OdooDirectoryTree.ItemsSource = _treeItems;
 
-		if( !await YieldIfActiveAsync() )
-			return;
+		Action[] startupStages =
+		[
+			() =>
+			{
+				ViewModel.IsFlatTableLoaded = true;
+				EnsureFound( OdooEntryList, nameof( OdooEntryList ) );
+			},
+			() =>
+			{
+				ViewModel.IsGroupedListLoaded = true;
+				EnsureFound( GroupedEntryContainer, nameof( GroupedEntryContainer ) );
+			},
+			EnsureInspectorLoaded,
+			InitializeHistoryAndDetailTabs,
+			() =>
+			{
+				InitializeEntryList();
+				OnGroupingChanged();
+			},
+			ApplyWorkspaceLayout,
+			WireEvents,
+		];
 
-		ViewModel.IsFlatTableLoaded = true;
-		EnsureFound( OdooEntryList, nameof( OdooEntryList ) );
-
-		if( !await YieldIfActiveAsync() )
-			return;
-
-		ViewModel.IsGroupedListLoaded = true;
-		EnsureFound( GroupedEntryContainer, nameof( GroupedEntryContainer ) );
-
-		if( !await YieldIfActiveAsync() )
-			return;
-
-		EnsureInspectorLoaded();
-
-		if( !await YieldIfActiveAsync() )
-			return;
-
-		ViewModel.IsHistoryTabLoaded = true;
-		EnsureFound( OdooHistory, nameof( OdooHistory ) );
-
-		EnsureControllers();
-
-		// F9: apply column settings after construction and yield before heavy layout/tree steps
-		_columnController!.Attach( OdooEntryList!, EntryGroupBy, GroupByToolbarFlyout, ViewModel.GroupByCommand );
-
-		// S3-19: restore detail tab BEFORE attaching VersionTabs.SelectionChanged
-		if( VersionTabs is { } versionTabs )
+		foreach( Action stage in startupStages )
 		{
-			if( versionTabs.TabItems.OfType<TabViewItem>().FirstOrDefault( t => t.Name == ViewModel.SelectedDetailTab ) is { } keptTab )
-			{
-				EnsureDetailTabLoaded( keptTab );
-				versionTabs.SelectedItem = keptTab;
-			}
-			else
-			{
-				TabViewItem? initialTab = versionTabs.SelectedItem as TabViewItem;
-				ViewModel.SelectedDetailTab = initialTab?.Name;
-				EnsureDetailTabLoaded( initialTab );
-			}
-			versionTabs.SelectionChanged += VersionTabs_SelectionChanged;
+			await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
+			if( _left )
+				return;
+			stage();
 		}
-
-		if( !await YieldIfActiveAsync() )
-			return;
-
-		_entryListController!.Initialize();
-		_entryListController.OnGroupingChanged();
-
-		if( !await YieldIfActiveAsync() )
-			return;
-
-		_layoutController!.ApplyWorkspaceLayout();
-
-		if( !await YieldIfActiveAsync() )
-			return;
-
-		WireEvents();
 
 		BranchLinesToggleButton.IsChecked = AppComposition.Theme.ShowTreeBranchLines;
 		if( HackApp.Window?.AppWindow.Presenter is OverlappedPresenter presenter )
@@ -228,14 +167,31 @@ public sealed partial class HackFileManagerView : Page
 		TreeBranchGuides.RefreshTree( OdooDirectoryTree, showLines: AppComposition.Theme.ShowTreeBranchLines );
 
 		ViewModel.IsTreeLoading = true;
-		(IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate = ViewModel.Activate();
+		var pendingLocate = ViewModel.Activate();
 		await LoadTreeAfterLayoutAsync( pendingLocate );
 	}
 
-	private async Task<bool> YieldIfActiveAsync()
+	private void InitializeHistoryAndDetailTabs()
 	{
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		return !_left;
+		ViewModel.IsHistoryTabLoaded = true;
+		EnsureFound( OdooHistory, nameof( OdooHistory ) );
+		AttachColumns();
+
+		// Restore detail tab BEFORE attaching VersionTabs.SelectionChanged.
+		if( VersionTabs is not { } versionTabs )
+			return;
+		if( versionTabs.TabItems.OfType<TabViewItem>().FirstOrDefault( t => t.Name == ViewModel.SelectedDetailTab ) is { } keptTab )
+		{
+			EnsureDetailTabLoaded( keptTab );
+			versionTabs.SelectedItem = keptTab;
+		}
+		else
+		{
+			TabViewItem? initialTab = versionTabs.SelectedItem as TabViewItem;
+			ViewModel.SelectedDetailTab = initialTab?.Name;
+			EnsureDetailTabLoaded( initialTab );
+		}
+		versionTabs.SelectionChanged += VersionTabs_SelectionChanged;
 	}
 
 	private void EnsureFound( object? element, string xamlName )
@@ -251,128 +207,72 @@ public sealed partial class HackFileManagerView : Page
 		ViewModel.IsInspectorLoaded = true;
 		EnsureFound( VersionTabs, nameof( VersionTabs ) );
 		EnsureFound( PreviewWell, nameof( PreviewWell ) );
+		WireDetailsDragGrip();
 	}
 
-	private void EnsureLayoutAndPreviewControllers()
+	private void SetModelEvents( bool attach )
 	{
-		_layoutController ??= new LayoutController(
-			new LayoutControls
-			{
-				WorkspaceGrid = WorkspaceGrid,
-				FoldersPaneCard = FoldersPaneCard,
-				FoldersSplitter = FoldersSplitter,
-				EntriesPaneCard = EntriesPaneCard,
-				InspectorSplitter = InspectorSplitter,
-				DetailsAndPreviewHost = DetailsAndPreviewHost,
-				DetailsPaneCard = DetailsPaneCard,
-				PreviewPaneCard = PreviewPaneCard,
-				DetailsPreviewSplitter = DetailsPreviewSplitter,
-				ToggleFolderPaneButton = ToggleFolderPaneButton,
-				MenuShowFolders = MenuShowFolders,
-				MenuShowDetails = MenuShowDetails,
-				MenuShowPreview = MenuShowPreview,
-				DockDropOverlay = DockDropOverlay,
-				ZoneLeft = ZoneLeft,
-				ZoneRight = ZoneRight,
-				ZoneBottom = ZoneBottom,
-				ZoneSwapPreview = ZoneSwapPreview,
-			},
-			ViewModel.ScheduleSettingsSave );
-
-		_previewController ??= new PreviewPipController(
-			ViewModel,
-			() => OdooEntryImage,
-			() => OdooHistory,
-			() => OdooParents,
-			() => OdooChildren,
-			() => _left );
-	}
-
-	private void EnsureControllers()
-	{
-		EnsureInspectorLoaded();
-		EnsureLayoutAndPreviewControllers();
-
-		_columnController ??= new ColumnController( () => _left, ViewModel.ScheduleSettingsSave );
-		_badgeController ??= new FolderBadgeController();
-		_entryListController ??= new EntryListController(
-			ViewModel,
-			OdooEntryList,
-			GroupedEntryList,
-			GroupedEntryContainer,
-			_leaveCts,
-			() => _left,
-			OpenSelectedEntries );
-		_treeController ??= new TreeController(
-			ViewModel,
-			new TreeControls
-			{
-				Tree = OdooDirectoryTree,
-				FilterBox = FolderFilterBox,
-				ClearFilterButton = ClearFilterButton,
-				EmptyFilterPanel = EmptyTreeFilterPanel,
-				SummaryText = TreeSummaryText,
-				NavigateUpButton = NavigateUpButton,
-				CopyPathButton = CopyPathButton,
-				SubfolderMenuButton = SubfolderMenuButton,
-				SubfolderMenuLabel = SubfolderMenuLabel,
-				CurrentFolderOriginPill = CurrentFolderOriginPill,
-				CurrentFolderOriginDot = CurrentFolderOriginDot,
-				CurrentFolderOriginText = CurrentFolderOriginText,
-				BreadcrumbPath = BreadcrumbPath,
-			},
-			_entryListController,
-			_badgeController,
-			_leaveCts,
-			() => _left,
-			() =>
-			{
-				bool pending = _restorePending;
-				_restorePending = false;
-				return pending;
-			},
-			DispatcherQueue );
+		if( _modelEventsWired == attach )
+			return;
+		_modelEventsWired = attach;
+		if( attach )
+		{
+			ViewModel.RefreshRequested += OnRefreshRequested;
+			ViewModel.GroupingChanged += OnGroupingChanged;
+			ViewModel.PropertyChanged += OnViewModelPropertyChanged;
+			ViewModel.TreeLoaded += OnTreeLoadedAsync;
+			ViewModel.LocateRequested += OnLocateRequestedAsync;
+			ViewModel.FolderChanged += ShowFolderBadge;
+			ViewModel.LiveBatchApplying += OnLiveBatchApplying;
+			ViewModel.RowsReplaced += OnRowsReplaced;
+			ViewModel.GraphRequested += OnGraphRequested;
+			AppComposition.Theme.ThemeChanged += OnThemeChanged;
+		}
+		else
+		{
+			ViewModel.RefreshRequested -= OnRefreshRequested;
+			ViewModel.GroupingChanged -= OnGroupingChanged;
+			ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+			ViewModel.TreeLoaded -= OnTreeLoadedAsync;
+			ViewModel.LocateRequested -= OnLocateRequestedAsync;
+			ViewModel.FolderChanged -= ShowFolderBadge;
+			ViewModel.LiveBatchApplying -= OnLiveBatchApplying;
+			ViewModel.RowsReplaced -= OnRowsReplaced;
+			ViewModel.GraphRequested -= OnGraphRequested;
+			AppComposition.Theme.ThemeChanged -= OnThemeChanged;
+		}
 	}
 
 	private void WireEvents()
 	{
-		ViewModel.RefreshRequested += OnRefreshRequested;
-		ViewModel.GroupingChanged += OnGroupingChanged;
-		ViewModel.PropertyChanged += OnViewModelPropertyChanged;
-		ViewModel.TreeLoaded += OnTreeLoadedAsync;
-		ViewModel.LocateRequested += OnLocateRequestedAsync;
-		ViewModel.FolderChanged += OnFolderChanged;
-		ViewModel.LiveBatchApplying += OnLiveBatchApplying;
-		ViewModel.RowsReplaced += OnRowsReplaced;
-		ViewModel.GraphRequested += OnGraphRequested;
-		AppComposition.Theme.ThemeChanged += OnThemeChanged;
+		SetModelEvents( attach: true );
 
-		OdooDirectoryTree.SelectionChanged += ( s, e ) => _treeController?.HandleSelectionChanged( s, e );
-		OdooDirectoryTree.Expanding += ( _, e ) => _treeController?.OnTreeNodeExpansionChanged( e.Node, true );
-		OdooDirectoryTree.Collapsed += ( _, e ) => _treeController?.OnTreeNodeExpansionChanged( e.Node, false );
-		OdooDirectoryTree.RightTapped += ( _, e ) => _treeController?.HandleRightTapped( e );
-		OdooDirectoryTree.LostFocus += ( _, _ ) => _treeController?.HandleLostFocus();
+		OdooDirectoryTree.SelectionChanged += HandleTreeSelectionChanged;
+		OdooDirectoryTree.Expanding += ( _, e ) => OnTreeNodeExpansionChanged( e.Node, true );
+		OdooDirectoryTree.Collapsed += ( _, e ) => OnTreeNodeExpansionChanged( e.Node, false );
+		OdooDirectoryTree.RightTapped += ( _, e ) => HandleTreeRightTapped( e );
+		OdooDirectoryTree.LostFocus += ( _, _ ) => HandleTreeLostFocus();
 		OdooDirectoryBreadcrumb.ItemClicked += OdooDirectoryBreadcrumb_ItemClicked;
 
-		OdooEntryList.SelectionChanged += ( _, _ ) => _entryListController?.HandleFlatSelectionChanged();
-		OdooEntryList.SelectionBatchCompleted += ( _, _ ) => _entryListController?.SyncEntryListSelection();
-		OdooEntryList.Sorting += ( _, e ) => _entryListController?.HandleSorting( e );
+		OdooEntryList.SelectionChanged += ( _, _ ) => HandleFlatSelectionChanged();
+		OdooEntryList.SelectionBatchCompleted += ( _, _ ) => SyncEntryListSelection();
+		OdooEntryList.Sorting += ( _, e ) => HandleEntrySorting( e );
 		OnRowDoubleTapped( OdooEntryList, OpenSelectedEntries );
 		OdooEntryList.ContainerContentChanging += EntryTable_ContainerContentChanging;
 		ListTabs.SelectionChanged += ListTabs_SelectionChanged;
 		EnsureChangesTabWired();
 
-		GroupedEntryList.SelectionChanged += ( _, e ) => _entryListController?.HandleGroupedSelectionChanged( e );
-		GroupedEntryList.ItemClick += ( _, e ) => _entryListController?.HandleGroupedItemClick( e, DispatcherQueue );
-		GroupedEntryList.DoubleTapped += ( _, e ) => _entryListController?.HandleGroupedDoubleTapped( e );
-		GroupedEntryList.RightTapped += ( _, e ) => _entryListController?.HandleGroupedRightTapped( e );
+		GroupedEntryList.SelectionChanged += ( _, e ) => HandleGroupedSelectionChanged( e );
+		GroupedEntryList.ItemClick += ( _, e ) => HandleGroupedItemClick( e );
+		GroupedEntryList.DoubleTapped += ( _, e ) => HandleGroupedDoubleTapped( e );
+		GroupedEntryList.RightTapped += ( _, e ) => HandleGroupedRightTapped( e );
 
-		WireTableSelection( OdooHistory, () => _previewController?.SyncHistorySelection() );
+		WireTableSelection( OdooHistory, SyncHistorySelection );
 		OnRowDoubleTapped( OdooHistory, () => ExecuteIfAllowed( ViewModel.DownloadHistoryWithDependenciesCommand ) );
 		EnsureDetailTablesWired();
 		KeyDown += HackFileManagerView_KeyDown;
 
-		// Keep fallback DoubleTapped on submenu headers while explicit MenuFlyoutItems handle single-click & keyboard (S3-11)
+		// Keep fallback DoubleTapped on submenu headers while explicit MenuFlyoutItems handle single-click & keyboard.
 		EntryOpen.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.OpenSelectedCommand );
 		EntryDelete.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.LocalDeleteSelectedCommand );
 		TreeDownload.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.GetLatestDirectoryCommand );
@@ -389,8 +289,8 @@ public sealed partial class HackFileManagerView : Page
 			if( _left )
 				return;
 			await ViewModel.LoadDirectoryTreeAsync();
-			if( pendingLocate is { } loc && !_left && _treeController is not null )
-				await _treeController.OnLocateRequestedAsync( loc.Segments, loc.FileName, loc.NotifyOnFailure );
+			if( pendingLocate is { } loc && !_left )
+				await OnLocateRequestedAsync( loc.Segments, loc.FileName, loc.NotifyOnFailure );
 		}
 		catch( OperationCanceledException ) { }
 		catch( ObjectDisposedException ) { }
@@ -400,7 +300,7 @@ public sealed partial class HackFileManagerView : Page
 		}
 	}
 
-	internal void CaptureLayoutState() => _columnController?.SaveColumnSettings();
+	internal void CaptureLayoutState() => SaveColumnSettings();
 
 	private void OnRefreshRequested( FileManagerRefresh what )
 	{
@@ -410,62 +310,17 @@ public sealed partial class HackFileManagerView : Page
 			_ = ReloadEntriesAsync();
 	}
 
-	private Task OnTreeLoadedAsync( DirectoryNode root )
-		=> _treeController?.OnTreeLoadedAsync( root ) ?? Task.CompletedTask;
-
-	private Task OnLocateRequestedAsync( IReadOnlyList<string> segmentsBelowRoot, string? fileName, bool notifyOnFailure )
-		=> _treeController?.OnLocateRequestedAsync( segmentsBelowRoot, fileName, notifyOnFailure ) ?? Task.CompletedTask;
-
-	private void OnGroupingChanged() => _entryListController?.OnGroupingChanged();
-	private void OnLiveBatchApplying( bool applying ) => _entryListController?.OnLiveBatchApplying( applying );
-	private void OnRowsReplaced( IReadOnlyDictionary<EntryRow, EntryRow?> replacements ) => _entryListController?.OnRowsReplaced( replacements );
 	private static void OnGraphRequested() => AppComposition.Navigation.NavigateTo( NavigatePageMenu.DependencyGraph );
-
-	private void OnFolderChanged( string treePath, LocalChangeKind kind )
-		=> _badgeController?.ShowBadge( OdooDirectoryTree, treePath, kind, _left );
 
 	private void OnViewModelPropertyChanged( object? sender, PropertyChangedEventArgs e )
 	{
 		if( e.PropertyName == nameof( HackFileManagerViewModel.Preview ) )
-			_ = _previewController?.ShowPreviewAsync( ViewModel.Preview );
+			_ = ShowPreviewAsync( ViewModel.Preview );
 		else if( e.PropertyName == nameof( HackFileManagerViewModel.IsPreviewBusy ) )
-			_previewController?.SyncPipPreview();
+			SyncPipPreview();
 	}
 
-	private async Task ReloadEntriesAsync()
-	{
-		if( _treeController is null )
-			return;
-		await _treeController.ReloadEntriesAsync();
-		if( _left )
-			return;
-		if( _entryListController?.IsUsingGroupedList == true )
-		{
-			if( GroupedEntryList.SelectedItems.FirstSelected<EntryRow>() is { } groupedEntry )
-				GroupedEntryList.ScrollIntoView( groupedEntry );
-		}
-		else if( OdooEntryList.SelectedItems is { Count: > 0 } items && items[ 0 ] is EntryRow entry )
-		{
-			OdooEntryList.ScrollIntoView( entry );
-		}
-	}
-
-	private void EntryTable_ContainerContentChanging( ListViewBase sender, ContainerContentChangingEventArgs args )
-	{
-		if( args.ItemContainer is not Control container )
-			return;
-		if( args.InRecycleQueue )
-		{
-			container.ClearValue( Control.BackgroundProperty );
-			return;
-		}
-		if( args.Item is EntryRow entry && StatusBrushes.ForTableRow( entry.Status ) is { } brush )
-			container.Background = brush;
-		else
-			container.ClearValue( Control.BackgroundProperty );
-	}
-
-	private static void ExecuteIfAllowed( System.Windows.Input.ICommand command )
+	private static void ExecuteIfAllowed( ICommand command )
 	{
 		if( command.CanExecute( null ) )
 			command.Execute( null );
@@ -484,6 +339,16 @@ public sealed partial class HackFileManagerView : Page
 				action();
 		};
 
+	private static void WireTableSelection( EntryTableView table, Action sync )
+	{
+		table.SelectionChanged += ( _, _ ) =>
+		{
+			if( !table.IsUpdatingSelection )
+				sync();
+		};
+		table.SelectionBatchCompleted += ( _, _ ) => sync();
+	}
+
 	private void ListTabs_SelectionChanged( object sender, SelectionChangedEventArgs e )
 	{
 		bool isChanges = ReferenceEquals( ListTabs.SelectedItem, ChangesTab );
@@ -500,8 +365,7 @@ public sealed partial class HackFileManagerView : Page
 	{
 		if( _changesTabWired )
 			return;
-		if( HackChangesList is null )
-			_ = FindName( nameof( ChangesTabContent ) );
+		EnsureFound( HackChangesList, nameof( ChangesTabContent ) );
 		if( HackChangesList is { } localTable && OdooChangesList is { } remoteTable )
 		{
 			_changesTabWired = true;
@@ -510,16 +374,6 @@ public sealed partial class HackFileManagerView : Page
 			OnRowDoubleTapped( localTable, () => FocusEntryFromChanges( localTable.SelectedItem as EntryRow ) );
 			OnRowDoubleTapped( remoteTable, () => FocusEntryFromChanges( remoteTable.SelectedItem as EntryRow ) );
 		}
-	}
-
-	private static void WireTableSelection( EntryTableView table, Action sync )
-	{
-		table.SelectionChanged += ( _, _ ) =>
-		{
-			if( !table.IsUpdatingSelection )
-				sync();
-		};
-		table.SelectionBatchCompleted += ( _, _ ) => sync();
 	}
 
 	private void EnsureDetailTabLoaded( TabViewItem? tab )
@@ -551,19 +405,21 @@ public sealed partial class HackFileManagerView : Page
 
 	private void EnsureDetailTablesWired()
 	{
-		WireDetailTable( ref _parentsTableWired, ViewModel.IsParentTabLoaded, () => OdooParents, nameof( OdooParents ),
-			() => _previewController?.SyncParentSelection(), OdooParents_DoubleTapped );
-		WireDetailTable( ref _childrenTableWired, ViewModel.IsChildTabLoaded, () => OdooChildren, nameof( OdooChildren ),
-			() => _previewController?.SyncChildrenSelection(), OdooChildren_DoubleTapped );
+		WireRelatedDetailTable<ParentRow>(
+			ref _parentsTableWired, ViewModel.IsParentTabLoaded, () => OdooParents, nameof( OdooParents ),
+			"parent", static r => (r.Version, r.BasePath, r.Name) );
+		WireRelatedDetailTable<ChildrenRow>(
+			ref _childrenTableWired, ViewModel.IsChildTabLoaded, () => OdooChildren, nameof( OdooChildren ),
+			"child", static r => (r.Version, r.BasePath, r.Name) );
 	}
 
-	private void WireDetailTable(
+	private void WireRelatedDetailTable<TRow>(
 		ref bool wired,
 		bool isLoaded,
 		Func<EntryTableView?> getTable,
 		string name,
-		Action sync,
-		DoubleTappedEventHandler onDoubleTap )
+		string kind,
+		Func<TRow, (int Version, string? BasePath, string? Name)> extract ) where TRow : class
 	{
 		if( wired )
 			return;
@@ -572,8 +428,39 @@ public sealed partial class HackFileManagerView : Page
 		if( getTable() is not { } table )
 			return;
 		wired = true;
-		WireTableSelection( table, sync );
-		table.DoubleTapped += onDoubleTap;
+
+		WireTableSelection( table, () =>
+		{
+			if( ViewModel.IsClearingDetails )
+				return;
+			TRow? row = table.SelectedItem as TRow
+				?? ( table.SelectedItems.Count == 1 ? table.SelectedItems[ 0 ] as TRow : null );
+			if( row is null )
+			{
+				_ = ViewModel.PreviewVersionAsync( null );
+				return;
+			}
+			var (version, basePath, rowName) = extract( row );
+			string? localPath = !string.IsNullOrEmpty( rowName ) && !string.IsNullOrWhiteSpace( PwaPaths.Vault )
+				? Path.Combine( PwaPaths.Vault, string.IsNullOrEmpty( basePath ) ? rowName : Path.Combine( basePath, rowName ) )
+				: null;
+			_ = ViewModel.PreviewVersionAsync( version, localPath );
+		} );
+		OnRowDoubleTapped( table, async () =>
+		{
+			try
+			{
+				if( table.SelectedItems is [ TRow row ] )
+				{
+					var (_, basePath, rowName) = extract( row );
+					await OnLocateRequestedAsync( PwaPaths.Segments( basePath ?? string.Empty ), rowName ?? string.Empty );
+				}
+			}
+			catch( Exception ex )
+			{
+				HackLogger.Warn( "FileManager", $"Locating {kind} entry failed: {ex.Message}", ex );
+			}
+		} );
 	}
 
 	private void VersionTabs_SelectionChanged( object sender, SelectionChangedEventArgs e )
@@ -582,46 +469,116 @@ public sealed partial class HackFileManagerView : Page
 		ViewModel.SelectedDetailTab = selectedTab?.Name;
 		EnsureDetailTabLoaded( selectedTab );
 		EnsureDetailTablesWired();
-		EntryRow? selected = ViewModel.SelectedEntries is [ { } single ] ? single : null;
-		if( e.AddedItems.Count > 0 && selected is not null )
-			_ = ViewModel.LoadSelectedDetailTabAsync( selected );
+		if( e.AddedItems.Count > 0 && ViewModel.SelectedEntries is [ { } single ] )
+			_ = ViewModel.LoadSelectedDetailTabAsync( single );
 	}
 
-	private void ExpandAllGroups_Click( object sender, RoutedEventArgs e ) => _entryListController?.ExpandAllGroups();
-	private void CollapseAllGroups_Click( object sender, RoutedEventArgs e ) => _entryListController?.CollapseAllGroups();
-	private void GroupedSortColumn_Click( object sender, RoutedEventArgs e ) => _entryListController?.HandleGroupedSortColumnClick( sender );
-
-	private void OnThemeChanged()
+	private void SyncHistorySelection()
 	{
-		bool show = AppComposition.Theme.ShowTreeBranchLines;
-		if( BranchLinesToggleButton.IsChecked != show )
-			BranchLinesToggleButton.IsChecked = show;
-		TreeBranchGuides.RefreshTree( OdooDirectoryTree, showLines: show, selectedNode: LastSelectedNode, updateSelection: true );
+		if( ViewModel.IsClearingDetails || OdooHistory is null )
+			return;
+		HistoryRow? row = OdooHistory.SelectedItem as HistoryRow;
+		if( row is null && ViewModel.SelectedHistory is null )
+			return;
+		ViewModel.SelectedHistory = row;
+		_ = ViewModel.PreviewVersionAsync( row?.Version );
 	}
 
-	private void BranchLinesToggle_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SaveShowLines( OdooDirectoryTree, BranchLinesToggleButton.IsChecked == true, LastSelectedNode );
-
-	private void ExpandAllFolders_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SetAllExpanded( OdooDirectoryTree, true, LastSelectedNode, () => _treeController?.RecordExpandedState() );
-
-	private void CollapseAllFolders_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SetAllExpanded( OdooDirectoryTree, false, LastSelectedNode, () => _treeController?.RecordExpandedState() );
-
-	private void FolderFilterBox_TextChanged( object sender, TextChangedEventArgs e )
-		=> _treeController?.HandleFilterTextChanged();
-
-	private void ClearFilterButton_Click( object sender, RoutedEventArgs e )
-		=> _treeController?.HandleClearFilterClick();
-
-	private void NavigateUp_Click( object sender, RoutedEventArgs e )
+	private async Task ShowPreviewAsync( EntryPreview? preview )
 	{
-		if( LastSelectedNode?.Parent is { Depth: >= 0 } parent )
-			_treeController?.JumpToTreeNode( parent );
+		CancellationTokenSource decodeCts = CtsHelper.Replace( ref _previewDecodeCts );
+		int request = ++_previewRequest;
+		if( preview is null )
+		{
+			ApplyPreviewImage( null );
+			return;
+		}
+
+		ViewModel.HasPreviewImage = false;
+		ViewModel.IsPreviewDecoding = true;
+		SyncPipPreview();
+		ImageSource? image = null;
+		try
+		{
+			image = preview switch
+			{
+				{ ImageBytes: { Length: > 0 } bytes } => await _previewLoader.FromBytesAsync( bytes, decodeCts.Token ),
+				{ LocalFilePath: { } path } => await _previewLoader.FromFileIconAsync( path, token: decodeCts.Token ),
+				_ => null,
+			};
+		}
+		catch( OperationCanceledException ) { }
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "FileManager", $"Preview failed to load: {ex.Message}", ex );
+		}
+
+		if( request == _previewRequest && !decodeCts.IsCancellationRequested && !_left )
+			ApplyPreviewImage( image );
 	}
 
-	private void SubfolderMenuButton_Click( object sender, RoutedEventArgs e )
-		=> _treeController?.ShowSubfolderMenu();
+	private void ApplyPreviewImage( ImageSource? image )
+	{
+		if( OdooEntryImage is { } previewImage )
+			previewImage.Source = image;
+		ViewModel.HasPreviewImage = image is not null;
+		ViewModel.IsPreviewDecoding = false;
+		SyncPipPreview();
+	}
+
+	private void SyncPipPreview()
+	{
+		if( _pipWindow is null )
+			return;
+		string title = ViewModel.SelectedEntries is [ EntryRow single ] && !string.IsNullOrWhiteSpace( single.Name )
+			? $"Preview — {single.Name}"
+			: "Preview";
+		_pipWindow.SetPreview( OdooEntryImage?.Source, ViewModel.PreviewStatusText, title );
+	}
+
+	private void OnTogglePipClicked( object sender, RoutedEventArgs e )
+	{
+		if( _pipWindow is not null )
+		{
+			ReturnPreviewToPage();
+			return;
+		}
+		try
+		{
+			PipWindow pip = new();
+			pip.ReturnRequested += OnPipReturnRequested;
+			pip.Closed += OnPipWindowClosed;
+			_pipWindow = pip;
+			SyncPipPreview();
+			pip.Activate();
+		}
+		catch( Exception ex )
+		{
+			_pipWindow = null;
+			HackLogger.Error( "FileManager", $"Opening PiP preview window failed: {ex.Message}", ex );
+		}
+	}
+
+	private void ReturnPreviewToPage()
+	{
+		if( DetachPip() is not { } pip )
+			return;
+		try { pip.Close(); }
+		catch { }
+	}
+
+	private PipWindow? DetachPip()
+	{
+		if( _pipWindow is not { } pip )
+			return null;
+		_pipWindow = null;
+		pip.ReturnRequested -= OnPipReturnRequested;
+		pip.Closed -= OnPipWindowClosed;
+		return pip;
+	}
+
+	private void OnPipReturnRequested( object? sender, EventArgs e ) => ReturnPreviewToPage();
+	private void OnPipWindowClosed( object sender, WindowEventArgs args ) => DetachPip();
 
 	private async void CopyPath_Click( object sender, RoutedEventArgs e )
 	{
@@ -649,45 +606,6 @@ public sealed partial class HackFileManagerView : Page
 		}
 	}
 
-	private void OdooDirectoryBreadcrumb_ItemClicked( BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args )
-	{
-		if( args.Item is TreeData { Node: { } node } )
-			_treeController?.JumpToTreeNode( node );
-	}
-
-	private void TreeViewItem_Loaded( object sender, RoutedEventArgs e )
-	{
-		if( sender is TreeViewItem item )
-		{
-			RowSizing.SetBaseFontSize( item, Math.Clamp( UIStorage.ColumnsInfo.FontSize, 10, 14 ) );
-			if( item.Content is Panel panel )
-				_badgeController?.RemoveBadges( panel );
-		}
-	}
-
-	private void OdooParents_DoubleTapped( object sender, DoubleTappedRoutedEventArgs e )
-		=> LocateRelatedRow( OdooParents, e, "parent", static items => items is [ ParentRow row ] ? (row.BasePath, row.Name) : null );
-
-	private void OdooChildren_DoubleTapped( object sender, DoubleTappedRoutedEventArgs e )
-		=> LocateRelatedRow( OdooChildren, e, "child", static items => items is [ ChildrenRow row ] ? (row.BasePath, row.Name) : null );
-
-	private async void LocateRelatedRow( TableView table, DoubleTappedRoutedEventArgs e, string kind, Func<IList<object>, (string? BasePath, string? Name)?> pickRow )
-	{
-		try
-		{
-			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( table ) is not null
-				&& pickRow( table.SelectedItems ) is { } row
-				&& _treeController is not null )
-			{
-				await _treeController.OnLocateRequestedAsync( PwaPaths.Segments( row.BasePath ?? string.Empty ), row.Name ?? string.Empty );
-			}
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "FileManager", $"Locating {kind} entry failed: {ex.Message}", ex );
-		}
-	}
-
 	private void Anchor_Checked( object sender, RoutedEventArgs e )
 	{
 		if( HackApp.Window?.AppWindow.Presenter is OverlappedPresenter presenter )
@@ -695,99 +613,61 @@ public sealed partial class HackFileManagerView : Page
 	}
 
 	private void Refresh_Click( object sender, RoutedEventArgs e ) => ViewModel.RefreshFromServer();
-
-	private void FocusEntryFromChanges( EntryRow? entry )
-	{
-		if( entry is null )
-			return;
-		ListTabs.SelectedItem = RootEntryList;
-		_entryListController?.SelectEntryRows( new[] { entry }, focus: true, scroll: true );
-	}
-
-	private void HackFileManagerView_KeyDown( object sender, KeyRoutedEventArgs e )
-	{
-		bool ctrlDown = KeyboardHelper.IsDown( Windows.System.VirtualKey.Control );
-		bool altDown = KeyboardHelper.IsDown( Windows.System.VirtualKey.Menu );
-
-		if( e.Key == Windows.System.VirtualKey.F5 )
-		{
-			e.Handled = true;
-			ViewModel.RefreshFromServer();
-		}
-		else if( e.Key == Windows.System.VirtualKey.F && ctrlDown )
-		{
-			// S3-21: Ctrl+F toggles Search window consistently with HomeView
-			e.Handled = true;
-			AppComposition.Dialogs.ToggleSearchWindow();
-		}
-		else if( e.Key == Windows.System.VirtualKey.Up && altDown )
-		{
-			if( LastSelectedNode?.Parent is { Depth: >= 0 } parent )
-			{
-				e.Handled = true;
-				_treeController?.JumpToTreeNode( parent );
-			}
-		}
-	}
-
 	private void Search_Click( object sender, RoutedEventArgs e ) => AppComposition.Dialogs.ShowSearchWindow();
+	private void StatusWindow_Click( object sender, RoutedEventArgs e ) => AppComposition.Dialogs.ShowStatusWindow();
 
 	private async void ManageTypes_Click( object sender, RoutedEventArgs e )
 	{
 		try
 		{
-			(OdooFileTypeManagerView page, Window window) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>( presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: _leaveCts.Token );
+			var (page, window) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>(
+				presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: _leaveCts.Token );
 			window.Title = "File Types & Filters";
 			page.StoreWindowInstance( window );
 		}
 		catch( OperationCanceledException ) { }
 	}
 
-	private void StatusWindow_Click( object sender, RoutedEventArgs e ) => AppComposition.Dialogs.ShowStatusWindow();
-	private void OnTogglePipClicked( object sender, RoutedEventArgs e )
+	private void FocusEntryFromChanges( EntryRow? entry )
 	{
-		EnsureLayoutAndPreviewControllers();
-		_previewController?.TogglePip();
+		if( entry is null )
+			return;
+		ListTabs.SelectedItem = RootEntryList;
+		SelectEntryRows( [ entry ], focus: true, scroll: true );
 	}
 
-	private void FoldersSplitter_DragDelta( double delta ) => _layoutController?.FoldersSplitter_DragDelta( delta );
-	private void InspectorSplitter_DragDelta( double delta ) => _layoutController?.InspectorSplitter_DragDelta( delta );
-	private void DetailsPreviewSplitter_DragDelta( double delta ) => _layoutController?.DetailsPreviewSplitter_DragDelta( delta );
-	private void OnSplitterDragCompleted() => _layoutController?.OnSplitterDragCompleted();
-
-	private void ToggleFolderPane_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.ShowFoldersPane = ToggleFolderPaneButton.IsChecked == true );
-	private void ApplyPreset_Click( object sender, RoutedEventArgs e )
+	private void HackFileManagerView_KeyDown( object sender, KeyRoutedEventArgs e )
 	{
-		if( sender is FrameworkElement { Tag: string name } && Enum.TryParse( name, out WorkspaceLayoutPreset preset ) )
-			_layoutController?.UpdateLayout( l => l.ApplyPreset( preset ) );
+		if( e.Key == VirtualKey.F5 )
+		{
+			e.Handled = true;
+			ViewModel.RefreshFromServer();
+		}
+		else if( e.Key == VirtualKey.F && KeyboardHelper.IsDown( VirtualKey.Control ) )
+		{
+			e.Handled = true;
+			AppComposition.Dialogs.ToggleSearchWindow();
+		}
+		else if( e.Key == VirtualKey.Up && KeyboardHelper.IsDown( VirtualKey.Menu ) && LastSelectedNode?.Parent is { Depth: >= 0 } parent )
+		{
+			e.Handled = true;
+			JumpToTreeNode( parent );
+		}
 	}
-	private void MenuTogglePane_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => (l.ShowFoldersPane, l.ShowDetailsPane, l.ShowPreviewPane) = (MenuShowFolders.IsChecked, MenuShowDetails.IsChecked, MenuShowPreview.IsChecked) );
-	private void DockFoldersLeft_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => (l.FoldersDock, l.ShowFoldersPane) = (FolderDockSide.Left, true) );
-	private void DockFoldersRight_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => (l.FoldersDock, l.ShowFoldersPane) = (FolderDockSide.Right, true) );
-	private void HideFoldersPane_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.ShowFoldersPane = false );
-	private void ToggleInspectorDock_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.DetailsDock = l.DetailsDock == DetailsDockPosition.Bottom ? DetailsDockPosition.Right : DetailsDockPosition.Bottom );
-	private void DockInspectorBottom_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => (l.DetailsDock, l.ShowDetailsPane) = (DetailsDockPosition.Bottom, true) );
-	private void DockInspectorRight_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => (l.DetailsDock, l.ShowDetailsPane) = (DetailsDockPosition.Right, true) );
-	private void SwapPreviewPlacement_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.PreviewPlacement = l.PreviewPlacement == PreviewDockPlacement.AfterDetails ? PreviewDockPlacement.BeforeDetails : PreviewDockPlacement.AfterDetails );
-	private void HideDetailsPane_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.ShowDetailsPane = false );
-	private void HidePreviewPane_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.ShowPreviewPane = false );
-
-	private void PaneGrip_PointerPressed( object sender, PointerRoutedEventArgs e )
-	{
-		if( sender is FrameworkElement { Tag: string paneTag } grip )
-			_layoutController?.StartPaneDrag( paneTag, grip, e );
-	}
-	private void PaneGrip_PointerMoved( object sender, PointerRoutedEventArgs e ) => _layoutController?.OnPointerMoved( e );
-	private void PaneGrip_PointerCaptureLost( object sender, PointerRoutedEventArgs e ) => _layoutController?.OnPointerCaptureLost();
-	private void PaneGrip_PointerReleased( object sender, PointerRoutedEventArgs e ) => _layoutController?.OnPointerReleased( sender );
 
 	#region Accessors used by the smoke tests
 
 	public TreeView GetOdooDirectoryTree() => OdooDirectoryTree;
-	internal void ApplyLayoutPresetForTest( WorkspaceLayoutPreset preset ) => _layoutController?.ApplyPresetForTest( preset );
 	public TableView GetOdooEntryList() => OdooEntryList;
-	internal void SelectEntriesForTest( params EntryRow[] rows ) => _entryListController?.SelectEntryRows( rows );
+	internal void SelectEntriesForTest( params EntryRow[] rows ) => SelectEntryRows( rows );
 	internal void ShowTopTab( bool changes ) => ListTabs.SelectedItem = changes ? ChangesTab : RootEntryList;
+
+	internal void ApplyLayoutPresetForTest( WorkspaceLayoutPreset preset )
+	{
+		LayoutSettings.ApplyPreset( preset );
+		ApplyWorkspaceLayout();
+	}
+
 	internal TabViewItem HistoryTabItem
 	{
 		get
@@ -796,6 +676,7 @@ public sealed partial class HackFileManagerView : Page
 			return HistoryTab!;
 		}
 	}
+
 	internal TabViewItem? LowerTabIndex
 	{
 		get => VersionTabs?.SelectedItem as TabViewItem;

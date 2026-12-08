@@ -5,9 +5,7 @@ using HackPDM.Core.Services;
 
 namespace HackPDM.FileManager;
 
-/// <summary>
-/// Pure-C# rate-limiting and visible-ancestor depth rules for folder change badges.
-/// </summary>
+/// <summary>Pure-C# rate-limiting and visible-ancestor depth rules for folder change badges.</summary>
 internal static class FolderBadgeRules
 {
 	public const int BadgeCooldownMs = 150;
@@ -51,16 +49,13 @@ internal static class FolderBadgeRules
 			return null;
 
 		TNode current = root;
-		for( int p = 0; p < segments.Length; p++ )
+		for( int p = 0; p < segments.Length && isExpanded( current ); p++ )
 		{
-			if( !isExpanded( current ) )
-				break;
-			string part = segments[ p ];
 			IList<TNode> children = getChildren( current );
 			TNode? next = null;
 			for( int i = 0; i < children.Count; i++ )
 			{
-				if( string.Equals( getName( children[ i ] ), part, StringComparison.OrdinalIgnoreCase ) )
+				if( string.Equals( getName( children[ i ] ), segments[ p ], StringComparison.OrdinalIgnoreCase ) )
 				{
 					next = children[ i ];
 					break;

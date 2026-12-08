@@ -13,25 +13,30 @@ internal readonly record struct ResolvedColumnSpec(
 	double Width,
 	double MinWidth );
 
-/// <summary>
-/// Pure-C# column width, order, and persistence rules for the entry table.
-/// </summary>
+/// <summary>Pure-C# column width, order, and persistence rules for the entry table.</summary>
 internal static class ColumnRules
 {
+	private const double MinSavedWidth = 48;
+	private const double MinMeasuredWidth = 40;
+	private const double DefaultAutoMinWidth = 180;
+	private const double DefaultFixedWidth = 100;
+	private const double DefaultDateWidth = 155;
+
 	public static ResolvedColumnSpec ResolveColumn( string property, OdooEntryColumnID? savedEntry, OdooEntryColumnID? defaultEntry )
 	{
 		OdooEntryColumn? cfg = ( savedEntry ?? defaultEntry )?.Column;
 		string header = cfg?.Header is { Length: > 0 } h ? h : property;
 		int displayIndex = cfg?.DisplayIndex ?? -1;
+
 		if( cfg is { AutoSize: true } )
 		{
-			double minWidth = cfg.Width >= 48 ? cfg.Width : 180;
+			double minWidth = cfg.Width >= MinSavedWidth ? cfg.Width : DefaultAutoMinWidth;
 			return new ResolvedColumnSpec( header, displayIndex, AutoSize: true, Width: minWidth, MinWidth: minWidth );
 		}
 
-		double width = cfg is { Width: >= 48 } ? cfg.Width : 100;
-		if( property is nameof( EntryRow.LocalDate ) or nameof( EntryRow.RemoteDate ) && width <= 100 )
-			width = 155;
+		double width = cfg is { Width: >= MinSavedWidth } ? cfg.Width : DefaultFixedWidth;
+		if( property is nameof( EntryRow.LocalDate ) or nameof( EntryRow.RemoteDate ) && width <= DefaultFixedWidth )
+			width = DefaultDateWidth;
 		return new ResolvedColumnSpec( header, displayIndex, AutoSize: false, Width: width, MinWidth: 0 );
 	}
 
@@ -64,10 +69,10 @@ internal static class ColumnRules
 		}
 
 		OdooEntryColumn colCfg = entry.Column;
-		colCfg.DisplayIndex = order is int o && o >= 0 ? o : fallbackIndex;
+		colCfg.DisplayIndex = order is >= 0 ? order.Value : fallbackIndex;
 
-		double measuredWidth = isAbsolute && widthValue >= 40 ? widthValue : actualWidth;
-		if( !isStar && measuredWidth >= 40 )
+		double measuredWidth = isAbsolute && widthValue >= MinMeasuredWidth ? widthValue : actualWidth;
+		if( !isStar && measuredWidth >= MinMeasuredWidth )
 		{
 			colCfg.AutoSize = false;
 			colCfg.Width = Math.Round( isAbsolute ? toNormalWidth( measuredWidth ) : measuredWidth );
@@ -75,8 +80,8 @@ internal static class ColumnRules
 		else if( isStar )
 		{
 			colCfg.AutoSize = true;
-			if( colCfg.Width < 48 )
-				colCfg.Width = Math.Max( 180.0, minWidth ?? 180.0 );
+			if( colCfg.Width < MinSavedWidth )
+				colCfg.Width = Math.Max( DefaultAutoMinWidth, minWidth ?? DefaultAutoMinWidth );
 		}
 	}
 }

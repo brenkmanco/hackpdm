@@ -16,9 +16,12 @@ namespace HackPDM.Controls;
 /// <summary>Cross-platform vertical or horizontal pane splitter.</summary>
 public sealed partial class PaneSplitter : UserControl
 {
+	private const double HitThickness = 8;
+	private const double GripThickness = 2;
+
 	public static readonly DependencyProperty OrientationProperty = DependencyProperty.Register(
 		nameof( Orientation ), typeof( Orientation ), typeof( PaneSplitter ),
-		new PropertyMetadata( Orientation.Vertical, ( d, _ ) => ( (PaneSplitter)d ).ApplyOrientation() ) );
+		new PropertyMetadata( Orientation.Vertical, static ( d, _ ) => ( (PaneSplitter)d ).ApplyOrientation() ) );
 
 	private static readonly SolidColorBrush IdleThumbBrush = new( Color.FromArgb( 110, 140, 140, 140 ) );
 	private static readonly SolidColorBrush HoverThumbBrush = new( Color.FromArgb( 200, 180, 180, 180 ) );
@@ -42,9 +45,8 @@ public sealed partial class PaneSplitter : UserControl
 	{
 		_gripBar = new Border
 		{
-			CornerRadius = new CornerRadius( 2 ),
+			CornerRadius = new( GripThickness ),
 			Background = IdleThumbBrush,
-			Opacity = 0.55,
 			HorizontalAlignment = HorizontalAlignment.Center,
 			VerticalAlignment = VerticalAlignment.Center,
 			IsHitTestVisible = false,
@@ -53,35 +55,46 @@ public sealed partial class PaneSplitter : UserControl
 		Grid root = new() { Background = HitSurfaceBrush };
 		root.Children.Add( _gripBar );
 		Content = root;
+		HorizontalAlignment = HorizontalAlignment.Stretch;
+		VerticalAlignment = VerticalAlignment.Stretch;
 
 		ApplyOrientation();
 
-		PointerEntered += ( _, _ ) => { _hovered = true; UpdateVisualState(); };
-		PointerExited += ( _, _ ) => { _hovered = false; UpdateVisualState(); };
+		PointerEntered += ( _, _ ) => SetHovered( true );
+		PointerExited += ( _, _ ) => SetHovered( false );
 		PointerPressed += OnPointerPressed;
 		PointerMoved += OnPointerMoved;
 		PointerReleased += OnPointerReleased;
 		PointerCaptureLost += OnPointerReleased;
 	}
 
+	private void SetHovered( bool hovered )
+	{
+		_hovered = hovered;
+		UpdateVisualState();
+	}
+
 	private void ApplyOrientation()
 	{
 		bool isVertical = Orientation == Orientation.Vertical;
-		Width = isVertical ? 8 : double.NaN;
-		Height = isVertical ? double.NaN : 8;
-		HorizontalAlignment = HorizontalAlignment.Stretch;
-		VerticalAlignment = VerticalAlignment.Stretch;
-		_gripBar.Width = isVertical ? 2 : 36;
-		_gripBar.Height = isVertical ? 36 : 2;
-		try { ProtectedCursor = InputSystemCursor.Create( isVertical ? InputSystemCursorShape.SizeWestEast : InputSystemCursorShape.SizeNorthSouth ); }
+		Width = isVertical ? HitThickness : double.NaN;
+		Height = isVertical ? double.NaN : HitThickness;
+		_gripBar.Width = isVertical ? GripThickness : 32;
+		_gripBar.Height = isVertical ? 32 : GripThickness;
+		try
+		{
+			ProtectedCursor = InputSystemCursor.Create(
+				isVertical ? InputSystemCursorShape.SizeWestEast : InputSystemCursorShape.SizeNorthSouth );
+		}
 		catch { }
 		UpdateVisualState();
 	}
 
 	private void UpdateVisualState()
 	{
-		bool active = _dragging || _hovered;
-		_gripBar.Background = active ? ResolveAccentBrush() : IdleThumbBrush;
+		_gripBar.Background = _dragging || _hovered
+			? ThemeResources.GetBrush( "AccentFillColorDefaultBrush", HoverThumbBrush )
+			: IdleThumbBrush;
 		_gripBar.Opacity = _dragging ? 1.0 : _hovered ? 0.85 : 0.45;
 		double length = _dragging ? 56 : _hovered ? 46 : 32;
 		if( Orientation == Orientation.Vertical )
@@ -125,7 +138,4 @@ public sealed partial class PaneSplitter : UserControl
 		DragCompleted?.Invoke();
 		e.Handled = true;
 	}
-
-	private static Brush ResolveAccentBrush()
-		=> ThemeResources.GetBrush( "AccentFillColorDefaultBrush", HoverThumbBrush );
 }

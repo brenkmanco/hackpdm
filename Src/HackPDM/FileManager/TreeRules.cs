@@ -13,36 +13,22 @@ public enum PlannedFolderOrigin
 	RemoteOnly,
 }
 
-internal sealed class TreePlanNode(
-	string name,
-	string fullPath,
-	int directoryId,
-	PlannedFolderOrigin origin,
-	int depth,
-	int siblingIndex,
-	bool isLastSibling,
-	bool[] ancestorContinuations,
-	bool isExpanded,
-	IReadOnlyList<TreePlanNode> children )
+internal sealed record TreePlanNode(
+	string Name,
+	string FullPath,
+	int DirectoryId,
+	PlannedFolderOrigin Origin,
+	int Depth,
+	int SiblingIndex,
+	bool IsLastSibling,
+	bool[] AncestorContinuations,
+	bool IsExpanded,
+	IReadOnlyList<TreePlanNode> Children )
 {
-	public string Name { get; } = name;
-	public string FullPath { get; } = fullPath;
-	public int DirectoryId { get; } = directoryId;
-	public PlannedFolderOrigin Origin { get; } = origin;
-	public int Depth { get; } = depth;
-	public int SiblingIndex { get; } = siblingIndex;
-	public bool IsLastSibling { get; } = isLastSibling;
-	public bool[] AncestorContinuations { get; } = ancestorContinuations;
-	public bool IsExpanded { get; } = isExpanded;
-	public IReadOnlyList<TreePlanNode> Children { get; } = children;
 	public bool HasSubfolders => Children.Count > 0;
 }
 
-/// <summary>
-/// Pure-C# immutable directory tree snapshot and branch-continuation rules.
-/// Built off the UI thread (under <c>_treeLock</c>) to avoid UI races (<c>S3-14</c>) and
-/// move path/continuation allocations out of UI frames (<c>F9</c>).
-/// </summary>
+/// <summary>Pure-C# immutable directory tree snapshot and branch-continuation rules.</summary>
 internal static class TreeRules
 {
 	private static readonly bool[] EmptyContinuations = [];
@@ -54,16 +40,7 @@ internal static class TreeRules
 		CancellationToken token = default )
 	{
 		ArgumentNullException.ThrowIfNull( root );
-		return BuildNode(
-			root,
-			parentPath: null,
-			depth: 0,
-			siblingIndex: 0,
-			isLastSibling: true,
-			ancestorContinuations: EmptyContinuations,
-			expandedPaths,
-			expandAll,
-			token );
+		return BuildNode( root, parentPath: null, depth: 0, siblingIndex: 0, isLastSibling: true, EmptyContinuations, expandedPaths, expandAll, token );
 	}
 
 	public static (TreePlanNode? Plan, int ShownCount, int TotalCount) FilterAndBuildPlan(
@@ -78,36 +55,26 @@ internal static class TreeRules
 		int totalCount = root.CountRecursive();
 		string term = query?.Trim() ?? string.Empty;
 		if( term.Length == 0 )
-		{
-			TreePlanNode fullPlan = BuildPlan( root, expandedPaths, expandAll: false, token );
-			return (fullPlan, totalCount, totalCount);
-		}
+			return (BuildPlan( root, expandedPaths, expandAll: false, token ), totalCount, totalCount);
 
 		DirectoryNode? filtered = root.Filter( term );
 		if( filtered is null )
 			return (null, 0, totalCount);
 
 		token.ThrowIfCancellationRequested();
-		int shownCount = filtered.CountRecursive();
-		TreePlanNode filteredPlan = BuildPlan( filtered, expandedPaths: null, expandAll: true, token );
-		return (filteredPlan, shownCount, totalCount);
+		return (BuildPlan( filtered, expandedPaths: null, expandAll: true, token ), filtered.CountRecursive(), totalCount);
 	}
 
 	public static PlannedFolderOrigin ResolveOrigin( DirectoryNode node )
-		=> !node.IsRemote
-			? PlannedFolderOrigin.LocalOnly
-			: node.ExistsLocally
-				? PlannedFolderOrigin.Synced
-				: PlannedFolderOrigin.RemoteOnly;
+		=> !node.IsRemote ? PlannedFolderOrigin.LocalOnly
+			: node.ExistsLocally ? PlannedFolderOrigin.Synced
+			: PlannedFolderOrigin.RemoteOnly;
 
 	public static string? FindNearestAncestorPath( string? path, TreePlanNode? root )
 	{
 		if( root is null )
 			return null;
-		if( string.IsNullOrEmpty( path ) )
-			return root.FullPath;
-
-		string[] parts = PwaPaths.Segments( path );
+		string[] parts = string.IsNullOrEmpty( path ) ? [] : PwaPaths.Segments( path );
 		if( parts.Length == 0 )
 			return root.FullPath;
 
@@ -145,43 +112,23 @@ internal static class TreeRules
 		token.ThrowIfCancellationRequested();
 		string fullPath = parentPath is null ? node.Name : $"{parentPath}\\{node.Name}";
 		int childCount = node.Children.Count;
-		TreePlanNode[] children;
+		TreePlanNode[] children = childCount > 0 ? new TreePlanNode[ childCount ] : [];
 		bool isExpanded = false;
 
 		if( childCount > 0 )
 		{
 			bool[] childContinuations = depth >= 1 ? [ .. ancestorContinuations, !isLastSibling ] : EmptyContinuations;
-			children = new TreePlanNode[ childCount ];
 			for( int i = 0; i < childCount; i++ )
 			{
 				children[ i ] = BuildNode(
-					node.Children[ i ],
-					fullPath,
-					depth + 1,
-					siblingIndex: i,
-					isLastSibling: i == childCount - 1,
-					childContinuations,
-					expandedPaths,
-					expandAll,
-					token );
+					node.Children[ i ], fullPath, depth + 1, siblingIndex: i, isLastSibling: i == childCount - 1,
+					childContinuations, expandedPaths, expandAll, token );
 			}
-			isExpanded = expandAll || ( expandedPaths is not null && expandedPaths.Contains( fullPath ) );
-		}
-		else
-		{
-			children = [];
+			isExpanded = expandAll || expandedPaths?.Contains( fullPath ) == true;
 		}
 
 		return new TreePlanNode(
-			node.Name,
-			fullPath,
-			node.DirectoryId,
-			ResolveOrigin( node ),
-			depth,
-			siblingIndex,
-			isLastSibling,
-			ancestorContinuations,
-			isExpanded,
-			children );
+			node.Name, fullPath, node.DirectoryId, ResolveOrigin( node ),
+			depth, siblingIndex, isLastSibling, ancestorContinuations, isExpanded, children );
 	}
 }

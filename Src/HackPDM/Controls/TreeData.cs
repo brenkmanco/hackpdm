@@ -13,7 +13,6 @@ using HackPDM.Infrastructure;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 using Microsoft.UI.Text;
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
@@ -29,7 +28,7 @@ public enum FolderOriginKind
 	RemoteOnly,
 }
 
-[Microsoft.UI.Xaml.Data.Bindable]
+[Bindable]
 public sealed partial class TreeData : ObservableObject
 {
 	private static readonly bool[] EmptyContinuations = [];
@@ -40,14 +39,9 @@ public sealed partial class TreeData : ObservableObject
 	[NotifyPropertyChangedFor( nameof( NameFontWeight ) )]
 	public partial bool IsSelectedInTree { get; internal set; }
 
-	[ObservableProperty]
-	public partial bool IsLastSibling { get; private set; }
-
-	[ObservableProperty]
-	public partial bool[] AncestorContinuations { get; private set; }
-
-	[ObservableProperty]
-	public partial int BranchRevision { get; private set; }
+	[ObservableProperty] public partial bool IsLastSibling { get; private set; }
+	[ObservableProperty] public partial bool[] AncestorContinuations { get; private set; }
+	[ObservableProperty] public partial int BranchRevision { get; private set; }
 
 	public TreeData( string? name )
 	{
@@ -61,6 +55,7 @@ public sealed partial class TreeData : ObservableObject
 	public TreeData? Parent => Node?.Depth <= 0 ? null : Node?.Parent?.LinkedData;
 	public int? DirectoryId { get; set; }
 	public FolderOriginKind Origin { get; internal set; }
+	public int SiblingIndex { get; private set; }
 
 	public string? Name
 	{
@@ -70,15 +65,6 @@ public sealed partial class TreeData : ObservableObject
 			field = value;
 			InvalidateFullPathCache();
 		}
-	}
-
-	internal void InvalidateFullPathCache()
-	{
-		_cachedFullPath = null;
-		if( Node is not { Children.Count: > 0 } node )
-			return;
-		for( int i = 0; i < node.Children.Count; i++ )
-			node.Children[ i ].LinkedData.InvalidateFullPathCache();
 	}
 
 	public string? FullPath
@@ -93,11 +79,13 @@ public sealed partial class TreeData : ObservableObject
 			return _cachedFullPath = parent is null ? Name : $"{parent.FullPath}\\{Name}";
 		}
 	}
+
 	public int Depth => Node?.Depth ?? -1;
 	public bool IsRootNode => Depth == 0;
 	public int SubfolderCount => Node?.Children.Count ?? 0;
+	public bool HasSubfolders => SubfolderCount > 0;
 	public string SubfolderCountText => SubfolderCount > 0 ? SubfolderCount.ToString() : string.Empty;
-	public Visibility SubfolderCountVisibility => SubfolderCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+	public Visibility SubfolderCountVisibility => HasSubfolders.ToVisibility();
 	public FontWeight NameFontWeight => IsRootNode || IsSelectedInTree ? FontWeights.SemiBold : FontWeights.Normal;
 
 	public string OriginLabel => Origin switch
@@ -110,9 +98,6 @@ public sealed partial class TreeData : ObservableObject
 	public string TooltipText =>
 		$"{FullPath ?? Name}\n{OriginLabel}{( SubfolderCount > 0 ? $" · {SubfolderCount} subfolder{( SubfolderCount == 1 ? "" : "s" )}" : "" )}";
 
-	public int SiblingIndex { get; private set; }
-	public bool HasSubfolders => SubfolderCount > 0;
-
 	public bool IsExpanded
 	{
 		get => Node?.IsExpanded ?? false;
@@ -121,16 +106,20 @@ public sealed partial class TreeData : ObservableObject
 			if( Node is null || Node.IsExpanded == value )
 				return;
 			Node.IsExpanded = value;
-			BranchRevision++;
-			OnPropertyChanged( nameof( IsExpanded ) );
+			NotifyBranchChanged();
 		}
 	}
 
-	internal void ApplyPrecomputedBranchState(
-		bool isLastSibling,
-		bool[] ancestorContinuations,
-		int siblingIndex,
-		string? fullPath )
+	internal void InvalidateFullPathCache()
+	{
+		_cachedFullPath = null;
+		if( Node is not { Children.Count: > 0 } node )
+			return;
+		for( int i = 0; i < node.Children.Count; i++ )
+			node.Children[ i ].LinkedData.InvalidateFullPathCache();
+	}
+
+	internal void ApplyPrecomputedBranchState( bool isLastSibling, bool[] ancestorContinuations, int siblingIndex, string? fullPath )
 	{
 		SiblingIndex = siblingIndex;
 		IsLastSibling = isLastSibling;
@@ -185,18 +174,20 @@ public static class TreeViewExtensions
 					collection.Clear();
 				return;
 			}
+
 			List<TreeViewNode> steps = node.GetNodePath();
+			List<TreeData> items = new( steps.Count );
+			for( int i = 0; i < steps.Count; i++ )
+				items.Add( steps[ i ].LinkedData );
+
 			if( collection is RangeObservableCollection<TreeData> rangeCol )
 			{
-				List<TreeData> items = new( steps.Count );
-				for( int i = 0; i < steps.Count; i++ )
-					items.Add( steps[ i ].LinkedData );
 				rangeCol.ReplaceAll( items );
 				return;
 			}
 			collection.Clear();
-			for( int i = 0; i < steps.Count; i++ )
-				collection.Add( steps[ i ].LinkedData );
+			for( int i = 0; i < items.Count; i++ )
+				collection.Add( items[ i ] );
 		}
 
 		public List<TreeViewNode> GetNodePath()
@@ -231,31 +222,11 @@ public static class TreeViewExtensions
 		if( parts.Length == 0 )
 			return null;
 
-		TreeViewNode? node = null;
-		for( int i = 0; i < view.RootNodes.Count; i++ )
-		{
-			if( string.Equals( view.RootNodes[ i ].LinkedData.Name, parts[ 0 ], StringComparison.OrdinalIgnoreCase ) )
-			{
-				node = view.RootNodes[ i ];
-				break;
-			}
-		}
+		TreeViewNode? node = FindByName( view.RootNodes, parts[ 0 ] );
 		if( node is null && view.RootNodes.Count == 1 && string.Equals( parts[ 0 ], PwaPaths.Root, StringComparison.OrdinalIgnoreCase ) )
 			node = view.RootNodes[ 0 ];
 		for( int p = 1; p < parts.Length && node is not null; p++ )
-		{
-			string part = parts[ p ];
-			TreeViewNode? next = null;
-			for( int c = 0; c < node.Children.Count; c++ )
-			{
-				if( string.Equals( node.Children[ c ].LinkedData.Name, part, StringComparison.OrdinalIgnoreCase ) )
-				{
-					next = node.Children[ c ];
-					break;
-				}
-			}
-			node = next;
-		}
+			node = FindByName( node.Children, parts[ p ] );
 		return node?.LinkedData;
 	}
 
@@ -264,6 +235,16 @@ public static class TreeViewExtensions
 		ArgumentNullException.ThrowIfNull( view );
 		for( int i = 0; i < view.RootNodes.Count; i++ )
 			SetSubtreeExpanded( view.RootNodes[ i ], expanded, keepRootOpen: !expanded );
+	}
+
+	private static TreeViewNode? FindByName( IList<TreeViewNode> nodes, string name )
+	{
+		for( int i = 0; i < nodes.Count; i++ )
+		{
+			if( string.Equals( nodes[ i ].LinkedData.Name, name, StringComparison.OrdinalIgnoreCase ) )
+				return nodes[ i ];
+		}
+		return null;
 	}
 
 	private static void SetSubtreeExpanded( TreeViewNode node, bool expanded, bool keepRootOpen )
@@ -279,6 +260,7 @@ public static class TreeViewExtensions
 internal static class DirectoryTreeBuilder
 {
 	private const int DefaultSliceBudgetMs = 4;
+	private const int SliceCheckBatch = 8;
 
 	public static async Task BuildSlicedAsync(
 		TreeView tree,
@@ -294,8 +276,7 @@ internal static class DirectoryTreeBuilder
 		if( plan.Children.Count > 0 )
 		{
 			Stack<(TreePlanNode Plan, TreeViewNode UiNode)> stack = new();
-			stack.Push( ( plan, rootNode ) );
-
+			stack.Push( (plan, rootNode) );
 			Stopwatch sw = Stopwatch.StartNew();
 			int opsInSlice = 0;
 
@@ -303,18 +284,17 @@ internal static class DirectoryTreeBuilder
 			{
 				token.ThrowIfCancellationRequested();
 				var (currentPlan, currentUi) = stack.Pop();
-				IReadOnlyList<TreePlanNode> children = currentPlan.Children;
-				for( int i = 0; i < children.Count; i++ )
+				for( int i = 0; i < currentPlan.Children.Count; i++ )
 				{
-					TreePlanNode childPlan = children[ i ];
+					TreePlanNode childPlan = currentPlan.Children[ i ];
 					TreeViewNode childUi = CreateNodeFromPlan( tree, childPlan );
 					currentUi.Children.Add( childUi );
 					if( childPlan.IsExpanded )
 						childUi.IsExpanded = true;
 					if( childPlan.Children.Count > 0 )
-						stack.Push( ( childPlan, childUi ) );
+						stack.Push( (childPlan, childUi) );
 
-					if( ++opsInSlice >= 8 )
+					if( ++opsInSlice >= SliceCheckBatch )
 					{
 						opsInSlice = 0;
 						if( sw.ElapsedMilliseconds >= sliceBudgetMs )
@@ -343,17 +323,8 @@ internal static class DirectoryTreeBuilder
 		data.ParentTree = tree;
 		data.Name = plan.Name;
 		data.DirectoryId = plan.DirectoryId;
-		data.Origin = plan.Origin switch
-		{
-			PlannedFolderOrigin.LocalOnly => FolderOriginKind.LocalOnly,
-			PlannedFolderOrigin.RemoteOnly => FolderOriginKind.RemoteOnly,
-			_ => FolderOriginKind.Synced,
-		};
-		data.ApplyPrecomputedBranchState(
-			plan.IsLastSibling,
-			plan.AncestorContinuations,
-			plan.SiblingIndex,
-			plan.FullPath );
+		data.Origin = (FolderOriginKind)plan.Origin;
+		data.ApplyPrecomputedBranchState( plan.IsLastSibling, plan.AncestorContinuations, plan.SiblingIndex, plan.FullPath );
 		return node;
 	}
 }

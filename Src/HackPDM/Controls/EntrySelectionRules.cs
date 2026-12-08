@@ -3,9 +3,7 @@ using System.Collections.Generic;
 
 namespace HackPDM.Controls;
 
-/// <summary>
-/// Pure-C# row selection planning and equality helpers for <see cref="EntryTableView"/>.
-/// </summary>
+/// <summary>Pure-C# row selection planning and equality helpers for <see cref="EntryTableView"/>.</summary>
 internal static class EntrySelectionRules
 {
 	public static (List<object> Target, int NextAnchor) ComputeExtendedSelection(
@@ -21,8 +19,8 @@ internal static class EntrySelectionRules
 		if( shift )
 		{
 			int anchor = anchorIndex >= 0 && anchorIndex < items.Count ? anchorIndex : clickedIndex;
-			int start = Math.Min( anchor, clickedIndex );
-			int end = Math.Max( anchor, clickedIndex );
+			int start = Math.Max( 0, Math.Min( anchor, clickedIndex ) );
+			int end = Math.Min( items.Count - 1, Math.Max( anchor, clickedIndex ) );
 
 			List<object> target = [];
 			HashSet<object> seen = [];
@@ -30,12 +28,11 @@ internal static class EntrySelectionRules
 			{
 				for( int i = 0; i < currentSelected.Count; i++ )
 				{
-					object existing = currentSelected[ i ];
-					if( seen.Add( existing ) )
-						target.Add( existing );
+					if( seen.Add( currentSelected[ i ] ) )
+						target.Add( currentSelected[ i ] );
 				}
 			}
-			for( int i = Math.Max( 0, start ); i <= end && i < items.Count; i++ )
+			for( int i = start; i <= end; i++ )
 			{
 				if( items[ i ] is { } rowItem && seen.Add( rowItem ) )
 					target.Add( rowItem );
@@ -60,7 +57,7 @@ internal static class EntrySelectionRules
 		bool currentlySelected = false;
 		for( int i = 0; i < currentSelected.Count; i++ )
 		{
-			if( ReferenceEquals( currentSelected[ i ], item ) || Equals( currentSelected[ i ], item ) )
+			if( ItemEquals( currentSelected[ i ], item ) )
 			{
 				currentlySelected = true;
 				break;
@@ -71,28 +68,19 @@ internal static class EntrySelectionRules
 		List<object> target = new( currentSelected.Count + 1 );
 		bool changed = false;
 
-		if( wasSelectedBeforePress )
+		for( int i = 0; i < currentSelected.Count; i++ )
 		{
-			for( int i = 0; i < currentSelected.Count; i++ )
-			{
-				object existing = currentSelected[ i ];
-				if( ReferenceEquals( existing, item ) || Equals( existing, item ) )
-				{
-					changed = true;
-					continue;
-				}
-				target.Add( existing );
-			}
-		}
-		else
-		{
-			for( int i = 0; i < currentSelected.Count; i++ )
-				target.Add( currentSelected[ i ] );
-			if( !currentlySelected )
-			{
-				target.Add( item );
+			object existing = currentSelected[ i ];
+			if( wasSelectedBeforePress && ItemEquals( existing, item ) )
 				changed = true;
-			}
+			else
+				target.Add( existing );
+		}
+
+		if( !wasSelectedBeforePress && !currentlySelected )
+		{
+			target.Add( item );
+			changed = true;
 		}
 
 		return (target, changed, wasSelectedBeforePress);
@@ -105,24 +93,20 @@ internal static class EntrySelectionRules
 		if( expected.Count == 0 )
 			return true;
 		if( expected.Count == 1 )
-			return ReferenceEquals( currentSelected[ 0 ], expected[ 0 ] ) || Equals( currentSelected[ 0 ], expected[ 0 ] );
+			return ItemEquals( currentSelected[ 0 ], expected[ 0 ] );
 
 		int nullCount = 0;
 		Dictionary<object, int> counts = new( currentSelected.Count );
 		for( int i = 0; i < currentSelected.Count; i++ )
 		{
-			object? item = currentSelected[ i ];
-			if( item is null )
-			{
+			if( currentSelected[ i ] is not { } item )
 				nullCount++;
-				continue;
-			}
-			counts[ item ] = counts.TryGetValue( item, out int count ) ? count + 1 : 1;
+			else
+				counts[ item ] = counts.TryGetValue( item, out int count ) ? count + 1 : 1;
 		}
 		for( int i = 0; i < expected.Count; i++ )
 		{
-			object? item = expected[ i ];
-			if( item is null )
+			if( expected[ i ] is not { } item )
 			{
 				if( --nullCount < 0 )
 					return false;
@@ -130,11 +114,11 @@ internal static class EntrySelectionRules
 			}
 			if( !counts.TryGetValue( item, out int remaining ) || remaining == 0 )
 				return false;
-			if( remaining == 1 )
-				counts.Remove( item );
-			else
-				counts[ item ] = remaining - 1;
+			counts[ item ] = remaining - 1;
 		}
 		return true;
 	}
+
+	private static bool ItemEquals( object? left, object? right )
+		=> ReferenceEquals( left, right ) || Equals( left, right );
 }

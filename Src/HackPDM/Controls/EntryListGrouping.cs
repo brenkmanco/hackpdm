@@ -16,7 +16,7 @@ using WinUI.TableView;
 
 namespace HackPDM.Controls;
 
-[Microsoft.UI.Xaml.Data.Bindable]
+[Bindable]
 public sealed partial class EntryGroupHeader : ObservableObject
 {
 	[ObservableProperty]
@@ -39,7 +39,7 @@ public sealed partial class EntryGroupHeader : ObservableObject
 	public string ChevronGlyph => IsExpanded ? "\uE70D" : "\uE76C";
 }
 
-[Microsoft.UI.Xaml.Data.Bindable]
+[Bindable]
 public sealed partial class EntryGroupTemplateSelector : DataTemplateSelector
 {
 	public DataTemplate? GroupHeaderTemplate { get; set; }
@@ -55,21 +55,20 @@ public sealed partial class EntryGroupTemplateSelector : DataTemplateSelector
 /// <summary>Applies TableView grouping on Windows and builds flattened group lists on non-Windows Uno Desktop.</summary>
 internal static class EntryListGrouping
 {
+	private const string EmptyGroupLabel = "(None)";
+
 	public static void Apply( TableView grid, IList rows, Func<EntryRow, IComparable?>? groupKey )
 	{
 		if( !ReferenceEquals( grid.ItemsSource, rows ) )
 			grid.ItemsSource = rows;
 #if WINDOWS
-		SelectorGroupDescription? current = grid.GroupDescriptions.Count == 1
-			? grid.GroupDescriptions[ 0 ] as SelectorGroupDescription
-			: null;
 		if( groupKey is null )
 		{
 			if( grid.GroupDescriptions.Count > 0 )
 				grid.GroupDescriptions.Clear();
 			return;
 		}
-		if( current is not null && ReferenceEquals( current.Selector, groupKey ) )
+		if( grid.GroupDescriptions is [ SelectorGroupDescription current ] && ReferenceEquals( current.Selector, groupKey ) )
 		{
 			grid.RefreshGrouping();
 			return;
@@ -98,7 +97,7 @@ internal static class EntryListGrouping
 			{
 				index = buckets.Count;
 				byDisplay[ display ] = index;
-				buckets.Add( ( raw, display, [] ) );
+				buckets.Add( (raw, display, []) );
 			}
 			buckets[ index ].Items.Add( row );
 		}
@@ -106,14 +105,10 @@ internal static class EntryListGrouping
 		buckets.Sort( static ( a, b ) => SafeComparableComparer.Instance.Compare( a.Key, b.Key ) );
 
 		List<EntryGroupHeader> result = new( buckets.Count );
-		for( int i = 0; i < buckets.Count; i++ )
+		foreach( var (key, display, items) in buckets )
 		{
-			var (key, display, items) = buckets[ i ];
-			bool collapsed = collapsedKeys is not null && collapsedKeys.Contains( display )
-				? true
-				: expandedKeys is not null && expandedKeys.Contains( display )
-					? false
-					: defaultCollapsed;
+			bool collapsed = collapsedKeys?.Contains( display ) == true
+				|| ( expandedKeys?.Contains( display ) != true && defaultCollapsed );
 			result.Add( new EntryGroupHeader( key, display, items, isExpanded: !collapsed ) );
 		}
 		return result;
@@ -127,6 +122,7 @@ internal static class EntryListGrouping
 			if( groups[ i ].IsExpanded )
 				total += groups[ i ].Items.Count;
 		}
+
 		List<object> flat = new( total );
 		for( int i = 0; i < groups.Count; i++ )
 		{
@@ -140,12 +136,12 @@ internal static class EntryListGrouping
 
 	public static string FormatGroupKey( object? value ) => value switch
 	{
-		null => "(None)",
-		string s when string.IsNullOrWhiteSpace( s ) => "(None)",
-		DateTime dt when dt.Year <= 1 => "(None)",
+		null => EmptyGroupLabel,
+		string s when string.IsNullOrWhiteSpace( s ) => EmptyGroupLabel,
+		DateTime dt when dt.Year <= 1 => EmptyGroupLabel,
 		DateTime dt => ( dt.Kind == DateTimeKind.Local ? dt : DateTime.SpecifyKind( dt, DateTimeKind.Utc ).ToLocalTime() )
 			.ToString( "yyyy-MM-dd", CultureInfo.InvariantCulture ),
-		_ => value.ToString() is { Length: > 0 } text ? text : "(None)",
+		_ => value.ToString() is { Length: > 0 } text ? text : EmptyGroupLabel,
 	};
 
 #if WINDOWS

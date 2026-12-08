@@ -6,10 +6,7 @@ namespace HackPDM.FileManager;
 
 internal readonly record struct IndexRange( int Start, int Length );
 
-/// <summary>
-/// Pure-C# contiguous index-range computation, selection replacement reconciliation,
-/// and collapsed-group expansion rules for grouped and flat entry lists.
-/// </summary>
+/// <summary>Pure-C# contiguous index-range computation, selection replacement reconciliation, and group expansion rules.</summary>
 internal static class SelectionRules
 {
 	public static List<IndexRange> ComputeContiguousRanges( IReadOnlyList<int> sortedIndices )
@@ -47,18 +44,11 @@ internal static class SelectionRules
 			return [];
 
 		List<EntryRow> target = new( previousSelection.Count );
-		for( int i = 0; i < previousSelection.Count; i++ )
+		foreach( EntryRow candidate in previousSelection )
 		{
-			EntryRow candidate = previousSelection[ i ];
-			if( replacements.TryGetValue( candidate, out EntryRow? next ) )
-			{
-				if( next is not null && currentEntries.Contains( next ) )
-					target.Add( next );
-			}
-			else if( currentEntries.Contains( candidate ) )
-			{
-				target.Add( candidate );
-			}
+			EntryRow? resolved = replacements.TryGetValue( candidate, out EntryRow? next ) ? next : candidate;
+			if( resolved is not null && currentEntries.Contains( resolved ) )
+				target.Add( resolved );
 		}
 		return target;
 	}
