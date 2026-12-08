@@ -7,52 +7,45 @@ namespace HackPDM.Core.Pdm;
 /// <summary>Shared safe file-system and stream helpers.</summary>
 public static class FileOps
 {
-	public static void TryDelete( string? path )
-		=> AtomicFileStore.TryDelete( path );
+	internal static readonly EnumerationOptions ShallowEnumOptions = CreateEnumOptions( recurse: false );
+	internal static readonly EnumerationOptions RecursiveEnumOptions = CreateEnumOptions( recurse: true );
 
-	/// <inheritdoc cref="AtomicFileStore.WriteAtomic(string, ReadOnlySpan{byte}, bool, UnixFileMode?, Action{string}?)"/>
-	public static void WriteAtomic( string path, ReadOnlySpan<byte> bytes, bool flushToDisk = false, UnixFileMode? unixMode = null )
+	internal static int DiskParallelism => Math.Clamp( Environment.ProcessorCount, 2, 8 );
+
+	public static void TryDelete( string? path ) => AtomicFileStore.TryDelete( path );
+
+	public static void WriteAtomic(
+		string path,
+		ReadOnlySpan<byte> bytes,
+		bool flushToDisk = false,
+		UnixFileMode? unixMode = null )
 		=> AtomicFileStore.WriteAtomic( path, bytes, flushToDisk, unixMode );
 
-	/// <inheritdoc cref="AtomicFileStore.WriteAtomicAsync"/>
-	public static Task WriteAtomicAsync( string path, byte[] bytes, UnixFileMode? unixMode = null, CancellationToken token = default )
+	public static Task WriteAtomicAsync(
+		string path,
+		byte[] bytes,
+		UnixFileMode? unixMode = null,
+		CancellationToken token = default )
 		=> AtomicFileStore.WriteAtomicAsync( path, bytes, unixMode: unixMode, token: token );
 
-	public static void ClearReadOnlyIfPresent( string path )
-	{
-		if( string.IsNullOrEmpty( path ) || !Path.Exists( path ) )
-			return;
-		try
-		{
-			FileAttributes attributes = File.GetAttributes( path );
-			if( ( attributes & FileAttributes.ReadOnly ) != 0 )
-				File.SetAttributes( path, attributes & ~FileAttributes.ReadOnly );
-		}
-		catch( Exception e ) when( e is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException )
-		{
-		}
-	}
+	public static void ClearReadOnlyIfPresent( string path ) => SetReadOnly( path, readOnly: false );
 
 	internal static void SetReadOnly( string? path, bool readOnly )
 	{
-		if( string.IsNullOrEmpty( path ) )
-			return;
-		if( !readOnly )
-		{
-			ClearReadOnlyIfPresent( path );
-			return;
-		}
-		if( !File.Exists( path ) )
+		if( string.IsNullOrEmpty( path ) || !( readOnly ? File.Exists( path ) : Path.Exists( path ) ) )
 			return;
 		try
 		{
-			FileAttributes attributes = File.GetAttributes( path );
-			if( ( attributes & FileAttributes.ReadOnly ) == 0 )
-				File.SetAttributes( path, attributes | FileAttributes.ReadOnly );
+			FileAttributes current = File.GetAttributes( path );
+			FileAttributes updated = readOnly ? ( current | FileAttributes.ReadOnly ) : ( current & ~FileAttributes.ReadOnly );
+			if( updated != current )
+				File.SetAttributes( path, updated );
 		}
-		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
+		catch( Exception ex ) when(
+			ex is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException )
 		{
-			HackLogger.Warn( nameof( FileOps ), $"Could not set read-only on '{path}': {ex.Message}", ex );
+			if( readOnly && ex is IOException or UnauthorizedAccessException )
+				HackLogger.Warn( nameof( FileOps ), $"Could not set read-only on '{path}': {ex.Message}", ex );
 		}
 	}
 
@@ -63,13 +56,7 @@ public static class FileOps
 			if( !Directory.Exists( directory ) )
 				return;
 			ClearReadOnlyIfPresent( directory );
-			EnumerationOptions opts = new()
-			{
-				RecurseSubdirectories = true,
-				IgnoreInaccessible = true,
-				AttributesToSkip = FileAttributes.ReparsePoint,
-			};
-			foreach( string entry in Directory.EnumerateFileSystemEntries( directory, "*", opts ) )
+			foreach( string entry in Directory.EnumerateFileSystemEntries( directory, "*", RecursiveEnumOptions ) )
 				ClearReadOnlyIfPresent( entry );
 		}
 		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
@@ -78,9 +65,18 @@ public static class FileOps
 	}
 
 	public static byte[] ToByteArrayZeroCopy( this MemoryStream stream )
-		=> stream.TryGetBuffer( out ArraySegment<byte> seg ) && seg.Offset == 0 && seg.Array is { } arr && seg.Count == arr.Length
+		=> stream.TryGetBuffer( out ArraySegment<byte> seg )
+			&& seg.Offset == 0 && seg.Array is { } arr && seg.Count == arr.Length
 			? arr
 			: stream.ToArray();
+
+	private static EnumerationOptions CreateEnumOptions( bool recurse ) => new()
+	{
+		RecurseSubdirectories = recurse,
+		IgnoreInaccessible = true,
+		ReturnSpecialDirectories = false,
+		AttributesToSkip = FileAttributes.ReparsePoint,
+	};
 }
 
 /// <summary>Safely writes downloaded file contents into the working folder.</summary>
@@ -92,30 +88,18 @@ public static class LocalFileWriter
 			&& name.IndexOfAny( [ '\\', '/' ] ) < 0
 			&& !Path.IsPathRooted( name );
 
-	public static long? Write( HackFile file )
-		=> WriteInRoot( file, PwaPaths.Vault );
+	public static long? Write( HackFile file ) => WriteInRoot( file, PwaPaths.Vault );
 
 	internal static long? WriteInRoot( HackFile file, string? allowedRoot )
 	{
-		if( file.FileContents is null || file.DirectoryName is not { Length: > 0 } dir || !IsSingleSafeFileName( file.Name ) )
-		{
-			HackLogger.Warn( nameof( LocalFileWriter ), $"{file.Name} missing contents, folder, or valid file name" );
+		if( !TryPrepareWriteTarget( file, allowedRoot, out byte[] contents, out string target ) )
 			return null;
-		}
 		try
 		{
-			string rawTarget = Path.Combine( dir, file.Name );
-			if( !PwaPaths.IsInsideDirectory( rawTarget, allowedRoot ) )
-			{
-				HackLogger.Warn( nameof( LocalFileWriter ), $"Refused writing '{file.Name}' outside allowed root '{allowedRoot}'" );
-				return null;
-			}
-			string target = Path.GetFullPath( rawTarget );
 			PrepareDestination( target );
-			AtomicFileStore.WriteAtomic( target, file.FileContents );
-
+			AtomicFileStore.WriteAtomic( target, contents );
 			FinalizePlacement( file, target );
-			return file.FileSize ?? file.FileContents.Length;
+			return file.FileSize ?? contents.Length;
 		}
 		catch( Exception e ) when( e is UnauthorizedAccessException or IOException or ArgumentException or NotSupportedException )
 		{
@@ -126,36 +110,45 @@ public static class LocalFileWriter
 
 	public static Task<bool> WriteAsync( HackFile file )
 	{
-		if( file.FileContents is null )
-		{
-			HackLogger.Warn( nameof( LocalFileWriter ), $"{file.Name} file contents empty" );
-			return Task.FromResult( false );
-		}
-		return PlaceBytesAsync( file, LocalTargetPath( file ), file.FileContents );
+		if( file.FileContents is not null )
+			return PlaceAsync( file, LocalTargetPath( file ), target => WriteBytesAsync( target, file.FileContents, default ) );
+		HackLogger.Warn( nameof( LocalFileWriter ), $"{file.Name} file contents empty" );
+		return Task.FromResult( false );
 	}
 
 	internal static async Task<long?> WriteInRootAsync( HackFile file, string? allowedRoot, CancellationToken token = default )
-	{
-		if( file.FileContents is null || file.DirectoryName is not { Length: > 0 } dir || !IsSingleSafeFileName( file.Name ) )
-		{
-			HackLogger.Warn( nameof( LocalFileWriter ), $"{file.Name} missing contents, folder, or valid file name" );
-			return null;
-		}
-		string? target = ResolveTargetInRoot( dir, file.Name, allowedRoot );
-		if( target is null )
-			return null;
-
-		byte[] contents = file.FileContents;
-		return await PlaceBytesAsync( file, target, contents, token ).ConfigureAwait( false )
+		=> TryPrepareWriteTarget( file, allowedRoot, out byte[] contents, out string target )
+			&& await PlaceAsync( file, target, t => WriteBytesAsync( t, contents, token ) ).ConfigureAwait( false )
 			? file.FileSize ?? contents.Length
 			: null;
-	}
 
 	public static Task<bool> WriteFromFileAsync( HackFile file, string sourcePath )
 		=> PlaceMoveAsync( file, LocalTargetPath( file ), sourcePath );
 
 	internal static Task<bool> WriteFromFileInRootAsync( HackFile file, string sourcePath, string allowedRoot )
-		=> PlaceMoveAsync( file, ResolveTargetInRoot( file.DirectoryName, file.Name, allowedRoot, warnOnReject: false ), sourcePath );
+		=> PlaceMoveAsync(
+			file, ResolveTargetInRoot( file.DirectoryName, file.Name, allowedRoot, warnOnReject: false ), sourcePath );
+
+	internal static string? LocalTargetPath( HackFile file )
+		=> file.DirectoryName is null || !IsSingleSafeFileName( file.Name )
+			? null
+			: PwaPaths.ResolveVaultSubpath( file.DirectoryName, file.Name, allowRoot: false );
+
+	private static bool TryPrepareWriteTarget( HackFile file, string? allowedRoot, out byte[] contents, out string target )
+	{
+		contents = [];
+		target = string.Empty;
+		if( file.FileContents is null || file.DirectoryName is not { Length: > 0 } dir || !IsSingleSafeFileName( file.Name ) )
+		{
+			HackLogger.Warn( nameof( LocalFileWriter ), $"{file.Name} missing contents, folder, or valid file name" );
+			return false;
+		}
+		if( ResolveTargetInRoot( dir, file.Name, allowedRoot ) is not { } resolved )
+			return false;
+		contents = file.FileContents;
+		target = resolved;
+		return true;
+	}
 
 	private static string? ResolveTargetInRoot( string? dir, string? name, string? allowedRoot, bool warnOnReject = true )
 	{
@@ -177,41 +170,29 @@ public static class LocalFileWriter
 	}
 
 	private static Task<bool> PlaceMoveAsync( HackFile file, string? targetPath, string sourcePath )
-	{
-		if( targetPath is null )
-			return Task.FromResult( false );
-
-		return Task.Run( () =>
+		=> PlaceAsync( file, targetPath, target => Task.Run( () =>
 		{
-			try
-			{
-				PrepareDestination( targetPath );
-				File.Move( sourcePath, targetPath, overwrite: true );
-				FinalizePlacement( file, targetPath );
-				return true;
-			}
-			catch( Exception e ) when( e is UnauthorizedAccessException or IOException or ArgumentException )
-			{
-				HackLogger.Error( nameof( LocalFileWriter ), $"Failed placing '{file.Name}': {e.Message}", e );
-				return false;
-			}
-		} );
+			PrepareDestination( target );
+			File.Move( sourcePath, target, overwrite: true );
+		} ) );
+
+	private static async Task WriteBytesAsync( string targetPath, byte[] bytes, CancellationToken token )
+	{
+		await Task.Run( () =>
+		{
+			token.ThrowIfCancellationRequested();
+			PrepareDestination( targetPath );
+		}, token ).ConfigureAwait( false );
+		await AtomicFileStore.WriteAtomicAsync( targetPath, bytes, token: token ).ConfigureAwait( false );
 	}
 
-	private static async Task<bool> PlaceBytesAsync( HackFile file, string? targetPath, byte[] bytes, CancellationToken token = default )
+	private static async Task<bool> PlaceAsync( HackFile file, string? targetPath, Func<string, Task> write )
 	{
 		if( targetPath is null )
 			return false;
-
 		try
 		{
-			await Task.Run( () =>
-			{
-				token.ThrowIfCancellationRequested();
-				PrepareDestination( targetPath );
-			}, token ).ConfigureAwait( false );
-
-			await AtomicFileStore.WriteAtomicAsync( targetPath, bytes, token: token ).ConfigureAwait( false );
+			await write( targetPath ).ConfigureAwait( false );
 			FinalizePlacement( file, targetPath );
 			return true;
 		}
@@ -235,9 +216,4 @@ public static class LocalFileWriter
 		file.ApplyModifiedDateToLocal();
 		file.ApplyNonOwnerReadOnly();
 	}
-
-	internal static string? LocalTargetPath( HackFile file )
-		=> file.DirectoryName is null || !IsSingleSafeFileName( file.Name )
-			? null
-			: PwaPaths.ResolveVaultSubpath( file.DirectoryName, file.Name, allowRoot: false );
 }

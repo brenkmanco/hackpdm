@@ -66,24 +66,16 @@ public static class ProfileStore
 			OdooDefaults odoo = OdooDefaults.Instance;
 			string? credTarget = profile.OdooCredentialTarget is null
 				? null
-				: string.IsNullOrEmpty( profile.OdooCredentialTarget )
-					? PdmConstants.DefaultOdooCredentials
-					: profile.OdooCredentialTarget;
+				: profile.OdooCredentialTarget.Length == 0 ? PdmConstants.DefaultOdooCredentials : profile.OdooCredentialTarget;
 
 			List<KeyValuePair<string, object?>> batch = new( 6 );
 			odoo.Connection.ApplyBatch(
-				profile.OdooAddress,
-				profile.OdooPort,
-				profile.OdooDb,
-				profile.OdooUseHttps,
-				credTarget,
-				batch );
+				profile.OdooAddress, profile.OdooPort, profile.OdooDb, profile.OdooUseHttps, credTarget, batch );
 
 			ISettingsProvider? odooSettings = odoo.Settings;
-			ISettingsProvider? hackSettings = HackDefaults.Instance.SettingsProvider;
 			if( profile.PWAPathAbsolute is not null )
 			{
-				if( ReferenceEquals( odooSettings, hackSettings ) )
+				if( ReferenceEquals( odooSettings, HackDefaults.Instance.SettingsProvider ) )
 				{
 					HackDefaults.Instance.SetPwaPathCached( profile.PWAPathAbsolute );
 					batch.Add( new( nameof( SavedProfileData.PWAPathAbsolute ), profile.PWAPathAbsolute ) );
@@ -112,7 +104,10 @@ public static class ProfileStore
 		=> Task.Run( () => Apply( profile ), token );
 
 	public static async Task<SavedProfileData?> ReadAsync( string path )
-		=> JsonSerializer.Deserialize( await File.ReadAllTextAsync( path, Encoding.UTF8 ).ConfigureAwait( false ), ProfileJsonContext.Default.SavedProfileData );
+	{
+		string json = await File.ReadAllTextAsync( path, Encoding.UTF8 ).ConfigureAwait( false );
+		return JsonSerializer.Deserialize( json, ProfileJsonContext.Default.SavedProfileData );
+	}
 
 	public static async Task WriteAsync( string path, SavedProfileData profile )
 	{

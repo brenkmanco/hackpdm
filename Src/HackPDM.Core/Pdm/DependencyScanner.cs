@@ -10,22 +10,56 @@ public sealed record BrokenDependency( string? FullPath, HackResult Reason );
 /// <summary>Recursively collects local files and all SolidWorks references needed for a commit.</summary>
 public static class DependencyScanner
 {
-	public static Task<(bool Success, List<HackFile> Files, List<BrokenDependency> Broken)> GetFileWithDependenciesAsync( EntryRow entry, CancellationToken token = default )
+	public static Task<(bool Success, List<HackFile> Files, List<BrokenDependency> Broken)> GetFileWithDependenciesAsync(
+		EntryRow entry, CancellationToken token = default )
 		=> Task.Run( () => ScanSingle( new HackFile( entry ), sharedResolver: null, token ), token );
 
-	public static Task<(bool Success, List<HackFile> Files, List<BrokenDependency> Broken)> GetFileWithDependenciesAsync( HackFile file, CancellationToken token = default )
+	public static Task<(bool Success, List<HackFile> Files, List<BrokenDependency> Broken)> GetFileWithDependenciesAsync(
+		HackFile file, CancellationToken token = default )
 		=> Task.Run( () => ScanSingle( file, sharedResolver: null, token ), token );
 
-	public static Task<(List<HackFile> Files, List<BrokenDependency> Broken)> GetFolderWithDependenciesAsync( string folderPath, CancellationToken token = default )
+	public static Task<(List<HackFile> Files, List<BrokenDependency> Broken)> GetFolderWithDependenciesAsync(
+		string folderPath, CancellationToken token = default )
 		=> Task.Run( () => ScanFolder( folderPath, token ), token );
 
-	private static readonly EnumerationOptions FolderFilesOptions = new()
+	internal static Task<(HashSet<HackFile> Files, List<BrokenDependency>? Broken)> CollectEntryFilesAsync(
+		EntryRow[] snapshot, bool restrictTypes, CancellationToken token )
+		=> Task.Run( () =>
+		{
+			HashSet<HackFile> collected = [];
+			SwReferenceResolver? sharedResolver = null;
+			foreach( EntryRow item in snapshot )
+			{
+				token.ThrowIfCancellationRequested();
+				if( string.IsNullOrEmpty( item.FullName ) || ( restrictTypes && string.IsNullOrEmpty( item.Type ) ) )
+					continue;
+
+				if( SwDocumentTypes.IsSolidWorksExtension( item.Type ) )
+				{
+					sharedResolver ??= new SwReferenceResolver( HackDefaults.Instance.PwaPathAbsolute );
+					var (success, files, broken) = ScanSingle( new HackFile( item ), sharedResolver, token );
+					if( !success )
+						return ( collected, (List<BrokenDependency>?)broken );
+					collected.UnionWith( files );
+					continue;
+				}
+
+				string? localPath = item.ReprType is EntryReprType.Local
+					? item.FullName : PwaPaths.ToAbsolute( item.FullName );
+				if( HackFile.GetFromPath( localPath ) is { Exists: true } hack )
+					collected.Add( hack );
+			}
+			return ( collected, (List<BrokenDependency>?)null );
+		}, token );
+
+	internal static (bool Success, List<HackFile> Files, List<BrokenDependency> Broken) ScanSingle(
+		HackFile root, SwReferenceResolver? sharedResolver = null, CancellationToken token = default )
 	{
-		RecurseSubdirectories = false,
-		IgnoreInaccessible = true,
-		ReturnSpecialDirectories = false,
-		AttributesToSkip = FileAttributes.ReparsePoint,
-	};
+		token.ThrowIfCancellationRequested();
+		SwReferenceResolver resolver = sharedResolver ?? new( HackDefaults.Instance.PwaPathAbsolute );
+		var (collected, broken) = new ScanContext( resolver, useCaches: false, token ).WalkTree( root );
+		return broken.Count > 0 ? ( false, [], broken ) : ( true, collected, [] );
+	}
 
 	private static (List<HackFile> Files, List<BrokenDependency> Broken) ScanFolder( string folderPath, CancellationToken token )
 	{
@@ -33,19 +67,10 @@ public static class DependencyScanner
 		if( string.IsNullOrWhiteSpace( folderPath ) || !Directory.Exists( folderPath ) )
 			return ( [], [] );
 
-		HashSet<HackFile> files = [];
-		List<BrokenDependency> broken = [];
-		HashSet<(string? Path, HackResult Reason)> seenBroken = new( BrokenKeyComparer.Instance );
-		SwReferenceResolver resolver = new( HackDefaults.Instance.PwaPathAbsolute );
-		Dictionary<string, (List<SwDependencies.Reference>? Refs, Exception? Error)> depCache = new( PwaPaths.PathComparer );
-		Dictionary<string, HackFile> fileCache = new( PwaPaths.PathComparer );
-		HashSet<string> activeBranch = new( PwaPaths.PathComparer );
-		HashSet<string> visited = new( PwaPaths.PathComparer );
-
 		IEnumerable<string> paths;
 		try
 		{
-			paths = Directory.EnumerateFiles( folderPath, "*", FolderFilesOptions );
+			paths = Directory.EnumerateFiles( folderPath, "*", FileOps.ShallowEnumOptions );
 		}
 		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException )
 		{
@@ -53,19 +78,17 @@ public static class DependencyScanner
 			return ( [], [] );
 		}
 
+		HashSet<HackFile> files = [];
+		List<BrokenDependency> broken = [];
+		HashSet<(string? Path, HackResult Reason)> seenBroken = new( BrokenKeyComparer.Instance );
+		ScanContext ctx = new( new SwReferenceResolver( HackDefaults.Instance.PwaPathAbsolute ), useCaches: true, token );
+
 		foreach( string path in paths )
 		{
 			token.ThrowIfCancellationRequested();
-			if( EntryStatusResolver.IsFilteredName( Path.GetFileName( path ) ) )
+			if( EntryStatusResolver.IsFilteredName( Path.GetFileName( path ) )
+				|| ctx.LoadExistingFile( path ) is not { } hack )
 				continue;
-			string canonical = TryFullPath( path );
-			if( !fileCache.TryGetValue( canonical, out HackFile? hack ) )
-			{
-				hack = HackFile.GetFromPath( path, computeChecksum: false );
-				if( hack is not { Exists: true } )
-					continue;
-				fileCache[ canonical ] = hack;
-			}
 			if( !SwDocumentTypes.IsSolidWorks( path ) )
 			{
 				HackResult check = ValidateFile( hack );
@@ -76,88 +99,107 @@ public static class DependencyScanner
 				continue;
 			}
 
-			List<HackFile> tree = [];
-			List<BrokenDependency> results = [];
-			HashSet<(string? Path, HackResult Reason)> treeBroken = new( BrokenKeyComparer.Instance );
-			activeBranch.Clear();
-			visited.Clear();
-			Walk( hack, resolver, tree, results, treeBroken, activeBranch, visited, depCache, fileCache, token );
-			if( results.Count == 0 )
-			{
-				for( int i = 0; i < tree.Count; i++ )
-					files.Add( tree[ i ] );
-			}
+			var (tree, treeBroken) = ctx.WalkTree( hack );
+			if( treeBroken.Count == 0 )
+				files.UnionWith( tree );
 			else
 			{
-				for( int i = 0; i < results.Count; i++ )
-					AddBroken( broken, seenBroken, results[ i ].FullPath, results[ i ].Reason );
+				foreach( BrokenDependency b in treeBroken )
+					AddBroken( broken, seenBroken, b.FullPath, b.Reason );
 			}
 		}
 		return ( [ .. files ], broken );
 	}
 
-	internal static (bool Success, List<HackFile> Files, List<BrokenDependency> Broken) ScanSingle(
-		HackFile root,
-		SwReferenceResolver? sharedResolver = null,
-		CancellationToken token = default )
+	private sealed class ScanContext( SwReferenceResolver resolver, bool useCaches, CancellationToken token )
 	{
-		token.ThrowIfCancellationRequested();
-		SwReferenceResolver resolver = sharedResolver ?? new( HackDefaults.Instance.PwaPathAbsolute );
-		List<HackFile> collected = [];
-		List<BrokenDependency> broken = [];
-		HashSet<(string? Path, HackResult Reason)> seenBroken = new( BrokenKeyComparer.Instance );
-		HashSet<string> activeBranch = new( PwaPaths.PathComparer );
-		HashSet<string> visited = new( PwaPaths.PathComparer );
+		private readonly Dictionary<string, List<SwDependencies.Reference>?>? _depCache =
+			useCaches ? new( PwaPaths.PathComparer ) : null;
+		private readonly Dictionary<string, HackFile>? _fileCache = useCaches ? new( PwaPaths.PathComparer ) : null;
+		private readonly HashSet<string> _activeBranch = new( PwaPaths.PathComparer );
+		private readonly HashSet<string> _visited = new( PwaPaths.PathComparer );
 
-		Walk( root, resolver, collected, broken, seenBroken, activeBranch, visited, depCache: null, fileCache: null, token );
-		return broken.Count > 0 ? ( false, [], broken ) : ( true, collected, [] );
-	}
-
-	private static void Walk(
-		HackFile file,
-		SwReferenceResolver resolver,
-		List<HackFile> collected,
-		List<BrokenDependency> broken,
-		HashSet<(string? Path, HackResult Reason)> seenBroken,
-		HashSet<string> activeBranch,
-		HashSet<string> visited,
-		Dictionary<string, (List<SwDependencies.Reference>? Refs, Exception? Error)>? depCache,
-		Dictionary<string, HackFile>? fileCache,
-		CancellationToken token )
-	{
-		token.ThrowIfCancellationRequested();
-		HackResult check = ValidateFile( file );
-		if( check != HackResult.Clean )
+		public HackFile? LoadExistingFile( string path )
 		{
-			AddBroken( broken, seenBroken, file.FullPath, check );
-			return;
+			string canonical = PwaPaths.TryFullPath( path );
+			if( _fileCache is not null && _fileCache.TryGetValue( canonical, out HackFile? cached ) )
+				return cached;
+			if( HackFile.GetFromPath( path, computeChecksum: false ) is not { Exists: true } hack )
+				return null;
+			if( _fileCache is not null )
+				_fileCache[ canonical ] = hack;
+			return hack;
 		}
 
-		string canonical = Path.GetFullPath( file.FullPath! );
-		if( activeBranch.Contains( canonical ) || !visited.Add( canonical ) )
-			return;
-
-		collected.Add( file );
-		if( file.TypeExt is not { } ext || !SwDocumentTypes.IsSolidWorksExtension( ext ) )
-			return;
-
-		List<SwDependencies.Reference> references;
-		if( depCache is not null && depCache.TryGetValue( canonical, out var cached ) )
+		public (List<HackFile> Collected, List<BrokenDependency> Broken) WalkTree( HackFile root )
 		{
-			if( cached.Error is not null || cached.Refs is null )
+			List<HackFile> collected = [];
+			List<BrokenDependency> broken = [];
+			HashSet<(string? Path, HackResult Reason)> seenBroken = new( BrokenKeyComparer.Instance );
+			_activeBranch.Clear();
+			_visited.Clear();
+			Walk( root, collected, broken, seenBroken );
+			return ( collected, broken );
+		}
+
+		private void Walk(
+			HackFile file, List<HackFile> collected, List<BrokenDependency> broken,
+			HashSet<(string? Path, HackResult Reason)> seenBroken )
+		{
+			token.ThrowIfCancellationRequested();
+			HackResult check = ValidateFile( file );
+			if( check != HackResult.Clean )
+			{
+				AddBroken( broken, seenBroken, file.FullPath, check );
+				return;
+			}
+
+			string canonical = Path.GetFullPath( file.FullPath! );
+			if( _activeBranch.Contains( canonical ) || !_visited.Add( canonical ) )
+				return;
+			collected.Add( file );
+			if( file.TypeExt is not { } ext || !SwDocumentTypes.IsSolidWorksExtension( ext ) )
+				return;
+
+			if( ReadReferences( canonical ) is not { } references )
 			{
 				AddBroken( broken, seenBroken, canonical, HackResult.CorruptDepFile );
 				return;
 			}
-			references = cached.Refs;
-		}
-		else
-		{
+
+			_activeBranch.Add( canonical );
 			try
 			{
-				references = SwDependencies.Of( canonical, resolver, token );
-				if( depCache is not null )
-					depCache[ canonical ] = ( references, null );
+				foreach( var (stored, local) in references )
+				{
+					token.ThrowIfCancellationRequested();
+					string refPath = local ?? UnresolvedPath( stored, canonical );
+					string refKey = PwaPaths.TryFullPath( refPath );
+					if( _activeBranch.Contains( refKey ) || _visited.Contains( refKey ) )
+						continue;
+					HackFile child = _fileCache?.GetValueOrDefault( refKey )
+						?? ( HackFile.GetFromPath( refPath, computeChecksum: false ) ?? new HackFile { FullPath = refPath } );
+					if( _fileCache is not null )
+						_fileCache[ refKey ] = child;
+					Walk( child, collected, broken, seenBroken );
+				}
+			}
+			finally
+			{
+				_activeBranch.Remove( canonical );
+			}
+		}
+
+		private List<SwDependencies.Reference>? ReadReferences( string canonical )
+		{
+			if( _depCache is not null && _depCache.TryGetValue( canonical, out List<SwDependencies.Reference>? cached ) )
+				return cached;
+			try
+			{
+				List<SwDependencies.Reference> refs = SwDependencies.Of( canonical, resolver, token );
+				if( _depCache is not null )
+					_depCache[ canonical ] = refs;
+				return refs;
 			}
 			catch( OperationCanceledException )
 			{
@@ -166,56 +208,18 @@ public static class DependencyScanner
 			catch( Exception e )
 			{
 				HackLogger.Warn( "Dependencies", $"References of '{canonical}' could not be read: {e.Message}", e );
-				if( depCache is not null )
-					depCache[ canonical ] = ( null, e );
-				AddBroken( broken, seenBroken, canonical, HackResult.CorruptDepFile );
-				return;
+				if( _depCache is not null )
+					_depCache[ canonical ] = null;
+				return null;
 			}
-		}
-
-		activeBranch.Add( canonical );
-		try
-		{
-			foreach( var (stored, local) in references )
-			{
-				token.ThrowIfCancellationRequested();
-				string refPath = local ?? UnresolvedPath( stored, canonical );
-				string refKey = TryFullPath( refPath );
-				if( activeBranch.Contains( refKey ) || visited.Contains( refKey ) )
-					continue;
-				HackFile? child = fileCache?.GetValueOrDefault( refKey );
-				if( child is null )
-				{
-					child = HackFile.GetFromPath( refPath, computeChecksum: false ) ?? new HackFile { FullPath = refPath };
-					if( fileCache is not null )
-						fileCache[ refKey ] = child;
-				}
-				Walk( child, resolver, collected, broken, seenBroken, activeBranch, visited, depCache, fileCache, token );
-			}
-		}
-		finally
-		{
-			activeBranch.Remove( canonical );
 		}
 	}
 
 	private static void AddBroken(
-		List<BrokenDependency> broken,
-		HashSet<(string? Path, HackResult Reason)> seen,
-		string? path,
-		HackResult reason )
+		List<BrokenDependency> broken, HashSet<(string? Path, HackResult Reason)> seen, string? path, HackResult reason )
 	{
 		if( seen.Add( ( path, reason ) ) )
 			broken.Add( new BrokenDependency( path, reason ) );
-	}
-
-	private sealed class BrokenKeyComparer : IEqualityComparer<(string? Path, HackResult Reason)>
-	{
-		public static readonly BrokenKeyComparer Instance = new();
-		public bool Equals( (string? Path, HackResult Reason) x, (string? Path, HackResult Reason) y )
-			=> x.Reason == y.Reason && PwaPaths.PathComparer.Equals( x.Path, y.Path );
-		public int GetHashCode( (string? Path, HackResult Reason) obj )
-			=> HashCode.Combine( obj.Path is null ? 0 : PwaPaths.PathComparer.GetHashCode( obj.Path ), obj.Reason );
 	}
 
 	private static HackResult ValidateFile( HackFile file )
@@ -232,18 +236,14 @@ public static class DependencyScanner
 
 	private static string UnresolvedPath( string stored, string referencing )
 		=> OperatingSystem.IsWindows() || Path.GetDirectoryName( referencing ) is not { Length: > 0 } dir
-			? stored
-			: Path.Combine( dir, SwReferenceResolver.FileName( stored ) );
+			? stored : Path.Combine( dir, SwReferenceResolver.FileName( stored ) );
 
-	private static string TryFullPath( string path )
+	private sealed class BrokenKeyComparer : IEqualityComparer<(string? Path, HackResult Reason)>
 	{
-		try
-		{
-			return Path.GetFullPath( path );
-		}
-		catch
-		{
-			return path;
-		}
+		public static readonly BrokenKeyComparer Instance = new();
+		public bool Equals( (string? Path, HackResult Reason) x, (string? Path, HackResult Reason) y )
+			=> x.Reason == y.Reason && PwaPaths.PathComparer.Equals( x.Path, y.Path );
+		public int GetHashCode( (string? Path, HackResult Reason) obj )
+			=> HashCode.Combine( obj.Path is null ? 0 : PwaPaths.PathComparer.GetHashCode( obj.Path ), obj.Reason );
 	}
 }

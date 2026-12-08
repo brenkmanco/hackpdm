@@ -4,10 +4,7 @@ using HackPDM.Core.Odoo.Models;
 
 namespace HackPDM.Core.Pdm;
 
-/// <summary>
-/// Measures actual transfer throughput in Mbps strictly over active transfer windows,
-/// excluding skip/checksum checks, metadata fetches, and idle gaps.
-/// </summary>
+/// <summary>Measures transfer throughput in Mbps strictly over active transfer windows.</summary>
 public sealed class TransferRateTracker
 {
 	private const double RollingWindowSeconds = 8.0;
@@ -17,7 +14,6 @@ public sealed class TransferRateTracker
 	private readonly Func<long> _nowTicks;
 	private readonly long _tickFrequency;
 	private readonly Queue<(long ActiveTick, long Bytes)> _samples = [];
-
 	private long _activeStartTick;
 	private long _accumulatedActiveTicks;
 	private long _windowBytes;
@@ -80,9 +76,7 @@ public sealed class TransferRateTracker
 		{
 			if( !_active )
 				return;
-			long now = _nowTicks();
-			if( now > _activeStartTick )
-				_accumulatedActiveTicks += now - _activeStartTick;
+			_accumulatedActiveTicks = ActiveTicksAt( _nowTicks() );
 			_active = false;
 		}
 	}
@@ -115,24 +109,32 @@ public sealed class TransferRateTracker
 			{
 				if( _totalBytes <= 0 )
 					return 0;
-
 				long activeTicks = ActiveTicksAt( _nowTicks() );
-				if( _active )
-				{
-					PruneSamples( activeTicks );
-					long windowTicks = (long)( RollingWindowSeconds * _tickFrequency );
-					if( activeTicks >= windowTicks )
-						return _windowBytes > 0 ? BytesPerSecondToMbps( _windowBytes / RollingWindowSeconds ) : 0;
+				if( !_active )
+					return _accumulatedActiveTicks <= 0
+						? 0
+						: BytesPerSecondToMbps( _totalBytes / ( (double)_accumulatedActiveTicks / _tickFrequency ) );
 
-					double activeSeconds = (double)activeTicks / _tickFrequency;
-					return activeSeconds < MinActiveDisplaySeconds ? 0 : BytesPerSecondToMbps( _totalBytes / activeSeconds );
-				}
+				PruneSamples( activeTicks );
+				if( activeTicks >= (long)( RollingWindowSeconds * _tickFrequency ) )
+					return _windowBytes > 0 ? BytesPerSecondToMbps( _windowBytes / RollingWindowSeconds ) : 0;
 
-				double totalSeconds = (double)_accumulatedActiveTicks / _tickFrequency;
-				return totalSeconds <= 0 ? 0 : BytesPerSecondToMbps( _totalBytes / totalSeconds );
+				double activeSeconds = (double)activeTicks / _tickFrequency;
+				return activeSeconds < MinActiveDisplaySeconds ? 0 : BytesPerSecondToMbps( _totalBytes / activeSeconds );
 			}
 		}
 	}
+
+	public static double BytesPerSecondToMbps( double bytesPerSecond ) => bytesPerSecond * 8.0 / 1_000_000.0;
+
+	public static string FormatMbps( double mbps ) => mbps switch
+	{
+		<= 0 => string.Empty,
+		< 0.1 => "<0.1 Mbps",
+		< 10 => $"{mbps:F2} Mbps",
+		< 100 => $"{mbps:F1} Mbps",
+		_ => $"{mbps:F0} Mbps",
+	};
 
 	private long ActiveTicksAt( long now )
 		=> _accumulatedActiveTicks + ( _active && now > _activeStartTick ? now - _activeStartTick : 0 );
@@ -143,24 +145,9 @@ public sealed class TransferRateTracker
 		while( _samples.Count > 0 && _samples.Peek().ActiveTick < cutoff )
 			_windowBytes -= _samples.Dequeue().Bytes;
 	}
-
-	public static double BytesPerSecondToMbps( double bytesPerSecond )
-		=> bytesPerSecond * 8.0 / 1_000_000.0;
-
-	public static string FormatMbps( double mbps ) => mbps switch
-	{
-		<= 0 => string.Empty,
-		< 0.1 => "<0.1 Mbps",
-		< 10 => $"{mbps:F2} Mbps",
-		< 100 => $"{mbps:F1} Mbps",
-		_ => $"{mbps:F0} Mbps",
-	};
 }
 
-/// <summary>
-/// Dynamically tunes batch byte budgets, file count caps, and large-file chunk sizes toward a
-/// target RPC duration (~2 seconds) based on live per-RPC throughput and available RAM.
-/// </summary>
+/// <summary>Dynamically tunes batch byte budgets, file counts, and chunk sizes toward ~2s per RPC.</summary>
 public sealed class TransferThrottle
 {
 	public const double TargetRpcSeconds = 2.0;
@@ -184,7 +171,6 @@ public sealed class TransferThrottle
 	private readonly int _minCountFloor;
 	private readonly long _maxBytesCeiling;
 	private readonly Func<long> _effectiveRamBatchBytes;
-
 	private long _currentBatchBytes;
 	private int _currentBatchCount;
 	private double _ewmaBytesPerSecond;
@@ -195,13 +181,13 @@ public sealed class TransferThrottle
 		long? maxBatchBytesCeiling = null,
 		Func<long>? effectiveRamBatchBytes = null )
 	{
-		_maxCountCeiling = Math.Clamp( maxBatchCount <= 0 ? MaxAdaptiveBatchCount : maxBatchCount, 1, MaxAdaptiveBatchCount );
+		_maxCountCeiling = Math.Clamp(
+			maxBatchCount <= 0 ? MaxAdaptiveBatchCount : maxBatchCount, 1, MaxAdaptiveBatchCount );
 		_minCountFloor = Math.Min( MinAdaptiveBatchCount, _maxCountCeiling );
 		_maxBytesCeiling = maxBatchBytesCeiling is > 0
 			? Math.Clamp( maxBatchBytesCeiling.Value, MinBatchBytes, MaxAdaptiveBatchBytes )
 			: MaxAdaptiveBatchBytes;
 		_effectiveRamBatchBytes = effectiveRamBatchBytes ?? ( () => EffectiveBatchBytes( _maxBytesCeiling ) );
-
 		_currentBatchCount = _maxCountCeiling;
 		_currentBatchBytes = Math.Clamp( InitialBatchBytes, MinBatchBytes, CurrentMaxBytesCap() );
 	}
@@ -227,15 +213,11 @@ public sealed class TransferThrottle
 
 	public int GetChunkBytes( int? explicitChunkLimit = null )
 	{
-		long ramCap = Math.Min( MaxServerChunkBytes, CurrentMaxBytesCap() );
-		int ceiling = (int)Math.Max( MinChunkBytes, ramCap );
+		int ceiling = (int)Math.Max( MinChunkBytes, Math.Min( MaxServerChunkBytes, CurrentMaxBytesCap() ) );
 		int target;
 		lock( _gate )
 			target = (int)Math.Clamp( _currentBatchBytes, MinChunkBytes, ceiling );
-
-		if( explicitChunkLimit is int limit and > 0 )
-			return Math.Min( target, limit );
-		return target;
+		return explicitChunkLimit is int limit and > 0 ? Math.Min( target, limit ) : target;
 	}
 
 	public void RecordRpcSample( long bytes, int fileCount, TimeSpan elapsed )
@@ -250,32 +232,23 @@ public sealed class TransferThrottle
 			bool countDominated = fileCount >= _minCountFloor
 				&& fileCount >= Math.Max( 1, _currentBatchCount - 2 )
 				&& bytes < _currentBatchBytes / 2;
-
 			if( countDominated )
 			{
-				double sampleFps = fileCount / seconds;
-				_ewmaFilesPerSecond = _ewmaFilesPerSecond <= 0
-					? sampleFps
-					: _ewmaFilesPerSecond * ( 1.0 - EwmaAlpha ) + sampleFps * EwmaAlpha;
-				int desiredCount = (int)Math.Round( _ewmaFilesPerSecond * TargetRpcSeconds );
+				_ewmaFilesPerSecond = BlendEwma( _ewmaFilesPerSecond, fileCount / seconds );
 				int minStep = Math.Max( _minCountFloor, (int)Math.Floor( _currentBatchCount * MaxStepDownFactor ) );
-				int maxStep = Math.Min( _maxCountCeiling, Math.Max( _currentBatchCount + 1, (int)Math.Ceiling( _currentBatchCount * MaxStepUpFactor ) ) );
-				_currentBatchCount = Math.Clamp( desiredCount, minStep, maxStep );
+				int upStep = Math.Max( _currentBatchCount + 1, (int)Math.Ceiling( _currentBatchCount * MaxStepUpFactor ) );
+				int maxStep = Math.Min( _maxCountCeiling, upStep );
+				_currentBatchCount = Math.Clamp( (int)Math.Round( _ewmaFilesPerSecond * TargetRpcSeconds ), minStep, maxStep );
 				return;
 			}
-
 			if( bytes < MinBandwidthSampleBytes )
 				return;
 
-			double sampleBps = bytes / seconds;
-			_ewmaBytesPerSecond = _ewmaBytesPerSecond <= 0
-				? sampleBps
-				: _ewmaBytesPerSecond * ( 1.0 - EwmaAlpha ) + sampleBps * EwmaAlpha;
-
-			long desiredBytes = (long)Math.Round( _ewmaBytesPerSecond * TargetRpcSeconds );
-			long minStepBytes = Math.Max( MinBatchBytes, (long)( _currentBatchBytes * MaxStepDownFactor ) );
-			long maxStepBytes = Math.Min( maxBytesCap, (long)( _currentBatchBytes * MaxStepUpFactor ) );
-			_currentBatchBytes = Math.Clamp( desiredBytes, Math.Min( minStepBytes, maxBytesCap ), Math.Max( MinBatchBytes, maxStepBytes ) );
+			_ewmaBytesPerSecond = BlendEwma( _ewmaBytesPerSecond, bytes / seconds );
+			long stepDown = Math.Max( MinBatchBytes, (long)( _currentBatchBytes * MaxStepDownFactor ) );
+			long stepUp = Math.Min( maxBytesCap, (long)( _currentBatchBytes * MaxStepUpFactor ) );
+			long targetBytes = (long)Math.Round( _ewmaBytesPerSecond * TargetRpcSeconds );
+			_currentBatchBytes = Math.Clamp( targetBytes, Math.Min( stepDown, maxBytesCap ), Math.Max( MinBatchBytes, stepUp ) );
 		}
 	}
 
@@ -318,17 +291,15 @@ public sealed class TransferThrottle
 		};
 	}
 
-	public static bool IsMemoryPressureHigh()
-		=> GetMemoryPressureTier() >= 3;
+	public static bool IsMemoryPressureHigh() => GetMemoryPressureTier() >= 3;
 
-	private long CurrentMaxBytesCap()
-		=> Math.Clamp( _effectiveRamBatchBytes(), MinBatchBytes, _maxBytesCeiling );
+	private long CurrentMaxBytesCap() => Math.Clamp( _effectiveRamBatchBytes(), MinBatchBytes, _maxBytesCeiling );
+
+	private static double BlendEwma( double current, double sample )
+		=> current <= 0 ? sample : current * ( 1.0 - EwmaAlpha ) + sample * EwmaAlpha;
 }
 
-/// <summary>
-/// Interleaves large (>4 MiB) files (largest-first) with medium and small inline batches,
-/// slicing each inline batch on demand using the controller's live adaptive limits.
-/// </summary>
+/// <summary>Interleaves large (>4 MiB) files with medium and small inline batches sliced on demand.</summary>
 internal sealed class InterleavedDownloadQueue
 {
 	private readonly Lock _gate = new();
@@ -342,22 +313,9 @@ internal sealed class InterleavedDownloadQueue
 	public InterleavedDownloadQueue( IEnumerable<HpVersion> versions )
 	{
 		foreach( HpVersion v in versions )
-		{
-			if( ContentTransfer.IsLarge( v.file_size ) )
-				_largeDescending.Add( v );
-			else
-				_inlineAscending.Add( v );
-		}
-		_largeDescending.Sort( static ( a, b ) =>
-		{
-			int sizeCmp = ( b.file_size ?? 0 ).CompareTo( a.file_size ?? 0 );
-			return sizeCmp != 0 ? sizeCmp : ( a.id ?? 0 ).CompareTo( b.id ?? 0 );
-		} );
-		_inlineAscending.Sort( static ( a, b ) =>
-		{
-			int sizeCmp = ( a.file_size ?? 0 ).CompareTo( b.file_size ?? 0 );
-			return sizeCmp != 0 ? sizeCmp : ( a.id ?? 0 ).CompareTo( b.id ?? 0 );
-		} );
+			( ContentTransfer.IsLarge( v.file_size ) ? _largeDescending : _inlineAscending ).Add( v );
+		_largeDescending.Sort( static ( a, b ) => CompareBySize( a, b, sizeDescending: true ) );
+		_inlineAscending.Sort( static ( a, b ) => CompareBySize( a, b, sizeDescending: false ) );
 		_inlineLargeIndex = _inlineAscending.Count - 1;
 	}
 
@@ -365,7 +323,6 @@ internal sealed class InterleavedDownloadQueue
 	{
 		int maxCount = controller.CurrentBatchCount;
 		long byteBudget = controller.CurrentBatchBytes;
-
 		lock( _gate )
 		{
 			for( int attempt = 0; attempt < 3; attempt++ )
@@ -378,24 +335,25 @@ internal sealed class InterleavedDownloadQueue
 					isLarge = true;
 					return true;
 				}
-				if( slot == 1 && _inlineSmallIndex <= _inlineLargeIndex )
+				if( slot is 1 or 2 && _inlineSmallIndex <= _inlineLargeIndex )
 				{
-					batch = TakeInlineBatchLocked( maxCount, byteBudget, fromLargeEnd: true );
-					isLarge = false;
-					return true;
-				}
-				if( slot == 2 && _inlineSmallIndex <= _inlineLargeIndex )
-				{
-					batch = TakeInlineBatchLocked( maxCount, byteBudget, fromLargeEnd: false );
+					batch = TakeInlineBatchLocked( maxCount, byteBudget, fromLargeEnd: slot == 1 );
 					isLarge = false;
 					return true;
 				}
 			}
-
 			batch = [];
 			isLarge = false;
 			return false;
 		}
+	}
+
+	private static int CompareBySize( HpVersion first, HpVersion second, bool sizeDescending )
+	{
+		int sizeCmp = ( first.file_size ?? 0 ).CompareTo( second.file_size ?? 0 );
+		return sizeCmp != 0
+			? ( sizeDescending ? -sizeCmp : sizeCmp )
+			: ( first.id ?? 0 ).CompareTo( second.id ?? 0 );
 	}
 
 	private List<HpVersion> TakeInlineBatchLocked( int maxCount, long byteBudget, bool fromLargeEnd )

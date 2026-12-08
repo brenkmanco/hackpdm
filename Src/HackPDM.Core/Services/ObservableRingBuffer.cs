@@ -4,11 +4,9 @@ using System.ComponentModel;
 
 namespace HackPDM.Core.Services;
 
-/// <summary>
-/// A fixed-capacity circular list that drops its oldest item in O(1) without shifting or reallocating
-/// elements once at capacity, supporting both oldest-first and newest-first (reverse) ordering for UI binding.
-/// </summary>
-public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList, INotifyCollectionChanged, INotifyPropertyChanged
+/// <summary>Fixed-capacity circular list dropping its oldest item in O(1), supporting oldest-first or newest-first binding.</summary>
+public sealed class ObservableRingBuffer<T>
+	: IList<T>, IReadOnlyList<T>, IList, INotifyCollectionChanged, INotifyPropertyChanged
 {
 	private const int InitialAllocation = 16;
 	private const int ShrinkClearThreshold = 4096;
@@ -17,22 +15,31 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 	private static readonly PropertyChangedEventArgs CountChangedArgs = new( nameof( Count ) );
 	private static readonly PropertyChangedEventArgs CapacityChangedArgs = new( nameof( Capacity ) );
 	private static readonly PropertyChangedEventArgs IndexerChangedArgs = new( "Item[]" );
-	private static readonly NotifyCollectionChangedEventArgs ResetChangedArgs = new( NotifyCollectionChangedAction.Reset );
+	private static readonly NotifyCollectionChangedEventArgs ResetChangedArgs =
+		new( NotifyCollectionChangedAction.Reset );
 
 	private readonly object _gate = new();
 	private T[] _buffer = [];
-	private int _head; // Physical index of logical index 0
+	private int _head;
 	private int _count;
 	private int _capacity;
 
 	public int Capacity
 	{
-		get { lock( _gate ) return _capacity; }
+		get
+		{
+			lock( _gate )
+				return _capacity;
+		}
 	}
 
 	public int Count
 	{
-		get { lock( _gate ) return _count; }
+		get
+		{
+			lock( _gate )
+				return _count;
+		}
 	}
 
 	public bool NewestFirst { get; }
@@ -44,14 +51,10 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 	public event NotifyCollectionChangedEventHandler? CollectionChanged;
 	public event PropertyChangedEventHandler? PropertyChanged;
 
-	/// <summary>Creates an empty ring buffer.</summary>
-	/// <param name="capacity">Maximum number of items kept before overwriting the oldest.</param>
-	/// <param name="newestFirst">When true, index 0 is the newest item (reverse / bottom-to-top log order) in O(1) without array shifts.</param>
 	public ObservableRingBuffer( int capacity = 10, bool newestFirst = false )
 	{
 		if( capacity <= 0 )
 			throw new ArgumentOutOfRangeException( nameof( capacity ), "Capacity must be greater than zero." );
-
 		_capacity = capacity;
 		NewestFirst = newestFirst;
 	}
@@ -74,15 +77,13 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 				int physical = PhysicalIndex( index );
 				T oldItem = _buffer[ physical ];
 				_buffer[ physical ] = value;
-
-				OnPropertyChanged( IndexerChangedArgs );
-				OnCollectionChanged( new NotifyCollectionChangedEventArgs(
-					NotifyCollectionChangedAction.Replace, value, oldItem, index ) );
+				PropertyChanged?.Invoke( this, IndexerChangedArgs );
+				CollectionChanged?.Invoke(
+					this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Replace, value, oldItem, index ) );
 			}
 		}
 	}
 
-	/// <summary>Inserts an item in O(1), dropping the oldest item first when at capacity.</summary>
 	public void Add( T item )
 	{
 		lock( _gate )
@@ -94,7 +95,6 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 			}
 			else
 			{
-				// Capacity reached: evict oldest first so Count stays consistent during Remove and Add events.
 				int removedIndex = NewestFirst ? _count - 1 : 0;
 				int slot = NewestFirst ? StepBack( _head, _buffer.Length ) : _head;
 				T removed = _buffer[ slot ];
@@ -102,26 +102,19 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 				if( !NewestFirst )
 					_head = StepForward( _head, _buffer.Length );
 				_count--;
-				if( CollectionChanged is not null )
-					OnCollectionChanged( new NotifyCollectionChangedEventArgs(
-						NotifyCollectionChangedAction.Remove, removed, removedIndex ) );
+				CollectionChanged?.Invoke(
+					this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Remove, removed, removedIndex ) );
 			}
 
 			int addedIndex = WriteUncheckedLocked( item );
-
 			if( !evicted )
-				OnPropertyChanged( CountChangedArgs );
-			OnPropertyChanged( IndexerChangedArgs );
-			if( CollectionChanged is not null )
-				OnCollectionChanged( new NotifyCollectionChangedEventArgs(
-					NotifyCollectionChangedAction.Add, item, addedIndex ) );
+				PropertyChanged?.Invoke( this, CountChangedArgs );
+			PropertyChanged?.Invoke( this, IndexerChangedArgs );
+			CollectionChanged?.Invoke(
+				this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Add, item, addedIndex ) );
 		}
 	}
 
-	/// <summary>
-	/// Adds a chronological batch of items (<paramref name="items"/>[0] oldest, last newest).
-	/// Small batches notify incrementally; larger bursts update the ring in place and raise one Reset.
-	/// </summary>
 	public void AddRange( IReadOnlyList<T> items )
 	{
 		ArgumentNullException.ThrowIfNull( items );
@@ -168,33 +161,10 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 					}
 				}
 			}
-
 			NotifyReset();
 		}
 	}
 
-	private static int StepBack( int index, int length ) => index == 0 ? length - 1 : index - 1;
-	private static int StepForward( int index, int length ) => index + 1 == length ? 0 : index + 1;
-
-	private int WriteUncheckedLocked( T item )
-	{
-		int addedIndex;
-		if( NewestFirst )
-		{
-			_head = StepBack( _head, _buffer.Length );
-			_buffer[ _head ] = item;
-			addedIndex = 0;
-		}
-		else
-		{
-			addedIndex = _count;
-			_buffer[ PhysicalIndex( addedIndex ) ] = item;
-		}
-		_count++;
-		return addedIndex;
-	}
-
-	/// <summary>Removes every item and raises a Reset notification if non-empty.</summary>
 	public void Clear()
 	{
 		lock( _gate )
@@ -211,7 +181,6 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 		}
 	}
 
-	/// <summary>Changes capacity, retaining up to <paramref name="newCapacity"/> newest items in their current display order.</summary>
 	public void Resize( int newCapacity )
 	{
 		if( newCapacity <= 0 )
@@ -220,94 +189,27 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 		{
 			if( newCapacity == _capacity )
 				return;
-
 			int previousCount = _count;
 			if( _count == 0 )
 			{
 				if( _buffer.Length > newCapacity )
 					_buffer = [];
-				_capacity = newCapacity;
-				OnPropertyChanged( CapacityChangedArgs );
-				return;
 			}
-
-			if( _count > newCapacity || _buffer.Length > newCapacity )
+			else if( _count > newCapacity || _buffer.Length > newCapacity )
 			{
 				int keep = Math.Min( _count, newCapacity );
-				int startOffset = NewestFirst ? 0 : _count - keep;
 				T[] next = new T[ newCapacity ];
-				CopyToCore( next, 0, startOffset, keep );
+				CopyToCore( next, 0, NewestFirst ? 0 : _count - keep, keep );
 				_buffer = next;
 				_head = 0;
 				_count = keep;
 			}
-
 			_capacity = newCapacity;
-			OnPropertyChanged( CapacityChangedArgs );
-
+			PropertyChanged?.Invoke( this, CapacityChangedArgs );
 			if( _count != previousCount )
 				NotifyReset();
 		}
 	}
-
-	private int PhysicalIndex( int logicalIndex )
-	{
-		int raw = _head + logicalIndex;
-		int len = _buffer.Length;
-		return raw >= len ? raw - len : raw;
-	}
-
-	private void EnsureBufferFor( int needed )
-	{
-		int target = Math.Min( needed, _capacity );
-		if( _buffer.Length >= target )
-			return;
-
-		int nextLength = _buffer.Length == 0
-			? InitialAllocation
-			: ( _buffer.Length > _capacity / 2 ? _capacity : _buffer.Length * 2 );
-		if( nextLength < target )
-			nextLength = target;
-		if( nextLength > _capacity )
-			nextLength = _capacity;
-
-		T[] next = new T[ nextLength ];
-		if( _count > 0 )
-			CopyToCore( next, 0, 0, _count );
-		_buffer = next;
-		_head = 0;
-	}
-
-	private void CopyToCore( T[] destination, int destIndex, int logicalStart, int length )
-	{
-		if( length <= 0 )
-			return;
-		int start = PhysicalIndex( logicalStart );
-		int first = Math.Min( length, _buffer.Length - start );
-		Array.Copy( _buffer, start, destination, destIndex, first );
-		int remaining = length - first;
-		if( remaining > 0 )
-			Array.Copy( _buffer, 0, destination, destIndex + first, remaining );
-	}
-
-	private void ValidateIndex( int index )
-	{
-		if( (uint)index >= (uint)_count )
-			throw new ArgumentOutOfRangeException( nameof( index ), "Index was out of range." );
-	}
-
-	private void NotifyReset()
-	{
-		OnPropertyChanged( CountChangedArgs );
-		OnPropertyChanged( IndexerChangedArgs );
-		OnCollectionChanged( ResetChangedArgs );
-	}
-
-	private void OnCollectionChanged( NotifyCollectionChangedEventArgs e )
-		=> CollectionChanged?.Invoke( this, e );
-
-	private void OnPropertyChanged( PropertyChangedEventArgs e )
-		=> PropertyChanged?.Invoke( this, e );
 
 	public IEnumerator<T> GetEnumerator()
 	{
@@ -346,16 +248,17 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 		ArgumentOutOfRangeException.ThrowIfNegative( arrayIndex );
 		lock( _gate )
 		{
-			if( array.Length - arrayIndex < _count )
-				throw new ArgumentException( "Destination array is not long enough to copy all items.", nameof( array ) );
-
+			EnsureDestinationFits( array, arrayIndex );
 			CopyToCore( array, arrayIndex, 0, _count );
 		}
 	}
 
-	public bool Remove( T item ) => throw new NotSupportedException( "Arbitrary removes are not supported on RingBuffers." );
-	public void Insert( int index, T item ) => throw new NotSupportedException( "Arbitrary inserts are not supported on RingBuffers." );
-	public void RemoveAt( int index ) => throw new NotSupportedException( "Arbitrary removes are not supported on RingBuffers." );
+	public bool Remove( T item )
+		=> throw new NotSupportedException( "Arbitrary removes are not supported on RingBuffers." );
+	public void Insert( int index, T item )
+		=> throw new NotSupportedException( "Arbitrary inserts are not supported on RingBuffers." );
+	public void RemoveAt( int index )
+		=> throw new NotSupportedException( "Arbitrary removes are not supported on RingBuffers." );
 
 	object? IList.this[ int index ]
 	{
@@ -375,7 +278,7 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 	bool IList.Contains( object? value ) => value is T item && Contains( item );
 	int IList.IndexOf( object? value ) => value is T item ? IndexOf( item ) : -1;
 	void IList.Insert( int index, object? value ) => Insert( index, (T)value! );
-	void IList.Remove( object? value ) => throw new NotSupportedException( "Arbitrary removes are not supported on RingBuffers." );
+	void IList.Remove( object? value ) => Remove( default! );
 	void IList.RemoveAt( int index ) => RemoveAt( index );
 
 	void ICollection.CopyTo( Array array, int index )
@@ -389,10 +292,81 @@ public sealed class ObservableRingBuffer<T> : IList<T>, IReadOnlyList<T>, IList,
 		}
 		lock( _gate )
 		{
-			if( array.Length - index < _count )
-				throw new ArgumentException( "Destination array is not long enough to copy all items.", nameof( array ) );
+			EnsureDestinationFits( array, index );
 			for( int i = 0; i < _count; i++ )
 				array.SetValue( _buffer[ PhysicalIndex( i ) ], index + i );
 		}
+	}
+
+	private static int StepBack( int index, int length ) => index == 0 ? length - 1 : index - 1;
+	private static int StepForward( int index, int length ) => index + 1 == length ? 0 : index + 1;
+
+	private int WriteUncheckedLocked( T item )
+	{
+		int addedIndex;
+		if( NewestFirst )
+		{
+			_head = StepBack( _head, _buffer.Length );
+			_buffer[ _head ] = item;
+			addedIndex = 0;
+		}
+		else
+		{
+			addedIndex = _count;
+			_buffer[ PhysicalIndex( addedIndex ) ] = item;
+		}
+		_count++;
+		return addedIndex;
+	}
+
+	private int PhysicalIndex( int logicalIndex )
+	{
+		int raw = _head + logicalIndex;
+		return raw >= _buffer.Length ? raw - _buffer.Length : raw;
+	}
+
+	private void EnsureBufferFor( int needed )
+	{
+		int target = Math.Min( needed, _capacity );
+		if( _buffer.Length >= target )
+			return;
+		int grown = _buffer.Length == 0
+			? InitialAllocation
+			: ( _buffer.Length > _capacity / 2 ? _capacity : _buffer.Length * 2 );
+		T[] next = new T[ Math.Clamp( grown, target, _capacity ) ];
+		if( _count > 0 )
+			CopyToCore( next, 0, 0, _count );
+		_buffer = next;
+		_head = 0;
+	}
+
+	private void CopyToCore( T[] destination, int destIndex, int logicalStart, int length )
+	{
+		if( length <= 0 )
+			return;
+		int start = PhysicalIndex( logicalStart );
+		int first = Math.Min( length, _buffer.Length - start );
+		Array.Copy( _buffer, start, destination, destIndex, first );
+		if( length > first )
+			Array.Copy( _buffer, 0, destination, destIndex + first, length - first );
+	}
+
+	private void ValidateIndex( int index )
+	{
+		if( (uint)index >= (uint)_count )
+			throw new ArgumentOutOfRangeException( nameof( index ), "Index was out of range." );
+	}
+
+	private void EnsureDestinationFits( Array array, int index )
+	{
+		if( array.Length - index < _count )
+			throw new ArgumentException( "Destination array is not long enough to copy all items.", nameof( array ) );
+	}
+
+	private void NotifyReset()
+	{
+		PropertyChanged?.Invoke( this, CountChangedArgs );
+		PropertyChanged?.Invoke( this, IndexerChangedArgs );
+		CollectionChanged?.Invoke( this, ResetChangedArgs );
 	}
 }

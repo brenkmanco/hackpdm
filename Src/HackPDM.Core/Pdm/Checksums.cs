@@ -16,12 +16,7 @@ public static class Checksums
 		try
 		{
 			using FileStream stream = new(
-				path,
-				FileMode.Open,
-				FileAccess.Read,
-				FileShare.ReadWrite,
-				131072,
-				FileOptions.SequentialScan );
+				path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 131072, FileOptions.SequentialScan );
 			Span<byte> hash = stackalloc byte[ SHA512.HashSizeInBytes ];
 			int written = type switch
 			{
@@ -57,7 +52,8 @@ public static class Checksums
 	}
 
 	public static bool Matches( string? path, string? expected, ChecksumType type = ChecksumType.Sha1 )
-		=> OfFile( path, type ) is { Length: > 0 } actual && string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase );
+		=> OfFile( path, type ) is { Length: > 0 } actual
+			&& string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase );
 
 	internal static bool IsHexDigest( ReadOnlySpan<char> hex, int expectedLength )
 	{
