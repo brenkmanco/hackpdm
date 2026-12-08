@@ -312,7 +312,9 @@ public static class PageHelpers
 				return;
 			await work( token );
 		}
-		catch( OperationCanceledException ) { }
+		catch( OperationCanceledException )
+		{
+		}
 		catch( Exception ex )
 		{
 			HackLogger.Warn( logCategory, $"{actionLabel} failed: {ex.Message}", ex );
