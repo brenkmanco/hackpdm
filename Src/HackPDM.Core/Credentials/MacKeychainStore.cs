@@ -20,18 +20,11 @@ internal sealed unsafe partial class MacKeychainStore : ICredentialStore
 	public string Name => "macOS Keychain";
 
 	public StoredCredential? Read( string target )
-		=> RunWithFind( "read", target, default( StoredCredential? ), static ( _, status, length, ref data, _ ) =>
+		=> RunWithFind( "read", target, default( StoredCredential? ), ( _, status, length, ref data, _ ) =>
 		{
-			if( status == ErrSecItemNotFound )
+			if( status == ErrSecItemNotFound || !CheckStatus( "read", status ) || data == IntPtr.Zero || length > int.MaxValue )
 				return null;
-			if( status != 0 )
-			{
-				CredentialLog.Warn( "macOS Keychain", "read", $"OSStatus {status}" );
-				return null;
-			}
-			return data == IntPtr.Zero || length > int.MaxValue
-				? null
-				: CredentialSecret.Decode( Marshal.PtrToStringUTF8( data, (int)length ) );
+			return CredentialSecret.Decode( Marshal.PtrToStringUTF8( data, (int)length ) );
 		} );
 
 	public bool Write( string target, string userName, string password )
@@ -48,9 +41,7 @@ internal sealed unsafe partial class MacKeychainStore : ICredentialStore
 					status = SecKeychainItemModifyAttributesAndData( item, IntPtr.Zero, (uint)secret.Length, secret );
 				else if( status == ErrSecItemNotFound )
 					status = SecKeychainAddGenericPassword( IntPtr.Zero, (uint)Service.Length, Service, (uint)account.Length, account, (uint)secret.Length, secret, IntPtr.Zero );
-				if( status != 0 )
-					CredentialLog.Warn( Name, "write", $"OSStatus {status}" );
-				return status == 0;
+				return CheckStatus( "write", status );
 			} );
 		}
 		finally
@@ -64,18 +55,18 @@ internal sealed unsafe partial class MacKeychainStore : ICredentialStore
 		{
 			if( status == ErrSecItemNotFound )
 				return true;
-			if( status != 0 || item == IntPtr.Zero )
-			{
-				if( status != 0 )
-					CredentialLog.Warn( Name, "delete", $"OSStatus {status}" );
+			if( !CheckStatus( "delete", status ) || item == IntPtr.Zero )
 				return false;
-			}
 			FreeContent( ref data );
-			status = SecKeychainItemDelete( item );
-			if( status != 0 )
-				CredentialLog.Warn( Name, "delete", $"OSStatus {status}" );
-			return status == 0;
+			return CheckStatus( "delete", SecKeychainItemDelete( item ) );
 		} );
+
+	private bool CheckStatus( string action, int status )
+	{
+		if( status != 0 )
+			CredentialLog.Warn( Name, action, $"OSStatus {status}" );
+		return status == 0;
+	}
 
 	private delegate T KeychainFindHandler<out T>( byte[] account, int status, uint length, ref IntPtr data, IntPtr item );
 

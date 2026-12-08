@@ -83,11 +83,8 @@ public sealed class AutomationEventHub( int capacity = 2000 )
 			if( e.Sequence > afterSequence && predicate( e ) )
 				tcs.TrySetResult( e );
 		} );
-		foreach( AutomationEvent existing in Since( afterSequence, int.MaxValue ) )
-		{
-			if( predicate( existing ) )
-				return existing;
-		}
+		if( Since( afterSequence, int.MaxValue ).FirstOrDefault( predicate ) is { } existing )
+			return existing;
 		using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource( token );
 		cts.CancelAfter( timeout );
 		try

@@ -106,24 +106,24 @@ public static class GraphThemes
 	/// The colors that mark a file's kind and the boxes' shadow, per palette. They carry meaning, so they stay fixed
 	/// while everything else follows the Material scheme (see <see cref="FromScheme"/>).
 	/// </summary>
+	private static (IReadOnlyDictionary<NodeKind, uint> Headers, uint Shadow) KindEntry(
+		uint asm, uint part, uint drawing, uint pdf, uint other, uint deleted, uint shadow )
+		=> ( new Dictionary<NodeKind, uint>
+		{
+			[ NodeKind.Assembly ] = asm,
+			[ NodeKind.Part ] = part,
+			[ NodeKind.Drawing ] = drawing,
+			[ NodeKind.Pdf ] = pdf,
+			[ NodeKind.Other ] = other,
+			[ NodeKind.Deleted ] = deleted,
+		}.ToFrozenDictionary(), shadow );
+
 	private static readonly FrozenDictionary<PaletteName, (IReadOnlyDictionary<NodeKind, uint> Headers, uint Shadow)> KindColors =
 		new Dictionary<PaletteName, (IReadOnlyDictionary<NodeKind, uint>, uint)>
 		{
-			[ PaletteName.Dark ] = ( new Dictionary<NodeKind, uint>
-			{
-				[ NodeKind.Assembly ] = 0xFF2E7D46, [ NodeKind.Part ] = 0xFF285FAA, [ NodeKind.Drawing ] = 0xFF783C96,
-				[ NodeKind.Pdf ] = 0xFFAA4632, [ NodeKind.Other ] = 0xFF555F69, [ NodeKind.Deleted ] = 0xFF8C2828,
-			}.ToFrozenDictionary(), 0x80000000 ),
-			[ PaletteName.Light ] = ( new Dictionary<NodeKind, uint>
-			{
-				[ NodeKind.Assembly ] = 0xFF2D7A47, [ NodeKind.Part ] = 0xFF2563B8, [ NodeKind.Drawing ] = 0xFF7B4BA6,
-				[ NodeKind.Pdf ] = 0xFFB4462F, [ NodeKind.Other ] = 0xFF5B6470, [ NodeKind.Deleted ] = 0xFFA3302F,
-			}.ToFrozenDictionary(), 0x30000000 ),
-			[ PaletteName.NavyBlue ] = ( new Dictionary<NodeKind, uint>
-			{
-				[ NodeKind.Assembly ] = 0xFF1C7A63, [ NodeKind.Part ] = 0xFF2F62C8, [ NodeKind.Drawing ] = 0xFF7D52BE,
-				[ NodeKind.Pdf ] = 0xFFB04E39, [ NodeKind.Other ] = 0xFF4B6584, [ NodeKind.Deleted ] = 0xFF9E2A2A,
-			}.ToFrozenDictionary(), 0x90000814 ),
+			[ PaletteName.Dark ] = KindEntry( 0xFF2E7D46, 0xFF285FAA, 0xFF783C96, 0xFFAA4632, 0xFF555F69, 0xFF8C2828, 0x80000000 ),
+			[ PaletteName.Light ] = KindEntry( 0xFF2D7A47, 0xFF2563B8, 0xFF7B4BA6, 0xFFB4462F, 0xFF5B6470, 0xFFA3302F, 0x30000000 ),
+			[ PaletteName.NavyBlue ] = KindEntry( 0xFF1C7A63, 0xFF2F62C8, 0xFF7D52BE, 0xFFB04E39, 0xFF4B6584, 0xFF9E2A2A, 0x90000814 ),
 		}.ToFrozenDictionary();
 
 	/// <summary>Every palette, in menu order: each app palette's Material scheme as graph colors.</summary>
@@ -175,11 +175,11 @@ public static class GraphThemes
 
 	/// <summary>The palette named <paramref name="name"/>.</summary>
 	public static GraphPalette Palette( PaletteName name )
-		=> EnumPresets.Find( Palettes, Enum.IsDefined( name ) ? name : PaletteName.Dark, "palette" );
+		=> EnumPresets.FindOrDefault( Palettes, name, PaletteName.Dark, "palette" );
 
 	/// <summary>The form named <paramref name="name"/>.</summary>
 	public static GraphForm Form( FormName name )
-		=> EnumPresets.Find( Forms, Enum.IsDefined( name ) ? name : FormName.Default, "form" );
+		=> EnumPresets.FindOrDefault( Forms, name, FormName.Default, "form" );
 
 	/// <summary>The graph's colors and shapes for the app's palette and form.</summary>
 	public static GraphTheme From( PaletteName palette, FormName form ) => new( Palette( palette ), Form( form ) );

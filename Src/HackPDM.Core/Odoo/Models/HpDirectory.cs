@@ -58,7 +58,9 @@ public sealed class HpDirectory : HpRecord<HpDirectory>, IOdooModel<HpDirectory>
 		return directories;
 	}
 
-	public async Task<Result<SubdirectoryDto>> GetSubdirectoriesAsync( bool withEntries = true, CancellationToken token = default )
+	public async Task<Result<SubdirectoryDto>> GetSubdirectoriesAsync(
+		bool withEntries = true,
+		CancellationToken token = default )
 	{
 		if( !IsRecord || id is not int directoryId )
 			return Result<SubdirectoryDto>.Fail( "not a directory read from the server" );
@@ -68,10 +70,13 @@ public sealed class HpDirectory : HpRecord<HpDirectory>, IOdooModel<HpDirectory>
 			[ directoryId, withEntries ],
 			OdooRpc.LongTimeout,
 			token ).ConfigureAwait( false );
-		return tree.Map( row => SubdirectoryDto.FromRow( row ?? [] ) );
+		return tree.Map( static row => SubdirectoryDto.FromRow( row ?? [] ) );
 	}
 
-	public static async Task<Result<IReadOnlyList<RemoteEntryDto>>> GetEntriesAsync( int directoryId, bool showInActive = false, CancellationToken token = default )
+	public static async Task<Result<IReadOnlyList<RemoteEntryDto>>> GetEntriesAsync(
+		int directoryId,
+		bool showInActive = false,
+		CancellationToken token = default )
 	{
 		Result<OdooRow> entries = await OdooRpc.ExecuteAsync<OdooRow>(
 			ModelName,
@@ -83,10 +88,7 @@ public sealed class HpDirectory : HpRecord<HpDirectory>, IOdooModel<HpDirectory>
 	}
 
 	public static Task<Result<IReadOnlyList<int>>> GetDirectoryEntryIDsAsync(
-		int directoryId,
-		bool withSubEntries = false,
-		bool withDeleted = false,
-		CancellationToken token = default )
+		int directoryId, bool withSubEntries = false, bool withDeleted = false, CancellationToken token = default )
 		=> directoryId != 0
 			? OdooRpc.ExecuteAsync<IReadOnlyList<int>>( ModelName, "get_all_entry_ids", [ directoryId, withDeleted, withSubEntries ], 60_000, token )
 			: Task.FromResult( Result<IReadOnlyList<int>>.Fail( "no directory" ) );

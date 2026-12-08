@@ -100,14 +100,5 @@ public sealed class HackDefaults
 
 	public HackDefaults() { }
 
-	public HackDefaults( ISettingsProvider settingsProvider )
-	{
-		if( Instance is null )
-		{
-			SettingsProvider = settingsProvider;
-			Instance = this;
-			return;
-		}
-		Instance.SettingsProvider = settingsProvider;
-	}
+	public HackDefaults( ISettingsProvider settingsProvider ) => ( Instance ??= this ).SettingsProvider = settingsProvider;
 }

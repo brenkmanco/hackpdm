@@ -44,10 +44,24 @@ public sealed class SchemaBuilder
 
 	private static JsonObject Prop( string type, string description, JsonNode? @default )
 	{
-		JsonObject p = new() { [ "type" ] = type, [ "description" ] = description };
+		JsonObject p = new() { [ "type" ] = type };
+		if( !string.IsNullOrEmpty( description ) )
+			p[ "description" ] = description;
 		if( @default is not null )
 			p[ "default" ] = @default;
 		return p;
+	}
+
+	internal SchemaBuilder ObjectArray( string name, string description, Action<SchemaBuilder> itemSchema, bool required = false )
+	{
+		SchemaBuilder items = new();
+		itemSchema( items );
+		return Add( name, new JsonObject
+		{
+			[ "type" ] = "array",
+			[ "description" ] = description,
+			[ "items" ] = items.Build(),
+		}, required );
 	}
 
 	private SchemaBuilder TypedArray( string name, string itemType, string description, bool required, int? minItems )

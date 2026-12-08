@@ -6,71 +6,55 @@ internal static class GraphCrossingMinimizer
 	private const int MaxCrossingSweeps = 24;
 	private const int MaxNoImproveSweeps = 4;
 
-	public static List<int>[] BuildInitialColumnOrder(
-		int vertCount,
-		int numCols,
-		List<int> realIds,
-		List<int> vertCol,
-		List<bool> isDummy,
-		List<List<int>> rightAdj,
-		List<List<int>> leftAdj,
-		Dictionary<int, GraphNode> allNodes,
-		Dictionary<int, int> rootOrder,
-		GraphDirection direction,
-		int minGlobalCol,
-		Dictionary<int, int> globalLayerToCol )
+	public static List<int>[] BuildInitialColumnOrder( ComponentGraph g, LayoutContext ctx )
 	{
 		int CompareVerts( int a, int b )
 		{
-			bool da = isDummy[ a ];
-			bool db = isDummy[ b ];
+			bool da = g.IsDummy[ a ];
+			bool db = g.IsDummy[ b ];
 			if( da != db )
 				return da ? 1 : -1;
 			if( !da )
 			{
-				int ra = rootOrder.GetValueOrDefault( realIds[ a ], int.MaxValue );
-				int rb = rootOrder.GetValueOrDefault( realIds[ b ], int.MaxValue );
+				int idA = g.RealIds[ a ];
+				int idB = g.RealIds[ b ];
+				int ra = ctx.RootOrder.GetValueOrDefault( idA, int.MaxValue );
+				int rb = ctx.RootOrder.GetValueOrDefault( idB, int.MaxValue );
 				if( ra != rb )
 					return ra.CompareTo( rb );
-				int nameCmp = StringComparer.OrdinalIgnoreCase.Compare( allNodes[ realIds[ a ] ].Name, allNodes[ realIds[ b ] ].Name );
+				int nameCmp = StringComparer.OrdinalIgnoreCase.Compare( ctx.Nodes[ idA ].Name, ctx.Nodes[ idB ].Name );
 				if( nameCmp != 0 )
 					return nameCmp;
 			}
-			int keyA = da ? int.MaxValue - a : realIds[ a ];
-			int keyB = db ? int.MaxValue - b : realIds[ b ];
+			int keyA = da ? int.MaxValue - a : g.RealIds[ a ];
+			int keyB = db ? int.MaxValue - b : g.RealIds[ b ];
 			return keyA.CompareTo( keyB );
 		}
 
 		// DFS pre-order starting from roots (gives 0 crossings immediately on trees and readable sibling order)
-		List<int> startOrder = new( vertCount );
-		for( int v = 0; v < vertCount; v++ )
-			startOrder.Add( v );
-		int zeroGlobal = 0;
-		bool hasZeroLayer = direction == GraphDirection.Both && globalLayerToCol.TryGetValue( 0, out zeroGlobal );
-		int zeroLocal = hasZeroLayer ? zeroGlobal - minGlobalCol : 0;
+		List<int> startOrder = [ .. Enumerable.Range( 0, g.VertCount ) ];
+		int? zeroLocal = ctx.Direction == GraphDirection.Both && ctx.LayerToCol.TryGetValue( 0, out int zeroGlobal )
+			? zeroGlobal - g.MinGlobalCol
+			: null;
 		startOrder.Sort( ( a, b ) =>
 		{
-			int colA = direction == GraphDirection.Parents ? -vertCol[ a ] : vertCol[ a ];
-			int colB = direction == GraphDirection.Parents ? -vertCol[ b ] : vertCol[ b ];
-			if( hasZeroLayer )
-			{
-				colA = Math.Abs( vertCol[ a ] - zeroLocal );
-				colB = Math.Abs( vertCol[ b ] - zeroLocal );
-			}
+			int colA = zeroLocal is int zA
+				? Math.Abs( g.VertCol[ a ] - zA )
+				: ctx.Direction == GraphDirection.Parents ? -g.VertCol[ a ] : g.VertCol[ a ];
+			int colB = zeroLocal is int zB
+				? Math.Abs( g.VertCol[ b ] - zB )
+				: ctx.Direction == GraphDirection.Parents ? -g.VertCol[ b ] : g.VertCol[ b ];
 			int cmp = colA.CompareTo( colB );
 			return cmp != 0 ? cmp : CompareVerts( a, b );
 		} );
 
-		bool[] visited = new bool[ vertCount ];
-		List<int>[] columns = new List<int>[ numCols ];
-		for( int c = 0; c < numCols; c++ )
-			columns[ c ] = [];
-
+		bool[] visited = new bool[ g.VertCount ];
+		List<int>[] columns = [ .. Enumerable.Range( 0, g.NumCols ).Select( _ => new List<int>() ) ];
+		bool parentsFirst = ctx.Direction == GraphDirection.Parents;
 		Stack<int> stack = new();
 		List<int> next = [];
-		for( int s = 0; s < startOrder.Count; s++ )
+		foreach( int start in startOrder )
 		{
-			int start = startOrder[ s ];
 			if( visited[ start ] )
 				continue;
 			stack.Push( start );
@@ -80,12 +64,11 @@ internal static class GraphCrossingMinimizer
 				if( visited[ u ] )
 					continue;
 				visited[ u ] = true;
-				columns[ vertCol[ u ] ].Add( u );
+				columns[ g.VertCol[ u ] ].Add( u );
 
 				next.Clear();
-				bool parentsFirst = direction == GraphDirection.Parents;
-				next.AddRange( parentsFirst ? leftAdj[ u ] : rightAdj[ u ] );
-				next.AddRange( parentsFirst ? rightAdj[ u ] : leftAdj[ u ] );
+				next.AddRange( parentsFirst ? g.LeftAdj[ u ] : g.RightAdj[ u ] );
+				next.AddRange( parentsFirst ? g.RightAdj[ u ] : g.LeftAdj[ u ] );
 				next.Sort( CompareVerts );
 				for( int i = next.Count - 1; i >= 0; i-- )
 				{
@@ -94,28 +77,22 @@ internal static class GraphCrossingMinimizer
 				}
 			}
 		}
-
 		return columns;
 	}
 
-	public static void MinimizeCrossings(
-		List<int>[] columns,
-		List<List<int>> rightAdj,
-		List<List<int>> leftAdj,
-		GraphDirection direction )
+	public static void MinimizeCrossings( ComponentGraph g, List<int>[] columns, GraphDirection direction )
 	{
 		if( columns.Length <= 1 )
 			return;
 
-		int vertCount = rightAdj.Count;
-		int[] pos = new int[ vertCount ];
+		int[] pos = new int[ g.VertCount ];
 		SyncPositions( columns, pos );
 
 		int maxColLen = columns.Max( c => c.Count );
 		int[] bitScratch = new int[ maxColLen + 1 ];
 		List<int> targetsScratch = [];
 
-		long bestCrossings = CountAllCrossings( columns, rightAdj, pos, bitScratch, targetsScratch );
+		long bestCrossings = CountAllCrossings( columns, g.RightAdj, pos, bitScratch, targetsScratch );
 		if( bestCrossings == 0 )
 			return;
 
@@ -133,13 +110,13 @@ internal static class GraphCrossingMinimizer
 			int start = rightward ? 1 : columns.Length - 2;
 			int end = rightward ? columns.Length : -1;
 			int step = rightward ? 1 : -1;
-			List<List<int>> refAdj = rightward ? leftAdj : rightAdj;
+			List<List<int>> refAdj = rightward ? g.LeftAdj : g.RightAdj;
 			for( int c = start; c != end; c += step )
 				ReorderColumnByMedian( columns[ c ], refAdj, pos, movableScratch, slotsScratch, neighborScratch );
 
-			TransposePass( columns, rightAdj, leftAdj, pos );
+			TransposePass( columns, g.RightAdj, g.LeftAdj, pos );
 
-			long crossings = CountAllCrossings( columns, rightAdj, pos, bitScratch, targetsScratch );
+			long crossings = CountAllCrossings( columns, g.RightAdj, pos, bitScratch, targetsScratch );
 			if( crossings < bestCrossings )
 			{
 				bestCrossings = crossings;
@@ -154,8 +131,7 @@ internal static class GraphCrossingMinimizer
 			}
 		}
 
-		for( int c = 0; c < columns.Length; c++ )
-			columns[ c ] = bestOrder[ c ];
+		Array.Copy( bestOrder, columns, columns.Length );
 	}
 
 	internal static void SyncPositions( List<int>[] columns, int[] pos )
@@ -210,14 +186,7 @@ internal static class GraphCrossingMinimizer
 		if( movable.Count <= 1 )
 			return;
 
-		movable.Sort( static ( a, b ) =>
-		{
-			int cmp = a.Median.CompareTo( b.Median );
-			if( cmp != 0 ) return cmp;
-			cmp = a.Mean.CompareTo( b.Mean );
-			if( cmp != 0 ) return cmp;
-			return a.OrigIdx.CompareTo( b.OrigIdx );
-		} );
+		movable.Sort( static ( a, b ) => (a.Median, a.Mean, a.OrigIdx).CompareTo( (b.Median, b.Mean, b.OrigIdx) ) );
 
 		for( int k = 0; k < movable.Count; k++ )
 		{
@@ -233,15 +202,18 @@ internal static class GraphCrossingMinimizer
 	{
 		int k = sorted.Count;
 		int m = k / 2;
-		if( k == 1 ) return sorted[ 0 ];
-		if( k % 2 == 1 ) return sorted[ m ];
-		if( k == 2 ) return ( sorted[ 0 ] + sorted[ 1 ] ) / 2.0;
+		if( k == 1 )
+			return sorted[ 0 ];
+		if( k % 2 == 1 )
+			return sorted[ m ];
+		if( k == 2 )
+			return ( sorted[ 0 ] + sorted[ 1 ] ) * 0.5;
 
 		double left = sorted[ m - 1 ] - sorted[ 0 ];
 		double right = sorted[ k - 1 ] - sorted[ m ];
 		double denom = left + right;
 		return denom <= 0
-			? ( sorted[ m - 1 ] + sorted[ m ] ) / 2.0
+			? ( sorted[ m - 1 ] + sorted[ m ] ) * 0.5
 			: ( sorted[ m - 1 ] * right + sorted[ m ] * left ) / denom;
 	}
 

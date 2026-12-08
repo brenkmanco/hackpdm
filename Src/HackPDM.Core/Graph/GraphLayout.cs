@@ -55,52 +55,17 @@ public static class GraphLayout
 		HashSet<int> rootSet = [ .. roots ];
 		Dictionary<int, int> rootOrder = roots.Select( ( id, idx ) => (id, idx) ).ToDictionary( p => p.id, p => p.idx );
 
-		// Stage 1: Cycle-safe longest-path layer assignment
+		// Stage 1: Cycle-safe longest-path layer assignment and shared global column X grid
 		Dictionary<int, int> layer = GraphLayerAssigner.AssignLayers( nodes, roots, rootSet, childrenOf, parentsOf, direction );
-
-		// Global column X grid shared across all components so Layer k aligns vertically
 		Dictionary<int, (double Width, double Height)> sizes = nodes.ToDictionary( p => p.Key, p => BoxSize( p.Value.Size, options ) );
-		List<int> distinctLayers = [ .. layer.Values.Distinct().Order() ];
-		Dictionary<int, int> layerToCol = distinctLayers.Select( ( l, idx ) => (l, idx) ).ToDictionary( p => p.l, p => p.idx );
-		int globalColCount = distinctLayers.Count;
-
-		double[] colWidth = new double[ globalColCount ];
-		foreach( (int id, int l) in layer )
-		{
-			int c = layerToCol[ l ];
-			double w = sizes[ id ].Width;
-			if( w > colWidth[ c ] )
-				colWidth[ c ] = w;
-		}
-		double[] colLeft = new double[ globalColCount ];
-		double[] colRight = new double[ globalColCount ];
-		double curX = options.Margin;
-		for( int c = 0; c < globalColCount; c++ )
-		{
-			colLeft[ c ] = curX;
-			colRight[ c ] = curX + colWidth[ c ];
-			curX += colWidth[ c ] + options.ColumnGap;
-		}
-		double baseWidth = curX - options.ColumnGap + options.Margin;
+		(Dictionary<int, int> layerToCol, double[] colLeft, double[] colRight, double[] colWidth, double baseWidth) =
+			BuildColumnGrid( layer, sizes, options );
+		LayoutContext ctx = new(
+			nodes, sizes, layer, layerToCol, colLeft, colRight, colWidth, rootSet, rootOrder, direction, options, maxDummyNodes );
 
 		// Stage 2: Weakly connected components (multi-node components first, singletons grouped cleanly)
 		List<List<int>> components = GraphLayerAssigner.PartitionComponents( nodes, edges, rootOrder );
-
-		// Pre-bucket edges by component in O(V + E) instead of O(K * E)
-		Dictionary<int, int> nodeToComp = new( nodes.Count );
-		for( int compIndex = 0; compIndex < components.Count; compIndex++ )
-		{
-			List<int> comp = components[ compIndex ];
-			for( int i = 0; i < comp.Count; i++ )
-				nodeToComp[ comp[ i ] ] = compIndex;
-		}
-		List<GraphEdge>?[] compEdgeBuckets = new List<GraphEdge>?[ components.Count ];
-		for( int i = 0; i < edges.Count; i++ )
-		{
-			GraphEdge e = edges[ i ];
-			int ci = nodeToComp[ e.Parent ];
-			( compEdgeBuckets[ ci ] ??= [] ).Add( e );
-		}
+		List<GraphEdge>?[] compEdgeBuckets = BucketEdgesByComponent( components, edges, nodes.Count );
 
 		List<NodeBox> allBoxes = new( nodes.Count );
 		Dictionary<int, NodeBox> boxesById = new( nodes.Count );
@@ -117,168 +82,229 @@ public static class GraphLayout
 			List<int> compNodes = components[ compIndex ];
 			bool isSingleton = compNodes.Count == 1;
 			if( compIndex > 0 )
-				cursorY += ( isSingleton && prevWasSingleton ) ? options.RowGap : componentGap;
+				cursorY += isSingleton && prevWasSingleton ? options.RowGap : componentGap;
 			prevWasSingleton = isSingleton;
 
 			if( isSingleton )
 			{
 				int id = compNodes[ 0 ];
-				int c = layerToCol[ layer[ id ] ];
-				(double w, double h) = sizes[ id ];
-				double x = colLeft[ c ] + ( colWidth[ c ] - w ) / 2.0;
-				NodeBox box = new( nodes[ id ], layer[ id ], x, cursorY, w, h, rootSet.Contains( id ) );
+				NodeBox box = CreateBox( id, ctx.LayerToCol[ ctx.Layer[ id ] ], cursorY, ctx );
 				allBoxes.Add( box );
 				boxesById[ id ] = box;
-				cursorY += h;
+				cursorY += box.Height;
 				maxX = Math.Max( maxX, box.X + box.Width + options.Margin );
 				maxY = Math.Max( maxY, box.Y + box.Height + options.Margin );
 				continue;
 			}
 
-			List<GraphEdge> compEdges = compEdgeBuckets[ compIndex ] ?? [];
-
 			// Stages 3-6 for this component
-			(List<NodeBox> compBoxes, List<EdgeRoute> compRoutes, double compHeight, double compMaxX, double compMaxY) = LayoutComponent(
-				compNodes, compEdges, nodes, sizes, layer, layerToCol, colLeft, colRight, colWidth,
-				rootSet, rootOrder, direction, options, cursorY, maxDummyNodes );
+			(List<NodeBox> compBoxes, List<EdgeRoute> compRoutes, double compHeight, double compMaxX, double compMaxY) =
+				LayoutComponent( compNodes, compEdgeBuckets[ compIndex ] ?? [], ctx, cursorY );
 
-			for( int i = 0; i < compBoxes.Count; i++ )
+			foreach( NodeBox box in compBoxes )
 			{
-				NodeBox box = compBoxes[ i ];
 				allBoxes.Add( box );
 				boxesById[ box.Node.Id ] = box;
 			}
 			allRoutes.AddRange( compRoutes );
-
 			cursorY += compHeight;
 			maxX = Math.Max( maxX, compMaxX + options.Margin );
 			maxY = Math.Max( maxY, compMaxY + options.Margin );
 		}
 
-		double finalHeight = Math.Max( cursorY + options.Margin, maxY );
-		return new GraphLayoutResult( allBoxes, allRoutes, maxX, finalHeight, boxesById );
+		return new GraphLayoutResult( allBoxes, allRoutes, maxX, Math.Max( cursorY + options.Margin, maxY ), boxesById );
+	}
+
+	private static (Dictionary<int, int> LayerToCol, double[] Left, double[] Right, double[] Width, double BaseWidth)
+		BuildColumnGrid( Dictionary<int, int> layer, Dictionary<int, (double Width, double Height)> sizes, LayoutOptions options )
+	{
+		List<int> distinctLayers = [ .. layer.Values.Distinct().Order() ];
+		Dictionary<int, int> layerToCol = distinctLayers.Select( ( l, idx ) => (l, idx) ).ToDictionary( p => p.l, p => p.idx );
+		int colCount = distinctLayers.Count;
+
+		double[] colWidth = new double[ colCount ];
+		foreach( (int id, int l) in layer )
+		{
+			int c = layerToCol[ l ];
+			colWidth[ c ] = Math.Max( colWidth[ c ], sizes[ id ].Width );
+		}
+
+		double[] colLeft = new double[ colCount ];
+		double[] colRight = new double[ colCount ];
+		double curX = options.Margin;
+		for( int c = 0; c < colCount; c++ )
+		{
+			colLeft[ c ] = curX;
+			colRight[ c ] = curX + colWidth[ c ];
+			curX += colWidth[ c ] + options.ColumnGap;
+		}
+		return (layerToCol, colLeft, colRight, colWidth, curX - options.ColumnGap + options.Margin);
+	}
+
+	private static List<GraphEdge>?[] BucketEdgesByComponent( List<List<int>> components, List<GraphEdge> edges, int nodeCount )
+	{
+		Dictionary<int, int> nodeToComp = new( nodeCount );
+		for( int compIndex = 0; compIndex < components.Count; compIndex++ )
+		{
+			foreach( int id in components[ compIndex ] )
+				nodeToComp[ id ] = compIndex;
+		}
+
+		List<GraphEdge>?[] buckets = new List<GraphEdge>?[ components.Count ];
+		foreach( GraphEdge e in edges )
+			( buckets[ nodeToComp[ e.Parent ] ] ??= [] ).Add( e );
+		return buckets;
+	}
+
+	private static NodeBox CreateBox( int id, int gc, double y, LayoutContext ctx )
+	{
+		(double w, double h) = ctx.Sizes[ id ];
+		double x = ctx.ColLeft[ gc ] + ( ctx.ColWidth[ gc ] - w ) * 0.5;
+		return new NodeBox( ctx.Nodes[ id ], ctx.Layer[ id ], x, y, w, h, ctx.RootSet.Contains( id ) );
 	}
 
 	private static (List<NodeBox> Boxes, List<EdgeRoute> Routes, double Height, double MaxX, double MaxY) LayoutComponent(
 		List<int> compNodes,
 		List<GraphEdge> compEdges,
-		Dictionary<int, GraphNode> allNodes,
-		Dictionary<int, (double Width, double Height)> sizes,
-		Dictionary<int, int> layer,
-		Dictionary<int, int> globalLayerToCol,
-		double[] globalColLeft,
-		double[] globalColRight,
-		double[] globalColWidth,
-		HashSet<int> rootSet,
-		Dictionary<int, int> rootOrder,
-		GraphDirection direction,
-		LayoutOptions o,
-		double offsetY,
-		int maxDummyNodes )
+		LayoutContext ctx,
+		double offsetY )
 	{
-		// Local dense column index range spanned by this component
-		int minGlobalCol = int.MaxValue;
-		int maxGlobalCol = int.MinValue;
-		for( int i = 0; i < compNodes.Count; i++ )
-		{
-			int gc = globalLayerToCol[ layer[ compNodes[ i ] ] ];
-			if( gc < minGlobalCol )
-				minGlobalCol = gc;
-			if( gc > maxGlobalCol )
-				maxGlobalCol = gc;
-		}
-		int numCols = maxGlobalCol - minGlobalCol + 1;
-		int rootLocalCol = globalLayerToCol.TryGetValue( 0, out int gZero )
-			? Math.Clamp( gZero - minGlobalCol, 0, numCols - 1 )
-			: numCols / 2;
-
-		// Vertex indexing: 0..realCount-1 are real nodes; realCount..totalVerts-1 are dummy nodes
-		List<int> realIds = [ .. compNodes ];
-		Dictionary<int, int> nodeIdToVert = new( realIds.Count );
-		List<int> vertCol = new( realIds.Count );
-		List<double> vertHeight = new( realIds.Count );
-		List<bool> isDummy = new( realIds.Count );
-		List<List<int>> rightAdj = new( realIds.Count );
-		List<List<int>> leftAdj = new( realIds.Count );
-
-		for( int i = 0; i < realIds.Count; i++ )
-		{
-			int id = realIds[ i ];
-			nodeIdToVert[ id ] = i;
-			vertCol.Add( globalLayerToCol[ layer[ id ] ] - minGlobalCol );
-			vertHeight.Add( sizes[ id ].Height );
-			isDummy.Add( false );
-			rightAdj.Add( [] );
-			leftAdj.Add( [] );
-		}
+		ComponentGraph g = new( compNodes, ctx );
 
 		// Stage 3: Insert dummy nodes for multi-column edges
-		List<GraphEdgeRouter.EdgeChain> chains = GraphEdgeRouter.InsertDummyNodes(
-			compEdges, nodeIdToVert, vertCol, vertHeight, isDummy, rightAdj, leftAdj, maxDummyNodes );
-
-		int vertCount = vertCol.Count;
+		List<GraphEdgeRouter.EdgeChain> chains = GraphEdgeRouter.InsertDummyNodes( g, compEdges, ctx.MaxDummyNodes );
 
 		// Stage 4: Crossing minimization (DFS initial order + median/barycenter + transpose)
-		List<int>[] columns = GraphCrossingMinimizer.BuildInitialColumnOrder(
-			vertCount, numCols, realIds, vertCol, isDummy, rightAdj, leftAdj, allNodes, rootOrder, direction, minGlobalCol, globalLayerToCol );
-
-		GraphCrossingMinimizer.MinimizeCrossings( columns, rightAdj, leftAdj, direction );
+		List<int>[] columns = GraphCrossingMinimizer.BuildInitialColumnOrder( g, ctx );
+		GraphCrossingMinimizer.MinimizeCrossings( g, columns, ctx.Direction );
 
 		// Stage 5: Variable-height 4-direction Brandes–Köpf + safe hub centering
-		double[] centerY = GraphCoordinateAssigner.AssignYCoordinates(
-			columns, vertCount, vertHeight, isDummy, rightAdj, leftAdj, direction, rootLocalCol, o );
+		double[] centerY = GraphCoordinateAssigner.AssignYCoordinates( g, columns, ctx.Direction, ctx.Options );
 
 		// Shift component so its minimum top edge sits at offsetY
-		double minTop = double.PositiveInfinity;
-		double maxBottom = double.NegativeInfinity;
-		for( int v = 0; v < vertCount; v++ )
-		{
-			double half = vertHeight[ v ] / 2.0;
-			double top = centerY[ v ] - half;
-			double bottom = centerY[ v ] + half;
-			if( top < minTop ) minTop = top;
-			if( bottom > maxBottom ) maxBottom = bottom;
-		}
+		(double minTop, double maxBottom) = g.VerticalBounds( centerY );
 		if( double.IsInfinity( minTop ) )
 			minTop = 0;
 
 		double shiftY = offsetY - minTop;
-		for( int v = 0; v < vertCount; v++ )
+		for( int v = 0; v < g.VertCount; v++ )
 			centerY[ v ] += shiftY;
 
 		double compHeight = Math.Max( 0, maxBottom - minTop );
 
-		// Build real NodeBoxes
-		List<NodeBox> boxes = new( realIds.Count );
-		Dictionary<int, NodeBox> byId = new( realIds.Count );
-		double[] colMinY = new double[ globalColLeft.Length ];
-		double[] colMaxY = new double[ globalColLeft.Length ];
+		// Build real NodeBoxes and track column Y envelopes for edge routing
+		List<NodeBox> boxes = new( g.RealIds.Count );
+		Dictionary<int, NodeBox> byId = new( g.RealIds.Count );
+		double[] colMinY = new double[ ctx.ColLeft.Length ];
+		double[] colMaxY = new double[ ctx.ColLeft.Length ];
 		Array.Fill( colMinY, double.PositiveInfinity );
 		Array.Fill( colMaxY, double.NegativeInfinity );
 		double maxX = 0;
 		double maxY = offsetY + compHeight;
 
-		for( int v = 0; v < realIds.Count; v++ )
+		for( int v = 0; v < g.RealIds.Count; v++ )
 		{
-			int id = realIds[ v ];
-			int gc = minGlobalCol + vertCol[ v ];
-			(double w, double h) = sizes[ id ];
-			double x = globalColLeft[ gc ] + ( globalColWidth[ gc ] - w ) / 2.0;
-			double y = centerY[ v ] - h / 2.0;
-			NodeBox box = new( allNodes[ id ], layer[ id ], x, y, w, h, rootSet.Contains( id ) );
+			int id = g.RealIds[ v ];
+			int gc = g.MinGlobalCol + g.VertCol[ v ];
+			NodeBox box = CreateBox( id, gc, centerY[ v ] - ctx.Sizes[ id ].Height * 0.5, ctx );
 			boxes.Add( box );
 			byId[ id ] = box;
-			if( y < colMinY[ gc ] ) colMinY[ gc ] = y;
-			if( y + h > colMaxY[ gc ] ) colMaxY[ gc ] = y + h;
-			if( x + w > maxX ) maxX = x + w;
-			if( y + h > maxY ) maxY = y + h;
+			colMinY[ gc ] = Math.Min( colMinY[ gc ], box.Y );
+			colMaxY[ gc ] = Math.Max( colMaxY[ gc ], box.Y + box.Height );
+			maxX = Math.Max( maxX, box.X + box.Width );
+			maxY = Math.Max( maxY, box.Y + box.Height );
 		}
 
 		// Stage 6: Build EdgeRoutes with BendPoints for multi-layer forward links and cycle back-edges
 		List<EdgeRoute> routes = GraphEdgeRouter.BuildEdgeRoutes(
-			chains, byId, nodeIdToVert, vertCol, centerY, minGlobalCol, globalColLeft, globalColRight, colMinY, colMaxY, o, ref maxX, ref maxY );
+			g, chains, byId, centerY, colMinY, colMaxY, ctx, ref maxX, ref maxY );
 
-		compHeight = Math.Max( compHeight, maxY - offsetY );
-		return (boxes, routes, compHeight, maxX, maxY);
+		return (boxes, routes, Math.Max( compHeight, maxY - offsetY ), maxX, maxY);
+	}
+}
+
+internal sealed record LayoutContext(
+	Dictionary<int, GraphNode> Nodes,
+	Dictionary<int, (double Width, double Height)> Sizes,
+	Dictionary<int, int> Layer,
+	Dictionary<int, int> LayerToCol,
+	double[] ColLeft,
+	double[] ColRight,
+	double[] ColWidth,
+	HashSet<int> RootSet,
+	Dictionary<int, int> RootOrder,
+	GraphDirection Direction,
+	LayoutOptions Options,
+	int MaxDummyNodes );
+
+internal sealed class ComponentGraph
+{
+	public int MinGlobalCol { get; }
+	public int NumCols { get; }
+	public int RootLocalCol { get; }
+	public List<int> RealIds { get; }
+	public Dictionary<int, int> NodeToVert { get; } = [];
+	public List<int> VertCol { get; } = [];
+	public List<double> VertHeight { get; } = [];
+	public List<bool> IsDummy { get; } = [];
+	public List<List<int>> RightAdj { get; } = [];
+	public List<List<int>> LeftAdj { get; } = [];
+	public int VertCount => VertCol.Count;
+
+	public ComponentGraph( List<int> compNodes, LayoutContext ctx )
+	{
+		int minCol = int.MaxValue;
+		int maxCol = int.MinValue;
+		foreach( int id in compNodes )
+		{
+			int gc = ctx.LayerToCol[ ctx.Layer[ id ] ];
+			minCol = Math.Min( minCol, gc );
+			maxCol = Math.Max( maxCol, gc );
+		}
+		MinGlobalCol = minCol;
+		NumCols = maxCol - minCol + 1;
+		RootLocalCol = ctx.LayerToCol.TryGetValue( 0, out int gZero )
+			? Math.Clamp( gZero - minCol, 0, NumCols - 1 )
+			: NumCols / 2;
+
+		RealIds = [ .. compNodes ];
+		for( int i = 0; i < RealIds.Count; i++ )
+		{
+			int id = RealIds[ i ];
+			NodeToVert[ id ] = i;
+			AddVertex( ctx.LayerToCol[ ctx.Layer[ id ] ] - minCol, ctx.Sizes[ id ].Height, isDummy: false );
+		}
+	}
+
+	public int AddDummy( int col ) => AddVertex( col, 0.0, isDummy: true );
+
+	private int AddVertex( int col, double height, bool isDummy )
+	{
+		int v = VertCol.Count;
+		VertCol.Add( col );
+		VertHeight.Add( height );
+		IsDummy.Add( isDummy );
+		RightAdj.Add( [] );
+		LeftAdj.Add( [] );
+		return v;
+	}
+
+	public void AddUnitEdge( int leftV, int rightV )
+	{
+		RightAdj[ leftV ].Add( rightV );
+		LeftAdj[ rightV ].Add( leftV );
+	}
+
+	public (double MinTop, double MaxBottom) VerticalBounds( double[] centerY )
+	{
+		double minTop = double.PositiveInfinity;
+		double maxBottom = double.NegativeInfinity;
+		for( int v = 0; v < VertCount; v++ )
+		{
+			double half = VertHeight[ v ] * 0.5;
+			minTop = Math.Min( minTop, centerY[ v ] - half );
+			maxBottom = Math.Max( maxBottom, centerY[ v ] + half );
+		}
+		return (minTop, maxBottom);
 	}
 }

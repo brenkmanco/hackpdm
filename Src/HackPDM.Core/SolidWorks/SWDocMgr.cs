@@ -68,39 +68,18 @@ public class SwDocMgr : ISwDocumentReader
 		List<Tuple<string, string, string, object>> lstProps = [];
 		try
 		{
-			AddCustomProperties(
-				lstProps,
-				"",
-				swDoc!.GetCustomPropertyNames(),
-				name =>
-				{
-					object val = swDoc.GetCustomProperty( name, out SwDmCustomInfoType propType );
-					return ( propType, val );
-				} );
-
+			AddCustomProperties( lstProps, "", swDoc!.GetCustomPropertyNames(), swDoc.GetCustomProperty );
 			if( swDocType == SwDmDocumentType.swDmDocumentDrawing )
 				return lstProps;
 
-			SwDMConfigurationMgr? swCfgMgr = swDoc.ConfigurationManager;
-			if( swCfgMgr is not null )
+			if( swDoc.ConfigurationManager is { } swCfgMgr )
 			{
 				foreach( string strConfigName in AsStrings( swCfgMgr.GetConfigurationNames() ) )
 				{
-					if( swCfgMgr.GetConfigurationByName( strConfigName ) is not SwDMConfiguration swCfg )
-						continue;
-
-					AddCustomProperties(
-						lstProps,
-						strConfigName,
-						swCfg.GetCustomPropertyNames(),
-						name =>
-						{
-							object val = swCfg.GetCustomProperty( name, out SwDmCustomInfoType propType );
-							return ( propType, val );
-						} );
+					if( swCfgMgr.GetConfigurationByName( strConfigName ) is SwDMConfiguration swCfg )
+						AddCustomProperties( lstProps, strConfigName, swCfg.GetCustomPropertyNames(), swCfg.GetCustomProperty );
 				}
 			}
-
 			return lstProps;
 		}
 		finally
@@ -159,15 +138,17 @@ public class SwDocMgr : ISwDocumentReader
 		return listDepends;
 	}
 
+	private delegate object PropertyGetter( string name, out SwDmCustomInfoType type );
+
 	private static void AddCustomProperties(
 		List<Tuple<string, string, string, object>> target,
 		string configName,
 		object? rawNames,
-		Func<string, (SwDmCustomInfoType Type, object Value)> getProperty )
+		PropertyGetter getProperty )
 	{
 		foreach( string propName in AsStrings( rawNames ) )
 		{
-			(SwDmCustomInfoType propType, object rawValue) = getProperty( propName );
+			object rawValue = getProperty( propName, out SwDmCustomInfoType propType );
 			(string typeName, object value) = MapProperty( propType, rawValue );
 			target.Add( Tuple.Create( configName, propName, typeName, value ) );
 		}
@@ -177,18 +158,22 @@ public class SwDocMgr : ISwDocumentReader
 	{
 		if( value is null )
 			return ( "", "" );
+		string? text = Convert.ToString( value, CultureInfo.InvariantCulture );
 		return type switch
 		{
 			SwDmCustomInfoType.swDmCustomInfoDate => value is DateTime dt
 				? ( "date", dt )
-				: DateTime.TryParse( Convert.ToString( value, CultureInfo.InvariantCulture ), CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsed )
+				: DateTime.TryParse( text, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsed )
 					? ( "date", parsed )
 					: ( "", value ),
-			SwDmCustomInfoType.swDmCustomInfoNumber => decimal.TryParse( Convert.ToString( value, CultureInfo.InvariantCulture ), NumberStyles.Float, CultureInfo.InvariantCulture, out decimal dec )
+			SwDmCustomInfoType.swDmCustomInfoNumber => decimal.TryParse(
+				text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal dec )
 				? ( "number", dec )
 				: ( "", value ),
-			SwDmCustomInfoType.swDmCustomInfoText => ( "text", Convert.ToString( value, CultureInfo.InvariantCulture ) ?? "" ),
-			SwDmCustomInfoType.swDmCustomInfoYesOrNo => ( "yesno", value is bool b ? b : string.Equals( Convert.ToString( value, CultureInfo.InvariantCulture ), "Yes", StringComparison.OrdinalIgnoreCase ) ),
+			SwDmCustomInfoType.swDmCustomInfoText => ( "text", text ?? "" ),
+			SwDmCustomInfoType.swDmCustomInfoYesOrNo => (
+				"yesno",
+				value is bool b ? b : string.Equals( text, "Yes", StringComparison.OrdinalIgnoreCase ) ),
 			_ => ( "", value ),
 		};
 	}
@@ -201,43 +186,22 @@ public class SwDocMgr : ISwDocumentReader
 			return index < bools.Length && bools[ index ];
 		if( oIsVirtual is short[] shorts )
 			return index < shorts.Length && shorts[ index ] != 0;
-		if( oIsVirtual is Array arr && index < arr.Length )
+		return oIsVirtual is Array arr && index < arr.Length && arr.GetValue( index ) switch
 		{
-			return arr.GetValue( index ) switch
-			{
-				bool b => b,
-				short s => s != 0,
-				int i => i != 0,
-				sbyte sb => sb != 0,
-				byte by => by != 0,
-				ushort us => us != 0,
-				uint ui => ui != 0,
-				long l => l != 0,
-				IConvertible conv => SafeToBool( conv ),
-				_ => false,
-			};
-		}
-		return false;
+			bool b => b,
+			IConvertible conv => SafeToBool( conv ),
+			_ => false,
+		};
 	}
 
 	internal static IEnumerable<string> AsStrings( object? value )
 	{
-		if( value is string[] arr )
-		{
-			for( int i = 0; i < arr.Length; i++ )
-			{
-				if( !string.IsNullOrEmpty( arr[ i ] ) )
-					yield return arr[ i ];
-			}
+		if( value is not Array arr )
 			yield break;
-		}
-		if( value is Array genericArr )
+		for( int i = 0; i < arr.Length; i++ )
 		{
-			for( int i = 0; i < genericArr.Length; i++ )
-			{
-				if( genericArr.GetValue( i ) is string s && !string.IsNullOrEmpty( s ) )
-					yield return s;
-			}
+			if( arr.GetValue( i ) is string { Length: > 0 } s )
+				yield return s;
 		}
 	}
 

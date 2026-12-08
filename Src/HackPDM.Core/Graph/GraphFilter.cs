@@ -109,6 +109,23 @@ public static class GraphFilter
 		HashSet<int> keep,
 		HashSet<GraphEdge> allowed )
 	{
+		var (depth, treeChildren, order) = BuildSpanningTree( roots, outward, forward, limits, byId, allowed );
+		if( limits.MaxBranchDepth <= 0 )
+		{
+			keep.UnionWith( order );
+			return;
+		}
+		PruneSideBranches( roots, depth, treeChildren, order, limits.MaxBranchDepth, keep );
+	}
+
+	private static (Dictionary<int, int> Depth, Dictionary<int, List<int>> Children, List<int> Order) BuildSpanningTree(
+		IReadOnlyList<int> roots,
+		Dictionary<int, List<int>> outward,
+		bool forward,
+		GraphLimits limits,
+		Dictionary<int, GraphNode> byId,
+		HashSet<GraphEdge> allowed )
+	{
 		Dictionary<int, int> depth = [];
 		Dictionary<int, List<int>> treeChildren = [];
 		List<int> order = [];
@@ -122,13 +139,10 @@ public static class GraphFilter
 			}
 		}
 
-		while( queue.Count > 0 )
+		while( queue.TryDequeue( out int id ) )
 		{
-			int id = queue.Dequeue();
 			int d = depth[ id ];
-			if( limits.MaxDepth > 0 && d >= limits.MaxDepth )
-				continue;
-			if( !outward.TryGetValue( id, out List<int>? next ) )
+			if( ( limits.MaxDepth > 0 && d >= limits.MaxDepth ) || !outward.TryGetValue( id, out List<int>? next ) )
 				continue;
 			int take = limits.MaxBreadth > 0 ? Math.Min( limits.MaxBreadth, next.Count ) : next.Count;
 			for( int i = 0; i < take; i++ )
@@ -142,14 +156,17 @@ public static class GraphFilter
 				order.Add( n );
 			}
 		}
+		return ( depth, treeChildren, order );
+	}
 
-		if( limits.MaxBranchDepth <= 0 )
-		{
-			foreach( int id in order )
-				keep.Add( id );
-			return;
-		}
-
+	private static void PruneSideBranches(
+		IReadOnlyList<int> roots,
+		Dictionary<int, int> depth,
+		Dictionary<int, List<int>> treeChildren,
+		List<int> order,
+		int maxBranchDepth,
+		HashSet<int> keep )
+	{
 		// height of each spanning-tree subtree (longest chain below it), leaves first
 		Dictionary<int, int> height = new( order.Count );
 		for( int i = order.Count - 1; i >= 0; i-- )
@@ -157,61 +174,48 @@ public static class GraphFilter
 			int id = order[ i ];
 			int h = 0;
 			if( treeChildren.TryGetValue( id, out List<int>? kids ) )
+			{
 				foreach( int k in kids )
 					h = Math.Max( h, height[ k ] + 1 );
+			}
 			height[ id ] = h;
 		}
 
 		// the trunk follows the tallest child from each root (ties: first by name); everything else is a
-		// branch, kept while it is no more than MaxBranchDepth steps off the trunk
+		// branch, kept while it is no more than maxBranchDepth steps off the trunk
 		Stack<(int Id, int OffTrunk)> stack = new();
 		foreach( int root in roots )
-			if( depth.TryGetValue( root, out int d ) && d == 0 )
-				stack.Push( (root, 0) );
-		while( stack.Count > 0 )
 		{
-			(int id, int off) = stack.Pop();
-			if( !keep.Add( id ) && off > 0 )
+			if( depth.TryGetValue( root, out int d ) && d == 0 )
+				stack.Push( ( root, 0 ) );
+		}
+		while( stack.TryPop( out var item ) )
+		{
+			(int id, int off) = item;
+			if( ( !keep.Add( id ) && off > 0 ) || !treeChildren.TryGetValue( id, out List<int>? kids ) || kids.Count == 0 )
 				continue;
-			if( !treeChildren.TryGetValue( id, out List<int>? kids ) || kids.Count == 0 )
-				continue;
-			int trunkChild = -1;
-			if( off == 0 )
-			{
-				int best = -1;
-				foreach( int k in kids )
-					if( height[ k ] > best )
-					{
-						best = height[ k ];
-						trunkChild = k;
-					}
-			}
+			int trunkChild = off == 0 ? kids.MaxBy( k => height[ k ] ) : -1;
 			foreach( int k in kids )
 			{
 				int kOff = k == trunkChild ? 0 : off + 1;
-				if( kOff <= limits.MaxBranchDepth )
-					stack.Push( (k, kOff) );
+				if( kOff <= maxBranchDepth )
+					stack.Push( ( k, kOff ) );
 			}
 		}
 	}
 
 	private static DependencyGraph FilterGraph( DependencyGraph graph, HashSet<int> keep, HashSet<GraphEdge>? allowedEdges = null )
-	{
-		List<GraphNode> nodes = new( keep.Count );
-		for( int i = 0; i < graph.Nodes.Count; i++ )
+		=> graph with
 		{
-			if( keep.Contains( graph.Nodes[ i ].Id ) )
-				nodes.Add( graph.Nodes[ i ] );
-		}
-		List<GraphEdge> edges = [];
-		for( int i = 0; i < graph.Edges.Count; i++ )
-		{
-			GraphEdge e = graph.Edges[ i ];
-			if( keep.Contains( e.Parent ) && keep.Contains( e.Child ) && ( allowedEdges is null || allowedEdges.Contains( e ) ) )
-				edges.Add( e );
-		}
-		return graph with { Nodes = nodes, Edges = edges };
-	}
+			Nodes = [ .. graph.Nodes.Where( n => keep.Contains( n.Id ) ) ],
+			Edges =
+			[
+				.. graph.Edges.Where( e =>
+					keep.Contains( e.Parent )
+					&& keep.Contains( e.Child )
+					&& ( allowedEdges is null || allowedEdges.Contains( e ) ) ),
+			],
+		};
 
 	// ------------------------------------------------------------------ helpers
 

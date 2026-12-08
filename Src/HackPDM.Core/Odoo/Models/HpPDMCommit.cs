@@ -30,16 +30,14 @@ public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 
 	public async Task<(bool Committed, string? Error)> ServerCommit( CancellationToken token = default )
 	{
-		Result<IReadOnlyList<OdooRow>> response = await OdooRpc.ExecuteAsync<IReadOnlyList<OdooRow>>(
-			ModelName,
-			"start_commit",
-			[ id ],
-			CommitTimeoutMs,
-			token ).ConfigureAwait( false );
-		if( response.Ok )
-			return ApplyServerRow( response.Value );
-		return await ResolveAfterFailedStartAsync( response.Error, token ).ConfigureAwait( false );
+		Result<IReadOnlyList<OdooRow>> response = await StartCommitRpcAsync( token ).ConfigureAwait( false );
+		return response.Ok
+			? ApplyServerRow( response.Value )
+			: await ResolveAfterFailedStartAsync( response.Error, token ).ConfigureAwait( false );
 	}
+
+	private Task<Result<IReadOnlyList<OdooRow>>> StartCommitRpcAsync( CancellationToken token )
+		=> OdooRpc.ExecuteAsync<IReadOnlyList<OdooRow>>( ModelName, "start_commit", [ id ], CommitTimeoutMs, token );
 
 	/// <summary>Delays between checks of a commit whose <c>start_commit</c> call failed in transit.</summary>
 	internal static int[] OutcomeRetryDelaysMs { get; set; } = [ 2_000, 5_000, 10_000 ];
@@ -60,15 +58,13 @@ public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 			if( await ReadOutcomeAsync( token ).ConfigureAwait( false ) is { } decided )
 				return decided;
 			await Task.Delay( delayMs, token ).ConfigureAwait( false );
-			Result<IReadOnlyList<OdooRow>> retry = await OdooRpc.ExecuteAsync<IReadOnlyList<OdooRow>>(
-				ModelName, "start_commit", [ id ], CommitTimeoutMs, token ).ConfigureAwait( false );
+			Result<IReadOnlyList<OdooRow>> retry = await StartCommitRpcAsync( token ).ConfigureAwait( false );
 			if( retry.Ok )
 				return ApplyServerRow( retry.Value );
 			lastError = retry.Error;
 		}
-		if( await ReadOutcomeAsync( token ).ConfigureAwait( false ) is { } final )
-			return final;
-		return ( false, $"{lastError ?? "no response from the server"}. The server may still finish this commit; refresh before committing again." );
+		return await ReadOutcomeAsync( token ).ConfigureAwait( false )
+			?? ( false, $"{lastError ?? "no response from the server"}. The server may still finish this commit; refresh before committing again." );
 	}
 
 	/// <summary>The commit's outcome when the server has decided it (committed or errored), otherwise null.</summary>
@@ -80,11 +76,9 @@ public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 			[ nameof( committed ), nameof( errored ), nameof( message_exception ) ],
 			OdooRpc.LongTimeout,
 			token ).ConfigureAwait( false );
-		if( state.Value is not [ var row, .. ] )
-			return null;
-		if( row.Bool( nameof( committed ) ) || row.Bool( nameof( errored ) ) )
-			return ApplyServerRow( state.Value );
-		return null;
+		return state.Value is [ var row, .. ] && ( row.Bool( nameof( committed ) ) || row.Bool( nameof( errored ) ) )
+			? ApplyServerRow( state.Value )
+			: null;
 	}
 
 	private (bool Committed, string? Error) ApplyServerRow( IReadOnlyList<OdooRow>? rows )

@@ -32,20 +32,11 @@ public sealed record AutomationPolicy
 	}
 
 	private bool IsDenied( string name )
-	{
-		if( Denied is null || Denied.Count == 0 )
-			return false;
-		if( Denied.Contains( name ) )
-			return true;
-		foreach( string pattern in Denied )
-		{
-			if( pattern.EndsWith( ".*", StringComparison.Ordinal )
-				? name.StartsWith( pattern[ ..^1 ], StringComparison.OrdinalIgnoreCase )
-				: string.Equals( pattern, name, StringComparison.OrdinalIgnoreCase ) )
-				return true;
-		}
-		return false;
-	}
+		=> Denied is { Count: > 0 }
+			&& ( Denied.Contains( name )
+				|| Denied.Any( p => p.EndsWith( ".*", StringComparison.Ordinal )
+					? name.StartsWith( p[ ..^1 ], StringComparison.OrdinalIgnoreCase )
+					: string.Equals( p, name, StringComparison.OrdinalIgnoreCase ) ) );
 }
 
 /// <summary>

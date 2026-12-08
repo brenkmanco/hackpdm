@@ -30,18 +30,9 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 	/// <summary>Reads file-level and per-configuration custom properties straight from the file.</summary>
 	public List<Tuple<string, string, string, object>>? GetProperties( string fileName )
-	{
-		if( OpenStore( fileName, noInterrupt: false ) is not { } store )
-			return null;
-		List<SwProperty> props = ReadProperties( store );
-		List<Tuple<string, string, string, object>> result = new( props.Count );
-		for( int i = 0; i < props.Count; i++ )
-		{
-			SwProperty p = props[ i ];
-			result.Add( Tuple.Create( p.Configuration, p.Name, p.Type, p.Value ) );
-		}
-		return result;
-	}
+		=> OpenStore( fileName, noInterrupt: false ) is { } store
+			? [ .. ReadProperties( store ).Select( static p => Tuple.Create( p.Configuration, p.Name, p.Type, p.Value ) ) ]
+			: null;
 
 	/// <summary>Reads the preview image saved in a SolidWorks file.</summary>
 	public byte[]? GetPreviewPng( string fileName )
@@ -199,13 +190,10 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	}
 
 	private static IEnumerable<string> TreePaths( XDocument doc )
-	{
-		foreach( XElement file in doc.Descendants().Where( static e => e.Name.LocalName == "swFile" ) )
-		{
-			if( file.Attribute( "swPath" )?.Value is { Length: > 0 } path )
-				yield return path;
-		}
-	}
+		=> doc.Descendants()
+			.Where( static e => e.Name.LocalName == "swFile" )
+			.Select( static e => e.Attribute( "swPath" )?.Value )
+			.Where( static path => !string.IsNullOrEmpty( path ) )!;
 
 	private static XDocument? ParseXml( string? xml )
 	{

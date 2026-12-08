@@ -24,20 +24,26 @@ public static class OlePropertySet
 	/// </returns>
 	/// <remarks>Strings use the section's code page; code pages other than UTF-8, UTF-16 and those built into .NET are read as Latin-1.</remarks>
 	/// <exception cref="ArgumentException">A VT_DATE value is not a valid OLE Automation date.</exception>
+	private static ushort U16( ReadOnlySpan<byte> data, int offset = 0 )
+		=> BinaryPrimitives.ReadUInt16LittleEndian( data[ offset.. ] );
+
+	private static uint U32( ReadOnlySpan<byte> data, int offset = 0 )
+		=> BinaryPrimitives.ReadUInt32LittleEndian( data[ offset.. ] );
+
 	public static List<(string Name, ushort VarType, object? Value)> ReadUserDefined( byte[] stream )
 	{
 		List<(string, ushort, object?)> result = [];
 		ReadOnlySpan<byte> data = stream.AsSpan();
-		if( data.Length < 28 || BinaryPrimitives.ReadUInt16LittleEndian( data ) != 0xFFFE )
+		if( data.Length < 28 || U16( data ) != 0xFFFE )
 			return result;
 
-		uint sections = BinaryPrimitives.ReadUInt32LittleEndian( data[ 24.. ] );
+		uint sections = U32( data, 24 );
 		for( int s = 0; s < sections && 28 + s * 20 + 20 <= data.Length; s++ )
 		{
-			Guid fmtid = new( data.Slice( 28 + s * 20, 16 ) );
-			if( fmtid != UserDefined )
+			int off = 28 + s * 20;
+			if( new Guid( data.Slice( off, 16 ) ) != UserDefined )
 				continue;
-			uint rawStart = BinaryPrimitives.ReadUInt32LittleEndian( data[ ( 28 + s * 20 + 16 ).. ] );
+			uint rawStart = U32( data, off + 16 );
 			if( rawStart < (uint)data.Length )
 				ReadSection( data, (int)rawStart, result );
 		}
@@ -48,30 +54,25 @@ public static class OlePropertySet
 	{
 		if( start < 0 || start + 8 > data.Length )
 			return;
-		uint count = BinaryPrimitives.ReadUInt32LittleEndian( data[ ( start + 4 ).. ] );
-		int initialCap = (int)Math.Min( count, 4096 );
-		Dictionary<uint, int> offsets = new( initialCap );
+		uint count = U32( data, start + 4 );
+		Dictionary<uint, int> offsets = new( (int)Math.Min( count, 4096 ) );
 		for( int i = 0; i < count && start + 8 + i * 8 + 8 <= data.Length; i++ )
 		{
-			uint pid = BinaryPrimitives.ReadUInt32LittleEndian( data[ ( start + 8 + i * 8 ).. ] );
-			uint rawOffset = BinaryPrimitives.ReadUInt32LittleEndian( data[ ( start + 12 + i * 8 ).. ] );
-			long target = (long)start + rawOffset;
+			int entry = start + 8 + i * 8;
+			long target = (long)start + U32( data, entry + 4 );
 			if( target <= data.Length )
-				offsets[ pid ] = (int)target;
+				offsets[ U32( data, entry ) ] = (int)target;
 		}
 
-		int codePage = 1252;
-		if( offsets.TryGetValue( PidCodePage, out int cpAt ) && cpAt + 6 <= data.Length )
-			codePage = BinaryPrimitives.ReadUInt16LittleEndian( data[ ( cpAt + 4 ).. ] );
+		int codePage = offsets.TryGetValue( PidCodePage, out int cpAt ) && cpAt + 6 <= data.Length ? U16( data, cpAt + 4 ) : 1252;
 		Encoding encoding = EncodingFor( codePage );
-
 		if( !offsets.TryGetValue( PidDictionary, out int dictAt ) )
 			return;
+
 		List<(uint Pid, string Name)> dictEntries = ReadDictionary( data, dictAt, codePage, encoding );
 		result.EnsureCapacity( result.Count + dictEntries.Count );
-		for( int i = 0; i < dictEntries.Count; i++ )
+		foreach( (uint pid, string name) in dictEntries )
 		{
-			(uint pid, string name) = dictEntries[ i ];
 			if( pid is PidDictionary or PidCodePage || !offsets.TryGetValue( pid, out int valueAt ) )
 				continue;
 			(ushort type, object? value) = ReadValue( data, valueAt, codePage, encoding );
@@ -83,13 +84,13 @@ public static class OlePropertySet
 	{
 		if( at + 4 > data.Length )
 			return [];
-		uint count = BinaryPrimitives.ReadUInt32LittleEndian( data[ at.. ] );
+		uint count = U32( data, at );
 		List<(uint, string)> names = new( (int)Math.Min( count, 4096 ) );
 		int pos = at + 4;
 		for( int i = 0; i < count && pos + 8 <= data.Length; i++ )
 		{
-			uint pid = BinaryPrimitives.ReadUInt32LittleEndian( data[ pos.. ] );
-			uint rawLen = BinaryPrimitives.ReadUInt32LittleEndian( data[ ( pos + 4 ).. ] );
+			uint pid = U32( data, pos );
+			uint rawLen = U32( data, pos + 4 );
 			pos += 8;
 			long bytes = codePage == 1200 ? (long)rawLen * 2 : rawLen;
 			if( bytes > data.Length - pos )
@@ -106,7 +107,7 @@ public static class OlePropertySet
 	{
 		if( at + 4 > data.Length )
 			return ( 0, null );
-		ushort type = BinaryPrimitives.ReadUInt16LittleEndian( data[ at.. ] );
+		ushort type = U16( data, at );
 		ReadOnlySpan<byte> v = data[ ( at + 4 ).. ];
 		try
 		{
@@ -114,15 +115,15 @@ public static class OlePropertySet
 			{
 				VarType.I2 => BinaryPrimitives.ReadInt16LittleEndian( v ),
 				VarType.I4 or VarType.Int => BinaryPrimitives.ReadInt32LittleEndian( v ),
-				VarType.UI4 or VarType.UInt => BinaryPrimitives.ReadUInt32LittleEndian( v ),
+				VarType.UI4 or VarType.UInt => U32( v ),
 				VarType.I8 => BinaryPrimitives.ReadInt64LittleEndian( v ),
 				VarType.R4 => BinaryPrimitives.ReadSingleLittleEndian( v ),
 				VarType.R8 => BinaryPrimitives.ReadDoubleLittleEndian( v ),
 				VarType.Bool => BinaryPrimitives.ReadInt16LittleEndian( v ) != 0,
 				VarType.Date => DateTime.FromOADate( BinaryPrimitives.ReadDoubleLittleEndian( v ) ),
 				VarType.FileTime => DateTime.FromFileTimeUtc( BinaryPrimitives.ReadInt64LittleEndian( v ) ),
-				VarType.LpStr => ReadLpStr( v, codePage, encoding ),
-				VarType.LpWStr => ReadLpWStr( v ),
+				VarType.LpStr => ReadLengthPrefixedString( v, codePage == 1200, encoding ),
+				VarType.LpWStr => ReadLengthPrefixedString( v, unicode: true, Encoding.Unicode ),
 				_ => null,
 			};
 			return ( type, value );
@@ -133,23 +134,13 @@ public static class OlePropertySet
 		}
 	}
 
-	private static string ReadLpStr( ReadOnlySpan<byte> v, int codePage, Encoding encoding )
+	private static string ReadLengthPrefixedString( ReadOnlySpan<byte> v, bool unicode, Encoding encoding )
 	{
-		if( codePage == 1200 )
-			return ReadLpWStr( v );
-		uint length = BinaryPrimitives.ReadUInt32LittleEndian( v );
-		if( length > (uint)( v.Length - 4 ) )
-			throw new ArgumentOutOfRangeException( nameof( v ) );
-		return encoding.GetString( v.Slice( 4, (int)length ) ).TrimEnd( '\0' );
-	}
-
-	private static string ReadLpWStr( ReadOnlySpan<byte> v )
-	{
-		uint chars = BinaryPrimitives.ReadUInt32LittleEndian( v );
-		long bytes = (long)chars * 2;
+		uint count = U32( v );
+		long bytes = unicode ? (long)count * 2 : count;
 		if( bytes > v.Length - 4 )
 			throw new ArgumentOutOfRangeException( nameof( v ) );
-		return Encoding.Unicode.GetString( v.Slice( 4, (int)bytes ) ).TrimEnd( '\0' );
+		return ( unicode ? Encoding.Unicode : encoding ).GetString( v.Slice( 4, (int)bytes ) ).TrimEnd( '\0' );
 	}
 
 	private static Encoding EncodingFor( int codePage )

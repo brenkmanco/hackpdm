@@ -24,12 +24,9 @@ internal static class GraphLayerAssigner
 		if( direction != GraphDirection.Children )
 		{
 			HashSet<int> up = Reach( roots, parentsOf );
-			// In Both mode, keep nodes strictly placed on the downstream side out of upstream layering
-			HashSet<int> downNonRoots = [ .. down.Where( id => !rootSet.Contains( id ) ) ];
-			up.ExceptWith( downNonRoots );
-			// Also keep roots that were pushed downstream (layer > 0) out of upstream re-pinning
-			HashSet<int> pushedRoots = [ .. roots.Where( r => layer.TryGetValue( r, out int l ) && l > 0 ) ];
-			up.ExceptWith( pushedRoots );
+			// In Both mode, keep downstream non-roots and pushed roots (layer > 0) out of upstream layering
+			up.ExceptWith( down.Where( id => !rootSet.Contains( id ) ) );
+			up.ExceptWith( roots.Where( r => layer.TryGetValue( r, out int l ) && l > 0 ) );
 
 			List<int> upRoots = [ .. roots.Where( up.Contains ) ];
 			HashSet<int> pinnedUpRoots = FindIndependentRoots( upRoots, up, childrenOf );
@@ -105,20 +102,13 @@ internal static class GraphLayerAssigner
 	/// </summary>
 	private static HashSet<int> FindIndependentRoots( List<int> roots, HashSet<int> subset, ILookup<int, int> incoming )
 	{
-		HashSet<int> independent = [];
-		foreach( int r in roots )
-		{
-			if( !incoming[ r ].Any( p => subset.Contains( p ) && p != r ) )
-				independent.Add( r );
-		}
+		HashSet<int> independent = [ .. roots.Where( r => !incoming[ r ].Any( p => subset.Contains( p ) && p != r ) ) ];
 		if( independent.Count == 0 && roots.Count > 0 )
 			independent.Add( roots[ 0 ] );
 		return independent;
 	}
 
-	/// <summary>
-	/// Deterministic DFS cycle breaking followed by Kahn topological longest-path layering in O(V + E).
-	/// </summary>
+	/// <summary>Deterministic DFS cycle breaking followed by Kahn topological longest-path layering in O(V + E).</summary>
 	private static void AssignDirectionLayers(
 		HashSet<int> subset,
 		HashSet<int> pinnedRoots,
@@ -130,7 +120,7 @@ internal static class GraphLayerAssigner
 		if( subset.Count == 0 )
 			return;
 
-		// Build deterministic DFS start order: pinned roots first, then remaining roots, then remaining subset
+		// Deterministic start order: pinned roots, remaining roots, then remaining subset
 		List<int> starts =
 		[
 			.. rootOrder.Where( pinnedRoots.Contains )
@@ -138,53 +128,11 @@ internal static class GraphLayerAssigner
 				.Concat( subset.Order() )
 				.Distinct(),
 		];
-
-		// Iterative DFS to mark back-edges (breaks all cycles cleanly without stack overflow on deep chains)
-		Dictionary<int, int> state = new( subset.Count ); // 0 = unvisited, 1 = on stack, 2 = done
-		HashSet<(int From, int To)> backEdges = [];
-
-		foreach( int start in starts )
-		{
-			if( state.GetValueOrDefault( start ) != 0 )
-				continue;
-
-			Stack<(int Node, List<int> Neighbors, int Index)> stack = new();
-			state[ start ] = 1;
-			stack.Push( (start, [ .. forward[ start ].Where( subset.Contains ).Order() ], 0) );
-
-			while( stack.Count > 0 )
-			{
-				(int u, List<int> neighbors, int idx) = stack.Pop();
-				if( idx < neighbors.Count )
-				{
-					stack.Push( (u, neighbors, idx + 1) );
-					int v = neighbors[ idx ];
-					int vState = state.GetValueOrDefault( v );
-					if( vState == 1 )
-					{
-						backEdges.Add( (u, v) );
-					}
-					else if( vState == 0 )
-					{
-						state[ v ] = 1;
-						stack.Push( (v, [ .. forward[ v ].Where( subset.Contains ).Order() ], 0) );
-					}
-				}
-				else
-				{
-					state[ u ] = 2;
-				}
-			}
-		}
+		HashSet<(int From, int To)> backEdges = FindCycleBackEdges( starts, subset, forward );
 
 		// Build DAG adjacency and in-degrees (excluding back-edges and edges targeting pinned roots)
-		Dictionary<int, List<int>> dag = new( subset.Count );
-		Dictionary<int, int> inDeg = new( subset.Count );
-		foreach( int u in subset )
-		{
-			dag[ u ] = [];
-			inDeg[ u ] = 0;
-		}
+		Dictionary<int, List<int>> dag = subset.ToDictionary( u => u, _ => new List<int>() );
+		Dictionary<int, int> inDeg = subset.ToDictionary( u => u, _ => 0 );
 		foreach( int u in subset )
 		{
 			foreach( int v in forward[ u ] )
@@ -196,28 +144,65 @@ internal static class GraphLayerAssigner
 			}
 		}
 
-		// Initialize anchored roots to 0 and run Kahn topological longest-path
+		// Initialize zero-in-degree anchors to 0 and run Kahn topological longest-path
 		Queue<int> queue = new();
-		foreach( int u in starts )
+		foreach( int u in starts.Where( u => inDeg[ u ] == 0 ) )
 		{
-			if( inDeg[ u ] == 0 )
-			{
-				layer[ u ] = 0;
-				queue.Enqueue( u );
-			}
+			layer[ u ] = 0;
+			queue.Enqueue( u );
 		}
 
 		while( queue.TryDequeue( out int u ) )
 		{
-			int at = layer.GetValueOrDefault( u, 0 );
+			int want = layer.GetValueOrDefault( u, 0 ) + step;
 			foreach( int v in dag[ u ] )
 			{
-				int want = at + step;
 				if( !layer.TryGetValue( v, out int current ) || ( step > 0 ? want > current : want < current ) )
 					layer[ v ] = want;
 				if( --inDeg[ v ] == 0 )
 					queue.Enqueue( v );
 			}
 		}
+	}
+
+	private static HashSet<(int From, int To)> FindCycleBackEdges(
+		List<int> starts,
+		HashSet<int> subset,
+		ILookup<int, int> forward )
+	{
+		Dictionary<int, int> state = new( subset.Count ); // 0 = unvisited, 1 = on stack, 2 = done
+		HashSet<(int From, int To)> backEdges = [];
+		Stack<(int Node, List<int> Neighbors, int Index)> stack = new();
+
+		foreach( int start in starts )
+		{
+			if( state.GetValueOrDefault( start ) != 0 )
+				continue;
+			state[ start ] = 1;
+			stack.Push( (start, [ .. forward[ start ].Where( subset.Contains ).Order() ], 0) );
+
+			while( stack.Count > 0 )
+			{
+				(int u, List<int> neighbors, int idx) = stack.Pop();
+				if( idx >= neighbors.Count )
+				{
+					state[ u ] = 2;
+					continue;
+				}
+				stack.Push( (u, neighbors, idx + 1) );
+				int v = neighbors[ idx ];
+				int vState = state.GetValueOrDefault( v );
+				if( vState == 1 )
+				{
+					backEdges.Add( (u, v) );
+				}
+				else if( vState == 0 )
+				{
+					state[ v ] = 1;
+					stack.Push( (v, [ .. forward[ v ].Where( subset.Contains ).Order() ], 0) );
+				}
+			}
+		}
+		return backEdges;
 	}
 }

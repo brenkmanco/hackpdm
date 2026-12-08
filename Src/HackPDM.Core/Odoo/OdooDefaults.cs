@@ -17,9 +17,9 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 	private string? _address;
 	private string? _port;
 	private string? _db;
-	private bool? _useHttps;
 	private string? _url;
 	private string? _credentialTarget;
+	private bool? _useHttps;
 
 	public ISettingsProvider? Settings
 	{
@@ -34,91 +34,81 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 			_address = null;
 			_port = null;
 			_db = null;
-			_useHttps = null;
 			_url = null;
 			_credentialTarget = null;
+			_useHttps = null;
 		}
 	}
 
+	private (string? UserName, string? Password)? ReadCreds()
+		=> CrossPlatformCredentialManager.ReadCredential( OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
+
 	public string? OdooUser
 	{
-		get
-		{
-			if( !string.IsNullOrEmpty( _user ) )
-				return _user;
-			var cm = CrossPlatformCredentialManager.ReadCredential( OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
-			return _user = cm?.UserName;
-		}
+		get => !string.IsNullOrEmpty( _user ) ? _user : _user = ReadCreds()?.UserName;
 		set => _user = value;
 	}
 
 	public string? OdooPass
 	{
-		get
-		{
-			if( _pass is not null )
-				return _pass;
-			var cm = CrossPlatformCredentialManager.ReadCredential( OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
-			return _pass = cm?.Password;
-		}
+		get => _pass ??= ReadCreds()?.Password;
 		set => _pass = value;
 	}
 
-	public bool SaveCredentials()
-		=> SaveCredentials( OdooUser, OdooPass, OdooCredentialTarget );
+	public bool SaveCredentials() => SaveCredentials( OdooUser, OdooPass, OdooCredentialTarget );
 
 	public static bool SaveCredentials( string? username, string? password, string? credentialName = null )
 	{
 		if( string.IsNullOrEmpty( password ) || string.IsNullOrEmpty( username ) )
 			return false;
-		CrossPlatformCredentialManager.WriteCredential(
-			credentialName ?? PdmConstants.DefaultOdooCredentials,
-			username,
-			password );
+		CrossPlatformCredentialManager.WriteCredential( credentialName ?? PdmConstants.DefaultOdooCredentials, username, password );
 		return true;
+	}
+
+	private string? GetSetting( ref string? cache, string key, string? fallback = null )
+		=> cache ??= fallback is null ? _settings?.Get<string>( key ) : _settings?.Get( key, fallback );
+
+	private void ApplySetting<T>(
+		ref T cache, T value, string key, bool clearUrl = false, List<KeyValuePair<string, object?>>? batch = null )
+	{
+		cache = value;
+		if( clearUrl )
+			_url = null;
+		if( batch is not null )
+			batch.Add( new( key, value ) );
+		else
+			_settings?.Set( key, value );
+	}
+
+	private void UpdateCredentialTarget( string? value, List<KeyValuePair<string, object?>>? batch = null )
+	{
+		if( !string.Equals( _credentialTarget, value, StringComparison.Ordinal ) )
+			_user = _pass = null;
+		ApplySetting( ref _credentialTarget, value, nameof( OdooCredentialTarget ), batch: batch );
 	}
 
 	public string? OdooAddress
 	{
-		get => _address ??= _settings?.Get<string>( nameof( OdooAddress ) );
-		set
-		{
-			_address = value;
-			_url = null;
-			_settings?.Set( nameof( OdooAddress ), value );
-		}
+		get => GetSetting( ref _address, nameof( OdooAddress ) );
+		set => ApplySetting( ref _address, value, nameof( OdooAddress ), clearUrl: true );
 	}
 
 	public string? OdooPort
 	{
-		get => _port ??= _settings?.Get<string>( nameof( OdooPort ) );
-		set
-		{
-			_port = value;
-			_url = null;
-			_settings?.Set( nameof( OdooPort ), value );
-		}
+		get => GetSetting( ref _port, nameof( OdooPort ) );
+		set => ApplySetting( ref _port, value, nameof( OdooPort ), clearUrl: true );
 	}
 
 	public string? OdooDb
 	{
-		get => _db ??= _settings?.Get<string>( nameof( OdooDb ) );
-		set
-		{
-			_db = value;
-			_settings?.Set( nameof( OdooDb ), value );
-		}
+		get => GetSetting( ref _db, nameof( OdooDb ) );
+		set => ApplySetting( ref _db, value, nameof( OdooDb ) );
 	}
 
 	public bool OdooUseHttps
 	{
 		get => _useHttps ??= _settings?.Get( nameof( OdooUseHttps ), true ) ?? true;
-		set
-		{
-			_useHttps = value;
-			_url = null;
-			_settings?.Set( nameof( OdooUseHttps ), value );
-		}
+		set => ApplySetting( ref _useHttps, (bool?)value, nameof( OdooUseHttps ), clearUrl: true );
 	}
 
 	public string? OdooUrl
@@ -129,56 +119,24 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 
 	public string? OdooCredentialTarget
 	{
-		get => _credentialTarget ??= _settings?.Get( nameof( OdooCredentialTarget ), PdmConstants.DefaultOdooCredentials );
-		set
-		{
-			if( !string.Equals( _credentialTarget, value, StringComparison.Ordinal ) )
-			{
-				_user = null;
-				_pass = null;
-			}
-			_credentialTarget = value;
-			_settings?.Set( nameof( OdooCredentialTarget ), value );
-		}
+		get => GetSetting( ref _credentialTarget, nameof( OdooCredentialTarget ), PdmConstants.DefaultOdooCredentials );
+		set => UpdateCredentialTarget( value );
 	}
 
 	internal void ApplyBatch(
-		string? address,
-		string? port,
-		string? db,
-		bool? useHttps,
-		string? credentialTarget,
+		string? address, string? port, string? db, bool? useHttps, string? credentialTarget,
 		List<KeyValuePair<string, object?>> batch )
 	{
-		SetBatch( ref _address, address, nameof( OdooAddress ), batch, clearUrl: true );
-		SetBatch( ref _port, port, nameof( OdooPort ), batch, clearUrl: true );
-		SetBatch( ref _db, db, nameof( OdooDb ), batch, clearUrl: false );
+		if( address is not null )
+			ApplySetting( ref _address, address, nameof( OdooAddress ), clearUrl: true, batch: batch );
+		if( port is not null )
+			ApplySetting( ref _port, port, nameof( OdooPort ), clearUrl: true, batch: batch );
+		if( db is not null )
+			ApplySetting( ref _db, db, nameof( OdooDb ), batch: batch );
 		if( useHttps is bool https )
-		{
-			_useHttps = https;
-			_url = null;
-			batch.Add( new( nameof( OdooUseHttps ), https ) );
-		}
+			ApplySetting( ref _useHttps, (bool?)https, nameof( OdooUseHttps ), clearUrl: true, batch: batch );
 		if( credentialTarget is not null )
-		{
-			if( !string.Equals( _credentialTarget, credentialTarget, StringComparison.Ordinal ) )
-			{
-				_user = null;
-				_pass = null;
-			}
-			_credentialTarget = credentialTarget;
-			batch.Add( new( nameof( OdooCredentialTarget ), credentialTarget ) );
-		}
-	}
-
-	private void SetBatch( ref string? field, string? value, string key, List<KeyValuePair<string, object?>> batch, bool clearUrl )
-	{
-		if( value is null )
-			return;
-		field = value;
-		if( clearUrl )
-			_url = null;
-		batch.Add( new( key, value ) );
+			UpdateCredentialTarget( credentialTarget, batch );
 	}
 }
 
@@ -225,130 +183,138 @@ public sealed record OdooLookupCache
 	{
 		token.ThrowIfCancellationRequested();
 		string machine = Environment.MachineName.ToLowerInvariant();
-		HpNode[]? nodes = null;
-		HpNode? myNode = null;
-		HpDirectory? root = null;
-		HpUser[]? users = null;
-		HpProperty[]? properties = null;
-		HpType[]? types = null;
-		HpCategory[]? categories = null;
-		HpEntryNameFilter[]? filters = null;
-		HpSetting[]? settings = null;
-		bool nodesRead = false;
-		bool settingsRead = false;
-		string? settingsError = null;
-
 		progress?.Report( "Loading workspace metadata (nodes, users, types, settings)…" );
-		await Task.WhenAll(
-			Load<HpNode>( value =>
-			{
-				nodes = value;
-				nodesRead = true;
-			}, token ),
-			TryAsync( async () =>
-			{
-				Result<HpDirectory[]> res = await Repository<HpDirectory>.ReadAsync( [ 1 ], token: token ).ConfigureAwait( false );
-				if( res.Ok )
-					root = res.Value?.FirstOrDefault();
-				else
-					HackLogger.Warn( "OdooLookup", $"Failed loading {HpDirectory.ModelName}(1): {res.Error}" );
-			}, token ),
-			Load<HpUser>( value => users = value, token ),
-			Load<HpProperty>( value => properties = value, token ),
-			Load<HpType>( value => types = value, token ),
-			Load<HpCategory>( value => categories = value, token ),
-			Load<HpEntryNameFilter>( value => filters = value, token ),
-			TryAsync(
-				async () =>
-				{
-					Result<HpSetting[]> res = await Repository<HpSetting>.SearchReadAsync( token: token ).ConfigureAwait( false );
-					if( res.Ok )
-					{
-						settings = res.Value;
-						settingsRead = true;
-					}
-					else
-					{
-						settingsError = res.Error ?? $"failed reading {HpSetting.ModelName}";
-						HackLogger.Error( "OdooLookup", $"Failed loading {HpSetting.ModelName}: {settingsError}" );
-					}
-				},
-				token,
-				onException: ex => settingsError = ex.Message ) ).ConfigureAwait( false );
 
+		Task<Result<HpNode[]>> nodesTask = LoadAllAsync<HpNode>( token );
+		Task<HpDirectory?> rootTask = LoadRootAsync( token );
+		Task<Result<HpUser[]>> usersTask = LoadAllAsync<HpUser>( token );
+		Task<Result<HpProperty[]>> propsTask = LoadAllAsync<HpProperty>( token );
+		Task<Result<HpType[]>> typesTask = LoadAllAsync<HpType>( token );
+		Task<Result<HpCategory[]>> catsTask = LoadAllAsync<HpCategory>( token );
+		Task<Result<HpEntryNameFilter[]>> filtersTask = LoadAllAsync<HpEntryNameFilter>( token );
+		Task<Result<HpSetting[]>> settingsTask = LoadAllAsync<HpSetting>( token, logAsError: true );
+
+		await Task.WhenAll( nodesTask, rootTask, usersTask, propsTask, typesTask, catsTask, filtersTask, settingsTask ).ConfigureAwait( false );
 		token.ThrowIfCancellationRequested();
-		myNode = nodes?.FirstOrDefault( node => string.Equals( node.name, machine, StringComparison.OrdinalIgnoreCase ) );
-		if( myNode is null && nodesRead )
-		{
-			progress?.Report( $"Registering workstation node '{machine}'…" );
-			await TryAsync( async () =>
-			{
-				HpNode created = new() { name = machine };
-				int createdId = await created.CreateAsync( token: token ).ConfigureAwait( false );
-				if( createdId != 0 )
-					myNode = await HpNode.GetRecordByIdAsync( createdId, token: token ).ConfigureAwait( false );
-			}, token ).ConfigureAwait( false );
-		}
+
+		Result<HpNode[]> nodesRes = nodesTask.Result;
+		HpNode[]? nodes = nodesRes.Ok ? nodesRes.Value : null;
+		HpNode? myNode = await ResolveOrRegisterNodeAsync( nodes, nodesRes.Ok, machine, progress, token ).ConfigureAwait( false );
+
+		HpUser[]? users = usersTask.Result.Value;
+		HpProperty[]? properties = propsTask.Result.Value;
+		HpType[]? types = typesTask.Result.Value;
+		HpCategory[]? categories = catsTask.Result.Value;
+		HpEntryNameFilter[]? filters = filtersTask.Result.Value;
+		Result<HpSetting[]> settingsRes = settingsTask.Result;
+		HpSetting[]? settings = settingsRes.Ok ? settingsRes.Value ?? [] : null;
 
 		HpSetting? Setting( string name ) => settings?.FirstOrDefault( s => s.name == name );
-		Dictionary<int, HpCategory> categoryById = MapBy( categories, c => c.id ?? 0 );
-		Dictionary<string, HpCategory> nameToCategory = MapBy( categories, c => c.name );
-
-		Dictionary<string, HpType> extToType = new( StringComparer.OrdinalIgnoreCase );
-		Dictionary<string, HpCategory> extToCat = new( StringComparer.OrdinalIgnoreCase );
-		if( types is not null )
-		{
-			foreach( HpType t in types )
-			{
-				if( Extension( t.file_ext ) is not { } ext )
-					continue;
-				extToType.TryAdd( ext, t );
-				if( t.cat_id?.id is int catId && categoryById.TryGetValue( catId, out HpCategory? cat ) )
-					extToCat.TryAdd( ext, cat );
-			}
-		}
-
-		string[] patterns = [ .. filters?.Select( f => f.name_regex ).OfType<string>() ?? [] ];
-		Regex? compiledFilter = BuildFilterRegex( patterns );
+		Dictionary<int, HpCategory> categoryById = MapBy( categories, static c => c.id ?? 0 );
+		var (extToType, extToCat) = BuildExtensionMaps( types, categoryById );
+		string[] patterns = [ .. filters?.Select( static f => f.name_regex ).OfType<string>() ?? [] ];
 
 		return new OdooLookupCache
 		{
 			HpNodes = nodes,
 			MyNode = myNode,
-			HpDirectoryRoot = root,
+			HpDirectoryRoot = rootTask.Result,
 			HpUsers = users,
 			HpProperties = properties,
 			HpTypes = types,
 			HpCategories = categories,
 			HpEntryNameFilters = filters,
-			HpSettings = settingsRead ? settings ?? [] : null,
-			SettingsError = settingsError,
-			RestrictTypes = !settingsRead ? null : Setting( PdmConstants.RestrictTypesKey )?.bool_value ?? true,
-			RestrictProperties = !settingsRead ? null : Setting( PdmConstants.RestrictPropKey )?.bool_value ?? true,
-			SwApi = !settingsRead ? null : Setting( PdmConstants.SwKeyName )?.char_value ?? "",
+			HpSettings = settings,
+			SettingsError = settingsRes.Ok ? null : settingsRes.Error ?? $"failed reading {HpSetting.ModelName}",
+			RestrictTypes = settings is null ? null : Setting( PdmConstants.RestrictTypesKey )?.bool_value ?? true,
+			RestrictProperties = settings is null ? null : Setting( PdmConstants.RestrictPropKey )?.bool_value ?? true,
+			SwApi = settings is null ? null : Setting( PdmConstants.SwKeyName )?.char_value ?? "",
 			MaxBatchSize = Setting( "max_batch_size" )?.int_value,
 			MaxConcurrency = Setting( "max_concurrency" )?.int_value,
 			EntryFilterPatterns = patterns,
-			EntryFilterRegex = compiledFilter,
-			IdToUser = MapBy( users, u => u.id ?? 0 ),
-			ExtToProp = MapBy( properties, p => p.name ?? "", StringComparer.OrdinalIgnoreCase ),
-			IdToProp = MapBy( properties, p => p.id ?? 0 ),
+			EntryFilterRegex = BuildFilterRegex( patterns ),
+			IdToUser = MapBy( users, static u => u.id ?? 0 ),
+			ExtToProp = MapBy( properties, static p => p.name ?? "", StringComparer.OrdinalIgnoreCase ),
+			IdToProp = MapBy( properties, static p => p.id ?? 0 ),
 			ExtToType = extToType,
 			ExtToCat = extToCat,
-			NameToCategory = nameToCategory.ToFrozenDictionary( StringComparer.Ordinal ),
+			NameToCategory = MapBy( categories, static c => c.name ).ToFrozenDictionary( StringComparer.Ordinal ),
 		};
 	}
 
-	/// <summary>Reads every <typeparamref name="T"/> record and hands it to <paramref name="assign"/>; a failure is logged as a warning.</summary>
-	private static Task Load<T>( Action<T[]?> assign, CancellationToken token ) where T : HpRecord<T>, IOdooModel<T>, new()
-		=> TryAsync( async () =>
+	private static async Task<TResult> TryLookupAsync<TResult>(
+		Func<Task<TResult>> load, Func<Exception, TResult> onError, CancellationToken token )
+	{
+		try
+		{
+			return await load().ConfigureAwait( false );
+		}
+		catch( OperationCanceledException ) when( token.IsCancellationRequested )
+		{
+			throw;
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "OdooLookup", $"Reference lookup failed: {ex.Message}", ex );
+			return onError( ex );
+		}
+	}
+
+	private static Task<Result<T[]>> LoadAllAsync<T>( CancellationToken token, bool logAsError = false )
+		where T : HpRecord<T>, IOdooModel<T>, new()
+		=> TryLookupAsync( async () =>
 		{
 			Result<T[]> res = await Repository<T>.SearchReadAsync( token: token ).ConfigureAwait( false );
+			if( !res.Ok )
+			{
+				string msg = $"Failed loading {T.ModelName}: {res.Error}";
+				if( logAsError )
+					HackLogger.Error( "OdooLookup", msg );
+				else
+					HackLogger.Warn( "OdooLookup", msg );
+			}
+			return res;
+		}, static ex => Result<T[]>.Fail( ex.Message ), token );
+
+	private static Task<HpDirectory?> LoadRootAsync( CancellationToken token )
+		=> TryLookupAsync( async () =>
+		{
+			Result<HpDirectory[]> res = await Repository<HpDirectory>.ReadAsync( [ 1 ], token: token ).ConfigureAwait( false );
 			if( res.Ok )
-				assign( res.Value );
-			else
-				HackLogger.Warn( "OdooLookup", $"Failed loading {T.ModelName}: {res.Error}" );
-		}, token );
+				return res.Value?.FirstOrDefault();
+			HackLogger.Warn( "OdooLookup", $"Failed loading {HpDirectory.ModelName}(1): {res.Error}" );
+			return null;
+		}, static _ => null, token );
+
+	private static Task<HpNode?> ResolveOrRegisterNodeAsync(
+		HpNode[]? nodes, bool nodesRead, string machine, IProgress<string>? progress, CancellationToken token )
+	{
+		HpNode? myNode = nodes?.FirstOrDefault( node => string.Equals( node.name, machine, StringComparison.OrdinalIgnoreCase ) );
+		if( myNode is not null || !nodesRead )
+			return Task.FromResult( myNode );
+		progress?.Report( $"Registering workstation node '{machine}'…" );
+		return TryLookupAsync( async () =>
+		{
+			int createdId = await new HpNode { name = machine }.CreateAsync( token: token ).ConfigureAwait( false );
+			return createdId != 0 ? await HpNode.GetRecordByIdAsync( createdId, token: token ).ConfigureAwait( false ) : null;
+		}, static _ => null, token );
+	}
+
+	private static (Dictionary<string, HpType> ExtToType, Dictionary<string, HpCategory> ExtToCat) BuildExtensionMaps(
+		HpType[]? types, Dictionary<int, HpCategory> categoryById )
+	{
+		Dictionary<string, HpType> extToType = new( StringComparer.OrdinalIgnoreCase );
+		Dictionary<string, HpCategory> extToCat = new( StringComparer.OrdinalIgnoreCase );
+		foreach( HpType t in types ?? [] )
+		{
+			if( Extension( t.file_ext ) is not { } ext )
+				continue;
+			extToType.TryAdd( ext, t );
+			if( t.cat_id?.id is int catId && categoryById.TryGetValue( catId, out HpCategory? cat ) )
+				extToCat.TryAdd( ext, cat );
+		}
+		return ( extToType, extToCat );
+	}
 
 	internal static Regex? BuildFilterRegex( string[]? patterns )
 	{
@@ -375,28 +341,8 @@ public sealed record OdooLookupCache
 			: new Regex( string.Join( "|", valid ), RegexOptions.IgnoreCase | RegexOptions.Compiled );
 	}
 
-	private static async Task TryAsync( Func<Task> action, CancellationToken token, Action<Exception>? onException = null )
-	{
-		try
-		{
-			await action().ConfigureAwait( false );
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
-			throw;
-		}
-		catch( Exception ex )
-		{
-			onException?.Invoke( ex );
-			HackLogger.Warn( "OdooLookup", $"Reference lookup failed: {ex.Message}", ex );
-		}
-	}
-
 	private static Dictionary<TKey, TValue> MapBy<TValue, TKey>(
-		IEnumerable<TValue>? records,
-		Func<TValue, TKey?> key,
-		IEqualityComparer<TKey>? comparer = null )
-		where TKey : notnull
+		IEnumerable<TValue>? records, Func<TValue, TKey?> key, IEqualityComparer<TKey>? comparer = null ) where TKey : notnull
 	{
 		Dictionary<TKey, TValue> map = new( comparer );
 		foreach( TValue record in records ?? [] )
@@ -430,11 +376,9 @@ public sealed class OdooDefaults
 	{
 		Connection = new OdooConnectionSettings( settingsProvider );
 		if( Instance is not null )
-		{
 			Instance.Settings = settingsProvider;
-			return;
-		}
-		Instance = this;
+		else
+			Instance = this;
 	}
 
 	public ISettingsProvider? Settings { get => Connection.Settings; set => Connection.Settings = value; }
@@ -454,16 +398,11 @@ public sealed class OdooDefaults
 	public int OdooId { get; set; }
 	public string? LoginError { get; private set; }
 
-	public ValueTask InitializeLoginAsync( CancellationToken token = default )
+	public async ValueTask InitializeLoginAsync( CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
 		if( OdooId != 0 )
-			return ValueTask.CompletedTask;
-		return InitializeLoginSlowAsync( token );
-	}
-
-	private async ValueTask InitializeLoginSlowAsync( CancellationToken token )
-	{
+			return;
 		await _loginGate.WaitAsync( token ).ConfigureAwait( false );
 		try
 		{

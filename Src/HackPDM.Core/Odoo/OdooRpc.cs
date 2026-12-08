@@ -62,18 +62,9 @@ public static class OdooRpc
 		if( OdooEndpoint.InsecureReason( Settings.OdooUrl, allowPlainHttp: !Settings.OdooUseHttps ) is { } insecure )
 			return Result<JsonElement>.Fail( insecure );
 
-		List<object?> rpcArgs = new( args.Count );
-		for( int i = 0; i < args.Count; i++ )
-			rpcArgs.Add( OdooValues.ToRpc( args[ i ] ) );
-
 		JsonRpcRequest request = new()
 		{
-			Params = new()
-			{
-				Service = service,
-				Method = method,
-				Args = rpcArgs,
-			},
+			Params = new() { Service = service, Method = method, Args = [ .. args.Select( OdooValues.ToRpc ) ] },
 		};
 
 		int maxAttempts = IsIdempotentCall( service, method, args ) ? 3 : 1;
@@ -177,23 +168,12 @@ public static class OdooRpc
 	}
 
 	public static Task<Result<IReadOnlyList<int>>> SearchAsync(
-		string model,
-		OdooDomain? domain = null,
-		int? limit = null,
-		int? timeoutMs = null,
-		CancellationToken token = default )
+		string model, OdooDomain? domain = null, int? limit = null, int? timeoutMs = null, CancellationToken token = default )
 		=> ExecuteAsync<IReadOnlyList<int>>(
-			model,
-			"search",
-			limit is null ? [ domain ?? OdooDomain.All ] : [ domain ?? OdooDomain.All, 0, limit ],
-			timeoutMs,
-			token );
+			model, "search", limit is null ? [ domain ?? OdooDomain.All ] : [ domain ?? OdooDomain.All, 0, limit ], timeoutMs, token );
 
 	public static Task<Result<int>> SearchCountAsync(
-		string model,
-		OdooDomain? domain = null,
-		int? timeoutMs = null,
-		CancellationToken token = default )
+		string model, OdooDomain? domain = null, int? timeoutMs = null, CancellationToken token = default )
 		=> ExecuteAsync<int>( model, "search_count", [ domain ?? OdooDomain.All ], timeoutMs, token );
 
 	public static T[] SliceChunk<T>( IReadOnlyList<T> source, int offset, int maxSize )
@@ -246,21 +226,17 @@ public static class OdooRpc
 	/// <summary>Joins the non-null <paramref name="pages"/> into one array, in order.</summary>
 	public static T[] Flatten<T>( T[]?[] pages )
 	{
-		int total = 0;
-		for( int i = 0; i < pages.Length; i++ )
-			total += pages[ i ]?.Length ?? 0;
+		int total = pages.Sum( static p => p?.Length ?? 0 );
 		if( total == 0 )
 			return [];
-
 		T[] all = new T[ total ];
 		int pos = 0;
-		for( int i = 0; i < pages.Length; i++ )
+		foreach( T[]? page in pages )
 		{
-			if( pages[ i ] is { Length: > 0 } page )
-			{
-				Array.Copy( page, 0, all, pos, page.Length );
-				pos += page.Length;
-			}
+			if( page is not { Length: > 0 } )
+				continue;
+			Array.Copy( page, 0, all, pos, page.Length );
+			pos += page.Length;
 		}
 		return all;
 	}
@@ -273,54 +249,35 @@ public static class OdooRpc
 		CancellationToken token = default )
 		=> ids.Count == 0
 			? ValueTask.FromResult( Result<IReadOnlyList<OdooRow>>.Success( [] ) )
-			: new ValueTask<Result<IReadOnlyList<OdooRow>>>( ExecuteAsync<IReadOnlyList<OdooRow>>( model, "read", [ ids, fields ?? [] ], timeoutMs, token ) );
+			: new( ExecuteAsync<IReadOnlyList<OdooRow>>( model, "read", [ ids, fields ?? [] ], timeoutMs, token ) );
 
 	public static Task<Result<IReadOnlyList<OdooRow>>> SearchReadAsync(
-		string model,
-		OdooDomain? domain = null,
-		IReadOnlyList<string>? fields = null,
-		int? limit = null,
-		int? timeoutMs = null,
-		CancellationToken token = default )
+		string model, OdooDomain? domain = null, IReadOnlyList<string>? fields = null,
+		int? limit = null, int? timeoutMs = null, CancellationToken token = default )
 		=> ExecuteAsync<IReadOnlyList<OdooRow>>(
-			model,
-			"search_read",
-			limit is null
-				? [ domain ?? OdooDomain.All, fields ?? [] ]
-				: [ domain ?? OdooDomain.All, fields ?? [], 0, limit ],
-			timeoutMs,
-			token );
+			model, "search_read",
+			limit is null ? [ domain ?? OdooDomain.All, fields ?? [] ] : [ domain ?? OdooDomain.All, fields ?? [], 0, limit ],
+			timeoutMs, token );
 
 	public static Task<Result<int>> CreateAsync(
-		string model,
-		IReadOnlyDictionary<string, object?> values,
-		int? timeoutMs = null,
-		CancellationToken token = default )
+		string model, IReadOnlyDictionary<string, object?> values, int? timeoutMs = null, CancellationToken token = default )
 		=> ExecuteAsync<int>( model, "create", [ values ], timeoutMs, token );
 
 	public static Task<Result<IReadOnlyList<int>>> CreateManyAsync(
-		string model,
-		IEnumerable<IReadOnlyDictionary<string, object?>> values,
-		int? timeoutMs = null,
-		CancellationToken token = default )
+		string model, IEnumerable<IReadOnlyDictionary<string, object?>> values,
+		int? timeoutMs = null, CancellationToken token = default )
 		=> ExecuteAsync<IReadOnlyList<int>>( model, "create", [ values.ToList() ], timeoutMs, token );
 
 	public static Task<Result<bool>> WriteAsync(
-		string model,
-		IReadOnlyList<int> ids,
-		IReadOnlyDictionary<string, object?> values,
-		int? timeoutMs = null,
-		CancellationToken token = default )
+		string model, IReadOnlyList<int> ids, IReadOnlyDictionary<string, object?> values,
+		int? timeoutMs = null, CancellationToken token = default )
 		=> ExecuteAsync<bool>( model, "write", [ ids, values ], timeoutMs, token );
 
 	public static ValueTask<Result<bool>> UnlinkAsync(
-		string model,
-		IReadOnlyList<int> ids,
-		int? timeoutMs = null,
-		CancellationToken token = default )
+		string model, IReadOnlyList<int> ids, int? timeoutMs = null, CancellationToken token = default )
 		=> ids.Count == 0
 			? ValueTask.FromResult( Result<bool>.Success( true ) )
-			: new ValueTask<Result<bool>>( ExecuteAsync<bool>( model, "unlink", [ ids ], timeoutMs, token ) );
+			: new( ExecuteAsync<bool>( model, "unlink", [ ids ], timeoutMs, token ) );
 
 	public static Task<Result<int>> CreateCommitAsync( int? timeoutMs = null, CancellationToken token = default )
 	{
@@ -332,46 +289,25 @@ public static class OdooRpc
 
 	internal static Result<T> Convert<T>( JsonElement json )
 	{
+		static Result<T> Ok<TVal>( TVal val ) => Result<T>.Success( Unsafe.As<TVal, T>( ref val ) );
 		try
 		{
 			if( typeof( T ) == typeof( JsonElement ) )
-				return Result<T>.Success( Unsafe.As<JsonElement, T>( ref json ) );
+				return Ok( json );
 			if( typeof( T ) == typeof( bool ) )
-			{
-				bool b = json.ValueKind == JsonValueKind.True;
-				return Result<T>.Success( Unsafe.As<bool, T>( ref b ) );
-			}
+				return Ok( json.ValueKind == JsonValueKind.True );
 			if( typeof( T ) == typeof( int ) )
-			{
-				int n = json.ValueKind == JsonValueKind.Number ? json.GetInt32() : 0;
-				return Result<T>.Success( Unsafe.As<int, T>( ref n ) );
-			}
+				return Ok( json.ValueKind == JsonValueKind.Number ? json.GetInt32() : 0 );
 			if( typeof( T ) == typeof( string ) )
-			{
-				string? s = json.ValueKind == JsonValueKind.String ? json.GetString() : null;
-				return Result<T>.Success( Unsafe.As<string?, T>( ref s )! );
-			}
+				return Ok( json.ValueKind == JsonValueKind.String ? json.GetString() : null );
 			if( typeof( T ) == typeof( IReadOnlyList<int> ) )
-			{
-				IReadOnlyList<int> ids = IntList( json );
-				return Result<T>.Success( Unsafe.As<IReadOnlyList<int>, T>( ref ids ) );
-			}
+				return Ok<IReadOnlyList<int>>( ReadInts( json ) );
 			if( typeof( T ) == typeof( IReadOnlyList<OdooRow> ) )
-			{
-				IReadOnlyList<OdooRow> rows = Rows( json );
-				return Result<T>.Success( Unsafe.As<IReadOnlyList<OdooRow>, T>( ref rows ) );
-			}
+				return Ok<IReadOnlyList<OdooRow>>( ReadRows( json ) );
 			if( typeof( T ) == typeof( OdooRow ) )
-			{
-				OdooRow? row = json.ValueKind == JsonValueKind.Object ? Row( json ) : null;
-				return Result<T>.Success( Unsafe.As<OdooRow?, T>( ref row )! );
-			}
+				return Ok( json.ValueKind == JsonValueKind.Object ? Row( json ) : null );
 			if( typeof( T ) == typeof( object ) )
-			{
-				object? obj = OdooValues.FromJson( json );
-				return Result<T>.Success( (T)obj! );
-			}
-
+				return Result<T>.Success( (T)OdooValues.FromJson( json )! );
 			return Result<T>.Fail( $"unsupported RPC result type {typeof( T ).Name}" );
 		}
 		catch( Exception e ) when( e is JsonException or InvalidOperationException or FormatException or InvalidCastException )
@@ -380,14 +316,11 @@ public static class OdooRpc
 		}
 	}
 
-	private static IReadOnlyList<int> IntList( JsonElement json )
+	private static IReadOnlyList<int> ReadInts( JsonElement json )
 	{
-		if( json.ValueKind != JsonValueKind.Array )
+		if( json.ValueKind != JsonValueKind.Array || json.GetArrayLength() == 0 )
 			return [];
-		int count = json.GetArrayLength();
-		if( count == 0 )
-			return [];
-		List<int> ids = new( count );
+		List<int> ids = new( json.GetArrayLength() );
 		foreach( JsonElement item in json.EnumerateArray() )
 		{
 			if( item.ValueKind == JsonValueKind.Number && item.TryGetInt32( out int id ) )
@@ -396,21 +329,10 @@ public static class OdooRpc
 		return ids;
 	}
 
-	private static IReadOnlyList<OdooRow> Rows( JsonElement json )
-	{
-		if( json.ValueKind != JsonValueKind.Array )
-			return [];
-		int count = json.GetArrayLength();
-		if( count == 0 )
-			return [];
-		List<OdooRow> rows = new( count );
-		foreach( JsonElement item in json.EnumerateArray() )
-		{
-			if( item.ValueKind == JsonValueKind.Object )
-				rows.Add( Row( item ) );
-		}
-		return rows;
-	}
+	private static IReadOnlyList<OdooRow> ReadRows( JsonElement json )
+		=> json.ValueKind != JsonValueKind.Array || json.GetArrayLength() == 0
+			? []
+			: [ .. json.EnumerateArray().Where( static e => e.ValueKind == JsonValueKind.Object ).Select( Row ) ];
 
 	private static OdooRow Row( JsonElement json )
 	{

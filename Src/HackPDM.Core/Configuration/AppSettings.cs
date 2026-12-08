@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -35,6 +34,7 @@ namespace HackPDM.Core.Configuration;
 [JsonSerializable( typeof( decimal? ) )]
 [JsonSerializable( typeof( string[] ) )]
 [JsonSerializable( typeof( JsonElement ) )]
+[JsonSerializable( typeof( JsonElement? ) )]
 [JsonSerializable( typeof( Dictionary<string, string> ) )]
 internal sealed partial class AppSettingsJsonContext : JsonSerializerContext;
 
@@ -122,100 +122,38 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 
 	public T? Get<T>( string key, T? defaultValue = default )
 	{
+		JsonElement value;
 		lock( _gate )
 		{
-			if( !_values.TryGetValue( key, out JsonElement value ) || value.ValueKind == JsonValueKind.Null )
+			if( !_values.TryGetValue( key, out value ) || value.ValueKind == JsonValueKind.Null )
 				return defaultValue;
-
-			if( typeof( T ) == typeof( JsonElement ) )
-			{
-				JsonElement cloned = value.Clone();
-				return Unsafe.As<JsonElement, T>( ref cloned );
-			}
-			if( typeof( T ) == typeof( JsonElement? ) )
-			{
-				JsonElement? cloned = value.Clone();
-				return Unsafe.As<JsonElement?, T?>( ref cloned );
-			}
-			if( typeof( T ) == typeof( string ) )
-			{
-				if( value.ValueKind != JsonValueKind.String )
-					return defaultValue;
-				string? s = value.GetString();
-				return Unsafe.As<string?, T?>( ref s );
-			}
-			if( typeof( T ) == typeof( bool ) || typeof( T ) == typeof( bool? ) )
-				return value.ValueKind is JsonValueKind.True or JsonValueKind.False ? FromValue<T, bool>( value.ValueKind == JsonValueKind.True ) : defaultValue;
-			if( typeof( T ) == typeof( int ) || typeof( T ) == typeof( int? ) )
-				return value.ValueKind == JsonValueKind.Number && value.TryGetInt32( out int i ) ? FromValue<T, int>( i ) : defaultValue;
-			if( typeof( T ) == typeof( long ) || typeof( T ) == typeof( long? ) )
-				return value.ValueKind == JsonValueKind.Number && value.TryGetInt64( out long l ) ? FromValue<T, long>( l ) : defaultValue;
-			if( typeof( T ) == typeof( float ) || typeof( T ) == typeof( float? ) )
-				return value.ValueKind == JsonValueKind.Number && value.TryGetSingle( out float f ) ? FromValue<T, float>( f ) : defaultValue;
-			if( typeof( T ) == typeof( double ) || typeof( T ) == typeof( double? ) )
-				return value.ValueKind == JsonValueKind.Number && value.TryGetDouble( out double d ) ? FromValue<T, double>( d ) : defaultValue;
-			if( typeof( T ) == typeof( decimal ) || typeof( T ) == typeof( decimal? ) )
-				return value.ValueKind == JsonValueKind.Number && value.TryGetDecimal( out decimal m ) ? FromValue<T, decimal>( m ) : defaultValue;
-
-			try
-			{
-				if( typeof( T ) == typeof( AppUiConfig ) )
-				{
-					AppUiConfig? ui = JsonSerializer.Deserialize( value, AppUiConfigJsonContext.Default.AppUiConfig );
-					return Unsafe.As<AppUiConfig?, T?>( ref ui );
-				}
-				if( AppSettingsJsonContext.Default.GetTypeInfo( typeof( T ) ) is JsonTypeInfo<T> typeInfo )
-					return JsonSerializer.Deserialize( value, typeInfo );
-				return defaultValue;
-			}
-			catch( Exception e ) when( e is JsonException or NotSupportedException or InvalidOperationException )
-			{
-				return defaultValue;
-			}
+		}
+		if( ResolveTypeInfo( typeof( T ) ) is not JsonTypeInfo<T> typeInfo )
+			return defaultValue;
+		try
+		{
+			return JsonSerializer.Deserialize( value, typeInfo );
+		}
+		catch( Exception e ) when( e is JsonException or NotSupportedException or InvalidOperationException )
+		{
+			return defaultValue;
 		}
 	}
 
 	public void Set<T>( string key, T value )
 	{
 		if( IsNullOrUndefined( value ) )
-		{
 			Remove( key );
-			return;
-		}
-		JsonElement element = SerializeToJsonElement( value );
-		long version;
-		lock( _gate )
-		{
-			_values[ key ] = element;
-			version = ++_stateVersion;
-			_dirtyChanges[ key ] = ( element, version );
-		}
-		FlushSnapshot( version );
+		else
+			CommitBatch( [ ( key, SerializeToJsonElement( value ) ) ] );
 	}
 
 	public void SetMany( IEnumerable<KeyValuePair<string, object?>> values )
 	{
 		ArgumentNullException.ThrowIfNull( values );
 		List<(string Key, JsonElement? Element)> updates = PrepareBatchUpdates( values );
-		if( updates.Count == 0 )
-			return;
-		long version = 0;
-		bool changed = false;
-		lock( _gate )
-		{
-			if( ApplyBatchUpdatesLocked( updates ) )
-			{
-				version = ++_stateVersion;
-				for( int i = 0; i < updates.Count; i++ )
-				{
-					var (k, el) = updates[ i ];
-					_dirtyChanges[ k ] = ( el, version );
-				}
-				changed = true;
-			}
-		}
-		if( changed )
-			FlushSnapshot( version );
+		if( updates.Count > 0 )
+			CommitBatch( updates );
 	}
 
 	public bool Contains( string key )
@@ -224,51 +162,47 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			return _values.ContainsKey( key );
 	}
 
-	public void Remove( string key )
-	{
-		long version = 0;
-		bool removed = false;
-		lock( _gate )
-		{
-			if( _values.Remove( key ) )
-			{
-				version = ++_stateVersion;
-				_dirtyChanges[ key ] = ( null, version );
-				removed = true;
-			}
-		}
-		if( removed )
-			FlushSnapshot( version );
-	}
+	public void Remove( string key ) => CommitBatch( [ ( key, null ) ] );
 
 	public int ImportMissing( IEnumerable<KeyValuePair<string, object?>> values )
 	{
-		int added = 0;
+		List<(string Key, JsonElement? Element)>? added = null;
 		long version = 0;
 		lock( _gate )
 		{
-			List<(string Key, JsonElement Element)>? addedPairs = null;
 			foreach( var (key, value) in values )
 			{
-				if( value is null || _values.ContainsKey( key ) )
+				if( value is null || _values.ContainsKey( key ) || !TryToJsonElement( value, out JsonElement element ) )
 					continue;
-				if( TryToJsonElement( value, out JsonElement element ) )
-				{
-					_values[ key ] = element;
-					( addedPairs ??= [] ).Add( ( key, element ) );
-					added++;
-				}
+				_values[ key ] = element;
+				( added ??= [] ).Add( ( key, element ) );
 			}
-			if( added > 0 )
-			{
-				version = ++_stateVersion;
-				foreach( var (k, el) in addedPairs! )
-					_dirtyChanges[ k ] = ( el, version );
-			}
+			if( added is not null )
+				version = RecordDirtyLocked( added );
 		}
-		if( added > 0 )
+		if( version > 0 )
 			FlushSnapshot( version );
-		return added;
+		return added?.Count ?? 0;
+	}
+
+	private void CommitBatch( List<(string Key, JsonElement? Element)> updates )
+	{
+		long version = 0;
+		lock( _gate )
+		{
+			if( ApplyBatchUpdatesLocked( updates ) )
+				version = RecordDirtyLocked( updates );
+		}
+		if( version > 0 )
+			FlushSnapshot( version );
+	}
+
+	private long RecordDirtyLocked( List<(string Key, JsonElement? Element)> updates )
+	{
+		long version = ++_stateVersion;
+		foreach( var (k, el) in updates )
+			_dirtyChanges[ k ] = ( el, version );
+		return version;
 	}
 
 	private void FlushSnapshot( long version )
@@ -277,23 +211,18 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			ErrorOccurred?.Invoke( error );
 	}
 
+	private static JsonTypeInfo? ResolveTypeInfo( Type type )
+		=> AppSettingsJsonContext.Default.GetTypeInfo( type )
+			?? AppUiConfigJsonContext.Default.GetTypeInfo( type );
+
 	private static bool IsNullOrUndefined<T>( [NotNullWhen( false )] T value )
 		=> value is null || ( value is JsonElement je && je.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined );
-
-	/// <summary>Returns <paramref name="value"/> as <typeparamref name="T"/>, which is either <typeparamref name="TValue"/> or its nullable form.</summary>
-	private static T? FromValue<T, TValue>( TValue value ) where TValue : struct
-	{
-		if( typeof( T ) == typeof( TValue ) )
-			return Unsafe.As<TValue, T>( ref value );
-		TValue? nullable = value;
-		return Unsafe.As<TValue?, T?>( ref nullable );
-	}
 
 	private static JsonElement SerializeToJsonElement<T>( T value )
 	{
 		if( TryToJsonElement( value!, out JsonElement element ) )
 			return element;
-		if( AppSettingsJsonContext.Default.GetTypeInfo( typeof( T ) ) is not JsonTypeInfo<T> typeInfo )
+		if( ResolveTypeInfo( typeof( T ) ) is not JsonTypeInfo<T> typeInfo )
 			throw new NotSupportedException( $"Settings type '{typeof( T ).Name}' is not supported without reflection." );
 		return JsonSerializer.SerializeToElement( value, typeInfo );
 	}
@@ -318,9 +247,8 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	private bool ApplyBatchUpdatesLocked( List<(string Key, JsonElement? Element)> updates )
 	{
 		bool changed = false;
-		for( int i = 0; i < updates.Count; i++ )
+		foreach( var (key, element) in updates )
 		{
-			var (key, element) = updates[ i ];
 			if( element is { } value )
 			{
 				_values[ key ] = value;
@@ -336,26 +264,17 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 
 	private static bool TryToJsonElement( object value, out JsonElement element )
 	{
-		switch( value )
+		if( value is JsonElement je )
 		{
-			case JsonElement je:
-				if( je.ValueKind == JsonValueKind.Undefined )
-				{
-					element = default;
-					return false;
-				}
-				element = je.Clone();
-				return true;
-			case float f when !float.IsFinite( f ):
-			case double d when !double.IsFinite( d ):
-				element = default;
-				return false;
-			case AppUiConfig ui:
-				element = JsonSerializer.SerializeToElement( ui, AppUiConfigJsonContext.Default.AppUiConfig );
-				return true;
+			element = je.ValueKind == JsonValueKind.Undefined ? default : je.Clone();
+			return je.ValueKind != JsonValueKind.Undefined;
 		}
-		// Every other supported value (primitives, DateTime/Offset, Guid, string[], Dictionary<string, string>) is in the source-generated context.
-		if( AppSettingsJsonContext.Default.GetTypeInfo( value.GetType() ) is { } typeInfo )
+		if( ( value is float f && !float.IsFinite( f ) ) || ( value is double d && !double.IsFinite( d ) ) )
+		{
+			element = default;
+			return false;
+		}
+		if( ResolveTypeInfo( value.GetType() ) is { } typeInfo )
 		{
 			element = JsonSerializer.SerializeToElement( value, typeInfo );
 			return true;
@@ -365,23 +284,20 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	}
 
 	private static Dictionary<string, JsonElement> Load(
-		string filePath,
-		List<string> errors,
-		out bool writeProtected,
-		out FileStamp diskStamp )
+		string filePath, List<string> errors, out bool writeProtected, out FileStamp diskStamp )
 	{
 		writeProtected = false;
 		diskStamp = GetFileStamp( filePath );
 		if( File.Exists( filePath ) )
 		{
-			if( TryReadJsonObject( filePath, out Dictionary<string, JsonElement>? values, out Exception? error, out _ ) )
-				return values!;
+			var (values, error, _) = ReadJsonObject( filePath );
+			if( values is not null )
+				return values;
 
 			string msg = $"Settings file '{filePath}' could not be read ({error!.Message}); starting with defaults.";
 			errors.Add( msg );
 			HackLogger.Warn( "Settings", msg, error );
-			bool backedUp = AtomicFileStore.TryBackUp( filePath ) is not null || AtomicFileStore.HasBackup( filePath );
-			if( !backedUp && File.Exists( filePath ) )
+			if( !EnsureBackedUp( filePath ) && File.Exists( filePath ) )
 			{
 				writeProtected = true;
 				HackLogger.Warn( "Settings", $"Protecting unreadable settings file '{filePath}' from overwrite because no backup could be created." );
@@ -390,14 +306,15 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		return new( StringComparer.Ordinal );
 	}
 
+	private static bool EnsureBackedUp( string filePath )
+		=> AtomicFileStore.TryBackUp( filePath ) is not null || AtomicFileStore.HasBackup( filePath );
+
 	private static FileStamp GetFileStamp( string filePath )
 	{
 		try
 		{
 			FileInfo info = new( filePath );
-			return info.Exists
-				? new FileStamp( true, info.Length, info.LastWriteTimeUtc.Ticks )
-				: default;
+			return info.Exists ? new FileStamp( true, info.Length, info.LastWriteTimeUtc.Ticks ) : default;
 		}
 		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
 		{
@@ -405,15 +322,9 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		}
 	}
 
-	private static bool TryReadJsonObject(
-		string filePath,
-		out Dictionary<string, JsonElement>? values,
-		out Exception? error,
-		out bool isCorruptJson )
+	private static (Dictionary<string, JsonElement>? Values, Exception? Error, bool IsCorruptJson) ReadJsonObject(
+		string filePath )
 	{
-		values = null;
-		error = null;
-		isCorruptJson = false;
 		try
 		{
 			using FileStream stream = File.OpenRead( filePath );
@@ -424,41 +335,34 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			Dictionary<string, JsonElement> parsed = new( StringComparer.Ordinal );
 			foreach( JsonProperty prop in doc.RootElement.EnumerateObject() )
 				parsed[ prop.Name ] = prop.Value.Clone();
-			values = parsed;
-			return true;
+			return ( parsed, null, false );
 		}
 		catch( JsonException e )
 		{
-			error = e;
-			isCorruptJson = true;
-			return false;
+			return ( null, e, true );
 		}
 		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
 		{
-			error = e;
-			return false;
+			return ( null, e, false );
 		}
 	}
 
 	private (long Version, byte[] Payload) SnapshotCurrentLocked()
 	{
-		long version = _stateVersion;
-		string[] keys = new string[ _values.Count ];
-		_values.Keys.CopyTo( keys, 0 );
+		string[] keys = [ .. _values.Keys ];
 		Array.Sort( keys, StringComparer.Ordinal );
 		using MemoryStream memory = new( Math.Max( 256, keys.Length * 48 ) );
 		using( Utf8JsonWriter writer = new( memory, IndentedWriterOptions ) )
 		{
 			writer.WriteStartObject();
-			for( int i = 0; i < keys.Length; i++ )
+			foreach( string k in keys )
 			{
-				string k = keys[ i ];
 				writer.WritePropertyName( k );
 				_values[ k ].WriteTo( writer );
 			}
 			writer.WriteEndObject();
 		}
-		return ( version, memory.ToArray() );
+		return ( _stateVersion, memory.ToArray() );
 	}
 
 	private static string GetCanonicalPath( string filePath )
@@ -467,7 +371,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		{
 			return Path.GetFullPath( filePath );
 		}
-		catch( Exception )
+		catch
 		{
 			return filePath;
 		}
@@ -480,14 +384,9 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		Mutex? mutex = null;
 		try
 		{
-			string normalized = OperatingSystem.IsWindows()
-				? canonicalPath.ToUpperInvariant()
-				: canonicalPath;
-			byte[] hashBytes = SHA256.HashData( Encoding.UTF8.GetBytes( normalized ) );
-			string hash = Convert.ToHexString( hashBytes );
-			string mutexName = OperatingSystem.IsWindows()
-				? $"Local\\HackPDM_Settings_{hash}"
-				: $"HackPDM_Settings_{hash}";
+			string normalized = OperatingSystem.IsWindows() ? canonicalPath.ToUpperInvariant() : canonicalPath;
+			string hash = Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( normalized ) ) );
+			string mutexName = OperatingSystem.IsWindows() ? $"Local\\HackPDM_Settings_{hash}" : $"HackPDM_Settings_{hash}";
 			mutex = new Mutex( initiallyOwned: false, name: mutexName );
 			try
 			{
@@ -520,7 +419,6 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		{
 			if( _writtenVersion >= version )
 				return null;
-
 			if( _unreadableFileProtected && File.Exists( FilePath ) )
 				return RecordUnreadableProtectionError();
 
@@ -529,41 +427,13 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 				return RecordWriteError( lockTimeout );
 			try
 			{
-				FileStamp currentStamp = GetFileStamp( FilePath );
-				long currentEpoch = Volatile.Read( ref _syncState.WriteEpoch );
-				if( currentStamp.Exists && ( currentStamp != _lastDiskStamp || currentEpoch != _lastSyncEpoch ) )
-				{
-					if( TryReadJsonObject( FilePath, out Dictionary<string, JsonElement>? externalValues, out Exception? readError, out bool isCorruptJson ) )
-					{
-						lock( _gate )
-						{
-							_values.Clear();
-							foreach( var (k, el) in externalValues! )
-								_values[ k ] = el;
-							foreach( var (k, dirty) in _dirtyChanges )
-							{
-								if( dirty.Element is { } el )
-									_values[ k ] = el;
-								else
-									_values.Remove( k );
-							}
-						}
-					}
-					else if( !isCorruptJson && readError is not null )
-					{
-						return RecordWriteError( readError );
-					}
-					else if( isCorruptJson && AtomicFileStore.TryBackUp( FilePath ) is null && !AtomicFileStore.HasBackup( FilePath ) )
-					{
-						_unreadableFileProtected = true;
-						return RecordUnreadableProtectionError();
-					}
-				}
+				if( SyncExternalChanges() is { } syncError )
+					return syncError;
 
 				long snapVersion;
 				byte[] payload;
 				lock( _gate )
-					(snapVersion, payload) = SnapshotCurrentLocked();
+					( snapVersion, payload ) = SnapshotCurrentLocked();
 
 				string? error = WritePayloadSync( payload );
 				if( error is null )
@@ -571,38 +441,13 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 					_lastDiskStamp = GetFileStamp( FilePath );
 					_lastSyncEpoch = Interlocked.Increment( ref _syncState.WriteEpoch );
 					_writtenVersion = snapVersion;
-					lock( _gate )
-					{
-						if( _dirtyChanges.Count > 0 )
-						{
-							List<string>? cleared = null;
-							foreach( var (k, dirty) in _dirtyChanges )
-							{
-								if( dirty.Version <= snapVersion )
-									( cleared ??= [] ).Add( k );
-							}
-							if( cleared is not null )
-							{
-								foreach( string k in cleared )
-									_dirtyChanges.Remove( k );
-							}
-						}
-					}
+					ClearFlushedDirty( snapVersion );
 				}
 				return error;
 			}
 			finally
 			{
-				if( crossProcessMutex is not null && mutexOwned )
-				{
-					try
-					{
-						crossProcessMutex.ReleaseMutex();
-					}
-					catch( ApplicationException )
-					{
-					}
-				}
+				ReleaseMutexSafe( crossProcessMutex, mutexOwned );
 			}
 		}
 		finally
@@ -611,21 +456,75 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		}
 	}
 
-	private string? RecordUnreadableProtectionError()
+	private string? SyncExternalChanges()
 	{
-		if( Interlocked.Exchange( ref _unreadableErrorRecorded, 1 ) != 0 )
+		FileStamp currentStamp = GetFileStamp( FilePath );
+		long currentEpoch = Volatile.Read( ref _syncState.WriteEpoch );
+		if( !currentStamp.Exists || ( currentStamp == _lastDiskStamp && currentEpoch == _lastSyncEpoch ) )
 			return null;
-		string msg = $"Settings file '{FilePath}' is unreadable and could not be backed up; refusing to overwrite.";
-		lock( _gate )
-			_errors.Add( msg );
-		HackLogger.Warn( "Settings", msg );
-		return msg;
+
+		var (externalValues, readError, isCorruptJson) = ReadJsonObject( FilePath );
+		if( externalValues is not null )
+		{
+			MergeExternalLocked( externalValues );
+			return null;
+		}
+		if( !isCorruptJson && readError is not null )
+			return RecordWriteError( readError );
+		if( isCorruptJson && !EnsureBackedUp( FilePath ) )
+		{
+			_unreadableFileProtected = true;
+			return RecordUnreadableProtectionError();
+		}
+		return null;
 	}
+
+	private void MergeExternalLocked( Dictionary<string, JsonElement> externalValues )
+	{
+		lock( _gate )
+		{
+			_values.Clear();
+			foreach( var (k, el) in externalValues )
+				_values[ k ] = el;
+			foreach( var (k, dirty) in _dirtyChanges )
+			{
+				if( dirty.Element is { } el )
+					_values[ k ] = el;
+				else
+					_values.Remove( k );
+			}
+		}
+	}
+
+	private void ClearFlushedDirty( long snapVersion )
+	{
+		lock( _gate )
+		{
+			foreach( string k in _dirtyChanges.Where( kv => kv.Value.Version <= snapVersion ).Select( kv => kv.Key ).ToArray() )
+				_dirtyChanges.Remove( k );
+		}
+	}
+
+	private static void ReleaseMutexSafe( Mutex? mutex, bool owned )
+	{
+		if( mutex is null || !owned )
+			return;
+		try
+		{
+			mutex.ReleaseMutex();
+		}
+		catch( ApplicationException )
+		{
+		}
+	}
+
+	private string? RecordUnreadableProtectionError()
+		=> Interlocked.Exchange( ref _unreadableErrorRecorded, 1 ) != 0
+			? null
+			: RecordError( $"Settings file '{FilePath}' is unreadable and could not be backed up; refusing to overwrite." );
 
 	private string? WritePayloadSync( byte[] payload )
 	{
-		if( _unreadableFileProtected && File.Exists( FilePath ) )
-			return RecordUnreadableProtectionError();
 		try
 		{
 			AtomicFileStore.WriteAtomic( FilePath, payload, flushToDisk: true );
@@ -638,11 +537,16 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	}
 
 	private string RecordWriteError( Exception e )
+		=> RecordError( $"Settings could not be saved to '{FilePath}': {e.Message}", e );
+
+	private string RecordError( string msg, Exception? ex = null )
 	{
-		string msg = $"Settings could not be saved to '{FilePath}': {e.Message}";
 		lock( _gate )
 			_errors.Add( msg );
-		HackLogger.Error( "Settings", msg, e );
+		if( ex is not null )
+			HackLogger.Error( "Settings", msg, ex );
+		else
+			HackLogger.Warn( "Settings", msg );
 		return msg;
 	}
 }

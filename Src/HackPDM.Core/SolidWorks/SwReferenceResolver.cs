@@ -129,17 +129,11 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 				bool last = i == segments.Length - 1;
 				if( !Directory.Exists( current ) )
 					return null;
-				string? match = null;
-				foreach( string entry in last
+				IEnumerable<string> entries = last
 					? Directory.EnumerateFiles( current, segment, CaseInsensitiveSimple )
-					: Directory.EnumerateDirectories( current, segment, CaseInsensitiveSimple ) )
-				{
-					if( Path.GetFileName( entry ).Equals( segment, StringComparison.OrdinalIgnoreCase ) )
-					{
-						match = entry;
-						break;
-					}
-				}
+					: Directory.EnumerateDirectories( current, segment, CaseInsensitiveSimple );
+				string? match = entries.FirstOrDefault(
+					e => Path.GetFileName( e ).Equals( segment, StringComparison.OrdinalIgnoreCase ) );
 				if( match is null )
 					return null;
 				current = match;
@@ -161,20 +155,10 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 			return null;
 		if( candidates.Count == 1 )
 			return candidates[ 0 ];
-
-		string best = candidates[ 0 ];
-		int bestScore = SharedParentFolders( Segments( best ), storedSegments );
-		for( int i = 1; i < candidates.Count; i++ )
-		{
-			string candidate = candidates[ i ];
-			int score = SharedParentFolders( Segments( candidate ), storedSegments );
-			if( score > bestScore || ( score == bestScore && StringComparer.Ordinal.Compare( candidate, best ) < 0 ) )
-			{
-				best = candidate;
-				bestScore = score;
-			}
-		}
-		return best;
+		return candidates
+			.OrderByDescending( c => SharedParentFolders( Segments( c ), storedSegments ) )
+			.ThenBy( c => c, StringComparer.Ordinal )
+			.First();
 	}
 
 	private Dictionary<string, List<string>> GetOrBuildIndex( string root, CancellationToken token )
