@@ -1,64 +1,63 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
-using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
+using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Graph;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.FileManager;
+using HackPDM.Infrastructure;
+using HackPDM.Storage;
 
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
 
+using Windows.Foundation;
 using Windows.System;
 
 namespace HackPDM.Graph;
 
 /// <summary>
-/// Folders on the left, the files of the selected folder in the middle (several can be selected) and
-/// the dependency graph of the selected files on the right: what they use (children, the selected files
-/// on the left), what uses them (parents, on the right) or both (in the middle). Double-click a file in
-/// the graph to show the graph around it.
+/// Dependency graph workspace with folder tree, multi-select file list, interactive graph canvas,
+/// and docked file-details drawer.
 /// </summary>
 public sealed partial class DependencyGraphView : Page
 {
 	private const double DetailPanelSpace = 336;
+	private const double MinPaneWidth = 180;
+	private const double MaxPaneWidth = 480;
+	private const string LogCategory = nameof( NavigatePageMenu.DependencyGraph );
 
-	public DependencyGraphViewModel ViewModel { get; } = new( AppComposition.EntryDetails, new PreviewImageLoader(), AppComposition.FileManagerState );
+	private static readonly string[] DetailTabHeaders = [ "History", "Where Used", "Dependents", "Properties", "Info" ];
+
+	public DependencyGraphViewModel ViewModel { get; } =
+		new( AppComposition.EntryDetails, new PreviewImageLoader(), AppComposition.FileManagerState );
 
 	private readonly CancellationTokenSource _leaveCts = new();
 	private bool _quietSelection;
 	private bool _themeSubscribed;
-	private bool _suppressDetailTabLoad;
 	private bool _left;
 	private GraphDetailTab _selectedDetailTab = GraphDetailTab.History;
 	private TreeViewNode? _selectedFolderNode;
-	private TreeData? _selectedFolderData;
-	private Flyout? _limitsFlyout;
-	private NumberBox? _depthBox;
-	private NumberBox? _breadthBox;
-	private NumberBox? _branchDepthBox;
-	private bool _syncingLimits;
 
-	private TreeViewNode? CurrentSelectedFolderNode => _selectedFolderNode ?? FolderTree.SelectedNode;
+	private TreeView FolderTree => GraphFoldersCard.Tree;
 
 	public DependencyGraphView()
 	{
 		InitializeComponent();
+		GraphFoldersCard.BreadcrumbTarget = ViewModel.BreadcrumbPath;
+
 		GraphTheme initialTheme = AppComposition.Theme.GraphTheme;
 		Graph.Theme = initialTheme;
 		ViewModel.SetCurrentTheme( initialTheme );
-		GraphBranchLinesToggle.IsChecked = AppComposition.Theme.ShowTreeBranchLines;
+		ViewModel.SetSelectedDetailTab( _selectedDetailTab, reloadIfOpen: false );
 		ToggleFoldersPaneBtn.IsChecked = UIStorage.WorkspaceLayout.ShowGraphFoldersPane;
 		ToggleFilesPaneBtn.IsChecked = UIStorage.WorkspaceLayout.ShowGraphFilesPane;
 		ApplyGraphPaneLayout();
@@ -66,163 +65,79 @@ public sealed partial class DependencyGraphView : Page
 		Unloaded += OnUnloaded;
 		ViewModel.GraphArranged += OnGraphArranged;
 		ViewModel.SelectEntryInListRequested += OnSelectEntryInListRequested;
-		ViewModel.ClearEntryListSelectionRequested += OnClearEntryListSelectionRequested;
+		ViewModel.ClearEntryListSelectionRequested += () => SetEntrySelectionQuietly( [] );
 		ViewModel.ZoomRequested += factor => Graph.ZoomBy( factor );
 		ViewModel.FitRequested += () => Graph.Fit();
 
-		FolderTree.SelectionChanged += ( _, args ) =>
-		{
-			if( SelectedNodeFromArgs( args ) is not { } node || ReferenceEquals( node, _selectedFolderNode ) )
-				return;
-			SyncFolderSelection( node );
-			ViewModel.PendingLoad = ViewModel.LoadEntriesAsync( node.LinkedData.DirectoryId, debounce: true );
-		};
-		FolderTree.Expanding += ( _, e ) =>
-		{
-			e.Node?.LinkedData.NotifyBranchChanged();
-			TreeBranchGuides.RefreshTree( FolderTree, selectedNode: CurrentSelectedFolderNode, updateSelection: true );
-		};
-		FolderTree.Collapsed += ( _, e ) =>
-		{
-			e.Node?.LinkedData.NotifyBranchChanged();
-			TreeBranchGuides.RefreshTree( FolderTree, selectedNode: CurrentSelectedFolderNode, updateSelection: true );
-		};
+		FolderTree.SelectionChanged += OnFolderSelectionChanged;
 		FolderBreadcrumb.ItemClicked += FolderBreadcrumb_ItemClicked;
 		EntryList.SelectionChanged += ( _, _ ) => OnEntrySelectionChanged();
 		SelectAll.Checked += ( _, _ ) => SetAllSelected( true );
 		SelectAll.Unchecked += ( _, _ ) => SetAllSelected( false );
 		Graph.ZoomChanged += ViewModel.UpdateZoom;
-		Graph.NodeSelected += node =>
-		{
-			ViewModel.UpdateStatus( node );
-			_ = ShowDetailsSafeAsync( node );
-		};
+		Graph.NodeSelected += OnGraphNodeSelected;
 		Graph.NodeInvoked += ViewModel.FocusNode;
 		Graph.NodeContextRequested += OnGraphContextRequested;
-
-		ViewModel.SetSelectedDetailTab( _selectedDetailTab, reloadIfOpen: false );
 
 		KeyboardAccelerator escape = new() { Key = VirtualKey.Escape };
 		escape.Invoked += ( _, e ) =>
 		{
-			if( ViewModel.IsDetailsOpen )
-			{
-				e.Handled = true;
-				ViewModel.CloseDetails();
-			}
+			if( !ViewModel.IsDetailsOpen )
+				return;
+			e.Handled = true;
+			ViewModel.CloseDetails();
 		};
 		KeyboardAccelerators.Add( escape );
 	}
 
-	/// <summary>Which dependencies the switch asks for.</summary>
+	// ------------------------------------------------------------------ smoke test / public surface
+
 	public GraphDirection Direction => ViewModel.Direction;
-
-	/// <summary>The graph on screen (the smoke tests read it).</summary>
 	internal NodeGraphView GraphView => Graph;
-
-	/// <summary>The files listed for the selected folder.</summary>
 	internal IReadOnlyList<GraphEntryItem> Entries => ViewModel.Entries;
-
-	/// <summary>The folder tree (the smoke tests pick folders in it).</summary>
 	internal TreeView Folders => FolderTree;
-
-	/// <summary>Opens <paramref name="node"/>'s folder (the smoke tests).</summary>
-	internal Task OpenFolderAsync( TreeViewNode node )
-	{
-		SyncFolderSelection( node );
-		node.LinkedData.EnsureVisible( FolderTree );
-		FolderTree.SelectedNode = node;
-		return ViewModel.PendingLoad = ViewModel.LoadEntriesAsync( node.LinkedData.DirectoryId );
-	}
-
-	/// <summary>Selects the listed files named <paramref name="names"/> (the smoke tests).</summary>
-	internal void SelectEntries( params string[] names )
-	{
-		EntryList.SelectedItems.Clear();
-		foreach( object item in EntryList.Items )
-			if( item is GraphEntryItem e && names.Contains( e.Name, StringComparer.OrdinalIgnoreCase ) )
-				EntryList.SelectedItems.Add( item );
-	}
-
-	/// <summary>Ticks or clears "Select all" (the smoke tests).</summary>
-	internal void SetSelectAll( bool selected ) => SelectAll.IsChecked = selected;
-
-	/// <summary>Flips the Children / Parents / Both switch (the smoke tests).</summary>
-	internal void SetDirection( GraphDirection direction ) => ViewModel.Direction = direction;
-
-	/// <summary>The files the graph was last drawn around.</summary>
 	internal IReadOnlyList<int> Roots => ViewModel.Roots;
-
-	/// <summary>The load in progress (the smoke tests wait on it).</summary>
 	internal Task? PendingLoad => ViewModel.PendingLoad;
-
-	/// <summary>Closes the details panel, as its close button does (the smoke tests).</summary>
-	internal void CloseDetailsForTest() => ViewModel.CloseDetails();
-
-	/// <summary>Whether the details panel is open (the smoke tests).</summary>
 	internal bool DetailsOpen => ViewModel.IsDetailsOpen;
-
-	/// <summary>The details load in progress (the smoke tests wait on it).</summary>
 	internal Task? DetailsLoad => ViewModel.DetailsLoad;
-
-	/// <summary>The info card's lines (the smoke tests).</summary>
 	internal string DetailsText => ViewModel.DetailsText;
-
-	/// <summary>Detail tables read by smoke tests.</summary>
 	internal RangeObservableCollection<HistoryRow> HistoryRows => ViewModel.HistoryRows;
 	internal RangeObservableCollection<ParentRow> ParentRows => ViewModel.ParentRows;
 	internal RangeObservableCollection<ChildrenRow> ChildRows => ViewModel.ChildRows;
 
-	/// <summary>Shows a detail tab ("History", "Where Used", "Dependents", "Properties", "Info") (the smoke tests).</summary>
+	internal Task OpenFolderAsync( TreeViewNode node )
+		=> SelectFolderAndLoadAsync( node, ensureVisible: true, syncTreeSelection: true, debounce: false );
+
+	internal void SelectEntries( params string[] names )
+	{
+		EntryList.SelectedItems.Clear();
+		foreach( object item in EntryList.Items )
+		{
+			if( item is GraphEntryItem e && names.Contains( e.Name, StringComparer.OrdinalIgnoreCase ) )
+				EntryList.SelectedItems.Add( item );
+		}
+	}
+
+	internal void SetSelectAll( bool selected ) => SelectAll.IsChecked = selected;
+	internal void SetDirection( GraphDirection direction ) => ViewModel.Direction = direction;
+	internal void CloseDetailsForTest() => ViewModel.CloseDetails();
+
 	internal void ShowDetailTab( string header )
 	{
-		GraphDetailTab tab = header switch
-		{
-			"Where Used" => GraphDetailTab.WhereUsed,
-			"Dependents" => GraphDetailTab.Dependents,
-			"Properties" => GraphDetailTab.Properties,
-			"Info" => GraphDetailTab.Info,
-			_ => GraphDetailTab.History,
-		};
+		GraphDetailTab tab = ResolveDetailTab( header: header );
 		_selectedDetailTab = tab;
-		if( DetailTabs is { } tabs && tabs.TabItems.OfType<TabViewItem>().FirstOrDefault( t => t.Header as string == header ) is { } item )
-			tabs.SelectedItem = item;
-		else
-			ViewModel.SetSelectedDetailTab( tab, reloadIfOpen: ViewModel.IsDetailsOpen );
+		if( DetailTabs is { } tabs && tabs.SelectTabByHeader( header ) )
+			return;
+		ViewModel.SetSelectedDetailTab( tab, reloadIfOpen: ViewModel.IsDetailsOpen );
 	}
 
-	private void DetailTabs_Loaded( object sender, RoutedEventArgs e )
-	{
-		if( DetailTabs is not { } tabs )
-			return;
-		_suppressDetailTabLoad = true;
-		try
-		{
-			int idx = (int)_selectedDetailTab;
-			if( idx >= 0 && idx < tabs.TabItems.Count && tabs.SelectedIndex != idx )
-				tabs.SelectedIndex = idx;
-		}
-		finally
-		{
-			_suppressDetailTabLoad = false;
-		}
-	}
-
-	private void DetailTabs_SelectionChanged( object sender, SelectionChangedEventArgs e )
-	{
-		if( DetailTabs?.SelectedItem is not TabViewItem item )
-			return;
-		GraphDetailTab tab = ResolveDetailTab( item );
-		_selectedDetailTab = tab;
-		if( !_suppressDetailTabLoad )
-			ViewModel.SetSelectedDetailTab( tab );
-	}
+	// ------------------------------------------------------------------ lifecycle
 
 	protected override void OnNavigatedTo( NavigationEventArgs e )
 	{
 		base.OnNavigatedTo( e );
 		_left = false;
-		SubscribeTheme();
+		SetThemeSubscription( true );
 		Loaded -= OnLoaded;
 		Loaded += OnLoaded;
 	}
@@ -242,43 +157,33 @@ public sealed partial class DependencyGraphView : Page
 		_left = true;
 		Loaded -= OnLoaded;
 		Unloaded -= OnUnloaded;
-		UnsubscribeTheme();
+		SetThemeSubscription( false );
 		Graph.CancelPendingRenders();
 		ViewModel.SaveNavigationState( _selectedFolderNode?.LinkedData.FullPath );
 		ViewModel.GraphArranged -= OnGraphArranged;
 		ViewModel.SelectEntryInListRequested -= OnSelectEntryInListRequested;
-		ViewModel.ClearEntryListSelectionRequested -= OnClearEntryListSelectionRequested;
-		ViewModel.PropertyChanged -= OnLimitsViewModelPropertyChanged;
-		try { _leaveCts.Cancel(); }
-		finally { _leaveCts.Dispose(); }
+		CtsHelper.CancelAndDispose( _leaveCts );
 		ViewModel.Dispose();
 	}
 
-	private void SubscribeTheme()
+	private void SetThemeSubscription( bool subscribe )
 	{
-		if( _themeSubscribed )
+		if( _themeSubscribed == subscribe )
 			return;
-		_themeSubscribed = true;
-		AppComposition.Theme.ThemeChanged += OnThemeChanged;
+		_themeSubscribed = subscribe;
+		if( subscribe )
+			AppComposition.Theme.ThemeChanged += OnThemeChanged;
+		else
+			AppComposition.Theme.ThemeChanged -= OnThemeChanged;
 	}
 
-	private void UnsubscribeTheme()
-	{
-		if( !_themeSubscribed )
-			return;
-		_themeSubscribed = false;
-		AppComposition.Theme.ThemeChanged -= OnThemeChanged;
-	}
+	// ------------------------------------------------------------------ tree & entry loading
 
 	private void OnLoaded( object sender, RoutedEventArgs e )
 	{
 		Loaded -= OnLoaded;
-		// as in the file manager: the items are nodes (DirectoryTreeBuilder), but Uno binds the item
-		// template to them only when the tree has an (empty) items source, set once the page is loaded;
-		// the nodes are added after the first layout or the folders opened below stay closed
-		FolderTree.ItemsSource = new ObservableCollection<TreeData>();
-		bool shouldRestoreGraph = AppComposition.FileManagerState.PendingGraphRoots is null && ViewModel.SelectedRootIds.Count > 0;
-		ViewModel.PendingLoad = LoadTreeAfterLayoutAsync( shouldRestoreGraph );
+		bool restoreGraph = AppComposition.FileManagerState.PendingGraphRoots is null && ViewModel.SelectedRootIds.Count > 0;
+		ViewModel.PendingLoad = LoadTreeAfterLayoutAsync( restoreGraph );
 	}
 
 	private async Task LoadTreeAfterLayoutAsync( bool restoreGraphAfterTree )
@@ -290,18 +195,15 @@ public sealed partial class DependencyGraphView : Page
 			if( _left )
 				return;
 			await LoadTreeAsync();
-			if( restoreGraphAfterTree && !_left && !_leaveCts.IsCancellationRequested )
-			{
-				await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-				if( !_left && !_leaveCts.IsCancellationRequested )
-					await ViewModel.RestoreGraphViewAsync();
-			}
+			if( restoreGraphAfterTree && await YieldIfActiveAsync( _leaveCts.Token ) )
+				await ViewModel.RestoreGraphViewAsync();
 		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
+		catch( Exception ex ) when( ex is OperationCanceledException or ObjectDisposedException )
+		{
+		}
 		catch( Exception ex )
 		{
-			HackLogger.Warn( nameof( NavigatePageMenu.DependencyGraph ), $"Loading dependency graph tree failed: {ex.Message}", ex );
+			HackLogger.Warn( LogCategory, $"Loading dependency graph tree failed: {ex.Message}", ex );
 		}
 		finally
 		{
@@ -312,112 +214,94 @@ public sealed partial class DependencyGraphView : Page
 
 	private async Task LoadTreeAsync()
 	{
-		if( _left )
-			return;
-		DirectoryNode? root = await ViewModel.LoadDirectoryTreeAsync();
-		if( _left || root is null )
+		CancellationToken token = _leaveCts.Token;
+		if( IsAborted( token ) || await ViewModel.LoadDirectoryTreeAsync() is not { } root || IsAborted( token ) )
 			return;
 
-		CancellationToken token = _leaveCts.Token;
-		DirectoryTreePlanNode plan = await Task.Run( () => DirectoryTreePlan.BuildPlan( root, token: token ), token );
-		if( _left || token.IsCancellationRequested )
+		TreePlanNode plan = await Task.Run( () => TreeRules.BuildPlan( root, token: token ), token );
+		if( IsAborted( token ) )
 			return;
 		await DirectoryTreeBuilder.BuildSlicedAsync( FolderTree, plan, sliceBudgetMs: 4, token );
-		if( _left || FolderTree.RootNodes.Count == 0 )
-			return;
-
-		await UiDispatcher.YieldSliceAsync( token );
-		if( _left || token.IsCancellationRequested || FolderTree.RootNodes.Count == 0 )
+		if( !await YieldIfTreeReadyAsync( token ) )
 			return;
 
 		TreeViewNode first = FolderTree.RootNodes[ 0 ];
 		first.LinkedData.IsExpanded = true;
-		await UiDispatcher.YieldSliceAsync( token );
-		if( _left || token.IsCancellationRequested || FolderTree.RootNodes.Count == 0 )
+		if( !await YieldIfTreeReadyAsync( token ) )
 			return;
+
 		if( _selectedFolderNode is not null || FolderTree.SelectedNode is not null )
 		{
-			if( !_left && AppComposition.FileManagerState.TakePendingGraphRoots() is { Count: > 0 } pendingRoots )
-				ShowRoots( pendingRoots );
+			ApplyPendingGraphRootsIfAny();
 			return;
 		}
-		// start in the restored graph folder or the folder the file manager has open
+
 		string? path = ViewModel.SavedFolderPath ?? AppComposition.FileManagerState.SelectedPath;
 		TreeViewNode target = ( path is null ? null : FolderTree.FindTreeNode( path )?.Node ) ?? first;
 		SyncFolderSelection( target );
 		FolderTree.SelectedNode = target;
 		target.LinkedData.EnsureVisible( FolderTree );
-		await UiDispatcher.YieldSliceAsync( token );
-		if( _left || token.IsCancellationRequested || !ReferenceEquals( _selectedFolderNode, target ) )
+
+		if( !await YieldIfActiveAsync( token ) || !ReferenceEquals( _selectedFolderNode, target ) )
 			return;
 		await ViewModel.LoadEntriesAsync( target.LinkedData.DirectoryId );
-		if( _left || token.IsCancellationRequested || !ReferenceEquals( _selectedFolderNode, target ) )
+		if( !await YieldIfActiveAsync( token ) || !ReferenceEquals( _selectedFolderNode, target ) )
 			return;
-		await UiDispatcher.YieldSliceAsync( token );
-		if( !_left && AppComposition.FileManagerState.TakePendingGraphRoots() is { Count: > 0 } roots )
-			ShowRoots( roots );
-		else if( !_left && ReferenceEquals( _selectedFolderNode, target ) && ViewModel.SelectedRootIds is { Count: > 0 } keptRoots )
+
+		if( !ApplyPendingGraphRootsIfAny() && ViewModel.SelectedRootIds is { Count: > 0 } keptRoots )
 			SelectEntriesQuietly( keptRoots );
 	}
+
+	private bool ApplyPendingGraphRootsIfAny()
+	{
+		if( _left || AppComposition.FileManagerState.TakePendingGraphRoots() is not { Count: > 0 } roots )
+			return false;
+		SelectEntriesQuietly( roots );
+		ViewModel.SetRoots( roots );
+		return true;
+	}
+
+	private bool IsAborted( CancellationToken token ) => _left || token.IsCancellationRequested;
+
+	private async Task<bool> YieldIfActiveAsync( CancellationToken token )
+	{
+		if( IsAborted( token ) )
+			return false;
+		await UiDispatcher.YieldSliceAsync( token );
+		return !IsAborted( token );
+	}
+
+	private async Task<bool> YieldIfTreeReadyAsync( CancellationToken token )
+		=> FolderTree.RootNodes.Count > 0 && await YieldIfActiveAsync( token ) && FolderTree.RootNodes.Count > 0;
+
+	// ------------------------------------------------------------------ selection & details
+
+	private void SyncSelectAllState()
+		=> SelectAll.IsChecked = ViewModel.Entries.Count > 0 && EntryList.SelectedItems.Count == ViewModel.Entries.Count;
+
+	private void SetEntrySelectionQuietly( IEnumerable<object> items, object? scrollTo = null )
+		=> UiGuards.RunSuppressed( ref _quietSelection, () =>
+		{
+			EntryList.SelectedItems.Clear();
+			foreach( object item in items )
+				EntryList.SelectedItems.Add( item );
+			SyncSelectAllState();
+			if( scrollTo is not null )
+				EntryList.ScrollIntoView( scrollTo );
+		} );
 
 	private void SelectEntriesQuietly( IReadOnlyList<int> ids )
 	{
 		HashSet<int> wanted = [ .. ids ];
-		_quietSelection = true;
-		try
-		{
-			EntryList.SelectedItems.Clear();
-			GraphEntryItem? first = null;
-			foreach( GraphEntryItem item in ViewModel.Entries )
-			{
-				if( !wanted.Contains( item.Id ) )
-					continue;
-				EntryList.SelectedItems.Add( item );
-				first ??= item;
-			}
-			SelectAll.IsChecked = ViewModel.Entries.Count > 0 && EntryList.SelectedItems.Count == ViewModel.Entries.Count;
-			if( first is not null )
-				EntryList.ScrollIntoView( first );
-		}
-		finally
-		{
-			_quietSelection = false;
-		}
-	}
-
-	/// <summary>Selects <paramref name="ids"/> in the file list and draws the graph around them ("Show in Dependency Graph" in the file manager).</summary>
-	private void ShowRoots( IReadOnlyList<int> ids )
-	{
-		HashSet<int> wanted = [ .. ids ];
-		_quietSelection = true;
-		EntryList.SelectedItems.Clear();
-		GraphEntryItem? first = null;
-		foreach( GraphEntryItem item in ViewModel.Entries )
-		{
-			if( !wanted.Contains( item.Id ) )
-				continue;
-			EntryList.SelectedItems.Add( item );
-			first ??= item;
-		}
-		SelectAll.IsChecked = ViewModel.Entries.Count > 0 && EntryList.SelectedItems.Count == ViewModel.Entries.Count;
-		_quietSelection = false;
-		if( first is not null )
-			EntryList.ScrollIntoView( first );
-		// files from search results in other folders are drawn too, though the list shows only this folder
-		ViewModel.SetRoots( ids );
+		List<GraphEntryItem> matches = [ .. ViewModel.Entries.Where( item => wanted.Contains( item.Id ) ) ];
+		SetEntrySelectionQuietly( matches, scrollTo: matches.FirstOrDefault() );
 	}
 
 	private void SetAllSelected( bool selected )
 	{
 		if( _quietSelection )
 			return;
-		// ListView.SelectAll is not implemented on Uno: add the rows one by one, then redraw once
-		_quietSelection = true;
-		EntryList.SelectedItems.Clear();
-		if( selected )
-			foreach( object item in EntryList.Items )
-				EntryList.SelectedItems.Add( item );
-		_quietSelection = false;
+		SetEntrySelectionQuietly( selected ? EntryList.Items : [] );
 		OnEntrySelectionChanged();
 	}
 
@@ -425,38 +309,20 @@ public sealed partial class DependencyGraphView : Page
 	{
 		if( _quietSelection )
 			return;
-		List<GraphEntryItem> selected = EntryList.SelectedItems.ExtractSelected<GraphEntryItem>();
-		List<int> ids = new( selected.Count );
-		for( int i = 0; i < selected.Count; i++ )
-			ids.Add( selected[ i ].Id );
-		_quietSelection = true;
-		SelectAll.IsChecked = ids.Count > 0 && ids.Count == ViewModel.Entries.Count;
-		_quietSelection = false;
+		List<int> ids = [ .. EntryList.SelectedItems.ExtractSelected<GraphEntryItem>().Select( static e => e.Id ) ];
+		UiGuards.RunSuppressed(
+			ref _quietSelection,
+			() => SelectAll.IsChecked = ids.Count > 0 && ids.Count == ViewModel.Entries.Count );
 		ViewModel.SetRoots( ids, debounce: true );
 	}
 
 	private void OnSelectEntryInListRequested( GraphEntryItem listed )
-	{
-		_quietSelection = true;
-		try
-		{
-			EntryList.SelectedItems.Clear();
-			EntryList.SelectedItem = listed;
-			SelectAll.IsChecked = ViewModel.Entries.Count > 0 && EntryList.SelectedItems.Count == ViewModel.Entries.Count;
-		}
-		finally
-		{
-			_quietSelection = false;
-		}
-		EntryList.ScrollIntoView( listed );
-	}
+		=> SetEntrySelectionQuietly( [ listed ], scrollTo: listed );
 
-	private void OnClearEntryListSelectionRequested()
+	private void OnGraphNodeSelected( GraphNode? node )
 	{
-		_quietSelection = true;
-		EntryList.SelectedItems.Clear();
-		SelectAll.IsChecked = false;
-		_quietSelection = false;
+		ViewModel.UpdateStatus( node );
+		_ = ShowDetailsSafeAsync( node );
 	}
 
 	private void OnGraphArranged( GraphLayoutResult arranged, GraphTheme theme )
@@ -464,17 +330,18 @@ public sealed partial class DependencyGraphView : Page
 		if( _left )
 			return;
 		Graph.Show( arranged, theme );
-		// the open details stay open when their file is still in the graph
-		if( ViewModel.DetailNode is { } open && Graph.SelectNode( open.Id ) )
-		{
-			ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( open );
-			Graph.EnsureVisible( open.Id, DetailPanelSpace );
-		}
-		else
-		{
+		if( !TryReselectOpenDetailNode() )
 			ViewModel.CloseDetails();
-		}
 		ViewModel.UpdateStatus( Graph.SelectedNode );
+	}
+
+	private bool TryReselectOpenDetailNode()
+	{
+		if( ViewModel.DetailNode is not { } open || !Graph.SelectNode( open.Id ) )
+			return false;
+		ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( open );
+		Graph.EnsureVisible( open.Id, DetailPanelSpace );
+		return true;
 	}
 
 	private async Task ShowDetailsSafeAsync( GraphNode? node )
@@ -488,96 +355,88 @@ public sealed partial class DependencyGraphView : Page
 				ViewModel.CloseDetails();
 				return;
 			}
-			if( DetailTabs is { SelectedItem: null } tabs )
+			if( DetailTabs is { SelectedTabItem: null } tabs )
 			{
-				_suppressDetailTabLoad = true;
-				try { tabs.SelectedIndex = (int)_selectedDetailTab; }
-				finally { _suppressDetailTabLoad = false; }
-				ViewModel.SetSelectedDetailTab( ResolveDetailTab( tabs.SelectedItem as TabViewItem ), reloadIfOpen: false );
+				tabs.SelectTabByIndex( (int)_selectedDetailTab );
+				ViewModel.SetSelectedDetailTab( ResolveDetailTab( name: tabs.SelectedTabName ), reloadIfOpen: false );
 			}
 			Task detailsTask = ViewModel.ShowDetailsAsync( node, Graph.HeaderColor( node ) );
 			Graph.EnsureVisible( node.Id, DetailPanelSpace );
 			await detailsTask;
 		}
-		catch( OperationCanceledException ) { }
+		catch( OperationCanceledException )
+		{
+		}
 		catch( Exception ex )
 		{
-			HackLogger.Warn( nameof( NavigatePageMenu.DependencyGraph ), $"Showing node details failed: {ex.Message}", ex );
+			HackLogger.Warn( LogCategory, $"Showing node details failed: {ex.Message}", ex );
 		}
 	}
 
-	/// <summary>The app's theme changed (Settings -> Theme): redraw the graph in its colors and shapes, no server call.</summary>
+	private void DetailTabs_Loaded( object sender, RoutedEventArgs e )
+		=> DetailTabs?.SelectTabByIndex( (int)_selectedDetailTab );
+
+	private void DetailTabs_SelectionChanged( string? tabName, bool _ )
+	{
+		if( tabName is null )
+			return;
+		GraphDetailTab tab = ResolveDetailTab( name: tabName );
+		_selectedDetailTab = tab;
+		ViewModel.SetSelectedDetailTab( tab );
+	}
+
+	// ------------------------------------------------------------------ theme & context menu
+
 	private async void OnThemeChanged()
 	{
 		try
 		{
 			if( _left )
 				return;
-			bool show = AppComposition.Theme.ShowTreeBranchLines;
-			if( GraphBranchLinesToggle.IsChecked != show )
-				GraphBranchLinesToggle.IsChecked = show;
-			TreeBranchGuides.RefreshTree( FolderTree, showLines: show, selectedNode: CurrentSelectedFolderNode, updateSelection: true );
+			GraphFoldersCard.SyncThemeBranchLines();
 
 			GraphTheme theme = AppComposition.Theme.GraphTheme;
 			GraphTheme prev = Graph.Theme;
 			long expectedGen = ViewModel.BeginThemeUpdate( theme );
-			GraphThemeTransition transition = GraphViewLogic.EvaluateThemeTransition(
-				prev,
-				theme,
-				ViewModel.ShownGraph.Nodes.Count,
-				Graph.Layout.Nodes.Count );
+			GraphThemeTransition transition = GraphViewRules.EvaluateThemeTransition(
+				prev, theme, ViewModel.ShownGraph.Nodes.Count, Graph.Layout.Nodes.Count );
 
 			switch( transition.Kind )
 			{
-				case GraphThemeTransitionKind.CancelPendingOnly:
-					return;
 				case GraphThemeTransitionKind.ApplyThemeOnly:
 					Graph.Theme = theme;
-					if( ViewModel.DetailNode is { } shown0 )
-						ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( shown0 );
-					return;
+					if( ViewModel.DetailNode is { } shown )
+						ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( shown );
+					break;
 				case GraphThemeTransitionKind.RecolorSync:
-					Graph.Show( Graph.Layout, theme );
-					if( ViewModel.DetailNode is { } shownSync && Graph.SelectNode( shownSync.Id ) )
-					{
-						ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( shownSync );
-						Graph.EnsureVisible( shownSync.Id, DetailPanelSpace );
-					}
-					return;
+					ApplyThemeLayout( Graph.Layout, theme );
+					break;
 				case GraphThemeTransitionKind.ArrangeAsync:
 				{
 					GraphLayoutResult? arranged = await ViewModel.ArrangeForThemeAsync( prev, theme, Graph.Layout );
-					if( !GraphViewLogic.CanCommitThemeArrangement(
-						_left,
-						isCancelled: false,
-						arranged,
-						theme,
-						AppComposition.Theme.GraphTheme,
-						expectedGen,
-						ViewModel.CurrentThemeGeneration ) )
-						return;
-
-					Graph.Show( arranged!, theme );
-					if( ViewModel.DetailNode is { } open && Graph.SelectNode( open.Id ) )
+					if( GraphViewRules.CanCommitThemeArrangement(
+						_left, isCancelled: false, arranged, theme,
+						AppComposition.Theme.GraphTheme, expectedGen, ViewModel.CurrentThemeGeneration ) )
 					{
-						ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( open );
-						Graph.EnsureVisible( open.Id, DetailPanelSpace );
+						ApplyThemeLayout( arranged!, theme );
 					}
-					return;
+					break;
 				}
 			}
 		}
 		catch( Exception ex )
 		{
-			HackLogger.Warn( nameof( NavigatePageMenu.DependencyGraph ), $"Refreshing graph theme failed: {ex.Message}", ex );
+			HackLogger.Warn( LogCategory, $"Refreshing graph theme failed: {ex.Message}", ex );
+		}
+
+		void ApplyThemeLayout( GraphLayoutResult layout, GraphTheme nextTheme )
+		{
+			Graph.Show( layout, nextTheme );
+			TryReselectOpenDetailNode();
 		}
 	}
 
-	/// <summary>
-	/// Right-click on the graph: show only the paths from the selected files to the right-clicked file or to
-	/// every selected file in the graph (Ctrl+click selects several), or the whole graph again.
-	/// </summary>
-	private void OnGraphContextRequested( GraphNode? node, Windows.Foundation.Point at )
+	private void OnGraphContextRequested( GraphNode? node, Point at )
 	{
 		if( _left || ViewModel.ShownGraph.Nodes.Count == 0 )
 			return;
@@ -585,89 +444,73 @@ public sealed partial class DependencyGraphView : Page
 		MenuFlyout menu = new();
 
 		if( node is not null )
-		{
-			MenuFlyoutItem toThis = new() { Text = $"Show only paths to {node.Name}", Icon = new FontIcon { Glyph = "" } };
-			toThis.Click += ( _, _ ) => _ = ViewModel.ShowPathsTo( [ node.Id ] );
-			menu.Items.Add( toThis );
-		}
+			AddItem( $"Show only paths to {node.Name}", "\uE8AD", () => _ = ViewModel.ShowPathsTo( [ node.Id ] ) );
+
 		if( selected.Count > 1 || ( selected.Count == 1 && selected[ 0 ] != node?.Id ) )
 		{
-			MenuFlyoutItem toSelected = new()
-			{
-				Text = selected.Count == 1 ? "Show only paths to the selected file" : $"Show only paths to the {selected.Count} selected files",
-				Icon = new FontIcon { Glyph = "" },
-			};
-			toSelected.Click += ( _, _ ) => _ = ViewModel.ShowPathsTo( selected );
-			menu.Items.Add( toSelected );
+			string label = selected.Count == 1
+				? "Show only paths to the selected file"
+				: $"Show only paths to the {selected.Count} selected files";
+			AddItem( label, "\uE8AD", () => _ = ViewModel.ShowPathsTo( selected ) );
 		}
+
 		if( ViewModel.IsPathFocused )
-		{
-			MenuFlyoutItem full = new() { Text = "Show the whole graph", Icon = new FontIcon { Glyph = "" } };
-			full.Click += ( _, _ ) => ViewModel.ShowFullGraphCommand.Execute( null );
-			menu.Items.Add( full );
-		}
+			AddItem( "Show the whole graph", "\uE9A6", () => ViewModel.ShowFullGraphCommand.Execute( null ) );
+
 		if( node is not null )
 		{
 			if( menu.Items.Count > 0 )
 				menu.Items.Add( new MenuFlyoutSeparator() );
-			MenuFlyoutItem center = new() { Text = "Show the graph around this file", Icon = new FontIcon { Glyph = "" } };
-			center.Click += ( _, _ ) => ViewModel.FocusNode( node );
-			menu.Items.Add( center );
+			AddItem( "Show the graph around this file", "\uE8A7", () => ViewModel.FocusNode( node ) );
 		}
-		if( menu.Items.Count == 0 )
-			return;
-		menu.ShowAt( Graph, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = at } );
+
+		if( menu.Items.Count > 0 )
+			menu.ShowAt( Graph, new FlyoutShowOptions { Position = at } );
+
+		void AddItem( string text, string glyph, Action onClick )
+		{
+			MenuFlyoutItem item = new() { Text = text, Icon = new FontIcon { Glyph = glyph } };
+			item.Click += ( _, _ ) => onClick();
+			menu.Items.Add( item );
+		}
 	}
 
-	private GraphDetailTab ResolveDetailTab( TabViewItem? tab ) => tab?.Name switch
-	{
-		nameof( ParentTab ) => GraphDetailTab.WhereUsed,
-		nameof( ChildTab ) => GraphDetailTab.Dependents,
-		nameof( PropertiesTab ) => GraphDetailTab.Properties,
-		nameof( InfoTab ) => GraphDetailTab.Info,
-		_ => GraphDetailTab.History,
-	};
+	// ------------------------------------------------------------------ folder & pane event handlers
 
-	private static TreeViewNode? SelectedNodeFromArgs( TreeViewSelectionChangedEventArgs args )
-		=> args.AddedItems.FirstOrDefault() switch
+	private void OnFolderSelectionChanged( TreeView sender, TreeViewSelectionChangedEventArgs args )
+	{
+		TreeViewNode? node = args.AddedItems.FirstOrDefault() switch
 		{
-			TreeViewNode node => node,
+			TreeViewNode tvn => tvn,
 			TreeData data => data.Node,
 			_ => null,
 		};
-
-	private void SyncFolderSelection( TreeViewNode? node = null )
-	{
-		node ??= CurrentSelectedFolderNode;
-		_selectedFolderNode = node;
-		if( _selectedFolderData is not null && !ReferenceEquals( _selectedFolderData.Node, node ) )
-			_selectedFolderData.IsSelectedInTree = false;
-		_selectedFolderData = node?.LinkedData;
-		if( _selectedFolderData is not null )
-			_selectedFolderData.IsSelectedInTree = true;
-		node?.UpdateBreadCrumbCollection( ViewModel.BreadcrumbPath );
-		TreeBranchGuides.RefreshTree( FolderTree, showLines: AppComposition.Theme.ShowTreeBranchLines, selectedNode: node, updateSelection: true );
+		if( node is not null && !ReferenceEquals( node, _selectedFolderNode ) )
+			_ = SelectFolderAndLoadAsync( node, ensureVisible: false, syncTreeSelection: false, debounce: true );
 	}
 
 	private void FolderBreadcrumb_ItemClicked( BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args )
 	{
-		if( args.Item is not TreeData { Node: { } node } data )
-			return;
-		if( ReferenceEquals( node, _selectedFolderNode ) )
-			return;
-		SyncFolderSelection( node );
-		FolderTree.SelectedNode = node;
-		data.EnsureVisible( FolderTree );
-		ViewModel.PendingLoad = ViewModel.LoadEntriesAsync( node.LinkedData.DirectoryId );
+		if( args.Item is TreeData { Node: { } node } && !ReferenceEquals( node, _selectedFolderNode ) )
+			_ = SelectFolderAndLoadAsync( node, ensureVisible: true, syncTreeSelection: true, debounce: false );
 	}
 
-	private void BranchLinesToggle_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SaveShowLines( FolderTree, GraphBranchLinesToggle.IsChecked == true, CurrentSelectedFolderNode );
+	private Task SelectFolderAndLoadAsync( TreeViewNode node, bool ensureVisible, bool syncTreeSelection, bool debounce )
+	{
+		SyncFolderSelection( node );
+		if( syncTreeSelection )
+			FolderTree.SelectedNode = node;
+		if( ensureVisible )
+			node.LinkedData.EnsureVisible( FolderTree );
+		return ViewModel.PendingLoad = ViewModel.LoadEntriesAsync( node.LinkedData.DirectoryId, debounce );
+	}
 
-	/// <summary>
-	/// The direction chips work like radio buttons: a click picks that direction, and clicking the chosen chip
-	/// again leaves it chosen (a chip would otherwise uncheck itself).
-	/// </summary>
+	private void SyncFolderSelection( TreeViewNode? node )
+	{
+		_selectedFolderNode = node;
+		GraphFoldersCard.SyncSelection( node );
+	}
+
 	private void DirectionChip_Click( object sender, RoutedEventArgs e )
 	{
 		if( sender is FrameworkElement { Tag: string tag } && Enum.TryParse( tag, out GraphDirection direction ) )
@@ -677,23 +520,24 @@ public sealed partial class DependencyGraphView : Page
 		DirectionBothChip.IsChecked = ViewModel.IsBothDirection;
 	}
 
-	private void ExpandAllFolders_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SetAllExpanded( FolderTree, true, CurrentSelectedFolderNode );
-
-	private void CollapseAllFolders_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SetAllExpanded( FolderTree, false, CurrentSelectedFolderNode );
-
 	private void ApplyGraphPaneLayout()
 	{
 		var layout = UIStorage.WorkspaceLayout;
-		bool showFolders = ToggleFoldersPaneBtn.IsChecked == true;
-		bool showFiles = ToggleFilesPaneBtn.IsChecked == true;
+		ApplyPane( GraphFoldersCard, GraphFoldersSplitter, GraphFoldersCol, ToggleFoldersPaneBtn.IsChecked == true, layout.GraphFoldersWidth );
+		ApplyPane( GraphFilesCard, GraphFilesSplitter, GraphFilesCol, ToggleFilesPaneBtn.IsChecked == true, layout.GraphFilesWidth );
+	}
 
-		GraphFoldersCard.Visibility = GraphFoldersSplitter.Visibility = showFolders.ToVisibility();
-		GraphFoldersCol.Width = showFolders ? new GridLength( Math.Clamp( layout.GraphFoldersWidth, 180, 480 ) ) : new GridLength( 0 );
-
-		GraphFilesCard.Visibility = GraphFilesSplitter.Visibility = showFiles.ToVisibility();
-		GraphFilesCol.Width = showFiles ? new GridLength( Math.Clamp( layout.GraphFilesWidth, 180, 480 ) ) : new GridLength( 0 );
+	private static void ApplyPane(
+		FrameworkElement card,
+		PaneSplitter splitter,
+		ColumnDefinition col,
+		bool visible,
+		double savedWidth )
+	{
+		Visibility visibility = visible.ToVisibility();
+		card.Visibility = visibility;
+		splitter.Visibility = visibility;
+		col.Width = visible ? new GridLength( Math.Clamp( savedWidth, MinPaneWidth, MaxPaneWidth ) ) : new GridLength( 0 );
 	}
 
 	private void ToggleSidePanes_Click( object sender, RoutedEventArgs e )
@@ -705,129 +549,25 @@ public sealed partial class DependencyGraphView : Page
 	}
 
 	private void GraphFoldersSplitter_DragDelta( double delta )
-	{
-		double next = Math.Clamp( GraphFoldersCol.Width.Value + delta, 180, 480 );
-		GraphFoldersCol.Width = new GridLength( next );
-		UIStorage.WorkspaceLayout.GraphFoldersWidth = next;
-	}
+		=> ApplyPaneWidth( GraphFoldersCol, delta, static w => UIStorage.WorkspaceLayout.GraphFoldersWidth = w );
 
 	private void GraphFilesSplitter_DragDelta( double delta )
+		=> ApplyPaneWidth( GraphFilesCol, delta, static w => UIStorage.WorkspaceLayout.GraphFilesWidth = w );
+
+	private static void ApplyPaneWidth( ColumnDefinition col, double delta, Action<double> saveWidth )
 	{
-		double next = Math.Clamp( GraphFilesCol.Width.Value + delta, 180, 480 );
-		GraphFilesCol.Width = new GridLength( next );
-		UIStorage.WorkspaceLayout.GraphFilesWidth = next;
-	}
-
-	private void LimitsButton_Click( object sender, RoutedEventArgs e )
-	{
-		if( _limitsFlyout is null )
-		{
-			_depthBox = CreateLimitBox(
-				"Depth (steps from the selected files)",
-				max: 99,
-				tooltip: "How many links away from a selected file a file may be. 1 shows only the files it uses directly.",
-				ViewModel.MaxDepth,
-				v => ViewModel.MaxDepth = v );
-			_breadthBox = CreateLimitBox(
-				"Breadth (files under each file)",
-				max: 999,
-				tooltip: "How many files each file may show beneath it (the first ones by name).",
-				ViewModel.MaxBreadth,
-				v => ViewModel.MaxBreadth = v );
-			_branchDepthBox = CreateLimitBox(
-				"Branches (off the main trunk)",
-				max: 99,
-				tooltip: "How far side branches may grow off each selected file's longest chain. 1 keeps the trunk with one-file nubs; higher values let branches grow into sub-trees.",
-				ViewModel.MaxBranchDepth,
-				v => ViewModel.MaxBranchDepth = v );
-
-			var title = new TextBlock { Text = "Graph limits" };
-			if( Application.Current.Resources.TryGetValue( "TitleSmall", out object? titleStyle ) && titleStyle is Style ts )
-				title.Style = ts;
-			var hint = new TextBlock { Text = "0 means no limit.", TextWrapping = TextWrapping.Wrap };
-			if( Application.Current.Resources.TryGetValue( "BodySmall", out object? bodyStyle ) && bodyStyle is Style bs )
-				hint.Style = bs;
-			if( Application.Current.Resources.TryGetValue( "OnSurfaceVariantBrush", out object? variantBrush ) && variantBrush is Microsoft.UI.Xaml.Media.Brush vb )
-				hint.Foreground = vb;
-
-			var clearBtn = new Button
-			{
-				HorizontalAlignment = HorizontalAlignment.Right,
-				Command = ViewModel.ClearLimitsCommand,
-				Content = "Clear limits",
-			};
-
-			var panel = new StackPanel { Width = 280, Spacing = 12 };
-			panel.Children.Add( title );
-			panel.Children.Add( hint );
-			panel.Children.Add( _depthBox );
-			panel.Children.Add( _breadthBox );
-			panel.Children.Add( _branchDepthBox );
-			panel.Children.Add( clearBtn );
-
-			_limitsFlyout = new Flyout
-			{
-				Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
-				Content = panel,
-			};
-			_limitsFlyout.Opening += ( _, _ ) => SyncLimitBoxes();
-			ViewModel.PropertyChanged += OnLimitsViewModelPropertyChanged;
-		}
-		SyncLimitBoxes();
-		_limitsFlyout.ShowAt( LimitsButton );
-	}
-
-	private NumberBox CreateLimitBox( string header, double max, string tooltip, double initialValue, Action<double> apply )
-	{
-		var box = new NumberBox
-		{
-			Header = header,
-			LargeChange = 5,
-			Maximum = max,
-			Minimum = 0,
-			SmallChange = 1,
-			SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-			Value = initialValue,
-		};
-		ToolTipService.SetToolTip( box, tooltip );
-		box.ValueChanged += ( sender, args ) =>
-		{
-			if( _syncingLimits )
-				return;
-			apply( double.IsNaN( args.NewValue ) ? 0 : args.NewValue );
-		};
-		return box;
-	}
-
-	private void OnLimitsViewModelPropertyChanged( object? sender, PropertyChangedEventArgs e )
-	{
-		if( e.PropertyName is nameof( DependencyGraphViewModel.MaxDepth )
-			or nameof( DependencyGraphViewModel.MaxBreadth )
-			or nameof( DependencyGraphViewModel.MaxBranchDepth ) )
-		{
-			SyncLimitBoxes();
-		}
-	}
-
-	private void SyncLimitBoxes()
-	{
-		if( _depthBox is null || _breadthBox is null || _branchDepthBox is null )
-			return;
-		_syncingLimits = true;
-		try
-		{
-			if( _depthBox.Value != ViewModel.MaxDepth )
-				_depthBox.Value = ViewModel.MaxDepth;
-			if( _breadthBox.Value != ViewModel.MaxBreadth )
-				_breadthBox.Value = ViewModel.MaxBreadth;
-			if( _branchDepthBox.Value != ViewModel.MaxBranchDepth )
-				_branchDepthBox.Value = ViewModel.MaxBranchDepth;
-		}
-		finally
-		{
-			_syncingLimits = false;
-		}
+		double next = Math.Clamp( col.Width.Value + delta, MinPaneWidth, MaxPaneWidth );
+		col.Width = new GridLength( next );
+		saveWidth( next );
 	}
 
 	private void GraphSplitter_DragCompleted() => UIStorage.SaveSafe();
+
+	private static GraphDetailTab ResolveDetailTab( string? header = null, string? name = null )
+	{
+		int index = header is not null
+			? Array.IndexOf( DetailTabHeaders, header )
+			: name is not null ? Array.IndexOf( EntryDetailStore.TabNames, name ) : -1;
+		return index >= 0 ? (GraphDetailTab)index : GraphDetailTab.History;
+	}
 }

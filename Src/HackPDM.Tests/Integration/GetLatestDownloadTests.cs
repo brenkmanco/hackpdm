@@ -1,14 +1,6 @@
-using System.Text;
-
-
 namespace HackPDM.Tests.Integration;
 
-/// <summary>
-/// "Get latest" downloads (DownloadOperations). Large batches used to be read in one RPC
-/// call with a fixed 90 s timeout; when that call failed the files in it were skipped without
-/// any error. Batches are now limited by size, failed files are retried one by one, and
-/// anything that still cannot be downloaded is reported.
-/// </summary>
+/// <summary>DownloadOperations timeout scaling and live-server adaptive batch download tests.</summary>
 public class DownloadBatchingTests
 {
 	private const int MB = 1024 * 1024;
@@ -16,11 +8,11 @@ public class DownloadBatchingTests
 	[Fact]
 	public void ContentsTimeout_ScalesWithPayloadAndAttempt()
 	{
-		Assert.Equal( 90_000, DownloadOperations.ContentsTimeoutMs( 1024 ) );           // never below the old 90 s
-		int forty = DownloadOperations.ContentsTimeoutMs( 40L * MB );
+		Assert.Equal( 90_000, OpDownload.ContentsTimeoutMs( 1024 ) );
+		int forty = OpDownload.ContentsTimeoutMs( 40L * MB );
 		Assert.True( forty > 200_000, $"40 MB should allow well over 90 s, got {forty} ms" );
-		Assert.True( DownloadOperations.ContentsTimeoutMs( 40L * MB, attempt: 2 ) > forty );
-		Assert.Equal( 30 * 60_000, DownloadOperations.ContentsTimeoutMs( 10_000L * MB ) ); // capped
+		Assert.True( OpDownload.ContentsTimeoutMs( 40L * MB, attempt: 2 ) > forty );
+		Assert.Equal( 30 * 60_000, OpDownload.ContentsTimeoutMs( 10_000L * MB ) );
 	}
 }
 
@@ -29,57 +21,54 @@ public class DownloadBatchingTests
 public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 {
 	private static readonly string[] Seeded = [ "bracket.txt", "plate.txt", "readme.txt" ];
-	private static readonly string[] LatestExcluded = [ "preview_image", "entry_id", "node_id", "file_modify_stamp", "attachment_id", "file_contents" ];
+	private static readonly string[] LatestExcluded =
+		[ "preview_image", "entry_id", "node_id", "file_modify_stamp", "attachment_id", "file_contents" ];
 
-	private readonly string _pwa = Path.Combine( Path.GetTempPath(), $"hackpdm-getlatest-{Guid.NewGuid():N}" );
+	public GetLatestDownloadTests() : base( "getlatest" ) => UseTestServer( _temp.Path );
+	public void Dispose() => RestoreAndDispose();
 
-	public GetLatestDownloadTests()
-	{
-		Directory.CreateDirectory( _pwa );
-		UseTestServer( _pwa );
-	}
-
-	public void Dispose() => RestoreDefaults( _pwa );
-
-	private async Task<HpVersion[]> SeededLatestVersionsAsync()
+	private static async Task<HpVersion[]> SeededLatestVersionsAsync()
 	{
 		await OdooTestServer.LoginAsync();
 		var ids = await OdooRpc.SearchAsync( "hp.entry", OdooDomain.Where( "name", "in", Seeded ) );
 		Assert.True( ids.Value?.Count == Seeded.Length, $"seed data missing (Odoo/ci/seed_smoke_data.py): {ids}" );
-		var versions = await DownloadOperations.GetLatestVersionsAsync( ids.Value!, LatestExcluded );
+		var versions = await OpDownload.GetLatestVersionsAsync( ids.Value!, LatestExcluded );
 		Assert.Equal( Seeded.Length, versions?.Length );
 		return versions!;
 	}
 
-	/// <summary>Contents of every file written under the working folder (location-agnostic).</summary>
+	private static async Task<(OpDownload.DownloadSummary Summary, List<string> Log)> DownloadAsync(
+		HpVersion[] versions, int maxConcurrency, int? maxBatchCount = null )
+	{
+		List<string> log = [];
+		OpDownload.DownloadSummary summary = new();
+		await OpDownload.DownloadAdaptiveAsync(
+			versions, CancellationToken.None, summary,
+			maxBatchCount: maxBatchCount ?? TransferThrottle.MaxAdaptiveBatchCount,
+			maxConcurrency: maxConcurrency,
+			log: ( s, m ) =>
+			{
+				lock( log )
+					log.Add( $"{s}: {m}" );
+			} );
+		return ( summary, log );
+	}
+
 	private HashSet<string> WrittenContents()
-		=> Directory.EnumerateFiles( _pwa, "*", SearchOption.AllDirectories ).Select( f => File.ReadAllText( f ) ).ToHashSet();
+		=> Directory.EnumerateFiles( _temp.Path, "*", SearchOption.AllDirectories ).Select( File.ReadAllText ).ToHashSet();
 
 	[OdooFact]
 	public async Task GetLatest_DownloadsEveryFile()
 	{
-		var versions = await SeededLatestVersionsAsync();
-
-		var log = new List<string>();
-		DownloadOperations.DownloadSummary summary = new();
-		await DownloadOperations.DownloadAdaptiveAsync(
-			versions,
-			CancellationToken.None,
-			summary,
-			maxBatchCount: 1,
-			maxConcurrency: 2,
-			log: ( s, m ) => { lock( log ) log.Add( $"{s}: {m}" ); } );
-
+		var (summary, _) = await DownloadAsync( await SeededLatestVersionsAsync(), maxConcurrency: 2, maxBatchCount: 1 );
 		Assert.True( summary.Failed.IsEmpty, string.Join( "; ", summary.Failed ) );
 		Assert.Equal( Seeded.Length, summary.Downloaded );
-		var written = WrittenContents();
+		HashSet<string> written = WrittenContents();
 		Assert.All( Seeded, name => Assert.Contains( $"hackpdm smoke test file {name}\n", written ) );
-		// each file lands at its own path under the working folder: root / Projects / Parts / <name>
 		Assert.All( Seeded, name =>
 		{
-			string expected = Path.Combine( _pwa, "Projects", "Parts", name );
-			Assert.True( File.Exists( expected ),
-				$"{expected} missing; written: {string.Join( ", ", Directory.EnumerateFileSystemEntries( _pwa, "*", SearchOption.AllDirectories ) )}" );
+			string expected = _temp.Combine( "Projects", "Parts", name );
+			Assert.True( File.Exists( expected ), $"{expected} missing" );
 			Assert.Equal( $"hackpdm smoke test file {name}\n", File.ReadAllText( expected ) );
 		} );
 	}
@@ -87,32 +76,15 @@ public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 	[OdooFact]
 	public async Task GetLatest_FileThatCannotBeDownloaded_IsReportedNotSkipped()
 	{
-		var versions = await SeededLatestVersionsAsync();
-		var ghost = new HpVersion
-		{
-			id = 987_654_321,
-			name = "ghost.txt",
-			checksum = "0000000000000000000000000000000000000000",
-			file_size = 10,
-			windows_complete_name = @"root\Projects\Parts\ghost.txt",
-		};
-
-		var log = new List<string>();
-		DownloadOperations.DownloadSummary summary = new();
-		await DownloadOperations.DownloadAdaptiveAsync(
-			[ .. versions, ghost ],
-			CancellationToken.None,
-			summary,
-			maxConcurrency: 1,
-			log: ( s, m ) => { lock( log ) log.Add( $"{s}: {m}" ); } );
-
+		HpVersion[] versions = await SeededLatestVersionsAsync();
+		HpVersion ghost = TestKit.HpVer(
+			987_654_321, "ghost.txt", checksum: new string( '0', 40 ), size: 10, wcn: @"root\Projects\Parts\ghost.txt" );
+		var (summary, log) = await DownloadAsync( [ .. versions, ghost ], maxConcurrency: 1 );
 		Assert.Equal( Seeded.Length, summary.Downloaded );
-		var failure = Assert.Single( summary.Failed );
-		Assert.Contains( "ghost.txt", failure );
+		Assert.Contains( "ghost.txt", Assert.Single( summary.Failed ) );
 		Assert.Contains( log, l => l.StartsWith( $"{StatusMessage.ERROR}" ) && l.Contains( "ghost.txt" ) );
 		Assert.Contains( log, l => l.Contains( "Retrying" ) );
-
-		var written = WrittenContents();
+		HashSet<string> written = WrittenContents();
 		Assert.All( Seeded, name => Assert.Contains( $"hackpdm smoke test file {name}\n", written ) );
 	}
 }

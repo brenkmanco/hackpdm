@@ -1,162 +1,76 @@
-using System.IO;
-
 using HackPDM.Settings;
 
 namespace HackPDM.Tests.Client;
 
 public sealed class M3_2HackSettingsLogicTests : IDisposable
 {
-	private readonly string _tempRoot;
+	private readonly TempDir _temp = new( "m32-hacksettings" );
+	public void Dispose() => _temp.Dispose();
 
-	public M3_2HackSettingsLogicTests()
+	private static IReadOnlyList<string> ValidateErrors( string pwa, string temp )
 	{
-		_tempRoot = Path.Combine( Path.GetTempPath(), $"hackpdm-m32-hacksettings-{Guid.NewGuid():N}" );
-		Directory.CreateDirectory( _tempRoot );
-	}
-
-	public void Dispose()
-	{
-		try
-		{
-			if( Directory.Exists( _tempRoot ) )
-				Directory.Delete( _tempRoot, recursive: true );
-		}
-		catch
-		{
-		}
+		var (_, _, errors) = HackSettingsRules.ValidateFolders( pwa, temp );
+		return errors;
 	}
 
 	[Fact]
 	public void ValidateFolders_RejectsEqualNestedParentAndTrailingSlashOverlaps()
 	{
-		string vault = Path.Combine( _tempRoot, "vault" );
-		string vaultTrailing = vault + Path.DirectorySeparatorChar;
-		string nestedTemp = Path.Combine( vault, "temp" );
-		string parentTemp = _tempRoot;
-		string dotEscapeTemp = Path.Combine( _tempRoot, "other", "..", "vault", "sub" );
-
-		// Equal paths
-		var (_, _, eqErrors) = HackSettingsLogic.ValidateFolders( vault, vault );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, eqErrors );
-
-		// Trailing separator equal
-		var (_, _, trailErrors) = HackSettingsLogic.ValidateFolders( vault, vaultTrailing );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, trailErrors );
-
-		// Temp inside PWA
-		var (_, _, insideErrors) = HackSettingsLogic.ValidateFolders( vault, nestedTemp );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, insideErrors );
-
-		// PWA inside Temp (Temp is parent of PWA)
-		var (_, _, parentErrors) = HackSettingsLogic.ValidateFolders( vault, parentTemp );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, parentErrors );
-
-		// Relative dot segments resolving inside PWA
-		var (_, _, dotErrors) = HackSettingsLogic.ValidateFolders( vault, dotEscapeTemp );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, dotErrors );
-
-		// Root directory as Temp or PWA overlaps with anything under root
-		string root = Path.GetPathRoot( _tempRoot )!;
-		var (_, _, rootErrors) = HackSettingsLogic.ValidateFolders( vault, root );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, rootErrors );
+		string vault = _temp.Combine( "vault" );
+		string[] overlappingTemps =
+		[
+			vault, vault + Path.DirectorySeparatorChar, Path.Combine( vault, "temp" ),
+			_temp.Path, _temp.Combine( "other", "..", "vault", "sub" ), Path.GetPathRoot( _temp.Path )!,
+		];
+		foreach( string temp in overlappingTemps )
+			Assert.Contains( HackSettingsRules.OverlapErrorMessage, ValidateErrors( vault, temp ) );
 	}
 
 	[Fact]
 	public void ValidateFolders_AllowsSiblingPrefixDirectories()
-	{
-		string vault = Path.Combine( _tempRoot, "vault" );
-		string sibling = Path.Combine( _tempRoot, "vault2" );
-
-		var (_, _, errors) = HackSettingsLogic.ValidateFolders( vault, sibling );
-		Assert.Empty( errors );
-	}
+		=> Assert.Empty( ValidateErrors( _temp.Combine( "vault" ), _temp.Combine( "vault2" ) ) );
 
 	[Fact]
 	public void ValidateFolders_RejectsRelativeOrEmptyPaths()
 	{
-		var (_, _, relErrors) = HackSettingsLogic.ValidateFolders( "relative/vault", Path.Combine( _tempRoot, "temp" ) );
-		Assert.Contains( "invalid pwa directory path", relErrors );
-
-		var (_, _, emptyErrors) = HackSettingsLogic.ValidateFolders( Path.Combine( _tempRoot, "vault" ), "   " );
-		Assert.Contains( "invalid temporary directory path", emptyErrors );
+		Assert.Contains( "invalid pwa directory path", ValidateErrors( "relative/vault", _temp.Combine( "temp" ) ) );
+		Assert.Contains( "invalid temporary directory path", ValidateErrors( _temp.Combine( "vault" ), "   " ) );
 	}
 
 	[Fact]
 	public void HasVaultPathChanged_RespectsPlatformCaseSensitivityAndIgnoresTrailingSeparator()
 	{
-		string baseDir = Path.Combine( _tempRoot, "MyVault" );
-		string withTrailing = baseDir + Path.DirectorySeparatorChar;
-		string differentCase = Path.Combine( _tempRoot, "myvault" );
-
-		Assert.False( HackSettingsLogic.HasVaultPathChanged( baseDir, withTrailing ) );
-		Assert.True( HackSettingsLogic.HasVaultPathChanged( "", baseDir ) );
-
-		bool caseChanged = HackSettingsLogic.HasVaultPathChanged( baseDir, differentCase );
-		if( OperatingSystem.IsWindows() )
-			Assert.False( caseChanged );
-		else
-			Assert.True( caseChanged );
+		string baseDir = _temp.Combine( "MyVault" );
+		Assert.False( HackSettingsRules.HasVaultPathChanged( baseDir, baseDir + Path.DirectorySeparatorChar ) );
+		Assert.True( HackSettingsRules.HasVaultPathChanged( "", baseDir ) );
+		Assert.Equal( !OperatingSystem.IsWindows(), HackSettingsRules.HasVaultPathChanged( baseDir, _temp.Combine( "myvault" ) ) );
 	}
 
 	[Fact]
 	public void ArePathsOverlapping_DetectsSymlinkPointingToVaultWhenSupported()
 	{
-		string realVault = Path.Combine( _tempRoot, "real_vault" );
-		string linkTemp = Path.Combine( _tempRoot, "link_temp" );
-		Directory.CreateDirectory( realVault );
-
-		try
-		{
-			Directory.CreateSymbolicLink( linkTemp, realVault );
-		}
-		catch
-		{
-			// Windows without Developer Mode / privileges may deny symlink creation; skip assertion gracefully.
+		string realVault = _temp.SubDir( "real_vault" );
+		string linkTemp = _temp.Combine( "link_temp" );
+		if( !SymlinkVaultScope.TryLinkDirectory( linkTemp, realVault ) )
 			return;
-		}
-
-		Assert.True( HackSettingsLogic.ArePathsOverlapping( realVault, linkTemp ) );
-		Assert.True( HackSettingsLogic.ArePathsOverlapping( realVault, Path.Combine( linkTemp, "sub" ) ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkTemp ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, Path.Combine( linkTemp, "sub" ) ) );
 	}
 
 	[Fact]
 	public void ArePathsOverlapping_DetectsAncestorDirectorySymlinksForExistingAndMissingLeaves()
 	{
-		string caseRoot = Path.Combine( _tempRoot, $"ancestor-{Guid.NewGuid():N}" );
+		string caseRoot = _temp.SubDir( $"ancestor-{Guid.NewGuid():N}" );
 		string realParent = Path.Combine( caseRoot, "real_parent" );
 		string realVault = Path.Combine( realParent, "vault" );
 		string linkParent = Path.Combine( caseRoot, "link_parent" );
 		Directory.CreateDirectory( realVault );
+		if( !SymlinkVaultScope.TryLinkDirectory( linkParent, realParent ) )
+			return;
 
-		try
-		{
-			try
-			{
-				Directory.CreateSymbolicLink( linkParent, realParent );
-			}
-			catch
-			{
-				// Windows without Developer Mode / privileges may deny symlink creation; skip assertion gracefully.
-				return;
-			}
-
-			string linkedVault = Path.Combine( linkParent, "vault" );
-			string linkedMissingChild = Path.Combine( linkedVault, "sub2" );
-
-			Assert.True( HackSettingsLogic.ArePathsOverlapping( realVault, linkedVault ) );
-			Assert.True( HackSettingsLogic.ArePathsOverlapping( realVault, linkedMissingChild ) );
-			Assert.True( HackSettingsLogic.ArePathsOverlapping( linkedVault, realVault ) );
-		}
-		finally
-		{
-			try
-			{
-				if( Directory.Exists( caseRoot ) )
-					Directory.Delete( caseRoot, recursive: true );
-			}
-			catch
-			{
-			}
-		}
+		string linkedVault = Path.Combine( linkParent, "vault" );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkedVault ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, Path.Combine( linkedVault, "sub2" ) ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( linkedVault, realVault ) );
 	}
 }

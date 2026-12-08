@@ -12,11 +12,8 @@ public sealed record GraphViewSnapshot
 	private readonly IReadOnlyList<int> _pathTargets = ImmutableArray<int>.Empty;
 
 	public GraphViewSnapshot(
-		GraphDirection Direction,
-		IReadOnlyList<int> Roots,
-		IReadOnlyList<int> PathTargets,
-		string? SelectedFolderPath,
-		DependencyGraph? Graph )
+		GraphDirection Direction, IReadOnlyList<int> Roots, IReadOnlyList<int> PathTargets,
+		string? SelectedFolderPath, DependencyGraph? Graph )
 	{
 		this.Direction = Direction;
 		this.Roots = Roots;
@@ -26,19 +23,16 @@ public sealed record GraphViewSnapshot
 	}
 
 	public GraphDirection Direction { get; init; }
-
 	public IReadOnlyList<int> Roots
 	{
 		get => _roots;
 		init => _roots = CopyIds( value );
 	}
-
 	public IReadOnlyList<int> PathTargets
 	{
 		get => _pathTargets;
 		init => _pathTargets = CopyIds( value );
 	}
-
 	public string? SelectedFolderPath { get; init; }
 	public DependencyGraph? Graph { get; init; }
 
@@ -60,16 +54,18 @@ public sealed class FileManagerState
 {
 	public const int MaxCachedEntries = 5000;
 
-	public DirectoryNode? Tree { get; set; }
-	public DirectoryRef? SelectedDirectory { get; set; }
-	public string? SelectedPath { get; set; }
-	public HashSet<string> ExpandedPaths { get; } = new( StringComparer.OrdinalIgnoreCase );
+	private sealed record PendingLocateRequest( IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure );
 
 	private EntryListResult? _entries;
 	private string? _entriesPath;
 	private bool _entriesIncludeDeleted;
 	private int _staleVersion;
+	private PendingLocateRequest? _pendingLocate;
 
+	public DirectoryNode? Tree { get; set; }
+	public DirectoryRef? SelectedDirectory { get; set; }
+	public string? SelectedPath { get; set; }
+	public HashSet<string> ExpandedPaths { get; } = new( StringComparer.OrdinalIgnoreCase );
 	public IReadOnlyList<string> SelectedEntryNames { get; set; } = [];
 	public string? SelectedDetailTab { get; set; }
 	public bool ShowInactive { get; set; }
@@ -79,23 +75,14 @@ public sealed class FileManagerState
 	public FileManagerRefresh Stale { get; private set; }
 	public int StaleVersion => Volatile.Read( ref _staleVersion );
 	public int LivePages { get; set; }
-
-	private sealed record PendingLocateRequest( IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure );
+	public IReadOnlyList<int>? PendingGraphRoots { get; set; }
+	public GraphViewSnapshot? SavedGraph { get; set; }
 
 	public event Func<IReadOnlyList<string>, string?, Task>? LocateRequested;
 	public event Func<IReadOnlyList<string>, string?, bool, Task>? LocateWithOptionsRequested;
-	private PendingLocateRequest? _pendingLocate;
 
 	public (IReadOnlyList<string> Segments, string? FileName)? PendingLocate
-		=> Volatile.Read( ref _pendingLocate ) is { } pending
-			? ( pending.Segments, pending.FileName )
-			: null;
-
-	/// <summary>Files the dependency graph should open with selected ("Show in Dependency Graph"); taken once by the graph page.</summary>
-	public IReadOnlyList<int>? PendingGraphRoots { get; set; }
-
-	/// <summary>Session-scoped dependency graph selection and cached graph preserved across <c>nav.back</c>.</summary>
-	public GraphViewSnapshot? SavedGraph { get; set; }
+		=> Volatile.Read( ref _pendingLocate ) is { } pending ? ( pending.Segments, pending.FileName ) : null;
 
 	public IReadOnlyList<int>? TakePendingGraphRoots()
 	{
@@ -149,38 +136,29 @@ public sealed class FileManagerState
 			return;
 		}
 
-		bool treeStale = false;
-		bool entriesStale = false;
-		for( int i = 0; i < changes.Count; i++ )
+		FileManagerRefresh what = FileManagerRefresh.None;
+		foreach( LocalFileChange change in changes )
 		{
-			LocalFileChange change = changes[ i ];
 			string? itemPath = PwaPaths.ToServerName( change.FullPath );
 			bool isDir = change.IsDirectory
 				|| ( change.Kind != LocalChangeKind.Deleted && Directory.Exists( change.FullPath ) )
-				|| ( change.Kind == LocalChangeKind.Deleted
-					&& Tree is not null
-					&& PwaPaths.Segments( itemPath ) is { Length: > 0 } itemSegments
-					&& Tree.FindBySegments( itemSegments ) is not null );
+				|| ( change.Kind == LocalChangeKind.Deleted && Tree is not null
+					&& PwaPaths.Segments( itemPath ) is { Length: > 0 } segs && Tree.FindBySegments( segs ) is not null );
 
 			if( isDir )
 			{
-				treeStale = true;
-				if( !entriesStale && _entriesPath is not null && PwaPaths.IsSameOrAncestorTreePath( itemPath, _entriesPath ) )
-					entriesStale = true;
+				what |= FileManagerRefresh.Tree;
+				if( _entriesPath is not null && PwaPaths.IsSameOrAncestorTreePath( itemPath, _entriesPath ) )
+					what |= FileManagerRefresh.Entries;
 			}
-			else if( !entriesStale && _entriesPath is not null )
+			else if( _entriesPath is not null
+				&& PwaPaths.SameTreePath( PwaPaths.ToServerName( Path.GetDirectoryName( change.FullPath ) ), _entriesPath ) )
 			{
-				string? parentPath = PwaPaths.ToServerName( Path.GetDirectoryName( change.FullPath ) );
-				if( PwaPaths.SameTreePath( parentPath, _entriesPath ) )
-					entriesStale = true;
+				what |= FileManagerRefresh.Entries;
 			}
-
-			if( treeStale && entriesStale )
+			if( what == FileManagerRefresh.All )
 				break;
 		}
-
-		FileManagerRefresh what = ( treeStale ? FileManagerRefresh.Tree : FileManagerRefresh.None )
-			| ( entriesStale ? FileManagerRefresh.Entries : FileManagerRefresh.None );
 		if( what != FileManagerRefresh.None )
 			MarkStale( what );
 	}
@@ -214,12 +192,8 @@ public sealed class FileManagerState
 	}
 
 	public (IReadOnlyList<string> Segments, string? FileName)? TakePendingLocate()
-		=> Interlocked.Exchange( ref _pendingLocate, null ) is { } pending
-			? ( pending.Segments, pending.FileName )
-			: null;
+		=> TakePendingLocateWithOptions() is { } p ? ( p.Segments, p.FileName ) : null;
 
 	public (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? TakePendingLocateWithOptions()
-		=> Interlocked.Exchange( ref _pendingLocate, null ) is { } pending
-			? ( pending.Segments, pending.FileName, pending.NotifyOnFailure )
-			: null;
+		=> Interlocked.Exchange( ref _pendingLocate, null ) is { } p ? ( p.Segments, p.FileName, p.NotifyOnFailure ) : null;
 }

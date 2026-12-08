@@ -1,51 +1,25 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-
-
-using Xunit;
-
 namespace HackPDM.Tests.Core;
 
 /// <summary>The settings file that replaced the packaged app's LocalSettings.</summary>
 public sealed class JsonFileSettingsProviderTests : IDisposable
 {
-	private readonly string _dir = Path.Combine( Path.GetTempPath(), $"hackpdm-settings-{Guid.NewGuid():N}" );
-	private string FilePath => Path.Combine( _dir, "config", "settings.json" );
-
-	public void Dispose()
-	{
-		try
-		{
-			string dir = Path.GetDirectoryName( FilePath )!;
-			if( !OperatingSystem.IsWindows() )
-			{
-				if( Directory.Exists( dir ) )
-					File.SetUnixFileMode( dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
-				if( File.Exists( FilePath ) )
-					File.SetUnixFileMode( FilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
-			}
-		}
-		catch { }
-		if( Directory.Exists( _dir ) )
-			Directory.Delete( _dir, recursive: true );
-	}
+	private readonly TempDir _dir = new( "settings", create: false );
+	private string FilePath => _dir.Combine( "config", "settings.json" );
+	private JsonFileSettingsProvider Open() => new( FilePath );
+	public void Dispose() => _dir.Dispose();
 
 	[Fact]
 	public void Values_AreKeptAcrossRuns_WithTheirTypes()
 	{
-		JsonFileSettingsProvider first = new( FilePath );
+		JsonFileSettingsProvider first = Open();
 		Assert.False( first.Existed );
 		first.Set( "OdooAddress", "10.0.0.68" );
 		first.Set( "OdooPort", "8069" );
-		first.Set( "AreaFactor", 0.0254m ); // decimal: LocalSettings could not hold this one
+		first.Set( "AreaFactor", 0.0254m );
 		first.Set( "Retries", 3 );
 		first.Set( "Enabled", true );
 
-		JsonFileSettingsProvider second = new( FilePath ); // the next run
+		JsonFileSettingsProvider second = Open();
 		Assert.True( second.Existed );
 		Assert.Equal( "10.0.0.68", second.Get<string>( "OdooAddress" ) );
 		Assert.Equal( "8069", second.Get<string>( "OdooPort" ) );
@@ -57,94 +31,80 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 	[Fact]
 	public void MissingOrMismatchedValues_GiveTheDefault()
 	{
-		JsonFileSettingsProvider settings = new( FilePath );
+		JsonFileSettingsProvider settings = Open();
 		settings.Set( "OdooPort", "not a number" );
-
 		Assert.Equal( "fallback", settings.Get( "Nothing", "fallback" ) );
-		Assert.Equal( 8069, settings.Get( "OdooPort", 8069 ) ); // saved as text, asked as a number
+		Assert.Equal( 8069, settings.Get( "OdooPort", 8069 ) );
 		Assert.Null( settings.Get<string>( "Nothing" ) );
 	}
 
 	[Fact]
 	public void SettingNull_RemovesTheKey()
 	{
-		JsonFileSettingsProvider settings = new( FilePath );
+		JsonFileSettingsProvider settings = Open();
 		settings.Set( "SwLicenseKey", "abc" );
 		settings.Set<string?>( "SwLicenseKey", null );
-
 		Assert.False( settings.Contains( "SwLicenseKey" ) );
-		Assert.False( new JsonFileSettingsProvider( FilePath ).Contains( "SwLicenseKey" ) );
+		Assert.False( Open().Contains( "SwLicenseKey" ) );
 	}
 
 	[Fact]
 	public void ImportMissing_BringsOldValuesOver_WithoutReplacingNewOnes()
 	{
-		JsonFileSettingsProvider settings = new( FilePath );
+		JsonFileSettingsProvider settings = Open();
 		settings.Set( "OdooDb", "new-db" );
-
-		int added = settings.ImportMissing(
-		[
-			new( "OdooDb", "old-db" ),
-			new( "OdooAddress", "old-host" ),
-			new( "Empty", null ),
-		] );
-
-		Assert.Equal( 1, added );
+		int imported = settings.ImportMissing(
+			[ new( "OdooDb", "old-db" ), new( "OdooAddress", "old-host" ), new( "Empty", null ) ] );
+		Assert.Equal( 1, imported );
 		Assert.Equal( "new-db", settings.Get<string>( "OdooDb" ) );
-		Assert.Equal( "old-host", new JsonFileSettingsProvider( FilePath ).Get<string>( "OdooAddress" ) );
+		Assert.Equal( "old-host", Open().Get<string>( "OdooAddress" ) );
 	}
 
-	[Fact]
-	public void UnreadableFile_StartsWithDefaults_AndIsKeptAsACopy()
+	[Theory]
+	[InlineData( "{ not json", true )]
+	[InlineData( "null", false )]
+	[InlineData( "[1, 2, 3]", false )]
+	public void UnreadableOrNonObjectJson_RecordsErrorAndBacksUpFile( string content, bool verifyWriteRecovery )
 	{
-		Directory.CreateDirectory( Path.GetDirectoryName( FilePath )! );
-		File.WriteAllText( FilePath, "{ not json" );
-
-		JsonFileSettingsProvider settings = new( FilePath );
+		_dir.WriteText( "config/settings.json", content );
+		JsonFileSettingsProvider settings = Open();
 		Assert.Null( settings.Get<string>( "OdooAddress" ) );
 		Assert.Single( settings.Errors );
 		Assert.Single( Directory.GetFiles( Path.GetDirectoryName( FilePath )!, "settings.json.unreadable-*" ) );
-
-		settings.Set( "OdooAddress", "host" );
-		Assert.Equal( "host", new JsonFileSettingsProvider( FilePath ).Get<string>( "OdooAddress" ) );
+		if( verifyWriteRecovery )
+		{
+			settings.Set( "OdooAddress", "host" );
+			Assert.Equal( "host", Open().Get<string>( "OdooAddress" ) );
+		}
 	}
 
 	[Fact]
 	public void SavedFile_IsPlainJson_ForPeopleToRead()
 	{
-		JsonFileSettingsProvider settings = new( FilePath );
-		settings.Set( "OdooDb", "odoopdm" );
-
-		string json = File.ReadAllText( FilePath );
-		Assert.Contains( "\"OdooDb\": \"odoopdm\"", json );
+		Open().Set( "OdooDb", "odoopdm" );
+		Assert.Contains( "\"OdooDb\": \"odoopdm\"", File.ReadAllText( FilePath ) );
 		Assert.Empty( Directory.GetFiles( Path.GetDirectoryName( FilePath )!, "*.tmp" ) );
 	}
 
 	[Fact]
 	public void ZeroReflectionPaths_SupportFloatJsonElementAndAllPrimitives()
 	{
-		JsonFileSettingsProvider settings = new( FilePath );
+		JsonFileSettingsProvider settings = Open();
 		settings.Set( "Scale", 1.25f );
 		settings.Set( "Big", 9876543210L );
 		settings.Set( "Ratio", 2.5d );
-
-		using var doc = System.Text.Json.JsonDocument.Parse( "{\"A\":42,\"B\":\"ok\"}" );
+		using JsonDocument doc = JsonDocument.Parse( "{\"A\":42,\"B\":\"ok\"}" );
 		settings.Set( "Obj", doc.RootElement );
 
 		int added = settings.ImportMissing(
 		[
-			new( "ImportedFloat", 3.5f ),
-			new( "ImportedBool", true ),
-			new( "ImportedInt", 7 ),
-			new( "ImportedLong", 1234567890123L ),
-			new( "ImportedDouble", 6.25d ),
-			new( "ImportedDecimal", 0.125m ),
-			new( "ImportedStrings", new[] { "x", "y" } ),
+			new( "ImportedFloat", 3.5f ), new( "ImportedBool", true ), new( "ImportedInt", 7 ),
+			new( "ImportedLong", 1234567890123L ), new( "ImportedDouble", 6.25d ),
+			new( "ImportedDecimal", 0.125m ), new( "ImportedStrings", new[] { "x", "y" } ),
 		] );
-
 		Assert.Equal( 7, added );
 
-		JsonFileSettingsProvider reloaded = new( FilePath );
+		JsonFileSettingsProvider reloaded = Open();
 		Assert.Equal( 1.25f, reloaded.Get<float>( "Scale" ) );
 		Assert.Equal( 9876543210L, reloaded.Get<long>( "Big" ) );
 		Assert.Equal( 2.5d, reloaded.Get<double>( "Ratio" ) );
@@ -155,45 +115,21 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 		Assert.Equal( 6.25d, reloaded.Get<double>( "ImportedDouble" ) );
 		Assert.Equal( 0.125m, reloaded.Get<decimal>( "ImportedDecimal" ) );
 
-		var obj = reloaded.Get<System.Text.Json.JsonElement>( "Obj" );
-		Assert.Equal( System.Text.Json.JsonValueKind.Object, obj.ValueKind );
+		JsonElement obj = reloaded.Get<JsonElement>( "Obj" );
+		Assert.Equal( JsonValueKind.Object, obj.ValueKind );
 		Assert.Equal( 42, obj.GetProperty( "A" ).GetInt32() );
 		Assert.Equal( "ok", obj.GetProperty( "B" ).GetString() );
-	}
-
-	[Theory]
-	[InlineData( "null" )]
-	[InlineData( "[1, 2, 3]" )]
-	public void NonObjectRootJson_RecordsErrorAndBacksUpFile( string content )
-	{
-		Directory.CreateDirectory( Path.GetDirectoryName( FilePath )! );
-		File.WriteAllText( FilePath, content );
-
-		JsonFileSettingsProvider settings = new( FilePath );
-		Assert.Single( settings.Errors );
-		Assert.Single( Directory.GetFiles( Path.GetDirectoryName( FilePath )!, "settings.json.unreadable-*" ) );
-		Assert.Null( settings.Get<string>( "OdooAddress" ) );
 	}
 
 	[Fact]
 	public void SetMany_BatchesAndPersistsValuesCleanly()
 	{
-		JsonFileSettingsProvider settings = new( FilePath );
-		settings.SetMany(
-		[
-			new( "KeyA", "alpha" ),
-			new( "KeyB", 42 ),
-			new( "KeyC", true ),
-		] );
-
-		settings.SetMany(
-		[
-			new( "KeyD", "delta" ),
-			new( "KeyB", null ),
-		] );
+		JsonFileSettingsProvider settings = Open();
+		settings.SetMany( [ new( "KeyA", "alpha" ), new( "KeyB", 42 ), new( "KeyC", true ) ] );
+		settings.SetMany( [ new( "KeyD", "delta" ), new( "KeyB", null ) ] );
 		settings.Set( "KeyE", 99L );
 
-		JsonFileSettingsProvider reloaded = new( FilePath );
+		JsonFileSettingsProvider reloaded = Open();
 		Assert.Equal( "alpha", reloaded.Get<string>( "KeyA" ) );
 		Assert.Null( reloaded.Get<int?>( "KeyB" ) );
 		Assert.True( reloaded.Get<bool>( "KeyC" ) );
@@ -206,19 +142,16 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 	{
 		if( OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable( "USER" ) == "root" )
 			return;
-
-		string configDir = Path.GetDirectoryName( FilePath )!;
-		Directory.CreateDirectory( configDir );
 		const string originalBytes = "{\"OdooAddress\":\"keep-me\"}";
-		File.WriteAllText( FilePath, originalBytes );
+		_dir.WriteText( "config/settings.json", originalBytes );
+		string configDir = Path.GetDirectoryName( FilePath )!;
 		File.SetUnixFileMode( FilePath, UnixFileMode.None );
 		File.SetUnixFileMode( configDir, UnixFileMode.UserRead | UnixFileMode.UserExecute );
 		try
 		{
-			JsonFileSettingsProvider settings = new( FilePath );
+			JsonFileSettingsProvider settings = Open();
 			Assert.True( settings.IsWriteProtected );
 			Assert.NotEmpty( settings.Errors );
-
 			List<string> errorEvents = [];
 			settings.ErrorOccurred += errorEvents.Add;
 			settings.Set( "OdooAddress", "clobber" );
@@ -229,22 +162,18 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 			File.SetUnixFileMode( configDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
 			File.SetUnixFileMode( FilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
 		}
-
 		Assert.Equal( originalBytes, File.ReadAllText( FilePath ) );
 	}
 
 	[Fact]
 	public void ExternalModification_IsPreservedAcrossSubsequentSet()
 	{
-		JsonFileSettingsProvider first = new( FilePath );
+		JsonFileSettingsProvider first = Open();
 		first.Set( "OdooAddress", "host-1" );
-
-		JsonFileSettingsProvider second = new( FilePath );
-		second.Set( "ExternalKey", "from-second" );
-
+		Open().Set( "ExternalKey", "from-second" );
 		first.Set( "OdooDb", "db-1" );
 
-		JsonFileSettingsProvider reloaded = new( FilePath );
+		JsonFileSettingsProvider reloaded = Open();
 		Assert.Equal( "host-1", reloaded.Get<string>( "OdooAddress" ) );
 		Assert.Equal( "from-second", reloaded.Get<string>( "ExternalKey" ) );
 		Assert.Equal( "db-1", reloaded.Get<string>( "OdooDb" ) );
@@ -254,33 +183,26 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 	public async Task ConcurrentMultiInstanceSet_PreservesAllKeysAcrossInstances()
 	{
 		const int rounds = 30;
-		JsonFileSettingsProvider first = new( FilePath );
-		JsonFileSettingsProvider second = new( FilePath );
-
+		JsonFileSettingsProvider first = Open();
+		JsonFileSettingsProvider second = Open();
 		for( int i = 0; i < rounds; i++ )
 		{
 			int round = i;
 			using Barrier barrier = new( 2 );
-			await Task.WhenAll(
-				Task.Run( () =>
-				{
-					Assert.True( barrier.SignalAndWait( TimeSpan.FromSeconds( 10 ) ) );
-					first.Set( $"a_{round}", round );
-				} ),
-				Task.Run( () =>
-				{
-					Assert.True( barrier.SignalAndWait( TimeSpan.FromSeconds( 10 ) ) );
-					second.Set( $"b_{round}", round );
-				} ) );
+			Task RunWrite( JsonFileSettingsProvider provider, string key ) => Task.Run( () =>
+			{
+				Assert.True( barrier.SignalAndWait( TimeSpan.FromSeconds( 10 ) ) );
+				provider.Set( key, round );
+			} );
+			await Task.WhenAll( RunWrite( first, $"a_{round}" ), RunWrite( second, $"b_{round}" ) );
 		}
 
 		Assert.Empty( first.Errors );
 		Assert.Empty( second.Errors );
-
-		using var doc = System.Text.Json.JsonDocument.Parse( File.ReadAllText( FilePath ) );
+		using JsonDocument doc = JsonDocument.Parse( File.ReadAllText( FilePath ) );
 		Assert.Equal( rounds * 2, doc.RootElement.EnumerateObject().Count() );
 
-		JsonFileSettingsProvider reloaded = new( FilePath );
+		JsonFileSettingsProvider reloaded = Open();
 		for( int i = 0; i < rounds; i++ )
 		{
 			Assert.Equal( i, reloaded.Get<int?>( $"a_{i}" ) );

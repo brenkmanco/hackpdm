@@ -30,6 +30,23 @@ public static class AutomationJson
 	}
 
 	private static readonly ConcurrentDictionary<Type, PropertyInfo[]> PropertyCache = new();
+	private static readonly JsonNode NotScalar = JsonValue.Create( 0 )!;
+	private static readonly HashSet<Type> ScalarTypes =
+	[
+		typeof( string ), typeof( decimal ), typeof( DateTime ), typeof( DateTimeOffset ),
+		typeof( TimeSpan ), typeof( Guid ), typeof( Uri ), typeof( Version ),
+	];
+	private static readonly Type[] OpaqueBaseTypes =
+	[
+		typeof( Delegate ), typeof( ICommand ), typeof( MemberInfo ), typeof( Stream ),
+		typeof( Task ), typeof( CancellationTokenSource ), typeof( WaitHandle ),
+		typeof( CancellationToken ), typeof( IntPtr ), typeof( Assembly ),
+	];
+	private static readonly string[] OpaqueNamespacePrefixes =
+	[
+		"Microsoft.UI", "Windows.", "Uno.", "SkiaSharp",
+		"System.Threading", "System.Reflection", "System.Text.RegularExpressions",
+	];
 
 	private static JsonSerializerOptions CreateOptions()
 	{
@@ -48,109 +65,35 @@ public static class AutomationJson
 
 	/// <summary>Serializes <paramref name="value"/> to a JSON node; never throws for unusual object graphs.</summary>
 	public static JsonNode? ToNode( object? value, SnapshotLimits? limits = null )
-	{
-		limits ??= SnapshotLimits.Default;
-		HashSet<object> visiting = new( ReferenceEqualityComparer.Instance );
-		return Walk( value, 0, limits, visiting );
-	}
+		=> Walk( value, 0, limits ?? SnapshotLimits.Default, new( ReferenceEqualityComparer.Instance ) );
 
 	public static string Serialize( object? value, SnapshotLimits? limits = null )
 		=> ToNode( value, limits )?.ToJsonString( Options ) ?? "null";
+
+	internal static JsonArray ToJsonArray( IEnumerable<JsonNode?> nodes ) => [ .. nodes ];
+	internal static JsonArray ToValueArray<T>( IEnumerable<T> values )
+		=> [ .. values.Select( static v => (JsonNode?)JsonValue.Create( v ) ) ];
 
 	/// <summary>Whether a value of <paramref name="type"/> is written as a JSON scalar.</summary>
 	public static bool IsScalar( Type type )
 	{
 		type = Nullable.GetUnderlyingType( type ) ?? type;
-		return type.IsPrimitive
-			|| type.IsEnum
-			|| type == typeof( string )
-			|| type == typeof( decimal )
-			|| type == typeof( DateTime )
-			|| type == typeof( DateTimeOffset )
-			|| type == typeof( TimeSpan )
-			|| type == typeof( Guid )
-			|| type == typeof( Uri )
-			|| type == typeof( Version );
+		return type.IsPrimitive || type.IsEnum || ScalarTypes.Contains( type );
 	}
 
 	/// <summary>Types the walker never descends into (UI, reflection, threading, streams, delegates, commands).</summary>
 	public static bool IsOpaque( Type type )
-	{
-		if( typeof( Delegate ).IsAssignableFrom( type )
-			|| typeof( ICommand ).IsAssignableFrom( type )
-			|| typeof( MemberInfo ).IsAssignableFrom( type )
-			|| typeof( Stream ).IsAssignableFrom( type )
-			|| typeof( Task ).IsAssignableFrom( type )
-			|| typeof( CancellationTokenSource ).IsAssignableFrom( type )
-			|| typeof( WaitHandle ).IsAssignableFrom( type )
-			|| type == typeof( CancellationToken )
-			|| type == typeof( IntPtr )
-			|| type == typeof( Assembly ) )
-			return true;
-		string? ns = type.Namespace;
-		return ns is not null
-			&& ( ns.StartsWith( "Microsoft.UI", StringComparison.Ordinal )
-				|| ns.StartsWith( "Windows.", StringComparison.Ordinal )
-				|| ns.StartsWith( "Uno.", StringComparison.Ordinal )
-				|| ns.StartsWith( "SkiaSharp", StringComparison.Ordinal )
-				|| ns.StartsWith( "System.Threading", StringComparison.Ordinal )
-				|| ns.StartsWith( "System.Reflection", StringComparison.Ordinal )
-				|| ns.StartsWith( "System.Text.RegularExpressions", StringComparison.Ordinal ) );
-	}
+		=> Array.Exists( OpaqueBaseTypes, b => b.IsAssignableFrom( type ) )
+			|| ( type.Namespace is { } ns
+				&& Array.Exists( OpaqueNamespacePrefixes, p => ns.StartsWith( p, StringComparison.Ordinal ) ) );
 
 	private static JsonNode? Walk( object? value, int depth, SnapshotLimits limits, HashSet<object> visiting )
 	{
-		switch( value )
-		{
-			case null:
-				return null;
-			case JsonNode node:
-				return node.DeepClone();
-			case JsonElement element:
-				return element.ValueKind is JsonValueKind.Undefined ? null : JsonNode.Parse( element.GetRawText() );
-			case JsonDocument doc:
-				return JsonNode.Parse( doc.RootElement.GetRawText() );
-			case string s:
-				return s.Length > limits.MaxStringLength ? $"{s[ ..limits.MaxStringLength ]}… ({s.Length} chars)" : s;
-			case bool b:
-				return b;
-			case char c:
-				return c.ToString();
-			case Enum e:
-				return e.ToString();
-			case ulong ul:
-				return JsonValue.Create( (decimal)ul );
-			case int or long or short or byte or sbyte or uint or ushort:
-				return JsonValue.Create( Convert.ToInt64( value, CultureInfo.InvariantCulture ) );
-			case float f:
-				return float.IsFinite( f ) ? JsonValue.Create( f ) : f.ToString( CultureInfo.InvariantCulture );
-			case double dbl:
-				return double.IsFinite( dbl ) ? JsonValue.Create( dbl ) : dbl.ToString( CultureInfo.InvariantCulture );
-			case decimal dec:
-				return dec;
-			case DateTime dt:
-				return dt.ToString( "O", CultureInfo.InvariantCulture );
-			case DateTimeOffset dto:
-				return dto.ToString( "O", CultureInfo.InvariantCulture );
-			case TimeSpan ts:
-				return ts.ToString( "c", CultureInfo.InvariantCulture );
-			case Guid g:
-				return g.ToString();
-			case Uri u:
-				return u.ToString();
-			case Version v:
-				return v.ToString();
-			case FileSystemInfo fsi:
-				return fsi.FullName;
-			case byte[] bytes:
-				return limits.MaxBytes > 0 && bytes.Length <= limits.MaxBytes
-					? Convert.ToBase64String( bytes )
-					: $"<{bytes.Length} bytes>";
-			case Type t:
-				return t.FullName ?? t.Name;
-			case Exception ex:
-				return new JsonObject { [ "type" ] = ex.GetType().Name, [ "message" ] = ex.Message };
-		}
+		if( value is null )
+			return null;
+		JsonNode? known = TryWalkKnown( value, limits );
+		if( !ReferenceEquals( known, NotScalar ) )
+			return known;
 
 		Type type = value.GetType();
 		if( IsOpaque( type ) )
@@ -162,60 +105,14 @@ public static class AutomationJson
 
 		try
 		{
-			if( value is IDictionary dict )
+			return value switch
 			{
-				JsonObject obj = [];
-				int n = 0;
-				foreach( DictionaryEntry entry in dict )
-				{
-					if( n++ >= limits.MaxItems )
-					{
-						obj[ "…" ] = $"{dict.Count - limits.MaxItems} more";
-						break;
-					}
-					string key = Convert.ToString( entry.Key, CultureInfo.InvariantCulture ) ?? "";
-					obj[ key ] = Walk( entry.Value, depth + 1, limits, visiting );
-				}
-				return obj;
-			}
-
-			if( value is IEnumerable items )
-			{
-				JsonArray array = [];
-				int n = 0;
-				int? total = value is ICollection col ? col.Count : null;
-				foreach( object? item in items )
-				{
-					if( n++ >= limits.MaxItems )
-					{
-						array.Add( total is int t2 ? $"… {t2 - limits.MaxItems} more" : "… more" );
-						break;
-					}
-					array.Add( Walk( item, depth + 1, limits, visiting ) );
-				}
-				return array;
-			}
-
-			// value tuples
-			if( type.IsValueType && type.FullName?.StartsWith( "System.ValueTuple", StringComparison.Ordinal ) == true )
-			{
-				JsonObject tuple = [];
-				foreach( FieldInfo field in type.GetFields( BindingFlags.Public | BindingFlags.Instance ) )
-					tuple[ field.Name ] = Walk( field.GetValue( value ), depth + 1, limits, visiting );
-				return tuple;
-			}
-
-			JsonObject result = [];
-			foreach( PropertyInfo prop in PropertiesOf( type ) )
-			{
-				if( IsOpaque( prop.PropertyType ) )
-					continue;
-				object? propValue;
-				try { propValue = prop.GetValue( value ); }
-				catch( Exception ex ) { result[ prop.Name ] = $"<error: {( ex.InnerException ?? ex ).Message}>"; continue; }
-				result[ prop.Name ] = Walk( propValue, depth + 1, limits, visiting );
-			}
-			return result.Count == 0 ? SafeToString( value ) : result;
+				IDictionary dict => WalkDictionary( dict, depth + 1, limits, visiting ),
+				IEnumerable items => WalkSequence( items, depth + 1, limits, visiting ),
+				_ when type.IsValueType && type.FullName?.StartsWith( "System.ValueTuple", StringComparison.Ordinal ) == true
+					=> WalkValueTuple( value, type, depth + 1, limits, visiting ),
+				_ => WalkObject( value, type, depth + 1, limits, visiting ),
+			};
 		}
 		finally
 		{
@@ -224,22 +121,108 @@ public static class AutomationJson
 		}
 	}
 
+	private static JsonNode? TryWalkKnown( object value, SnapshotLimits limits ) => value switch
+	{
+		JsonNode node => node.DeepClone(),
+		JsonElement element => element.ValueKind is JsonValueKind.Undefined ? null : JsonNode.Parse( element.GetRawText() ),
+		JsonDocument doc => JsonNode.Parse( doc.RootElement.GetRawText() ),
+		string s => s.Length > limits.MaxStringLength ? $"{s[ ..limits.MaxStringLength ]}… ({s.Length} chars)" : s,
+		bool b => b,
+		char or Enum or Guid or Uri or Version => value.ToString(),
+		ulong ul => JsonValue.Create( (decimal)ul ),
+		int or long or short or byte or sbyte or uint or ushort => JsonValue.Create( Convert.ToInt64( value, CultureInfo.InvariantCulture ) ),
+		float f => float.IsFinite( f ) ? JsonValue.Create( f ) : f.ToString( CultureInfo.InvariantCulture ),
+		double dbl => double.IsFinite( dbl ) ? JsonValue.Create( dbl ) : dbl.ToString( CultureInfo.InvariantCulture ),
+		decimal dec => dec,
+		DateTime dt => dt.ToString( "O", CultureInfo.InvariantCulture ),
+		DateTimeOffset dto => dto.ToString( "O", CultureInfo.InvariantCulture ),
+		TimeSpan ts => ts.ToString( "c", CultureInfo.InvariantCulture ),
+		FileSystemInfo fsi => fsi.FullName,
+		byte[] bytes => limits.MaxBytes > 0 && bytes.Length <= limits.MaxBytes
+			? Convert.ToBase64String( bytes )
+			: $"<{bytes.Length} bytes>",
+		Type t => t.FullName ?? t.Name,
+		Exception ex => new JsonObject { [ "type" ] = ex.GetType().Name, [ "message" ] = ex.Message },
+		_ => NotScalar,
+	};
+
+	private static JsonObject WalkDictionary( IDictionary dict, int nextDepth, SnapshotLimits limits, HashSet<object> visiting )
+	{
+		JsonObject obj = [];
+		int n = 0;
+		foreach( DictionaryEntry entry in dict )
+		{
+			if( n++ >= limits.MaxItems )
+			{
+				obj[ "…" ] = $"{dict.Count - limits.MaxItems} more";
+				break;
+			}
+			string key = Convert.ToString( entry.Key, CultureInfo.InvariantCulture ) ?? "";
+			obj[ key ] = Walk( entry.Value, nextDepth, limits, visiting );
+		}
+		return obj;
+	}
+
+	private static JsonArray WalkSequence( IEnumerable items, int nextDepth, SnapshotLimits limits, HashSet<object> visiting )
+	{
+		JsonArray array = [];
+		int n = 0;
+		int? total = items is ICollection col ? col.Count : null;
+		foreach( object? item in items )
+		{
+			if( n++ >= limits.MaxItems )
+			{
+				array.Add( total is int t ? $"… {t - limits.MaxItems} more" : "… more" );
+				break;
+			}
+			array.Add( Walk( item, nextDepth, limits, visiting ) );
+		}
+		return array;
+	}
+
+	private static JsonObject WalkValueTuple( object value, Type type, int nextDepth, SnapshotLimits limits, HashSet<object> visiting )
+	{
+		JsonObject tuple = [];
+		foreach( FieldInfo field in type.GetFields( BindingFlags.Public | BindingFlags.Instance ) )
+			tuple[ field.Name ] = Walk( field.GetValue( value ), nextDepth, limits, visiting );
+		return tuple;
+	}
+
+	private static JsonNode WalkObject( object value, Type type, int nextDepth, SnapshotLimits limits, HashSet<object> visiting )
+	{
+		JsonObject result = [];
+		foreach( PropertyInfo prop in PropertiesOf( type ) )
+		{
+			if( IsOpaque( prop.PropertyType ) )
+				continue;
+			object? propValue;
+			try
+			{
+				propValue = prop.GetValue( value );
+			}
+			catch( Exception ex )
+			{
+				result[ prop.Name ] = $"<error: {( ex.InnerException ?? ex ).Message}>";
+				continue;
+			}
+			result[ prop.Name ] = Walk( propValue, nextDepth, limits, visiting );
+		}
+		return result.Count == 0 ? SafeToString( value ) : result;
+	}
+
 	/// <summary>Public, readable, non-indexer instance properties, honoring <see cref="JsonIgnoreAttribute"/>.</summary>
 	public static PropertyInfo[] PropertiesOf( Type type )
 		=> PropertyCache.GetOrAdd( type, static t => t
 			.GetProperties( BindingFlags.Public | BindingFlags.Instance )
-			.Where( p => p.CanRead
+			.Where( static p => p.CanRead
 				&& p.GetIndexParameters().Length == 0
 				&& p.GetMethod is { IsPublic: true }
 				&& p.GetCustomAttribute<JsonIgnoreAttribute>() is not { Condition: JsonIgnoreCondition.Always } )
-			.OrderBy( p => p.Name, StringComparer.Ordinal )
+			.OrderBy( static p => p.Name, StringComparer.Ordinal )
 			.ToArray() );
 
 	private static string SafeToString( object value )
-	{
-		try { return value.ToString() ?? value.GetType().Name; }
-		catch { return value.GetType().Name; }
-	}
+		=> AutomationSafe.TryGet( () => value.ToString() ) ?? value.GetType().Name;
 
 	/// <summary>Converts a JSON value to an instance of <paramref name="target"/> (for property setters and command parameters).</summary>
 	public static object? ConvertTo( JsonElement value, Type target )
@@ -249,9 +232,9 @@ public static class AutomationJson
 			return target.IsValueType && Nullable.GetUnderlyingType( target ) is null ? Activator.CreateInstance( target ) : null;
 		if( underlying.IsEnum )
 		{
-			if( value.ValueKind == JsonValueKind.Number )
-				return Enum.ToObject( underlying, value.GetInt64() );
-			return Enum.Parse( underlying, value.GetString() ?? "", ignoreCase: true );
+			return value.ValueKind == JsonValueKind.Number
+				? Enum.ToObject( underlying, value.GetInt64() )
+				: Enum.Parse( underlying, value.GetString() ?? "", ignoreCase: true );
 		}
 		if( underlying == typeof( object ) )
 			return Odoo.OdooValues.FromJson( value );

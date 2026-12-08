@@ -1,7 +1,10 @@
-using System.Collections;
+using System.Collections.Frozen;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
+
+using HackPDM.Core.Services;
 
 namespace HackPDM.Core.Odoo.Models;
 
@@ -28,49 +31,19 @@ public sealed class Many2One : HpModel
 }
 
 /// <summary>Base collection for Odoo one2many and many2many id lists.</summary>
-public abstract class MultiRecord : IList<HpModel?>
+public abstract class MultiRecord : Collection<HpModel?>
 {
-	private readonly List<HpModel?> _items = [];
-
 	protected MultiRecord() { }
 	protected MultiRecord( IEnumerable<int> ids )
 	{
-		if( ids is ICollection<int> col )
-			_items.EnsureCapacity( col.Count );
 		foreach( int id in ids )
-			_items.Add( new HpModel { id = id } );
+			Items.Add( new HpModel { id = id } );
 	}
 
 	public int[] IdValues
-	{
-		get
-		{
-			if( _items.Count == 0 )
-				return [];
-			List<int> ids = new( _items.Count );
-			for( int i = 0; i < _items.Count; i++ )
-			{
-				if( _items[ i ]?.id is int id )
-					ids.Add( id );
-			}
-			return [ .. ids ];
-		}
-	}
-	public static implicit operator int[]( MultiRecord? multi ) => multi?.IdValues ?? [];
+		=> Items.Count == 0 ? [] : [ .. Items.Select( static m => m?.id ).OfType<int>() ];
 
-	public HpModel? this[ int index ] { get => _items[ index ]; set => _items[ index ] = value; }
-	public int Count => _items.Count;
-	public bool IsReadOnly => false;
-	public void Add( HpModel? item ) => _items.Add( item );
-	public void Clear() => _items.Clear();
-	public bool Contains( HpModel? item ) => _items.Contains( item );
-	public void CopyTo( HpModel?[] array, int arrayIndex ) => _items.CopyTo( array, arrayIndex );
-	public IEnumerator<HpModel?> GetEnumerator() => _items.GetEnumerator();
-	public int IndexOf( HpModel? item ) => _items.IndexOf( item );
-	public void Insert( int index, HpModel? item ) => _items.Insert( index, item );
-	public bool Remove( HpModel? item ) => _items.Remove( item );
-	public void RemoveAt( int index ) => _items.RemoveAt( index );
-	IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+	public static implicit operator int[]( MultiRecord? multi ) => multi?.IdValues ?? [];
 }
 
 public sealed class Many2Many : MultiRecord
@@ -87,11 +60,90 @@ public sealed class One2Many : MultiRecord
 	public static implicit operator One2Many( int[] ids ) => new( ids );
 }
 
+/// <summary>Zero-reflection descriptor for a single Odoo model field.</summary>
+public readonly struct OdooField<T>( string name, Action<T, object?> read, Func<T, object?> write )
+{
+	public string Name { get; } = name;
+	public Action<T, object?> Read { get; } = read;
+	public Func<T, object?> Write { get; } = write;
+
+	private static OdooField<T> Map<TVal>(
+		string name,
+		Func<object?, TVal> read,
+		Action<T, TVal> set,
+		Func<T, TVal> get,
+		Func<TVal, object?>? write = null )
+		=> new( name, ( r, v ) => set( r, read( v ) ), write is null ? r => get( r ) : r => write( get( r ) ) );
+
+	public static OdooField<T> String( string name, Action<T, string?> set, Func<T, string?> get )
+		=> Map( name, OdooValues.ReadString, set, get );
+	public static OdooField<T> Bool( string name, Action<T, bool?> set, Func<T, bool?> get )
+		=> Map( name, OdooValues.ReadBool, set, get, OdooValues.OutBool );
+	public static OdooField<T> Int( string name, Action<T, int?> set, Func<T, int?> get )
+		=> Map( name, OdooValues.ReadInt, set, get );
+	public static OdooField<T> Float( string name, Action<T, float?> set, Func<T, float?> get )
+		=> Map( name, OdooValues.ReadFloat, set, get, OdooValues.OutFloat );
+	public static OdooField<T> DateTime( string name, Action<T, DateTime?> set, Func<T, DateTime?> get )
+		=> Map( name, OdooValues.ReadDateTime, set, get, OdooValues.OutDateTime );
+	public static OdooField<T> Many2One( string name, Action<T, Many2One?> set, Func<T, Many2One?> get )
+		=> Map( name, OdooValues.ReadMany2One, set, get, static m => m?.id );
+	public static OdooField<T> One2Many( string name, Action<T, One2Many?> set, Func<T, One2Many?> get )
+		=> Map( name, OdooValues.ReadOne2Many, set, get, OdooValues.OutX2Many );
+	public static OdooField<T> Many2Many( string name, Action<T, Many2Many?> set, Func<T, Many2Many?> get )
+		=> Map( name, OdooValues.ReadMany2Many, set, get, OdooValues.OutX2Many );
+	public static OdooField<T> Bytes( string name, Action<T, byte[]?> set, Func<T, byte[]?> get )
+		=> Map( name, OdooValues.ReadBytes, set, get, OdooValues.OutBytes );
+	public static OdooField<T> JsonObject( string name, Action<T, Dictionary<string, object?>?> set, Func<T, Dictionary<string, object?>?> get )
+		=> Map( name, OdooValues.ReadJsonObject, set, get );
+}
+
+/// <summary>Zero-reflection field table driving <see cref="HpRecord{T}.TrySetField"/>, <see cref="HpRecord{T}.ToOdoo()"/>, and <see cref="HpRecord{T}.AllFields"/>.</summary>
+public sealed class OdooFieldMap<T>
+{
+	private readonly OdooField<T>[] _fields;
+	private readonly FrozenDictionary<string, Action<T, object?>> _setters;
+
+	public OdooFieldMap( params OdooField<T>[] fields ) : this( null, fields ) { }
+
+	public OdooFieldMap( string[]? allFields, params OdooField<T>[] fields )
+	{
+		_fields = fields;
+		AllFields = allFields ?? [ .. fields.Select( static f => f.Name ) ];
+		_setters = fields.ToFrozenDictionary( static f => f.Name, static f => f.Read, StringComparer.Ordinal );
+	}
+
+	public string[] AllFields { get; }
+
+	public bool TrySet( T record, string field, object? value )
+	{
+		if( _setters.TryGetValue( field, out Action<T, object?>? setter ) )
+		{
+			setter( record, value );
+			return true;
+		}
+		return false;
+	}
+
+	public Dictionary<string, object?> ToOdoo( T record, string[]? excludedFields = null )
+	{
+		Dictionary<string, object?> values = new( _fields.Length );
+		for( int i = 0; i < _fields.Length; i++ )
+		{
+			OdooField<T> field = _fields[ i ];
+			if( excludedFields is { Length: > 0 } && Array.IndexOf( excludedFields, field.Name ) >= 0 )
+				continue;
+			values[ field.Name ] = field.Write( record );
+		}
+		return values;
+	}
+}
+
 /// <summary>Static schema contract implemented by every Odoo model (zero reflection).</summary>
 public interface IOdooModel<TSelf> where TSelf : HpRecord<TSelf>, IOdooModel<TSelf>, new()
 {
 	static abstract string ModelName { get; }
-	static abstract string[] AllFields { get; }
+	static abstract OdooFieldMap<TSelf> FieldMap { get; }
+	static virtual string[] AllFields => TSelf.FieldMap.AllFields;
 }
 
 /// <summary>Common non-generic base for all Odoo model records.</summary>
@@ -118,39 +170,29 @@ public abstract class HpRecordBase
 public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooModel<T>, new()
 {
 	public static string[]? UsualExcludedFields { get; set; }
+	public static string[] AllFields => T.FieldMap.AllFields;
 
 	public override string HpModel => T.ModelName;
 
-	public static string[] GetFields(
-		string[]? excluded = null,
-		string[]? included = null,
-		string[]? insert = null )
+	public override bool TrySetField( string field, object? value )
+		=> T.FieldMap.TrySet( (T)this, field, value );
+
+	public override Dictionary<string, object?> ToOdoo()
+		=> T.FieldMap.ToOdoo( (T)this );
+
+	protected override Dictionary<string, object?> ToOdoo( string[]? excludedFields )
+		=> T.FieldMap.ToOdoo( (T)this, excludedFields );
+
+	public static string[] GetFields( string[]? excluded = null, string[]? included = null, string[]? insert = null )
 	{
 		if( excluded is null && included is null && insert is null )
 			return T.AllFields;
-
-		HashSet<string>? excludedSet = excluded is { Length: > 4 } ? new HashSet<string>( excluded ) : null;
-		HashSet<string>? includedSet = included is { Length: > 4 } ? new HashSet<string>( included ) : null;
-
-		List<string> result = new( T.AllFields.Length + ( insert?.Length ?? 0 ) );
-		foreach( string field in T.AllFields )
-		{
-			if( excluded is not null && ( excludedSet is not null ? excludedSet.Contains( field ) : Array.IndexOf( excluded, field ) >= 0 ) )
-				continue;
-			if( included is not null && ( includedSet is not null ? !includedSet.Contains( field ) : Array.IndexOf( included, field ) < 0 ) )
-				continue;
-			result.Add( field );
-		}
-
-		if( insert is not null )
-		{
-			foreach( string extra in insert )
-			{
-				if( !result.Contains( extra ) )
-					result.Add( extra );
-			}
-		}
-		return [ .. result ];
+		IEnumerable<string> fields = T.AllFields;
+		if( excluded is not null )
+			fields = fields.Where( f => Array.IndexOf( excluded, f ) < 0 );
+		if( included is not null )
+			fields = fields.Where( f => Array.IndexOf( included, f ) >= 0 );
+		return insert is null ? [ .. fields ] : [ .. fields.Concat( insert ).Distinct() ];
 	}
 
 	public Dictionary<string, object?> ComputeValues(
@@ -165,17 +207,14 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 
 		foreach( string field in fields )
 		{
-			if( outbound.TryGetValue( field, out object? value ) )
+			if( !outbound.TryGetValue( field, out object? value ) )
 			{
-				if( includeEmpty || value is not null )
-					values[ field ] = value;
+				if( insertFields is null || Array.IndexOf( insertFields, field ) < 0 )
+					continue;
+				value = HashedValues.GetValueOrDefault( field );
 			}
-			else if( insertFields is not null && Array.IndexOf( insertFields, field ) >= 0 )
-			{
-				object? inserted = HashedValues.GetValueOrDefault( field );
-				if( includeEmpty || inserted is not null )
-					values[ field ] = inserted;
-			}
+			if( includeEmpty || value is not null )
+				values[ field ] = value;
 		}
 
 		if( id is not null and not 0 )
@@ -253,90 +292,40 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 			OdooRpc.BulkTimeout,
 			token );
 
-	private static T[]? NullIfEmpty( Result<T[]> result )
+	private static TResult[]? NullIfEmpty<TResult>( Result<TResult[]> result )
 		=> result.Value is { Length: > 0 } records ? records : null;
 
-	public static ValueTask<T?> GetRecordByIdAsync(
-		int recordId,
-		string[]? excludedFields = null,
-		string[]? includedFields = null,
-		string[]? insertFields = null,
-		CancellationToken token = default )
+	public static async ValueTask<T?> GetRecordByIdAsync(
+		int recordId, string[]? excludedFields = null, string[]? includedFields = null,
+		string[]? insertFields = null, CancellationToken token = default )
 		=> recordId == 0
-			? ValueTask.FromResult<T?>( default )
-			: GetSingleByIdAsync( recordId, excludedFields, includedFields, insertFields, token );
+			? default
+			: ( await GetRecordsByIdsAsync(
+				[ recordId ], excludedFields: excludedFields, includedFields: includedFields,
+				insertFields: insertFields, token: token ).ConfigureAwait( false ) )?.FirstOrDefault();
 
-	private static async ValueTask<T?> GetSingleByIdAsync(
-		int recordId,
-		string[]? excludedFields,
-		string[]? includedFields,
-		string[]? insertFields,
-		CancellationToken token )
-		=> ( await GetRecordsByIdsAsync( [ recordId ], excludedFields: excludedFields, includedFields: includedFields, insertFields: insertFields, token: token ).ConfigureAwait( false ) )?.FirstOrDefault();
-
-	public static ValueTask<T[]?> GetRecordsByIdsAsync(
-		IReadOnlyList<int>? recordIds,
-		OdooDomain? searchFilters = null,
-		string[]? excludedFields = null,
-		string[]? includedFields = null,
-		string[]? insertFields = null,
-		int timeoutMs = 90000,
-		CancellationToken token = default )
+	public static async ValueTask<T[]?> GetRecordsByIdsAsync(
+		IReadOnlyList<int>? recordIds, OdooDomain? searchFilters = null, string[]? excludedFields = null,
+		string[]? includedFields = null, string[]? insertFields = null, int timeoutMs = 90000, CancellationToken token = default )
 	{
 		if( recordIds is { Count: 0 } )
-			return ValueTask.FromResult<T[]?>( null );
-		return GetRecordsByIdsSlowAsync( recordIds, searchFilters, excludedFields, includedFields, insertFields, timeoutMs, token );
-	}
-
-	private static async ValueTask<T[]?> GetRecordsByIdsSlowAsync(
-		IReadOnlyList<int>? recordIds,
-		OdooDomain? searchFilters,
-		string[]? excludedFields,
-		string[]? includedFields,
-		string[]? insertFields,
-		int timeoutMs,
-		CancellationToken token )
-	{
+			return null;
 		FieldSelection fields = new( excludedFields, includedFields, insertFields );
 		return NullIfEmpty( searchFilters is null
 			? await Repository<T>.ReadAsync( recordIds ?? [], fields, timeoutMs, token ).ConfigureAwait( false )
 			: await Repository<T>.SearchReadAsync(
 				recordIds is not null ? searchFilters.And( nameof( id ), "in", recordIds ) : searchFilters,
-				fields,
-				timeoutMs: timeoutMs,
-				token: token ).ConfigureAwait( false ) );
+				fields, timeoutMs: timeoutMs, token: token ).ConfigureAwait( false ) );
 	}
 
-	public static ValueTask<TOther[]?> GetRelatedRecordByIdsAsync<TOther>(
-		IReadOnlyList<int> recordIds,
-		string relatedFieldName,
-		string[]? excludedFields = null,
-		string[]? includedFields = null,
-		string[]? insertFields = null,
-		CancellationToken token = default )
+	public static async ValueTask<TOther[]?> GetRelatedRecordByIdsAsync<TOther>(
+		IReadOnlyList<int> recordIds, string relatedFieldName, string[]? excludedFields = null,
+		string[]? includedFields = null, string[]? insertFields = null, CancellationToken token = default )
 		where TOther : HpRecord<TOther>, IOdooModel<TOther>, new()
-	{
-		if( recordIds.Count == 0 )
-			return ValueTask.FromResult<TOther[]?>( null );
-		return GetRelatedRecordByIdsSlowAsync<TOther>( recordIds, relatedFieldName, excludedFields, includedFields, insertFields, token );
-	}
-
-	private static async ValueTask<TOther[]?> GetRelatedRecordByIdsSlowAsync<TOther>(
-		IReadOnlyList<int> recordIds,
-		string relatedFieldName,
-		string[]? excludedFields,
-		string[]? includedFields,
-		string[]? insertFields,
-		CancellationToken token )
-		where TOther : HpRecord<TOther>, IOdooModel<TOther>, new()
-	{
-		Result<TOther[]> related = await Repository<T>.RelatedAsync<TOther>(
-			recordIds,
-			relatedFieldName,
-			new( excludedFields, includedFields, insertFields ),
-			token: token ).ConfigureAwait( false );
-		return related.Value is { Length: > 0 } records ? records : null;
-	}
+		=> recordIds.Count == 0
+			? null
+			: NullIfEmpty( await Repository<T>.RelatedAsync<TOther>(
+				recordIds, relatedFieldName, new( excludedFields, includedFields, insertFields ), token: token ).ConfigureAwait( false ) );
 }
 
 public static class RecordIds
@@ -394,6 +383,22 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 		=> Repository<TOther>.FetchAsync(
 			OdooRpc.ExecuteAsync<JsonElement>( Model, "related_browse", [ ids, relatedField, fields.For<TOther>() ], timeoutMs, token ) );
 
+	internal static Task<T[]> SearchReadChunksOrThrowAsync<TItem>(
+		IReadOnlyList<TItem> items, int chunkSize, Func<IReadOnlyList<TItem>, OdooDomain> buildDomain,
+		FieldSelection fields, string errorPrefix, int timeoutMs = OdooRpc.LongTimeout,
+		OperationPauseController? pause = null, int? parallelism = null,
+		Action<int, string>? onChunkError = null, CancellationToken token = default )
+		=> OdooRpc.FetchFlatChunksAsync( items, chunkSize, pause, async ( chunk, ct ) =>
+		{
+			Result<T[]> batch = await SearchReadAsync( buildDomain( chunk ), fields, timeoutMs: timeoutMs, token: ct )
+				.ConfigureAwait( false );
+			if( batch.Ok && batch.Value is not null )
+				return batch.Value;
+			string reason = batch.Error ?? "no data returned";
+			onChunkError?.Invoke( chunk.Count, reason );
+			throw new OdooException( $"{errorPrefix}: {reason}" );
+		}, token, parallelism );
+
 	internal static async Task<Result<T[]>> FetchAsync( Task<Result<JsonElement>> fetch )
 	{
 		Result<JsonElement> raw = await fetch.ConfigureAwait( false );
@@ -403,25 +408,19 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 	}
 
 	internal static T[] PopulateFromJson( JsonElement json )
-	{
-		if( json.ValueKind != JsonValueKind.Array )
-			return [];
-		int count = json.GetArrayLength();
-		if( count == 0 )
-			return [];
+		=> json.ValueKind != JsonValueKind.Array || json.GetArrayLength() == 0
+			? []
+			: [ .. json.EnumerateArray()
+				.Where( static item => item.ValueKind == JsonValueKind.Object )
+				.Select( static item => FinalizeRecord( item, AssignFromJson ) ) ];
 
-		List<T> records = new( count );
-		foreach( JsonElement item in json.EnumerateArray() )
-		{
-			if( item.ValueKind != JsonValueKind.Object )
-				continue;
-			T record = new();
-			AssignFromJson( record, item );
-			record.IsRecord = true;
-			record.CompleteConstruction();
-			records.Add( record );
-		}
-		return [ .. records ];
+	private static T FinalizeRecord<TSource>( TSource source, Action<T, TSource> assign )
+	{
+		T record = new();
+		assign( record, source );
+		record.IsRecord = true;
+		record.CompleteConstruction();
+		return record;
 	}
 
 	private static void AssignFromJson( T record, JsonElement row )
@@ -436,45 +435,18 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 					record.id = id;
 				continue;
 			}
-
 			object? value = field is nameof( HpVersion.file_contents ) or nameof( HpVersion.preview_image )
 				&& elem.ValueKind == JsonValueKind.String
 				&& elem.TryGetBytesFromBase64( out byte[]? decoded )
 					? ( decoded.Length > 0 ? decoded : null )
 					: OdooValues.FromJson( elem );
-
 			if( !record.TrySetField( field, value ) )
 				record.HashedValues[ field ] = value;
 		}
 	}
 
-	private static T PopulateOne( IReadOnlyDictionary<string, object?> row )
-	{
-		T record = new();
-		Assign( record, row );
-		record.IsRecord = true;
-		record.CompleteConstruction();
-		return record;
-	}
-
 	public static T[] Populate( IEnumerable<IReadOnlyDictionary<string, object?>> rows )
-	{
-		if( rows is IReadOnlyCollection<IReadOnlyDictionary<string, object?>> col )
-		{
-			if( col.Count == 0 )
-				return [];
-			T[] array = new T[ col.Count ];
-			int i = 0;
-			foreach( IReadOnlyDictionary<string, object?> row in col )
-				array[ i++ ] = PopulateOne( row );
-			return array;
-		}
-
-		List<T> list = [];
-		foreach( IReadOnlyDictionary<string, object?> row in rows )
-			list.Add( PopulateOne( row ) );
-		return [ .. list ];
-	}
+		=> [ .. rows.Select( static row => FinalizeRecord( row, Assign ) ) ];
 
 	public static void Assign( T record, IReadOnlyDictionary<string, object?> row )
 	{
@@ -482,9 +454,7 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 			record.id = id;
 		foreach( var (field, value) in row )
 		{
-			if( field == nameof( HpRecordBase.id ) )
-				continue;
-			if( !record.TrySetField( field, value ) )
+			if( field != nameof( HpRecordBase.id ) && !record.TrySetField( field, value ) )
 				record.HashedValues[ field ] = value;
 		}
 	}
@@ -493,18 +463,8 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 /// <summary>DTOs returned by hp.directory custom RPC methods.</summary>
 [Bindable( true )]
 public sealed record RemoteEntryDto(
-	string Name,
-	int Id,
-	string? Type,
-	int? CheckoutUserId,
-	string? Category,
-	string? FullName,
-	long Size,
-	int? LatestVersionId,
-	int? LatestReleaseId,
-	string? LatestChecksum,
-	DateTime? LatestDate,
-	bool Deleted )
+	string Name, int Id, string? Type, int? CheckoutUserId, string? Category, string? FullName,
+	long Size, int? LatestVersionId, int? LatestReleaseId, string? LatestChecksum, DateTime? LatestDate, bool Deleted )
 {
 	internal static RemoteEntryDto FromRow( string name, IReadOnlyDictionary<string, object?> row ) => new(
 		Name: name,
@@ -521,17 +481,10 @@ public sealed record RemoteEntryDto(
 		Deleted: row.Bool( "deleted" ) );
 
 	internal static IReadOnlyList<RemoteEntryDto> ListFrom( IReadOnlyDictionary<string, object?>? map )
-	{
-		if( map is null || map.Count == 0 )
-			return [];
-		List<RemoteEntryDto> list = new( map.Count );
-		foreach( var (key, value) in map )
-		{
-			if( value is IReadOnlyDictionary<string, object?> row )
-				list.Add( FromRow( key, row ) );
-		}
-		return list;
-	}
+		=> map is not { Count: > 0 }
+			? []
+			: [ .. map.Where( static kv => kv.Value is IReadOnlyDictionary<string, object?> )
+				.Select( static kv => FromRow( kv.Key, (IReadOnlyDictionary<string, object?>)kv.Value! ) ) ];
 }
 
 [Bindable( true )]
@@ -542,29 +495,13 @@ public sealed record SubdirectoryDto(
 	IReadOnlyList<RemoteEntryDto> Entries )
 {
 	internal static SubdirectoryDto FromRow( IReadOnlyDictionary<string, object?> row )
-	{
-		IReadOnlyDictionary<string, object?>? dirsObj = row.Object( "directories" );
-		IReadOnlyList<SubdirectoryDto> dirs;
-		if( dirsObj is null || dirsObj.Count == 0 )
-		{
-			dirs = [];
-		}
-		else
-		{
-			List<SubdirectoryDto> list = new( dirsObj.Count );
-			foreach( object? value in dirsObj.Values )
-			{
-				if( value is IReadOnlyDictionary<string, object?> subRow )
-					list.Add( FromRow( subRow ) );
-			}
-			dirs = list;
-		}
-		return new(
+		=> new(
 			Id: row.Int( "id" ) ?? 0,
 			Name: row.Text( "name" ) ?? "",
-			Directories: dirs,
+			Directories: row.Object( "directories" ) is { Count: > 0 } dirsObj
+				? [ .. dirsObj.Values.OfType<IReadOnlyDictionary<string, object?>>().Select( FromRow ) ]
+				: [],
 			Entries: RemoteEntryDto.ListFrom( row.Object( "entries" ) ) );
-	}
 }
 
 public readonly record struct LastAvailableDirectory( int Index, int DirectoryId );

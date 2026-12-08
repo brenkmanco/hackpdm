@@ -61,24 +61,7 @@ public static class GraphFilter
 		foreach( (Dictionary<int, List<int>> outward, bool forward) in Sides( graph, direction, byId ) )
 			WalkSide( graph.Roots, outward, forward, limits, byId, keep, allowed );
 
-		// a root the server did not send back still has no node; only keep nodes that exist
-		List<GraphNode> nodes = new( keep.Count );
-		for( int i = 0; i < graph.Nodes.Count; i++ )
-			if( keep.Contains( graph.Nodes[ i ].Id ) )
-				nodes.Add( graph.Nodes[ i ] );
-
-		List<GraphEdge> edges = [];
-		for( int i = 0; i < graph.Edges.Count; i++ )
-		{
-			GraphEdge e = graph.Edges[ i ];
-			if( !keep.Contains( e.Parent ) || !keep.Contains( e.Child ) )
-				continue;
-			// a breadth cutoff also hides the extra links of a file that is shown through another file
-			if( limits.MaxBreadth > 0 && !allowed.Contains( e ) )
-				continue;
-			edges.Add( e );
-		}
-		return graph with { Nodes = nodes, Edges = edges };
+		return FilterGraph( graph, keep, limits.MaxBreadth > 0 ? allowed : null );
 	}
 
 	/// <summary>
@@ -107,10 +90,132 @@ public static class GraphFilter
 		foreach( int id in present )
 			keep.Add( id );
 
-		List<GraphNode> nodes = [ .. graph.Nodes.Where( n => keep.Contains( n.Id ) ) ];
-		List<GraphEdge> edges = [ .. graph.Edges.Where( e => keep.Contains( e.Parent ) && keep.Contains( e.Child ) ) ];
-		return graph with { Nodes = nodes, Edges = edges };
+		return FilterGraph( graph, keep );
 	}
+
+	// ------------------------------------------------------------------ phase steps
+
+	/// <summary>
+	/// Walks one side breadth first from the roots, building a spanning tree (each file hangs under the file
+	/// that reached it first, so its depth is its shortest distance), honoring the depth and breadth cutoffs;
+	/// then cuts side branches that grow too far off each root's trunk.
+	/// </summary>
+	private static void WalkSide(
+		IReadOnlyList<int> roots,
+		Dictionary<int, List<int>> outward,
+		bool forward,
+		GraphLimits limits,
+		Dictionary<int, GraphNode> byId,
+		HashSet<int> keep,
+		HashSet<GraphEdge> allowed )
+	{
+		var (depth, treeChildren, order) = BuildSpanningTree( roots, outward, forward, limits, byId, allowed );
+		if( limits.MaxBranchDepth <= 0 )
+		{
+			keep.UnionWith( order );
+			return;
+		}
+		PruneSideBranches( roots, depth, treeChildren, order, limits.MaxBranchDepth, keep );
+	}
+
+	private static (Dictionary<int, int> Depth, Dictionary<int, List<int>> Children, List<int> Order) BuildSpanningTree(
+		IReadOnlyList<int> roots,
+		Dictionary<int, List<int>> outward,
+		bool forward,
+		GraphLimits limits,
+		Dictionary<int, GraphNode> byId,
+		HashSet<GraphEdge> allowed )
+	{
+		Dictionary<int, int> depth = [];
+		Dictionary<int, List<int>> treeChildren = [];
+		List<int> order = [];
+		Queue<int> queue = new();
+		foreach( int root in roots )
+		{
+			if( byId.ContainsKey( root ) && depth.TryAdd( root, 0 ) )
+			{
+				queue.Enqueue( root );
+				order.Add( root );
+			}
+		}
+
+		while( queue.TryDequeue( out int id ) )
+		{
+			int d = depth[ id ];
+			if( ( limits.MaxDepth > 0 && d >= limits.MaxDepth ) || !outward.TryGetValue( id, out List<int>? next ) )
+				continue;
+			int take = limits.MaxBreadth > 0 ? Math.Min( limits.MaxBreadth, next.Count ) : next.Count;
+			for( int i = 0; i < take; i++ )
+			{
+				int n = next[ i ];
+				allowed.Add( forward ? new GraphEdge( id, n ) : new GraphEdge( n, id ) );
+				if( !depth.TryAdd( n, d + 1 ) )
+					continue;
+				AddAdj( treeChildren, id, n );
+				queue.Enqueue( n );
+				order.Add( n );
+			}
+		}
+		return ( depth, treeChildren, order );
+	}
+
+	private static void PruneSideBranches(
+		IReadOnlyList<int> roots,
+		Dictionary<int, int> depth,
+		Dictionary<int, List<int>> treeChildren,
+		List<int> order,
+		int maxBranchDepth,
+		HashSet<int> keep )
+	{
+		// height of each spanning-tree subtree (longest chain below it), leaves first
+		Dictionary<int, int> height = new( order.Count );
+		for( int i = order.Count - 1; i >= 0; i-- )
+		{
+			int id = order[ i ];
+			int h = 0;
+			if( treeChildren.TryGetValue( id, out List<int>? kids ) )
+			{
+				foreach( int k in kids )
+					h = Math.Max( h, height[ k ] + 1 );
+			}
+			height[ id ] = h;
+		}
+
+		// the trunk follows the tallest child from each root (ties: first by name); everything else is a
+		// branch, kept while it is no more than maxBranchDepth steps off the trunk
+		Stack<(int Id, int OffTrunk)> stack = new();
+		foreach( int root in roots )
+		{
+			if( depth.TryGetValue( root, out int d ) && d == 0 )
+				stack.Push( ( root, 0 ) );
+		}
+		while( stack.TryPop( out var item ) )
+		{
+			(int id, int off) = item;
+			if( ( !keep.Add( id ) && off > 0 ) || !treeChildren.TryGetValue( id, out List<int>? kids ) || kids.Count == 0 )
+				continue;
+			int trunkChild = off == 0 ? kids.MaxBy( k => height[ k ] ) : -1;
+			foreach( int k in kids )
+			{
+				int kOff = k == trunkChild ? 0 : off + 1;
+				if( kOff <= maxBranchDepth )
+					stack.Push( ( k, kOff ) );
+			}
+		}
+	}
+
+	private static DependencyGraph FilterGraph( DependencyGraph graph, HashSet<int> keep, HashSet<GraphEdge>? allowedEdges = null )
+		=> graph with
+		{
+			Nodes = [ .. graph.Nodes.Where( n => keep.Contains( n.Id ) ) ],
+			Edges =
+			[
+				.. graph.Edges.Where( e =>
+					keep.Contains( e.Parent )
+					&& keep.Contains( e.Child )
+					&& ( allowedEdges is null || allowedEdges.Contains( e ) ) ),
+			],
+		};
 
 	// ------------------------------------------------------------------ helpers
 
@@ -131,6 +236,14 @@ public static class GraphFilter
 			yield return (Adjacency( graph, byId, forward: false ), false);
 	}
 
+	private static void AddAdj( Dictionary<int, List<int>> map, int key, int value, bool dedup = false )
+	{
+		if( !map.TryGetValue( key, out List<int>? list ) )
+			map[ key ] = list = [];
+		if( !dedup || !list.Contains( value ) )
+			list.Add( value );
+	}
+
 	private static Dictionary<int, List<int>> Adjacency( DependencyGraph graph, Dictionary<int, GraphNode> byId, bool forward )
 	{
 		Dictionary<int, List<int>> adj = [];
@@ -139,11 +252,7 @@ public static class GraphFilter
 			GraphEdge e = graph.Edges[ i ];
 			if( e.Parent == e.Child || !byId.ContainsKey( e.Parent ) || !byId.ContainsKey( e.Child ) )
 				continue;
-			int from = forward ? e.Parent : e.Child, to = forward ? e.Child : e.Parent;
-			if( !adj.TryGetValue( from, out List<int>? list ) )
-				adj[ from ] = list = [];
-			if( !list.Contains( to ) )
-				list.Add( to );
+			AddAdj( adj, forward ? e.Parent : e.Child, forward ? e.Child : e.Parent, dedup: true );
 		}
 		foreach( List<int> list in adj.Values )
 			list.Sort( ( a, b ) =>
@@ -157,13 +266,11 @@ public static class GraphFilter
 	private static Dictionary<int, List<int>> Reverse( Dictionary<int, List<int>> adj )
 	{
 		Dictionary<int, List<int>> rev = [];
-		foreach( var (from, tos) in adj )
+		foreach( (int from, List<int> tos) in adj )
+		{
 			foreach( int to in tos )
-			{
-				if( !rev.TryGetValue( to, out List<int>? list ) )
-					rev[ to ] = list = [];
-				list.Add( from );
-			}
+				AddAdj( rev, to, from );
+		}
 		return rev;
 	}
 
@@ -184,107 +291,5 @@ public static class GraphFilter
 					stack.Push( n );
 		}
 		return seen;
-	}
-
-	/// <summary>
-	/// Walks one side breadth first from the roots, building a spanning tree (each file hangs under the file
-	/// that reached it first, so its depth is its shortest distance), honoring the depth and breadth cutoffs;
-	/// then cuts side branches that grow too far off each root's trunk.
-	/// </summary>
-	private static void WalkSide(
-		IReadOnlyList<int> roots,
-		Dictionary<int, List<int>> outward,
-		bool forward,
-		GraphLimits limits,
-		Dictionary<int, GraphNode> byId,
-		HashSet<int> keep,
-		HashSet<GraphEdge> allowed )
-	{
-		Dictionary<int, int> depth = [];
-		Dictionary<int, List<int>> treeChildren = [];
-		List<int> order = [];
-		Queue<int> queue = new();
-		foreach( int root in roots )
-		{
-			if( byId.ContainsKey( root ) && depth.TryAdd( root, 0 ) )
-			{
-				queue.Enqueue( root );
-				order.Add( root );
-			}
-		}
-
-		while( queue.Count > 0 )
-		{
-			int id = queue.Dequeue();
-			int d = depth[ id ];
-			if( limits.MaxDepth > 0 && d >= limits.MaxDepth )
-				continue;
-			if( !outward.TryGetValue( id, out List<int>? next ) )
-				continue;
-			int take = limits.MaxBreadth > 0 ? Math.Min( limits.MaxBreadth, next.Count ) : next.Count;
-			for( int i = 0; i < take; i++ )
-			{
-				int n = next[ i ];
-				allowed.Add( forward ? new GraphEdge( id, n ) : new GraphEdge( n, id ) );
-				if( !depth.TryAdd( n, d + 1 ) )
-					continue;
-				if( !treeChildren.TryGetValue( id, out List<int>? kids ) )
-					treeChildren[ id ] = kids = [];
-				kids.Add( n );
-				queue.Enqueue( n );
-				order.Add( n );
-			}
-		}
-
-		if( limits.MaxBranchDepth <= 0 )
-		{
-			foreach( int id in order )
-				keep.Add( id );
-			return;
-		}
-
-		// height of each spanning-tree subtree (longest chain below it), leaves first
-		Dictionary<int, int> height = new( order.Count );
-		for( int i = order.Count - 1; i >= 0; i-- )
-		{
-			int id = order[ i ];
-			int h = 0;
-			if( treeChildren.TryGetValue( id, out List<int>? kids ) )
-				foreach( int k in kids )
-					h = Math.Max( h, height[ k ] + 1 );
-			height[ id ] = h;
-		}
-
-		// the trunk follows the tallest child from each root (ties: first by name); everything else is a
-		// branch, kept while it is no more than MaxBranchDepth steps off the trunk
-		Stack<(int Id, int OffTrunk)> stack = new();
-		foreach( int root in roots )
-			if( depth.TryGetValue( root, out int d ) && d == 0 )
-				stack.Push( (root, 0) );
-		while( stack.Count > 0 )
-		{
-			(int id, int off) = stack.Pop();
-			if( !keep.Add( id ) && off > 0 )
-				continue;
-			if( !treeChildren.TryGetValue( id, out List<int>? kids ) || kids.Count == 0 )
-				continue;
-			int trunkChild = -1;
-			if( off == 0 )
-			{
-				int best = -1;
-				foreach( int k in kids )
-					if( height[ k ] > best )
-					{
-						best = height[ k ];
-						trunkChild = k;
-					}
-			}
-			foreach( int k in kids )
-			{
-				int kOff = k == trunkChild ? 0 : off + 1;
-				if( kOff <= limits.MaxBranchDepth )
-					stack.Push( (k, kOff) );
-			}
-		}
 	}
 }

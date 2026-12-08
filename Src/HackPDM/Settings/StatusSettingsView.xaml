@@ -5,17 +5,9 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	Background="{ThemeResource BackgroundBrush}"
-	mc:Ignorable="d pp">
-	<!--
-		Settings → Status tab, on the shared Material styles (same card pattern as Configuration): a section title,
-		then outlined cards with a pane title and caption each. The column sits on the left, lined up with the
-		Settings hub's header. Its Penpot frames ("Settings / Status — Light" / "— Dark") are owed; the pp:Id markers
-		are ready for the link (see design/README.md).
-	-->
+	mc:Ignorable="d">
 	<Page.Resources>
-		<!--  Explains the checkbox above it; indented to line up with the checkbox's label.  -->
 		<Style x:Key="CheckBoxNoteStyle" BasedOn="{StaticResource HackCaptionStyle}" TargetType="TextBlock">
 			<Setter Property="Margin" Value="48,-10,0,0" />
 			<Setter Property="TextWrapping" Value="Wrap" />
@@ -29,12 +21,8 @@
 			HorizontalAlignment="Left"
 			Spacing="16">
 			<StackPanel Spacing="4">
+				<TextBlock Style="{StaticResource TitleLarge}" Text="Status Window" />
 				<TextBlock
-					pp:Id="statusSettings.title"
-					Style="{StaticResource TitleLarge}"
-					Text="Status Window" />
-				<TextBlock
-					pp:Id="statusSettings.subtitle"
 					Foreground="{ThemeResource OnSurfaceVariantBrush}"
 					Style="{StaticResource BodyMedium}"
 					Text="How operation logs, transfer metrics, and completion behave across background tasks."
@@ -42,12 +30,7 @@
 			</StackPanel>
 
 			<!--  Log retention  -->
-			<Border
-				pp:Id="statusSettings.history"
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<Grid ColumnDefinitions="*,220" ColumnSpacing="16">
 					<StackPanel VerticalAlignment="Center" Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Log History Limit" />
@@ -66,34 +49,31 @@
 			</Border>
 
 			<!--  Completion behavior  -->
-			<Border
-				pp:Id="statusSettings.automation"
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="8">
 					<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Window Automation" />
-					<CheckBox Content="Close the status window when an operation completes" IsChecked="{x:Bind ViewModel.AutoClose, Mode=TwoWay}" />
-					<TextBlock Style="{StaticResource CheckBoxNoteStyle}" Text="If a batch upload or download has errors or warnings, the window stays open for review." />
+					<CheckBox
+						Content="Close the status window when an operation completes"
+						IsChecked="{x:Bind ViewModel.AutoClose, Mode=TwoWay}" />
+					<TextBlock
+						Style="{StaticResource CheckBoxNoteStyle}"
+						Text="If a batch upload or download has errors or warnings, the window stays open for review." />
 				</StackPanel>
 			</Border>
 
 			<!--  Download persistence and resume  -->
-			<Border
-				pp:Id="statusSettings.resume"
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="12">
 					<StackPanel Spacing="8">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Download Persistence &amp; Resume" />
-						<CheckBox Content="Keep unfinished download progress across app restarts (recommended)" IsChecked="{x:Bind ViewModel.PersistDownloadResume, Mode=TwoWay}" />
-						<TextBlock Style="{StaticResource CheckBoxNoteStyle}" Text="Get Latest, Checkout Latest, and dependency downloads resume with the remaining files if the app closes. Commits are never kept across restarts." />
+						<CheckBox
+							Content="Keep unfinished download progress across app restarts (recommended)"
+							IsChecked="{x:Bind ViewModel.PersistDownloadResume, Mode=TwoWay}" />
+						<TextBlock
+							Style="{StaticResource CheckBoxNoteStyle}"
+							Text="Get Latest, Checkout Latest, and dependency downloads resume with the remaining files if the app closes. Commits are never kept across restarts." />
 					</StackPanel>
 					<Border
-						pp:Id="statusSettings.savedState"
 						Padding="16,12"
 						CornerRadius="12"
 						Style="{StaticResource HackPaneTintedStyle}">
@@ -117,12 +97,7 @@
 			</Border>
 
 			<!--  Maintenance and save  -->
-			<Border
-				pp:Id="statusSettings.maintenance"
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
 					<StackPanel VerticalAlignment="Center" Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Maintenance" />

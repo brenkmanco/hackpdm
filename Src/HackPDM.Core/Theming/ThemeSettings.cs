@@ -5,6 +5,8 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using HackPDM.Core.Configuration;
+
 namespace HackPDM.Core.Theming;
 
 /// <summary>
@@ -14,80 +16,40 @@ namespace HackPDM.Core.Theming;
 public class SafeEnumJsonConverter<TEnum>( TEnum fallback = default ) : JsonConverter<TEnum>
 	where TEnum : struct, Enum
 {
-	public override TEnum Read( ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options )
+	public SafeEnumJsonConverter() : this( default ) { }
+
+	internal static bool TryRead( ref Utf8JsonReader reader, out TEnum value )
 	{
+		value = default;
 		if( reader.TokenType == JsonTokenType.String )
-		{
-			string? text = reader.GetString();
-			if( !string.IsNullOrWhiteSpace( text )
-				&& !long.TryParse( text, NumberStyles.Integer, CultureInfo.InvariantCulture, out _ )
-				&& Enum.TryParse( text, ignoreCase: true, out TEnum parsed )
-				&& Enum.IsDefined( parsed ) )
-			{
-				return parsed;
-			}
-			return fallback;
-		}
+			return EnumPresets.TryParseName( reader.GetString(), ignoreCase: true, out value );
 		if( reader.TokenType == JsonTokenType.Number )
-		{
-			if( reader.TryGetInt64( out long num )
-				&& Enum.TryParse( num.ToString( CultureInfo.InvariantCulture ), out TEnum parsed )
-				&& Enum.IsDefined( parsed ) )
-			{
-				return parsed;
-			}
-			return fallback;
-		}
+			return reader.TryGetInt64( out long num )
+				&& Enum.TryParse( num.ToString( CultureInfo.InvariantCulture ), out value )
+				&& Enum.IsDefined( value );
 		reader.Skip();
-		return fallback;
+		return false;
 	}
+
+	public override TEnum Read( ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options )
+		=> TryRead( ref reader, out TEnum parsed ) ? parsed : fallback;
 
 	public override void Write( Utf8JsonWriter writer, TEnum value, JsonSerializerOptions options )
 		=> writer.WriteStringValue( Enum.GetName( value ) ?? Enum.GetName( fallback ) );
 }
 
-internal sealed class AppThemeModeJsonConverter() : SafeEnumJsonConverter<AppThemeMode>( AppThemeMode.System );
-internal sealed class PaletteNameJsonConverter() : SafeEnumJsonConverter<PaletteName>( PaletteName.Dark );
 internal sealed class FormNameJsonConverter() : SafeEnumJsonConverter<FormName>( FormName.Default );
 
-internal sealed class NullablePaletteNameJsonConverter : JsonConverter<PaletteName?>
+internal sealed class NullableSafeEnumJsonConverter<TEnum> : JsonConverter<TEnum?>
+	where TEnum : struct, Enum
 {
-	private static readonly PaletteNameJsonConverter Inner = new();
+	public override TEnum? Read( ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options )
+		=> reader.TokenType != JsonTokenType.Null && SafeEnumJsonConverter<TEnum>.TryRead( ref reader, out TEnum parsed ) ? parsed : null;
 
-	public override PaletteName? Read( ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options )
+	public override void Write( Utf8JsonWriter writer, TEnum? value, JsonSerializerOptions options )
 	{
-		if( reader.TokenType == JsonTokenType.Null )
-			return null;
-		if( reader.TokenType == JsonTokenType.String )
-		{
-			string? text = reader.GetString();
-			if( !string.IsNullOrWhiteSpace( text )
-				&& !long.TryParse( text, NumberStyles.Integer, CultureInfo.InvariantCulture, out _ )
-				&& Enum.TryParse( text, ignoreCase: true, out PaletteName parsed )
-				&& Enum.IsDefined( parsed ) )
-			{
-				return parsed;
-			}
-			return null;
-		}
-		if( reader.TokenType == JsonTokenType.Number )
-		{
-			if( reader.TryGetInt64( out long num )
-				&& Enum.TryParse( num.ToString( CultureInfo.InvariantCulture ), out PaletteName parsed )
-				&& Enum.IsDefined( parsed ) )
-			{
-				return parsed;
-			}
-			return null;
-		}
-		reader.Skip();
-		return null;
-	}
-
-	public override void Write( Utf8JsonWriter writer, PaletteName? value, JsonSerializerOptions options )
-	{
-		if( value is { } p && Enum.IsDefined( p ) )
-			Inner.Write( writer, p, options );
+		if( value is { } defined && Enum.IsDefined( defined ) )
+			writer.WriteStringValue( Enum.GetName( defined ) );
 		else
 			writer.WriteNullValue();
 	}
@@ -118,16 +80,33 @@ public static class EnumPresets
 		throw new InvalidOperationException( $"Unknown {kind} '{key}'." );
 	}
 
-	/// <summary>Parses a saved enum name strictly (rejecting numeric values); unknown or missing names give <paramref name="fallback"/>.</summary>
-	public static TEnum Parse<TEnum>( string? text, TEnum fallback )
+	/// <summary>Looks up a preset by its enum key, falling back to <paramref name="fallback"/> when undefined.</summary>
+	public static TItem FindOrDefault<TEnum, TItem>( IReadOnlyList<TItem> items, TEnum key, TEnum fallback, string kind )
 		where TEnum : struct, Enum
-		=> Enum.TryParse( text, out TEnum value ) && Enum.IsDefined( value ) && !int.TryParse( text, out _ )
-			? value
-			: fallback;
+		where TItem : INamedPreset<TEnum>
+		=> Find( items, ValidOr( key, fallback ), kind );
+
+	/// <summary>Returns <paramref name="value"/> when defined in <typeparamref name="TEnum"/>, else <paramref name="fallback"/>.</summary>
+	public static TEnum ValidOr<TEnum>( TEnum value, TEnum fallback ) where TEnum : struct, Enum
+		=> Enum.IsDefined( value ) ? value : fallback;
+
+	/// <summary>Parses a non-numeric enum name into a defined value.</summary>
+	internal static bool TryParseName<TEnum>( string? text, bool ignoreCase, out TEnum value ) where TEnum : struct, Enum
+	{
+		value = default;
+		return !string.IsNullOrWhiteSpace( text )
+			&& !long.TryParse( text, NumberStyles.Integer, CultureInfo.InvariantCulture, out _ )
+			&& Enum.TryParse( text, ignoreCase, out value )
+			&& Enum.IsDefined( value );
+	}
+
+	/// <summary>Parses a saved enum name strictly (rejecting numeric values); unknown or missing names give <paramref name="fallback"/>.</summary>
+	public static TEnum Parse<TEnum>( string? text, TEnum fallback ) where TEnum : struct, Enum
+		=> TryParseName( text, ignoreCase: false, out TEnum value ) ? value : fallback;
 }
 
 /// <summary>Which base theme the app uses.</summary>
-[JsonConverter( typeof( AppThemeModeJsonConverter ) )]
+[JsonConverter( typeof( SafeEnumJsonConverter<AppThemeMode> ) )]
 public enum AppThemeMode
 {
 	/// <summary>Follow the operating system's light/dark setting.</summary>
@@ -149,11 +128,11 @@ public sealed class ThemeSettings
 	public AppThemeMode Mode
 	{
 		get;
-		set => field = Enum.IsDefined( value ) ? value : AppThemeMode.System;
+		set => field = EnumPresets.ValidOr( value, AppThemeMode.System );
 	} = AppThemeMode.System;
 
 	/// <summary>The color preset the user chose; null to follow <see cref="Mode"/> (by default the system setting).</summary>
-	[JsonConverter( typeof( NullablePaletteNameJsonConverter ) )]
+	[JsonConverter( typeof( NullableSafeEnumJsonConverter<PaletteName> ) )]
 	public PaletteName? Palette
 	{
 		get;
@@ -165,7 +144,7 @@ public sealed class ThemeSettings
 	public FormName Form
 	{
 		get;
-		set => field = Enum.IsDefined( value ) ? value : FormName.Default;
+		set => field = EnumPresets.ValidOr( value, FormName.Default );
 	} = FormName.Default;
 
 	/// <summary>Whether folder trees draw branching guide lines connecting parent and child folders.</summary>
@@ -221,10 +200,8 @@ public readonly record struct ArgbColor( byte A, byte R, byte G, byte B )
 		ReadOnlySpan<char> hex = text.AsSpan().Trim();
 		if( hex.Length > 0 && hex[ 0 ] == '#' )
 			hex = hex[ 1.. ];
-		if( hex.Length is not ( 6 or 8 ) || !uint.TryParse( hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint value ) )
+		if( !ColorNames.TryParseHex( hex, allowShort: false, out uint value ) )
 			return false;
-		if( hex.Length == 6 )
-			value |= 0xFF000000;
 		color = FromPacked( value );
 		return true;
 	}

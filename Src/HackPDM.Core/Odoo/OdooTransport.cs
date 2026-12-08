@@ -7,6 +7,49 @@ using System.Text.Json;
 
 namespace HackPDM.Core.Odoo;
 
+public sealed class JsonRpcRequest
+{
+	public string Version { get; set; } = "2.0";
+	public string Method { get; set; } = "call";
+	public JsonRpcParams Params { get; set; } = new();
+}
+
+public sealed class JsonRpcParams
+{
+	public string? Service { get; set; }
+	public string? Method { get; set; }
+	public List<object?>? Args { get; set; }
+}
+
+public sealed class JsonRpcResponse
+{
+	public string? Version { get; set; }
+	public string? ID { get; set; }
+	public JsonElement? Result { get; set; }
+	public JsonRpcError? Error { get; set; }
+}
+
+public sealed class JsonRpcError
+{
+	public JsonElement? Code { get; set; }
+	public string? Message { get; set; }
+	public JsonRpcData? Data { get; set; }
+
+	public string Describe()
+		=> !string.IsNullOrEmpty( Data?.Message )
+			? ( string.IsNullOrEmpty( Data?.Name ) ? Data!.Message! : $"{Data!.Name}: {Data.Message}" )
+			: Message ?? "unknown error";
+}
+
+public sealed class JsonRpcData
+{
+	public string? Name { get; set; }
+	public string? Debug { get; set; }
+	public string? Message { get; set; }
+	public List<object?>? Args { get; set; }
+	public Dictionary<string, JsonElement>? Context { get; set; }
+}
+
 /// <summary>HTTP transport for Odoo JSON-RPC with connection pooling and HTTP/1.0 Werkzeug fallback.</summary>
 public static class OdooTransport
 {
@@ -35,8 +78,10 @@ public static class OdooTransport
 			( proxy, pooled ),
 			static key => new Lazy<HttpClient>( () => CreateHttpClient( key.Proxy, key.Pooled ), LazyThreadSafetyMode.ExecutionAndPublication ) ).Value;
 
+	private static string AuthorityOf( string url ) => new Uri( url ).GetLeftPart( UriPartial.Authority );
+
 	internal static bool ServerClosesConnections( string url )
-		=> !ClosesConnections.IsEmpty && ClosesConnections.ContainsKey( new Uri( url ).GetLeftPart( UriPartial.Authority ) );
+		=> !ClosesConnections.IsEmpty && ClosesConnections.ContainsKey( AuthorityOf( url ) );
 
 	private static void NoteConnectionReuse( string url, HttpResponseMessage response )
 	{
@@ -44,7 +89,7 @@ public static class OdooTransport
 			? response.Headers.ConnectionClose != true
 			: response.Headers.Connection.Contains( "keep-alive", StringComparer.OrdinalIgnoreCase );
 		if( !keepAlive )
-			ClosesConnections.TryAdd( new Uri( url ).GetLeftPart( UriPartial.Authority ), true );
+			ClosesConnections.TryAdd( AuthorityOf( url ), true );
 	}
 
 	private static CancellationTokenSource RequestTimeout( int timeoutMs )
@@ -90,28 +135,11 @@ public static class OdooTransport
 			writer.WriteStartObject();
 			writer.WriteString( "jsonrpc", request.Version );
 			writer.WriteString( "method", request.Method );
-			writer.WritePropertyName( "params" );
-			writer.WriteStartObject();
-			if( request.Params.Service is null )
-				writer.WriteNull( "service" );
-			else
-				writer.WriteString( "service", request.Params.Service );
-			if( request.Params.Method is null )
-				writer.WriteNull( "method" );
-			else
-				writer.WriteString( "method", request.Params.Method );
+			writer.WriteStartObject( "params" );
+			writer.WriteString( "service", request.Params.Service );
+			writer.WriteString( "method", request.Params.Method );
 			writer.WritePropertyName( "args" );
-			if( request.Params.Args is null )
-			{
-				writer.WriteNullValue();
-			}
-			else
-			{
-				writer.WriteStartArray();
-				for( int i = 0; i < request.Params.Args.Count; i++ )
-					WriteRpcValue( writer, request.Params.Args[ i ] );
-				writer.WriteEndArray();
-			}
+			WriteRpcValue( writer, request.Params.Args );
 			writer.WriteEndObject();
 			writer.WriteEndObject();
 		}
@@ -181,17 +209,14 @@ public static class OdooTransport
 		protected override Task SerializeToStreamAsync( Stream stream, TransportContext? context )
 			=> SerializeToStreamAsync( stream, context, CancellationToken.None );
 
+		private byte[] BufferOrThrow()
+			=> Volatile.Read( ref _buffer ) ?? throw new ObjectDisposedException( nameof( PooledJsonContent ) );
+
 		protected override Task SerializeToStreamAsync( Stream stream, TransportContext? context, CancellationToken cancellationToken )
-		{
-			byte[] buf = Volatile.Read( ref _buffer ) ?? throw new ObjectDisposedException( nameof( PooledJsonContent ) );
-			return stream.WriteAsync( buf.AsMemory( 0, _length ), cancellationToken ).AsTask();
-		}
+			=> stream.WriteAsync( BufferOrThrow().AsMemory( 0, _length ), cancellationToken ).AsTask();
 
 		protected override Task<Stream> CreateContentReadStreamAsync( CancellationToken cancellationToken )
-		{
-			byte[] buf = Volatile.Read( ref _buffer ) ?? throw new ObjectDisposedException( nameof( PooledJsonContent ) );
-			return Task.FromResult<Stream>( new MemoryStream( buf, 0, _length, writable: false ) );
-		}
+			=> Task.FromResult<Stream>( new MemoryStream( BufferOrThrow(), 0, _length, writable: false ) );
 
 		protected override bool TryComputeLength( out long length )
 		{
@@ -209,96 +234,67 @@ public static class OdooTransport
 
 	private static void WriteRpcValue( Utf8JsonWriter writer, object? value )
 	{
-		switch( value )
+		if( value is null )
+			writer.WriteNullValue();
+		else if( value is bool b )
+			writer.WriteBooleanValue( b );
+		else if( value is string s )
+			writer.WriteStringValue( s );
+		else if( value is int or long or short or byte )
+			writer.WriteNumberValue( Convert.ToInt64( value ) );
+		else if( value is uint or ulong )
+			writer.WriteNumberValue( Convert.ToUInt64( value ) );
+		else if( value is float f )
+			writer.WriteNumberValue( f );
+		else if( value is double d )
+			writer.WriteNumberValue( d );
+		else if( value is decimal m )
+			writer.WriteNumberValue( m );
+		else if( value is byte[] bytes )
+			writer.WriteBase64StringValue( bytes );
+		else if( value is DateTime dt )
+			writer.WriteStringValue( OdooValues.OutDateTime( dt ) );
+		else if( value is DateTimeOffset dto )
+			writer.WriteStringValue( dto );
+		else if( value is Guid g )
+			writer.WriteStringValue( g );
+		else if( value is JsonElement je )
+			je.WriteTo( writer );
+		else if( value is JsonDocument jd )
+			jd.RootElement.WriteTo( writer );
+		else if( value is OdooDomain domain )
+			WriteRpcValue( writer, domain.ToRpc() );
+		else if( value is DomainTerm term )
+			WriteRpcValue( writer, term.ToRpc() );
+		else if( value is IReadOnlyDictionary<string, object?> roDict )
 		{
-			case null:
-				writer.WriteNullValue();
-				break;
-			case bool b:
-				writer.WriteBooleanValue( b );
-				break;
-			case string s:
-				writer.WriteStringValue( s );
-				break;
-			case int i:
-				writer.WriteNumberValue( i );
-				break;
-			case long l:
-				writer.WriteNumberValue( l );
-				break;
-			case float f:
-				writer.WriteNumberValue( f );
-				break;
-			case double d:
-				writer.WriteNumberValue( d );
-				break;
-			case decimal m:
-				writer.WriteNumberValue( m );
-				break;
-			case uint u:
-				writer.WriteNumberValue( u );
-				break;
-			case ulong ul:
-				writer.WriteNumberValue( ul );
-				break;
-			case short sh:
-				writer.WriteNumberValue( sh );
-				break;
-			case byte by:
-				writer.WriteNumberValue( by );
-				break;
-			case byte[] bytes:
-				writer.WriteBase64StringValue( bytes );
-				break;
-			case DateTime dt:
-				writer.WriteStringValue( OdooValues.OutDateTime( dt ) );
-				break;
-			case DateTimeOffset dto:
-				writer.WriteStringValue( dto );
-				break;
-			case Guid g:
-				writer.WriteStringValue( g );
-				break;
-			case JsonElement je:
-				je.WriteTo( writer );
-				break;
-			case JsonDocument jd:
-				jd.RootElement.WriteTo( writer );
-				break;
-			case OdooDomain domain:
-				WriteRpcValue( writer, domain.ToRpc() );
-				break;
-			case DomainTerm term:
-				WriteRpcValue( writer, term.ToRpc() );
-				break;
-			case IReadOnlyDictionary<string, object?> roDict:
-				writer.WriteStartObject();
-				foreach( var (k, v) in roDict )
-				{
-					writer.WritePropertyName( k );
-					WriteRpcValue( writer, v );
-				}
-				writer.WriteEndObject();
-				break;
-			case IDictionary dict:
-				writer.WriteStartObject();
-				foreach( DictionaryEntry entry in dict )
-				{
-					writer.WritePropertyName( entry.Key?.ToString() ?? "" );
-					WriteRpcValue( writer, entry.Value );
-				}
-				writer.WriteEndObject();
-				break;
-			case IEnumerable items:
-				writer.WriteStartArray();
-				foreach( object? item in items )
-					WriteRpcValue( writer, item );
-				writer.WriteEndArray();
-				break;
-			default:
-				writer.WriteStringValue( value.ToString() );
-				break;
+			writer.WriteStartObject();
+			foreach( var (k, v) in roDict )
+			{
+				writer.WritePropertyName( k );
+				WriteRpcValue( writer, v );
+			}
+			writer.WriteEndObject();
 		}
+		else if( value is IDictionary dict )
+		{
+			writer.WriteStartObject();
+			foreach( DictionaryEntry entry in dict )
+			{
+				writer.WritePropertyName( entry.Key?.ToString() ?? "" );
+				WriteRpcValue( writer, entry.Value );
+			}
+			writer.WriteEndObject();
+		}
+		else if( value is IEnumerable items )
+		{
+			writer.WriteStartArray();
+			foreach( object? item in items )
+				WriteRpcValue( writer, item );
+			writer.WriteEndArray();
+		}
+		else
+			writer.WriteStringValue( value.ToString() );
 	}
 
 	internal static JsonRpcResponse? ParseResponse( JsonElement root )
@@ -308,60 +304,53 @@ public static class OdooTransport
 		if( root.ValueKind != JsonValueKind.Object )
 			throw new JsonException( $"Expected JSON-RPC response object, got {root.ValueKind}." );
 
-		JsonRpcResponse response = new();
-		if( root.TryGetProperty( "jsonrpc", out JsonElement ver ) && ver.ValueKind == JsonValueKind.String )
-			response.Version = ver.GetString();
-		if( root.TryGetProperty( "id", out JsonElement id ) )
+		return new()
 		{
-			response.ID = id.ValueKind switch
+			Version = OptionalString( root, "jsonrpc" ),
+			ID = root.TryGetProperty( "id", out JsonElement id ) ? id.ValueKind switch
 			{
 				JsonValueKind.String => id.GetString(),
 				JsonValueKind.Null or JsonValueKind.Undefined => null,
 				_ => id.GetRawText(),
-			};
-		}
-		if( root.TryGetProperty( "result", out JsonElement res ) )
-			response.Result = res.Clone();
-		if( root.TryGetProperty( "error", out JsonElement err ) && err.ValueKind == JsonValueKind.Object )
-			response.Error = ParseError( err );
-		return response;
+			} : null,
+			Result = root.TryGetProperty( "result", out JsonElement res ) ? res.Clone() : null,
+			Error = TryKind( root, "error", JsonValueKind.Object, out JsonElement err ) ? ParseError( err ) : null,
+		};
 	}
 
 	private static JsonRpcError ParseError( JsonElement err )
-	{
-		JsonRpcError error = new();
-		if( err.TryGetProperty( "code", out JsonElement code ) )
-			error.Code = code.Clone();
-		if( err.TryGetProperty( "message", out JsonElement msg ) && msg.ValueKind == JsonValueKind.String )
-			error.Message = msg.GetString();
-		if( err.TryGetProperty( "data", out JsonElement data ) && data.ValueKind == JsonValueKind.Object )
-			error.Data = ParseErrorData( data );
-		return error;
-	}
+		=> new()
+		{
+			Message = OptionalString( err, "message" ),
+			Code = err.TryGetProperty( "code", out JsonElement code ) ? code.Clone() : null,
+			Data = TryKind( err, "data", JsonValueKind.Object, out JsonElement data ) ? ParseErrorData( data ) : null,
+		};
 
 	private static JsonRpcData ParseErrorData( JsonElement data )
+		=> new()
+		{
+			Name = OptionalString( data, "name" ),
+			Debug = OptionalString( data, "debug" ),
+			Message = OptionalString( data, "message" ),
+			Args = TryKind( data, "arguments", JsonValueKind.Array, out JsonElement args )
+				? [ .. args.EnumerateArray().Select( OdooValues.FromJson ) ]
+				: null,
+			Context = TryKind( data, "context", JsonValueKind.Object, out JsonElement ctx )
+				? CloneObjectProperties( ctx )
+				: null,
+		};
+
+	internal static Dictionary<string, JsonElement> CloneObjectProperties( JsonElement obj )
 	{
-		JsonRpcData parsed = new();
-		if( data.TryGetProperty( "name", out JsonElement name ) && name.ValueKind == JsonValueKind.String )
-			parsed.Name = name.GetString();
-		if( data.TryGetProperty( "debug", out JsonElement debug ) && debug.ValueKind == JsonValueKind.String )
-			parsed.Debug = debug.GetString();
-		if( data.TryGetProperty( "message", out JsonElement msg ) && msg.ValueKind == JsonValueKind.String )
-			parsed.Message = msg.GetString();
-		if( data.TryGetProperty( "arguments", out JsonElement args ) && args.ValueKind == JsonValueKind.Array )
-		{
-			List<object?> list = new( args.GetArrayLength() );
-			foreach( JsonElement item in args.EnumerateArray() )
-				list.Add( OdooValues.FromJson( item ) );
-			parsed.Args = list;
-		}
-		if( data.TryGetProperty( "context", out JsonElement ctx ) && ctx.ValueKind == JsonValueKind.Object )
-		{
-			Dictionary<string, JsonElement> map = [];
-			foreach( JsonProperty prop in ctx.EnumerateObject() )
-				map[ prop.Name ] = prop.Value.Clone();
-			parsed.Context = map;
-		}
-		return parsed;
+		Dictionary<string, JsonElement> dict = new( StringComparer.Ordinal );
+		foreach( JsonProperty prop in obj.EnumerateObject() )
+			dict[ prop.Name ] = prop.Value.Clone();
+		return dict;
 	}
+
+	internal static bool TryKind( JsonElement obj, string property, JsonValueKind kind, out JsonElement value )
+		=> obj.TryGetProperty( property, out value ) && value.ValueKind == kind;
+
+	internal static string? OptionalString( JsonElement obj, string property )
+		=> TryKind( obj, property, JsonValueKind.String, out JsonElement el ) ? el.GetString() : null;
 }

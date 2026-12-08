@@ -1,19 +1,24 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
+using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
 using HackPDM.FileManager;
+using HackPDM.Infrastructure;
 using HackPDM.Login;
 using HackPDM.Search;
 using HackPDM.Settings;
 using HackPDM.Shell;
 using HackPDM.Status;
+using HackPDM.Storage;
 using HackPDM.Themes;
 
 using Microsoft.UI.Dispatching;
@@ -34,46 +39,20 @@ public static class AppComposition
 	public static NavigationService Navigation => field ??= new();
 	public static ThemeService Theme => field ??= new();
 	public static StatusWindowReporter Reporter => field ??= new( Dialogs, () => StatusLog );
-	public static IPdmWorkflowService Workflow
-	{
-		get
-		{
-			if( _workflow is { } existing )
-				return existing;
-			lock( WorkflowLock )
-				return _workflow ??= CreateWorkflow();
-		}
-	}
-	public static IEntryFileService EntryFiles => field ??= new EntryFileService();
-	public static IEntryDetailsService EntryDetails => field ??= new EntryDetailsService();
+	public static IPdmOperationLock OperationLock => field ??= new PdmOperationLock();
+	public static IPdmWorkflowService Workflow => GetOrCreate( ref _workflow, WorkflowLock, CreateWorkflow );
+	public static IEntryFileService EntryFiles => field ??= new EntryFileService( OperationLock );
+	public static IQueryEntryDetails EntryDetails => field ??= new QueryEntryDetails( OperationLock );
 	public static LoginSession Session => field ??= CreateSession();
 	public static FileManagerState FileManagerState => field ??= new();
-	public static LocalFileWatcher LocalFiles
-	{
-		get
-		{
-			if( Volatile.Read( ref _localFiles ) is { } existing )
-				return existing;
-			lock( LocalFilesLock )
-				return _localFiles ??= CreateLocalFileWatcher();
-		}
-	}
+	public static LocalFileWatcher LocalFiles => GetOrCreate( ref _localFiles, LocalFilesLock, CreateLocalFileWatcher );
 	public static StatusDialogViewModel StatusLog => field ??= CreateStatusLog();
 
-	public static bool TryGetWorkflow( out IPdmWorkflowService? workflow )
-	{
-		workflow = _workflow;
-		return workflow is not null;
-	}
-
 	public static SearchOdooViewModel SearchOdoo => field ??= new(
-		new EntrySearchService(),
-		Workflow,
-		EntryFiles,
-		Dialogs,
-		Reporter,
-		LocateInFileManagerAsync,
-		RunTrackedOperationAsync );
+		new QuerySearch(), Workflow, EntryFiles, Dialogs, Reporter, LocateInFileManagerAsync, RunTrackedOperationAsync );
+
+	public static bool TryGetWorkflow( out IPdmWorkflowService? workflow )
+		=> ( workflow = Volatile.Read( ref _workflow ) ) is not null;
 
 	public static void DisposeLocalFilesIfCreated()
 	{
@@ -109,74 +88,65 @@ public static class AppComposition
 		return Task.Run( () => LocalFiles.Watch( vault ) );
 	}
 
-	public static ProfileManagerViewModel CreateProfileManager()
-		=> new(
-			Session,
-			Dialogs,
-			FilePickers,
-			Navigation,
-			OnVaultPathChangedAsync,
-			InspectSettingsStatus,
-			SearchOdoo,
-			() => UiDispatcher.RunOrPost( () => StatusLog.RefreshResumableDownloadState() ) );
+	public static ProfileManagerViewModel CreateProfileManager() => new(
+		Session, Dialogs, FilePickers, Navigation, OnVaultPathChangedAsync,
+		InspectSettingsStatus, SearchOdoo, RefreshResumableDownload, OperationLock );
 
 	public static HackFileManagerViewModel CreateFileManager() => new(
-		FileManagerState,
-		Workflow,
-		EntryFiles,
-		EntryDetails,
-		Dialogs,
-		Reporter,
-		new DirectoryTreeService(),
-		new EntryListService(),
-		LocalFiles,
-		FilePickers );
+		FileManagerState, Workflow, EntryFiles, EntryDetails, Dialogs, Reporter,
+		new QueryTree(), new QueryEntryList(), LocalFiles, FilePickers );
 
-	public static HackSettingsViewModel CreateHackSettings() => new( Dialogs, FilePickers, Session, OnVaultPathChangedAsync );
-	public static OdooSettingsViewModel CreateOdooSettings() => new( Dialogs, Session, FileManagerState, SearchOdoo );
-	public static StatusSettingsViewModel CreateStatusSettings() => new( StatusLog, Dialogs, Session, Workflow );
+	public static HackSettingsViewModel CreateHackSettings()
+		=> new( Dialogs, FilePickers, Session, OnVaultPathChangedAsync, OperationLock );
+
+	public static OdooSettingsViewModel CreateOdooSettings()
+		=> new( Dialogs, Session, FileManagerState, SearchOdoo, operationLock: OperationLock );
+
+	public static StatusSettingsViewModel CreateStatusSettings()
+		=> new( StatusLog, Dialogs, Session, Workflow, OperationLock );
+
 	public static ThemeEditorViewModel CreateThemeEditor() => new( Theme, Session );
+
+	internal static Task LocateInFileManagerAsync( IReadOnlyList<string> segments, string? fileName )
+		=> LocateInFileManagerAsync( segments, fileName, notifyOnFailure: true );
+
+	internal static Task LocateInFileManagerAsync(
+		IReadOnlyList<string> segments,
+		string? fileName,
+		bool notifyOnFailure )
+		=> UiDispatcher.RunAsync( () =>
+		{
+			Task located = FileManagerState.RequestLocateAsync( segments, fileName, notifyOnFailure );
+			Navigation.NavigateTo( NavigatePageMenu.HackFileManager );
+			return located;
+		} );
+
+	private static T GetOrCreate<T>( ref T? slot, Lock gate, Func<T> factory ) where T : class
+	{
+		if( Volatile.Read( ref slot ) is { } existing )
+			return existing;
+		lock( gate )
+			return slot ??= factory();
+	}
 
 	private static async Task<bool> RunTrackedOperationAsync( Func<Task> operation )
 	{
 		using StatusWindowReporter.OperationScope scope = Reporter.BeginTrackingScope();
 		await operation();
+		FileManagerState.MarkStale( FileManagerRefresh.All );
 		return scope.CompletedWithoutErrors;
-	}
-
-	internal static Task LocateInFileManagerAsync( IReadOnlyList<string> segments, string? fileName )
-		=> LocateInFileManagerAsync( segments, fileName, notifyOnFailure: true );
-
-	internal static async Task LocateInFileManagerAsync( IReadOnlyList<string> segments, string? fileName, bool notifyOnFailure )
-	{
-		Task located;
-		if( UiDispatcher.Current.HasThreadAccess )
-		{
-			located = FileManagerState.RequestLocateAsync( segments, fileName, notifyOnFailure );
-			Navigation.NavigateTo( NavigatePageMenu.HackFileManager );
-		}
-		else
-		{
-			Task inner = Task.CompletedTask;
-			await UiDispatcher.Current.RunAsync( () =>
-			{
-				inner = FileManagerState.RequestLocateAsync( segments, fileName, notifyOnFailure );
-				Navigation.NavigateTo( NavigatePageMenu.HackFileManager );
-			} ).ConfigureAwait( false );
-			located = inner;
-		}
-		await located.ConfigureAwait( false );
 	}
 
 	private static PdmWorkflowService CreateWorkflow()
 	{
-		PdmWorkflowService workflow = new( Reporter, LocalFiles );
-		workflow.ResumableDownloadChanged += OnResumableDownloadChanged;
+		PdmWorkflowService workflow = new( Reporter, LocalFiles, operationLock: OperationLock );
+		workflow.ResumableDownloadChanged += RefreshResumableDownload;
 		return workflow;
 	}
 
 	private static async Task ResumeSavedDownloadFromStatusAsync()
 	{
+		using IDisposable operationLease = OperationLock.AcquireOrThrow( "Resume Download" );
 		Reporter.ShowWindow();
 		await Workflow.ResumeDownloadAsync();
 		FileManagerState.MarkStale( FileManagerRefresh.All );
@@ -195,14 +165,15 @@ public static class AppComposition
 				if( _workflow is { } wf )
 					wf.ClearResumableDownload();
 				else
-					DownloadResumeStore.Default.Clear();
+					OpDownloadResume.Default.Clear();
 			},
-			() => _workflow is { } wf ? wf.GetResumableDownload() : PdmWorkflowService.GetStoredResumableDownload() );
+			() => _workflow is { } wf ? wf.GetResumableDownload() : PdmWorkflowService.GetStoredResumableDownload(),
+			OperationLock );
 		UiDispatcher.Post( vm.RefreshResumableDownloadState );
 		return vm;
 	}
 
-	private static void OnResumableDownloadChanged()
+	private static void RefreshResumableDownload()
 		=> UiDispatcher.RunOrPost( () => StatusLog.RefreshResumableDownloadState() );
 
 	private static LoginSession CreateSession()
@@ -218,23 +189,16 @@ public static class AppComposition
 	{
 		LocalFileWatcher watcher = new();
 		watcher.Changed += batch => UiDispatcher.Post( () => FileManagerState.LocalFilesChanged( batch ) );
-		watcher.Overflowed += () => UiDispatcher.Post( () => FileManagerState.LocalFilesChanged( (IReadOnlyList<LocalFileChange>?)null ) );
+		watcher.Overflowed += () => UiDispatcher.Post(
+			() => FileManagerState.LocalFilesChanged( (IReadOnlyList<LocalFileChange>?)null ) );
 		return watcher;
 	}
 
 	private static IReadOnlyList<(StatusMessage Status, string Category, string Message)> InspectSettingsStatus()
 	{
-		List<(StatusMessage, string, string)> items = [];
 		if( Settings.Errors.Count > 0 )
-		{
-			foreach( string err in Settings.Errors )
-				items.Add( ( StatusMessage.ERROR, ProfileStatusCategory.Settings, err ) );
-		}
-		else
-		{
-			string source = Settings.Existed ? AppSettingsStore.FilePath : "defaults (not yet saved)";
-			items.Add( ( StatusMessage.INFO, ProfileStatusCategory.Settings, $"App settings active from {source}." ) );
-		}
-		return items;
+			return [ .. Settings.Errors.Select( err => ( StatusMessage.ERROR, ProfileStatusCategory.Settings, err ) ) ];
+		string source = Settings.Existed ? AppSettingsStore.FilePath : "defaults (not yet saved)";
+		return [ ( StatusMessage.INFO, ProfileStatusCategory.Settings, $"App settings active from {source}." ) ];
 	}
 }

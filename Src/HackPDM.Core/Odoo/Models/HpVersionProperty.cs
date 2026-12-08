@@ -7,11 +7,16 @@ namespace HackPDM.Core.Odoo.Models;
 public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<HpVersionProperty>
 {
 	public static string ModelName => "hp.version.property";
-	public static string[] AllFields { get; } =
-	[
-		nameof( prop_name ), nameof( sw_config_name ), nameof( text_value ), nameof( number_value ),
-		nameof( yesno_value ), nameof( date_value ), nameof( version_id ), nameof( prop_id ), nameof( entry_id ),
-	];
+	public static OdooFieldMap<HpVersionProperty> FieldMap { get; } = new(
+		OdooField<HpVersionProperty>.String( nameof( prop_name ), static ( r, v ) => r.prop_name = v, static r => r.prop_name ),
+		OdooField<HpVersionProperty>.String( nameof( sw_config_name ), static ( r, v ) => r.sw_config_name = v, static r => r.sw_config_name ),
+		OdooField<HpVersionProperty>.String( nameof( text_value ), static ( r, v ) => r.text_value = v, static r => r.text_value ),
+		OdooField<HpVersionProperty>.Float( nameof( number_value ), static ( r, v ) => r.number_value = v, static r => r.number_value ),
+		OdooField<HpVersionProperty>.Bool( nameof( yesno_value ), static ( r, v ) => r.yesno_value = v, static r => r.yesno_value ),
+		OdooField<HpVersionProperty>.DateTime( nameof( date_value ), static ( r, v ) => r.date_value = v, static r => r.date_value ),
+		OdooField<HpVersionProperty>.Many2One( nameof( version_id ), static ( r, v ) => r.version_id = v, static r => r.version_id ),
+		OdooField<HpVersionProperty>.Many2One( nameof( prop_id ), static ( r, v ) => r.prop_id = v, static r => r.prop_id ),
+		OdooField<HpVersionProperty>.Many2One( nameof( entry_id ), static ( r, v ) => r.entry_id = v, static r => r.entry_id ) );
 
 	public string? prop_name { get; set; }
 	public string? sw_config_name { get; set; }
@@ -23,48 +28,21 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 	public Many2One? prop_id { get; set; }
 	public Many2One? entry_id { get; set; }
 
-	public override bool TrySetField( string field, object? value )
-	{
-		switch( field )
-		{
-			case nameof( prop_name ): prop_name = OdooValues.ReadString( value ); return true;
-			case nameof( sw_config_name ): sw_config_name = OdooValues.ReadString( value ); return true;
-			case nameof( text_value ): text_value = OdooValues.ReadString( value ); return true;
-			case nameof( number_value ): number_value = OdooValues.ReadFloat( value ); return true;
-			case nameof( yesno_value ): yesno_value = OdooValues.ReadBool( value ); return true;
-			case nameof( date_value ): date_value = OdooValues.ReadDateTime( value ); return true;
-			case nameof( version_id ): version_id = OdooValues.ReadMany2One( value ); return true;
-			case nameof( prop_id ): prop_id = OdooValues.ReadMany2One( value ); return true;
-			case nameof( entry_id ): entry_id = OdooValues.ReadMany2One( value ); return true;
-			default: return false;
-		}
-	}
-
-	public override Dictionary<string, object?> ToOdoo() => new()
-	{
-		[ nameof( prop_name ) ] = prop_name,
-		[ nameof( sw_config_name ) ] = sw_config_name,
-		[ nameof( text_value ) ] = text_value,
-		[ nameof( number_value ) ] = OdooValues.OutFloat( number_value ),
-		[ nameof( yesno_value ) ] = OdooValues.OutBool( yesno_value ),
-		[ nameof( date_value ) ] = OdooValues.OutDateTime( date_value ),
-		[ nameof( version_id ) ] = version_id?.id,
-		[ nameof( prop_id ) ] = prop_id?.id,
-		[ nameof( entry_id ) ] = entry_id?.id,
-	};
-
 	public PropertyType GetValueType()
 	{
 		if( prop_id?.id is int propId
-			&& OdooDefaults.Instance?.IdToProp.TryGetValue( propId, out HpProperty? prop ) is true )
+			&& OdooDefaults.Instance?.Lookups.IdToProp.TryGetValue( propId, out HpProperty? prop ) is true )
 		{
-			switch( prop.prop_type )
+			PropertyType? declared = prop.prop_type switch
 			{
-				case "text": return PropertyType.Text;
-				case "number": return PropertyType.Number;
-				case "yesno": return PropertyType.Yesno;
-				case "date": return PropertyType.Date;
-			}
+				"text" => PropertyType.Text,
+				"number" => PropertyType.Number,
+				"yesno" => PropertyType.Yesno,
+				"date" => PropertyType.Date,
+				_ => null,
+			};
+			if( declared is { } matched )
+				return matched;
 		}
 
 		if( !string.IsNullOrEmpty( text_value ) && text_value != "False" )
@@ -75,9 +53,9 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 			return PropertyType.Number;
 		if( yesno_value is true )
 			return PropertyType.Yesno;
-		if( number_value is not null && yesno_value is null && text_value is null && date_value is null )
+		if( number_value is not null && yesno_value is null && text_value is null )
 			return PropertyType.Number;
-		if( yesno_value is not null && number_value is null && text_value is null && date_value is null )
+		if( yesno_value is not null && number_value is null && text_value is null )
 			return PropertyType.Yesno;
 		return PropertyType.None;
 	}
@@ -90,9 +68,10 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 		int versionId,
 		Many2One? commitId )
 	{
+		OdooLookupCache lookups = OdooDefaults.Instance.Lookups;
 		HpProperty? known = null;
-		bool isKnown = OdooDefaults.Instance.ExtToProp?.TryGetValue( name, out known ) ?? false;
-		if( !isKnown && OdooDefaults.Instance.RestrictProperties is not false )
+		bool isKnown = lookups.ExtToProp?.TryGetValue( name, out known ) ?? false;
+		if( !isKnown && lookups.RestrictProperties is not false )
 			return null;
 
 		HpVersionProperty property = new()

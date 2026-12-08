@@ -23,17 +23,17 @@ Nothing listens unless the bridge is enabled. The in-process registry always exi
 
 | Environment variable | Setting key (`settings.json`) | Effect |
 |---|---|---|
-| `HACKPDM_AUTOMATION=1` | `AutomationBridgeEnabled` | Start the bridge |
+| `HACKPDM_AUTOMATION=1` | `AutomationBridgeEnabled` | Start the bridge (`1`, `true`, or `yes`, case-insensitive; env overrides `settings.json`) |
 | `HACKPDM_AUTOMATION_PIPE` | | Pipe name (default `hackpdm-automation-<pid>`) |
-| `HACKPDM_AUTOMATION_TOKEN` | | Fixed auth token, at least 16 characters (default: random 32-byte hex per run) |
-| `HACKPDM_AUTOMATION_READONLY=1` | `AutomationReadOnly` | Only `readOnly` commands are allowed |
-| `HACKPDM_AUTOMATION_NO_DESTRUCTIVE=1` | `AutomationNoDestructive` | `destructive` commands are refused |
-| `HACKPDM_AUTOMATION_DENY` | | Comma list of command names or `category.*` patterns to refuse |
-| `HACKPDM_AUTOMATION_PLUGINS` | | In-process plugin assemblies or folders (see [Plugins](#in-process-plugins)) |
+| `HACKPDM_AUTOMATION_TOKEN` | | Fixed auth token, at least 16 characters (shorter values are ignored and a random 32-byte lowercase hex token is generated) |
+| `HACKPDM_AUTOMATION_READONLY=1` | `AutomationReadOnly` | Only `readOnly` commands are allowed (`1`, `true`, or `yes`, case-insensitive) |
+| `HACKPDM_AUTOMATION_NO_DESTRUCTIVE=1` | `AutomationNoDestructive` | `destructive` commands are refused (`1`, `true`, or `yes`, case-insensitive) |
+| `HACKPDM_AUTOMATION_DENY` | | Comma- or semicolon-separated list of command names or `category.*` patterns to refuse (case-insensitive) |
+| `HACKPDM_AUTOMATION_PLUGINS` | | In-process plugin assemblies or folders separated by the OS path separator (see [In-process plugins](#in-process-plugins)) |
 
 ## Discovery
 
-When the bridge starts, it writes `<data dir>/automation/bridge-<pid>.json`, where `<data dir>` is `HACKPDM_DATA_DIR` or `~/.local/share/HackPDM` (`%LOCALAPPDATA%\HackPDM` on Windows). The file is written atomically with mode `0600`. It is deleted on shutdown, and stale files from dead processes are cleaned up at the next start.
+When the bridge starts, it writes `<data dir>/automation/bridge-<pid>.json`, where `<data dir>` is `HACKPDM_DATA_DIR`, `%LOCALAPPDATA%\HackPDM` on Windows, `${XDG_DATA_HOME:-~/.local/share}/HackPDM` on Linux, or `~/Library/Application Support/HackPDM` on macOS (falling back to `~/.local/share/HackPDM` when unset). In the desktop client, bridge startup is deferred until `HomePage` finishes loading (`DispatcherQueuePriority.Low`), so callers should wait for `bridge-<pid>.json` after launching the process. The file is written atomically with mode `0600`. On shutdown, the file is deleted immediately and active connections are given up to 2 seconds to finish; stale files from dead processes are cleaned up at the next start.
 
 ```json
 {
@@ -52,22 +52,22 @@ When the bridge starts, it writes `<data dir>/automation/bridge-<pid>.json`, whe
 ```
 
 How to connect:
-- **Linux/macOS:** connect a Unix domain socket to `unixSocketPath`.
+- **Linux/macOS:** connect a Unix domain socket to `unixSocketPath` (under `Path.GetTempPath()`, e.g. `/tmp` on Linux or `$TMPDIR` on macOS).
 - **Windows:** open the named pipe `windowsPipePath`.
 
 The pipe is created with `CurrentUserOnly`, so only the same OS user can connect. If several clients run at once, pick by `pid`, or take the newest file.
 
 ## Wire protocol
 
-JSON-RPC 2.0. Each message is one UTF-8 JSON object per line (`\n`-terminated). Requests on a connection run concurrently, responses may arrive out of order (match them by `id`), and writes are serialized. A client may hold at most 8 connections.
+JSON-RPC 2.0. Each message is one UTF-8 JSON object per `\n`-terminated line (max `32 MiB` / `33,554,432` chars per line). Requests on a connection run concurrently, responses may arrive out of order (match them by `id`), and writes are serialized. A client accepts at most `8` concurrent connections.
 
 | Method | Params | Result |
 |---|---|---|
 | `initialize` | `{ token, clientName? }` | `{ protocolVersion, product, clientVersion, pid, commandCount }`. **Must be first.** |
-| `ping` | | `{ pong: true, … }` |
+| `ping` | | `{ pong: true, time }` (ISO-8601 timestamp) |
 | `commands.list` | `{ category?, search? }` | `{ commands: [CommandInfo] }` |
-| `commands.invoke` | `{ name, arguments?, timeoutMs? }` | `AutomationResult` (below) |
-| `events.subscribe` | `{ kindPrefix? }` | `{ subscribed: true, lastSequence }`. After this, the server pushes `{"jsonrpc":"2.0","method":"event","params":Event}` notifications. |
+| `commands.invoke` | `{ name, arguments?, timeoutMs? }` | `AutomationResult` (below). Concurrent calls on one connection must use distinct `id` values; `timeoutMs` must be `> 0`. |
+| `events.subscribe` | `{ kindPrefix? }` | `{ subscribed: true, lastSequence }`. After this, the server pushes `{"jsonrpc":"2.0","method":"event","params":Event}` notifications (per-connection bounded queue of `2000` events, drops oldest when slow). |
 | `events.unsubscribe` | | `{ subscribed: false }` |
 | `$/cancelRequest` | `{ id }` | `{ cancelled: bool }`. Cancels an in-flight `commands.invoke` (its result becomes `cancelled`). |
 
@@ -75,9 +75,10 @@ Protocol-level errors use JSON-RPC `error`:
 
 | Code | Meaning |
 |---|---|
+| -32700 | JSON parse error |
 | -32002 | Not initialized |
 | -32001 | Bad token (the connection is then closed) |
-| -32600 | Already initialized |
+| -32600 | Invalid request (non-object payload, message > 32 MiB, already initialized, or duplicate in-flight `id`) |
 | -32601 | Unknown method |
 | -32602 | Bad params |
 | -32603 | Internal error |
@@ -145,9 +146,12 @@ Suggested MCP mapping:
 | `operation.started` / `operation.completed` | A PDM operation run by a command |
 | `dialog.opened` / `dialog.closed` | A message box appears/is answered |
 | `window.opened` / `window.closed` | Main, detached panels, message boxes |
-| `ui.navigated` | Page navigation in the main window |
+| `ui.navigated` | Page navigation in the main window (`{ page, railItem }`) |
+| `ui.acted` | `ui.act` completed an action on an element (`{ action, element }`) |
+| `session.changed` | `session.login` (when logged in) or `session.logout` completed (`{ loggedIn }`) |
 | `vault.changed` | Batched local file-system changes in the vault |
-| `automation.invoked` | Any non-read-only command finished (who called it, ok/error) |
+| `plugin.loaded` | An `IAutomationPlugin` initialized (`{ Name, path }`) |
+| `automation.invoked` | Any non-read-only command finished (`{ command, caller, ok, error }`) |
 | `bridge.started` / `bridge.connected` | Bridge lifecycle |
 
 You can consume events in three ways:
@@ -155,13 +159,13 @@ You can consume events in three ways:
 - Pull: the `events.poll` command, with `after` = the last seen `seq`.
 - Block: the `events.wait` command, e.g. wait for `dialog.opened` or `operation.completed`.
 
-The hub keeps a bounded backlog, so a reconnecting client can catch up with `events.poll`.
+`AutomationEventHub` keeps a bounded backlog of `2000` events, so a reconnecting client can catch up with `events.poll`.
 
 ## Modal dialogs
 
 Many client operations finish with a modal box such as "Completed!" or "Overwrite local changes?". Left alone, those boxes would block an automated call.
 
-- Commands that run operations (`pdm.*`, `file_manager.action`, `vm.invoke`, `vm.call`, …) take a `dialogs` argument:
+- Commands that run operations (`pdm.get_latest`, `pdm.checkout`, `pdm.undo_checkout`, `pdm.commit`, `pdm.delete`, `pdm.restore`, `pdm.permanent_delete`, `pdm.download_versions`, `pdm.resume_download`, `file_manager.action`, `vm.invoke`, `vm.call`, `session.login`) take a `dialogs` argument (`auto_ok` by default):
 
   | Value | Behavior |
   |---|---|
@@ -171,6 +175,7 @@ Many client operations finish with a modal box such as "Completed!" or "Overwrit
   | `show` | Leave every box to `dialogs.list` / `dialogs.respond` |
 
 - Auto-answered boxes are returned in the result (`dialogs: [{Caption, Message, buttons, autoAnswer}]`), so the agent still sees what was said.
+- Core `pdm.*` operations return `{ completedWithoutErrors, hadErrors, cancelled, error, subject, dialogs, log }` (wrapped as `{ deleted, outcome }` for `pdm.permanent_delete`, `{ downloaded, outcome }` for `pdm.download_versions`, `{ resumed, outcome }` for `pdm.resume_download`, and `{ committed: false, reason }` when `pdm.commit` finds nothing to commit). UI-scoped actions (`vm.invoke`, `vm.call`, `file_manager.action`) return `{ result, dialogs, openDialogs, log }`.
 - The scope is per call (`AsyncLocal`). A human's own clicks in the UI are never auto-answered.
 - With `show`, the box opens, `dialog.opened` fires, and `dialogs.list` shows it with the results each button gives. `dialogs.respond {id, result}` answers it, and the paused operation continues.
 
@@ -222,7 +227,7 @@ Set `HACKPDM_AUTOMATION_PLUGINS` to DLLs or folders, separated by the OS path se
 
 ## Command catalog
 
-Generated from `commands.list` against a running client. Call `automation.list` (or `commands.list`) for the live list with full input schemas.
+All **87 commands** across **21 categories** (`automation`, `config`, `dialogs`, `dirs`, `entries`, `events`, `file_manager`, `files`, `graph`, `logs`, `nav`, `odoo`, `operations`, `panels`, `paths`, `pdm`, `search`, `session`, `settings`, `ui`, `vm`) in the desktop client (`settings.get`/`settings.set` are registered when an `ISettingsProvider` is supplied, which the desktop client always provides). Call `automation.list` (optionally with `schemas: false` to omit `inputSchema`) or wire `commands.list` for the live catalog with full input schemas.
 
 ### automation
 
@@ -353,7 +358,7 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 
 | Command | Hints | Description |
 |---|---|---|
-| `pdm.checkout` | openWorld, requiresLogin | Checks out the given entries to this user and workstation (locks them for editing). With latest=true (default) the latest version is downloaded first. |
+| `pdm.checkout` | openWorld, requiresLogin | Checks out the given entries to this user and workstation (locks them for editing). Accepts `entry_ids` or `directory_id` (plus `recursive`, default `true`), optional `latest` (default `true` downloads latest first), `include_dependencies` (default `false`), and `dialogs`. |
 | `pdm.clear_resumable_download` | idempotent | Discards the saved interrupted-download state. |
 | `pdm.commit` | openWorld, requiresLogin | Commits local files to the server as new versions. 'paths' are absolute local paths inside the vault; a folder commits every changed file in it. SolidWorks dependencies are scanned and included. Use pdm.commit_preview first to see what would be committed. |
 | `pdm.commit_preview` | readOnly, openWorld, requiresLogin | Lists the files pdm.commit would send for 'paths' (including scanned dependencies) without committing anything. |
@@ -367,7 +372,7 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 | `pdm.restore` | openWorld, requiresLogin | Restores logically deleted entries in a directory (optionally including subfolders). |
 | `pdm.resumable_download` | readOnly, idempotent | The saved state of an interrupted Get Latest that can be resumed, or null. |
 | `pdm.resume_download` | openWorld, requiresLogin | Resumes the interrupted Get Latest saved in pdm.resumable_download. |
-| `pdm.undo_checkout` | openWorld, requiresLogin | Releases this user's checkout of the given entries without committing. |
+| `pdm.undo_checkout` | openWorld, requiresLogin | Releases this user's checkout of the given entries without committing. Accepts `entry_ids` or `directory_id` (`recursive` default `true`), `include_dependencies` (default `false`), `revert_local_changes` (default `false`), and `dialogs`. |
 
 ### search
 

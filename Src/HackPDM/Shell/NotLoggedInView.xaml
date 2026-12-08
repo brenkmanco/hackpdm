@@ -22,15 +22,12 @@
 			<TextBlock
 				x:Name="MessageText"
 				HorizontalAlignment="Center"
-				Style="{StaticResource BodyLarge}"
 				Foreground="{ThemeResource OnSurfaceVariantBrush}"
+				Style="{StaticResource BodyLarge}"
 				Text="Configure your Odoo server and local folder settings, then sign in through Profile Manager."
 				TextAlignment="Center"
 				TextWrapping="Wrap" />
-			<StackPanel
-				HorizontalAlignment="Center"
-				Orientation="Horizontal"
-				Spacing="12">
+			<StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="12">
 				<Button
 					Click="OpenProfile_Click"
 					Content="Open Profile Manager"

@@ -22,9 +22,7 @@ public sealed class SavedProfileData
 
 [JsonSourceGenerationOptions( WriteIndented = true )]
 [JsonSerializable( typeof( SavedProfileData ) )]
-internal partial class ProfileJsonContext : JsonSerializerContext
-{
-}
+internal partial class ProfileJsonContext : JsonSerializerContext;
 
 /// <summary>Loads, saves, and applies JSON connection profiles.</summary>
 public static class ProfileStore
@@ -46,17 +44,17 @@ public static class ProfileStore
 
 	public static SavedProfileData Current( bool includePassword )
 	{
-		OdooDefaults odoo = OdooDefaults.Instance;
+		OdooConnectionSettings conn = OdooDefaults.Instance.Connection;
 		return new()
 		{
-			OdooAddress = odoo.OdooAddress ?? "",
-			OdooPort = odoo.OdooPort ?? "",
-			OdooUseHttps = odoo.OdooUseHttps,
-			OdooDb = odoo.OdooDb ?? "",
-			OdooCredentialTarget = odoo.OdooCredentialTarget ?? "",
+			OdooAddress = conn.OdooAddress ?? "",
+			OdooPort = conn.OdooPort ?? "",
+			OdooUseHttps = conn.OdooUseHttps,
+			OdooDb = conn.OdooDb ?? "",
+			OdooCredentialTarget = conn.OdooCredentialTarget ?? "",
 			PWAPathAbsolute = HackDefaults.Instance.PwaPathAbsolute,
-			Username = odoo.OdooUser ?? "",
-			Password = includePassword ? odoo.OdooPass ?? "" : null,
+			Username = conn.OdooUser ?? "",
+			Password = includePassword ? conn.OdooPass ?? "" : null,
 		};
 	}
 
@@ -66,26 +64,19 @@ public static class ProfileStore
 		lock( ApplyGate )
 		{
 			OdooDefaults odoo = OdooDefaults.Instance;
+			OdooConnectionSettings conn = odoo.Connection;
 			string? credTarget = profile.OdooCredentialTarget is null
 				? null
-				: string.IsNullOrEmpty( profile.OdooCredentialTarget )
-					? PdmConstants.DefaultOdooCredentials
-					: profile.OdooCredentialTarget;
+				: profile.OdooCredentialTarget.Length == 0 ? PdmConstants.DefaultOdooCredentials : profile.OdooCredentialTarget;
 
 			List<KeyValuePair<string, object?>> batch = new( 6 );
-			odoo.Connection.ApplyBatch(
-				profile.OdooAddress,
-				profile.OdooPort,
-				profile.OdooDb,
-				profile.OdooUseHttps,
-				credTarget,
-				batch );
+			conn.ApplyBatch(
+				profile.OdooAddress, profile.OdooPort, profile.OdooDb, profile.OdooUseHttps, credTarget, batch );
 
-			ISettingsProvider? odooSettings = odoo.Settings;
-			ISettingsProvider? hackSettings = HackDefaults.Instance.SettingsProvider;
+			ISettingsProvider? odooSettings = conn.Settings;
 			if( profile.PWAPathAbsolute is not null )
 			{
-				if( ReferenceEquals( odooSettings, hackSettings ) )
+				if( ReferenceEquals( odooSettings, HackDefaults.Instance.SettingsProvider ) )
 				{
 					HackDefaults.Instance.SetPwaPathCached( profile.PWAPathAbsolute );
 					batch.Add( new( nameof( SavedProfileData.PWAPathAbsolute ), profile.PWAPathAbsolute ) );
@@ -99,14 +90,14 @@ public static class ProfileStore
 			if( batch.Count > 0 )
 				odooSettings?.SetMany( batch );
 
-			odoo.OdooUrl = null;
+			conn.OdooUrl = null;
 			odoo.OdooId = 0;
 			odoo.Lookups = OdooLookupCache.Empty;
 
-			if( FirstNonEmpty( profile.Username, odoo.OdooUser ) is { } username )
-				odoo.OdooUser = username;
-			if( FirstNonEmpty( profile.Password, odoo.OdooPass ) is { } password )
-				odoo.OdooPass = password;
+			if( FirstNonEmpty( profile.Username, conn.OdooUser ) is { } username )
+				conn.OdooUser = username;
+			if( FirstNonEmpty( profile.Password, conn.OdooPass ) is { } password )
+				conn.OdooPass = password;
 		}
 	}
 
@@ -114,18 +105,17 @@ public static class ProfileStore
 		=> Task.Run( () => Apply( profile ), token );
 
 	public static async Task<SavedProfileData?> ReadAsync( string path )
-		=> JsonSerializer.Deserialize( await File.ReadAllTextAsync( path, Encoding.UTF8 ).ConfigureAwait( false ), ProfileJsonContext.Default.SavedProfileData );
+	{
+		string json = await File.ReadAllTextAsync( path, Encoding.UTF8 ).ConfigureAwait( false );
+		return JsonSerializer.Deserialize( json, ProfileJsonContext.Default.SavedProfileData );
+	}
 
 	public static async Task WriteAsync( string path, SavedProfileData profile )
 	{
 		ArgumentNullException.ThrowIfNull( profile );
-		string fullPath = Path.GetFullPath( path );
-		if( Path.GetDirectoryName( fullPath ) is { Length: > 0 } dir )
-			Directory.CreateDirectory( dir );
-
 		byte[] payload = JsonSerializer.SerializeToUtf8Bytes( profile, ProfileJsonContext.Default.SavedProfileData );
 		UnixFileMode? mode = string.IsNullOrEmpty( profile.Password ) ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite;
-		await FileOps.WriteAtomicAsync( fullPath, payload, mode ).ConfigureAwait( false );
+		await AtomicFileStore.WriteAtomicAsync( Path.GetFullPath( path ), payload, unixMode: mode ).ConfigureAwait( false );
 	}
 
 	private static string? FirstNonEmpty( string? first, string? second )

@@ -7,11 +7,15 @@
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	Background="{ThemeResource BackgroundBrush}"
 	mc:Ignorable="d">
-	<!--
-		Settings → Accessibility: text size, contrast and row spacing. Everything applies at once in every open window
-		and is saved right away. Rows grow with the text, and cards stack their parts vertically, so nothing here
-		overlaps or clips at Extra large. Same card pattern as Settings → Status.
-	-->
+	<Page.Resources>
+		<Style x:Key="CompactToggleSwitchStyle" TargetType="ToggleSwitch">
+			<Setter Property="MinWidth" Value="0" />
+			<Setter Property="VerticalAlignment" Value="Center" />
+			<Setter Property="OffContent" Value="" />
+			<Setter Property="OnContent" Value="" />
+		</Style>
+	</Page.Resources>
+
 	<ScrollViewer>
 		<StackPanel
 			MaxWidth="820"
@@ -28,11 +32,7 @@
 			</StackPanel>
 
 			<!--  Text size  -->
-			<Border
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="8">
 					<StackPanel Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Text size" />
@@ -42,7 +42,6 @@
 							Text="Large and Extra large enlarge all text; rows in lists, trees and tables grow to fit. Small makes file lists, trees and tables denser so more rows fit."
 							TextWrapping="Wrap" />
 					</StackPanel>
-					<!--  one choice per line, so the labels never run into each other at any size  -->
 					<RadioButtons
 						x:Name="TextSizeChoices"
 						AutomationProperties.Name="Text size"
@@ -57,11 +56,7 @@
 			</Border>
 
 			<!--  High-contrast text  -->
-			<Border
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
 					<StackPanel VerticalAlignment="Center" Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="High-contrast text" />
@@ -73,21 +68,14 @@
 					<ToggleSwitch
 						x:Name="HighContrastToggle"
 						Grid.Column="1"
-						MinWidth="0"
-						VerticalAlignment="Center"
 						AutomationProperties.Name="High-contrast text"
-						OffContent=""
-						OnContent=""
+						Style="{StaticResource CompactToggleSwitchStyle}"
 						Toggled="HighContrastToggle_Toggled" />
 				</Grid>
 			</Border>
 
 			<!--  Comfortable row spacing  -->
-			<Border
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
 					<StackPanel VerticalAlignment="Center" Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Comfortable row spacing" />
@@ -99,11 +87,8 @@
 					<ToggleSwitch
 						x:Name="RowSpacingToggle"
 						Grid.Column="1"
-						MinWidth="0"
-						VerticalAlignment="Center"
 						AutomationProperties.Name="Comfortable row spacing"
-						OffContent=""
-						OnContent=""
+						Style="{StaticResource CompactToggleSwitchStyle}"
 						Toggled="RowSpacingToggle_Toggled" />
 				</Grid>
 			</Border>

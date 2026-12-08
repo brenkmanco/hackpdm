@@ -1,46 +1,48 @@
-using HackPDM.Common;
+using HackPDM.Controls;
 using HackPDM.Search;
 
 namespace HackPDM.Tests.Client;
 
 public sealed class M4_2SearchAndCommonLogicTests
 {
+	[Theory]
+	[InlineData( false, true, "1", "number", false )]
+	[InlineData( true, false, "1", "number", false )]
+	[InlineData( true, true, "abc", "number", false )]
+	[InlineData( true, true, "NaN", "number", false )]
+	[InlineData( true, true, "12.5", "number", true )]
+	[InlineData( true, true, "maybe", "yesno", false )]
+	[InlineData( true, true, "Yes", "yesno", true )]
+	[InlineData( true, true, "0", "yesno", true )]
+	[InlineData( true, true, "not-a-date", "date", false )]
+	[InlineData( true, true, "2026-12-03", "date", true )]
+	public void ValidatePropertyFilter_ValidatesTypedValues(
+		bool hasProp, bool hasOp, string value, string propType, bool expectedValid )
+		=> Assert.Equal( expectedValid, SearchRules.ValidatePropertyFilter(
+			hasProp ? new SearchPropertiesRow { ID = 7, Name = "Weight" } : null,
+			hasOp ? new OperatorsRow { Operator = Operators.Equal } : null,
+			value, propType ).IsValid );
+
 	[Fact]
-	public void SearchQueryLogic_ValidatesTypedPropertyFiltersAndBuildsStatusText()
+	public void SearchQueryLogic_ParsesMaxResultsBuildsQueryFormatsStatusAndTracksSession()
 	{
-		var prop = new SearchPropertiesRow { ID = 7, Name = "Weight" };
-		var op = new OperatorsRow { Operator = Operators.Equal };
-
-		Assert.False( SearchQueryLogic.ValidatePropertyFilter( null, op, "1", "number" ).IsValid );
-		Assert.False( SearchQueryLogic.ValidatePropertyFilter( prop, null, "1", "number" ).IsValid );
-		Assert.False( SearchQueryLogic.ValidatePropertyFilter( prop, op, "abc", "number" ).IsValid );
-		Assert.False( SearchQueryLogic.ValidatePropertyFilter( prop, op, "NaN", "number" ).IsValid );
-		Assert.True( SearchQueryLogic.ValidatePropertyFilter( prop, op, "12.5", "number" ).IsValid );
-
-		Assert.False( SearchQueryLogic.ValidatePropertyFilter( prop, op, "maybe", "yesno" ).IsValid );
-		Assert.True( SearchQueryLogic.ValidatePropertyFilter( prop, op, "Yes", "yesno" ).IsValid );
-		Assert.True( SearchQueryLogic.ValidatePropertyFilter( prop, op, "0", "yesno" ).IsValid );
-
-		Assert.False( SearchQueryLogic.ValidatePropertyFilter( prop, op, "not-a-date", "date" ).IsValid );
-		Assert.True( SearchQueryLogic.ValidatePropertyFilter( prop, op, "2026-12-03", "date" ).IsValid );
-
-		Assert.True( SearchQueryLogic.TryParseMaxResults( "250", out int max ) );
+		Assert.True( SearchRules.TryParseMaxResults( "250", out int max ) );
 		Assert.Equal( 250, max );
-		Assert.False( SearchQueryLogic.TryParseMaxResults( "0", out _ ) );
+		Assert.False( SearchRules.TryParseMaxResults( "0", out _ ) );
 
-		var active = new[] { new SearchPropertiesRow { ID = 7, Comparer = Operators.Equal, Value = "12.5" } };
-		var localQuery = SearchQueryLogic.BuildQuery( "*.sldprt", "ilike", false, false, localOnly: true, 100, active );
-		Assert.Empty( localQuery.Properties ); // local-only ignores remote property filters
+		SearchPropertiesRow[] active = [ new SearchPropertiesRow { ID = 7, Comparer = Operators.Equal, Value = "12.5" } ];
+		Assert.Empty( SearchRules.BuildQuery( "*.sldprt", "ilike", false, false, localOnly: true, 100, active ).Properties );
 
-		Assert.Equal( "Search failed: RPC timeout", SearchQueryLogic.FormatSearchStatusText( Result<List<SearchRow>>.Fail( "RPC timeout" ) ) );
-		Assert.Equal( "No matching files found.", SearchQueryLogic.FormatSearchStatusText( Result<List<SearchRow>>.Success( [] ) ) );
-		Assert.Equal( "1 file found", SearchQueryLogic.FormatSearchStatusText( Result<List<SearchRow>>.Success( [ new SearchRow { Name = "a" } ] ) ) );
+		Assert.Equal( "Search failed: RPC timeout", SearchRules.FormatSearchStatusText( Result<List<SearchRow>>.Fail( "RPC timeout" ) ) );
+		Assert.Equal( "No matching files found.", SearchRules.FormatSearchStatusText( Result<List<SearchRow>>.Success( [] ) ) );
+		Assert.Equal( "1 file found",
+			SearchRules.FormatSearchStatusText( Result<List<SearchRow>>.Success( [ new() { Name = "a" } ] ) ) );
 
 		object lookupsA = new();
 		object lookupsB = new();
-		Assert.False( SearchQueryLogic.HasSessionOrLookupsChanged( "u1@db1", "U1@DB1", lookupsA, lookupsA ) );
-		Assert.True( SearchQueryLogic.HasSessionOrLookupsChanged( "u1@db1", "u2@db1", lookupsA, lookupsA ) );
-		Assert.True( SearchQueryLogic.HasSessionOrLookupsChanged( "u1@db1", "u1@db1", lookupsA, lookupsB ) );
+		Assert.False( SearchRules.HasSessionOrLookupsChanged( "u1@db1", "U1@DB1", lookupsA, lookupsA ) );
+		Assert.True( SearchRules.HasSessionOrLookupsChanged( "u1@db1", "u2@db1", lookupsA, lookupsA ) );
+		Assert.True( SearchRules.HasSessionOrLookupsChanged( "u1@db1", "u1@db1", lookupsA, lookupsB ) );
 	}
 
 	[Fact]
@@ -50,40 +52,19 @@ public sealed class M4_2SearchAndCommonLogicTests
 		object parentA = new();
 		object parentB = new();
 		object childSelected = new();
-
-		var rowAncestors = new[]
-		{
-			new BranchAncestorNode( root, null, 0 ),
-			new BranchAncestorNode( parentA, root, 0 ),
-		};
-		var selectedAncestors = new[]
-		{
-			new BranchAncestorNode( root, null, 0 ),
-			new BranchAncestorNode( parentB, root, 2 ),
-			new BranchAncestorNode( childSelected, parentB, 0 ),
-		};
+		BranchAncestorNode[] rowAncestors = [ new( root, null, 0 ), new( parentA, root, 0 ) ];
+		BranchAncestorNode[] selectedAncestors =
+			[ new( root, null, 0 ), new( parentB, root, 2 ), new( childSelected, parentB, 0 ) ];
 
 		Assert.True( TreeBranchGeometry.IsTrunkActive( rowAncestors, colDepth: 0, selectedAncestors ) );
 		Assert.Equal( 1, TreeBranchGeometry.ComputeActiveTrunkMask( depth: 2, [ true ], rowAncestors, selectedAncestors ) );
 
-		var output = new List<BranchRectSpec>();
-		var input = new BranchRowGeometryInput(
-			Depth: 2,
-			SiblingIndex: 0,
-			IsLastSibling: false,
-			HasSubfolders: true,
-			IsExpanded: true,
-			AncestorContinuations: [ true ],
-			RowHeight: 28,
-			ContentStartX: 48,
-			TopOffsetY: 0,
-			BaseChevronCenterX: 14,
-			IndentWidth: 16,
-			IsSelected: false,
-			IsSelectedAncestor: true );
+		List<BranchRectSpec> output = [];
+		BranchRowGeometryInput input = new(
+			Depth: 2, SiblingIndex: 0, IsLastSibling: false, HasSubfolders: true, IsExpanded: true,
+			AncestorContinuations: [ true ], RowHeight: 28, ContentStartX: 48, TopOffsetY: 0,
+			BaseChevronCenterX: 14, IndentWidth: 16, IsSelected: false, IsSelectedAncestor: true );
 		TreeBranchGeometry.ComputeSegments( in input, rowAncestors, selectedAncestors, output );
-
-		// Expected: 1 pass-through vertical line + top stem + bottom stem + horizontal arm + expanded stub = 5 segments
 		Assert.Equal( 5, output.Count );
 		Assert.True( output[ 0 ].IsActive );
 		Assert.Equal( 28, output[ 0 ].Height );
@@ -93,38 +74,28 @@ public sealed class M4_2SearchAndCommonLogicTests
 	public void EntrySelectionLogic_PlansShiftCtrlAndToggleSelectionsAccurately()
 	{
 		object[] items = [ "A", "B", "C", "D" ];
-		var (shiftTarget, nextAnchor) = EntrySelectionLogic.ComputeExtendedSelection(
-			items,
-			currentSelected: [ "A" ],
-			anchorIndex: 1,
-			clickedIndex: 3,
-			clickedItem: "D",
-			ctrl: false,
-			shift: true );
+		var (shiftTarget, nextAnchor) = EntrySelectionRules.ComputeExtendedSelection(
+			items, currentSelected: [ "A" ], anchorIndex: 1, clickedIndex: 3, clickedItem: "D", ctrl: false, shift: true );
 		Assert.Equal( 1, nextAnchor );
 		Assert.Equal( [ "B", "C", "D" ], shiftTarget );
 
-		var justAdded = new HashSet<object> { "C" };
-		var (ctrlShiftTarget, _) = EntrySelectionLogic.ComputeExtendedSelection(
-			items,
-			currentSelected: [ "A" ],
-			anchorIndex: 1,
-			clickedIndex: 2,
-			clickedItem: "C",
-			ctrl: true,
-			shift: false,
-			justAddedByControl: justAdded );
-		Assert.Equal( [ "A", "C" ], ctrlShiftTarget );
+		var (ctrlTarget, _) = EntrySelectionRules.ComputeExtendedSelection(
+			items, currentSelected: [ "A" ], anchorIndex: 1, clickedIndex: 2, clickedItem: "C",
+			ctrl: true, shift: false, justAddedByControl: new HashSet<object> { "C" } );
+		Assert.Equal( [ "A", "C" ], ctrlTarget );
 
-		var (removed, changed, wasBefore) = EntrySelectionLogic.ComputeToggleSelection( [ "A", "B" ], "B" );
+		var (removed, changed, wasBefore) = EntrySelectionRules.ComputeToggleSelection( [ "A", "B" ], "B" );
 		Assert.True( changed );
 		Assert.True( wasBefore );
 		Assert.Equal( [ "A" ], removed );
-
-		Assert.True( EntrySelectionLogic.SelectionMatches( [ "A", "B" ], [ "B", "A" ] ) );
-		Assert.False( EntrySelectionLogic.SelectionMatches( [ "A" ], [ "B" ] ) );
-		Assert.False( EntrySelectionLogic.SelectionMatches( [ "A", "B" ], [ "A", "A" ] ) );
-		Assert.False( EntrySelectionLogic.SelectionMatches( [ "A", "A" ], [ "A", "B" ] ) );
-		Assert.True( EntrySelectionLogic.SelectionMatches( [ "A", "A", "B" ], [ "B", "A", "A" ] ) );
 	}
+
+	[Theory]
+	[InlineData( new[] { "A", "B" }, new[] { "B", "A" }, true )]
+	[InlineData( new[] { "A" }, new[] { "B" }, false )]
+	[InlineData( new[] { "A", "B" }, new[] { "A", "A" }, false )]
+	[InlineData( new[] { "A", "A" }, new[] { "A", "B" }, false )]
+	[InlineData( new[] { "A", "A", "B" }, new[] { "B", "A", "A" }, true )]
+	public void EntrySelectionLogic_SelectionMatches_ComparesMultisets( string[] left, string[] right, bool expected )
+		=> Assert.Equal( expected, EntrySelectionRules.SelectionMatches( left, right ) );
 }

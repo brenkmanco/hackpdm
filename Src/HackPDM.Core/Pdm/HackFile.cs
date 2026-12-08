@@ -40,14 +40,16 @@ public sealed class HackFile
 			_identityResolved = false;
 		}
 	}
+
 	public string? RelativePath
 	{
 		get => field ??= FullPath is null || string.IsNullOrEmpty( HackDefaults.Instance.PwaPathAbsolute )
-			? null
-			: Path.GetRelativePath( HackDefaults.Instance.PwaPathAbsolute, FullPath );
+			? null : Path.GetRelativePath( HackDefaults.Instance.PwaPathAbsolute, FullPath );
 		set;
 	}
+
 	public byte[]? FileContents { get; set; }
+
 	public FileInfo? Info
 	{
 		get;
@@ -79,16 +81,15 @@ public sealed class HackFile
 				field = value == default
 					? ( Info is { Exists: true } info ? info.LastWriteTime.ToUniversalTime() : default )
 					: value;
+				return;
 			}
-			else if( Exists is true )
+			if( Exists is true )
 			{
 				Info?.LastWriteTime = value;
 				field = value == default ? ( Info?.LastWriteTime.ToUniversalTime() ?? default ) : value;
+				return;
 			}
-			else
-			{
-				field = value;
-			}
+			field = value;
 		}
 	}
 
@@ -100,8 +101,7 @@ public sealed class HackFile
 		get => field ??= Info is { Exists: true } info
 			? info.Length
 			: FullPath is null || ( Info = new FileInfo( FullPath ) ) is not { Exists: true } found
-				? null
-				: found.Length;
+				? null : found.Length;
 		set => field = value ?? ( Info is { Exists: true } info ? info.Length : null );
 	}
 
@@ -110,43 +110,17 @@ public sealed class HackFile
 	public int? HpVersionId { get; set; }
 	public bool? HasRemoteVersion { get; set; }
 	public bool? Owner { get; set; }
-
-	public bool? Exists
-	{
-		get
-		{
-			_exists ??= Info?.Exists;
-			if( _exists is not null )
-				return _exists;
-			if( FullPath is not null )
-				_exists = Path.Exists( FullPath );
-			return _exists;
-		}
-	}
+	public bool? Exists => _exists ??= Info?.Exists ?? ( FullPath is not null ? Path.Exists( FullPath ) : null );
 
 	public HackFile() { }
 
 	public HackFile(
-		string name,
-		string? fullPath = null,
-		string? typeExt = null,
-		DateTime modifiedDate = default,
-		string? sha1Checksum = null,
-		long? fileSize = null,
-		int? hpVersionId = null,
-		int? hpEntryId = null,
-		bool? hasRemoteEntry = null,
-		bool? hasRemoteVersion = null,
-		string? basePath = null,
-		string? relativePath = null )
+		string name, string? fullPath = null, string? typeExt = null, DateTime modifiedDate = default,
+		string? sha1Checksum = null, long? fileSize = null, int? hpVersionId = null, int? hpEntryId = null,
+		bool? hasRemoteEntry = null, bool? hasRemoteVersion = null, string? basePath = null, string? relativePath = null )
 	{
-		if( !string.IsNullOrEmpty( fullPath ) )
-		{
-			FileInfo file = new( fullPath );
-			if( file.Exists )
-				Info = file;
-		}
-
+		if( !string.IsNullOrEmpty( fullPath ) && new FileInfo( fullPath ) is { Exists: true } file )
+			Info = file;
 		FullPath = fullPath;
 		Name = name;
 		DirectoryName = basePath;
@@ -163,8 +137,108 @@ public sealed class HackFile
 
 	public HackFile( FileInfo? file, bool computeChecksum = true )
 	{
-		if( file is null )
+		if( file is not null )
+			InitFromFileInfo( file, computeChecksum );
+	}
+
+	public HackFile( EntryRow entry )
+	{
+		if( entry.LocalFile is null )
 			return;
+
+		FullPath = entry.ResolveLocalPath();
+		FileInfo? existing = null;
+		if( !string.IsNullOrEmpty( FullPath ) )
+		{
+			try
+			{
+				FileInfo info = new( FullPath );
+				if( info.Exists )
+					existing = info;
+			}
+			catch( Exception ex ) when(
+				ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException )
+			{
+				HackLogger.Warn( nameof( HackFile ), $"Could not inspect '{FullPath}': {ex.Message}", ex );
+			}
+		}
+
+		if( existing is not null )
+		{
+			InitFromFileInfo( existing, computeChecksum: false );
+		}
+		else
+		{
+			Name = entry.Name;
+			DirectoryName = Path.GetDirectoryName( FullPath );
+			FileSize = entry.Size;
+			ModifiedDate = entry.LocalDate ?? entry.RemoteDate ?? default;
+			TypeExt = entry.Type;
+		}
+		HpVersionId = entry.LatestId;
+		HpEntryId = entry.Id;
+		HasRemoteEntry = entry.Id is not ( null or 0 );
+		HasRemoteVersion = entry.LatestId is not ( null or 0 );
+	}
+
+	public HackFile( string? fullPath ) => PopulateFromPath( fullPath, null, initWithFileInfo: true, computeChecksum: true );
+
+	public void SetModifiedDate( DateTime date ) => OverwriteDate = date;
+	public string? GetChecksum() => Checksum ??= Checksums.OfFile( FullPath );
+
+	internal void ApplyModifiedDateToLocal()
+	{
+		if( OverwriteDate != default )
+			ApplyLocalAttribute( "set modified date", info => info.LastWriteTimeUtc = OverwriteDate.Kind == DateTimeKind.Local
+				? OverwriteDate.ToUniversalTime() : DateTime.SpecifyKind( OverwriteDate, DateTimeKind.Utc ) );
+	}
+
+	internal void ApplyNonOwnerReadOnly()
+	{
+		if( Owner is not true )
+			ApplyLocalAttribute( "set read-only attribute", static info => info.Attributes |= FileAttributes.ReadOnly );
+	}
+
+	public static HackFile? GetFromPath(
+		string? path, string? directory = null, bool initWithFileInfo = true, bool computeChecksum = true )
+	{
+		HackFile hack = new();
+		return hack.PopulateFromPath( path, directory, initWithFileInfo, computeChecksum ) ? hack : null;
+	}
+
+	private bool PopulateFromPath( string? path, string? directory, bool initWithFileInfo, bool computeChecksum )
+	{
+		if( string.IsNullOrWhiteSpace( path ) )
+			return false;
+		if( PwaPaths.IsReparsePointOrSymlink( path )
+			|| ( PwaPaths.IsLexicallyInsideVault( path ) && !PwaPaths.IsInside( path ) ) )
+		{
+			HackLogger.Warn( nameof( HackFile ), $"Refused reading symlink or vault-escaping path '{path}'" );
+			return false;
+		}
+
+		if( initWithFileInfo )
+		{
+			FileInfo file = new( path );
+			InitFromFileInfo( file, computeChecksum );
+			if( !file.Exists )
+				return true;
+		}
+		else
+		{
+			Name = Path.GetFileName( path );
+			FullPath = Path.GetFullPath( path );
+			DirectoryName = directory ?? Path.GetDirectoryName( path );
+			TypeExt = Path.GetExtension( path );
+			ModifiedDate = File.GetLastWriteTime( path ).ToUniversalTime();
+		}
+
+		RelativePath = PwaPaths.ToTreeFolderPath( DirectoryName );
+		return true;
+	}
+
+	private void InitFromFileInfo( FileInfo file, bool computeChecksum )
+	{
 		Info = file;
 		Name = file.Name;
 		DirectoryName = file.DirectoryName;
@@ -178,136 +252,21 @@ public sealed class HackFile
 			Checksum = Checksums.OfFile( file.FullName );
 	}
 
-	public HackFile( EntryRow entry )
+	private void ApplyLocalAttribute( string action, Action<FileInfo> mutate )
 	{
-		if( entry.LocalFile is null )
-			return;
-
-		FullPath = entry.ReprType is EntryReprType.Local
-			? entry.FullName
-			: PwaPaths.ToAbsolute( entry.FullName );
-		if( !string.IsNullOrEmpty( FullPath ) )
-		{
-			try
-			{
-				FileInfo info = new( FullPath );
-				Info = info.Exists ? info : null;
-			}
-			catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException )
-			{
-				HackLogger.Warn( nameof( HackFile ), $"Could not inspect '{FullPath}': {ex.Message}", ex );
-				Info = null;
-			}
-		}
-
-		Name = Info?.Name ?? entry.Name;
-		DirectoryName = Info?.DirectoryName ?? Path.GetDirectoryName( FullPath );
-		FileSize = Info?.Length ?? entry.Size;
-		ModifiedDate = Info?.LastWriteTime.ToUniversalTime() ?? entry.LocalDate ?? entry.RemoteDate ?? default;
-		TypeExt = Info?.Extension ?? entry.Type;
-		HpVersionId = entry.LatestId;
-		HpEntryId = entry.Id;
-		HasRemoteEntry = entry.Id is not ( null or 0 );
-		HasRemoteVersion = entry.LatestId is not ( null or 0 );
-	}
-
-	public HackFile( string? fullPath ) => AssignFrom( GetFromPath( fullPath ) );
-
-	public void SetModifiedDate( DateTime date ) => OverwriteDate = date;
-	public string? GetChecksum() => Checksum ??= Checksums.OfFile( FullPath );
-
-	internal void ApplyModifiedDateToLocal()
-	{
-		if( OverwriteDate == default || FullPath is not { } fullPath )
+		if( FullPath is not { } fullPath )
 			return;
 		Info ??= new( fullPath );
 		if( Exists is not true )
 			return;
 		try
 		{
-			Info.LastWriteTimeUtc = OverwriteDate.Kind == DateTimeKind.Local
-				? OverwriteDate.ToUniversalTime()
-				: DateTime.SpecifyKind( OverwriteDate, DateTimeKind.Utc );
+			mutate( Info );
 		}
 		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
 		{
-			HackLogger.Warn( nameof( HackFile ), $"Could not set modified date on '{fullPath}': {ex.Message}", ex );
+			HackLogger.Warn( nameof( HackFile ), $"Could not {action} on '{fullPath}': {ex.Message}", ex );
 		}
-	}
-
-	internal void ApplyNonOwnerReadOnly()
-	{
-		if( FullPath is not null )
-			Info ??= new( FullPath );
-		if( Owner is true || Exists is not true )
-			return;
-		try
-		{
-			Info!.Attributes |= FileAttributes.ReadOnly;
-		}
-		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
-		{
-			HackLogger.Warn( nameof( HackFile ), $"Could not set read-only attribute on '{FullPath}': {ex.Message}", ex );
-		}
-	}
-
-	private void AssignFrom( HackFile? hack )
-	{
-		Info = hack?.Info;
-		FullPath = hack?.FullPath;
-		Name = hack?.Name;
-		DirectoryName = hack?.DirectoryName;
-		RelativePath = hack?.RelativePath;
-		TypeExt = hack?.TypeExt;
-		OverwriteDate = hack?.OverwriteDate ?? default;
-		ModifiedDate = hack?.ModifiedDate ?? default;
-		Checksum = hack?.Checksum;
-		HpEntryId = hack?.HpEntryId;
-		HasRemoteEntry = hack?.HasRemoteEntry;
-		HpVersionId = hack?.HpVersionId;
-		HasRemoteVersion = hack?.HasRemoteVersion;
-		Owner = hack?.Owner;
-		FileContents = hack?.FileContents;
-		FileSize = hack?.FileSize;
-	}
-
-	public static HackFile? GetFromPath(
-		string? path,
-		string? directory = null,
-		bool initWithFileInfo = true,
-		bool computeChecksum = true )
-	{
-		if( string.IsNullOrWhiteSpace( path ) )
-			return null;
-		if( PwaPaths.IsReparsePointOrSymlink( path )
-			|| ( PwaPaths.IsLexicallyInsideVault( path ) && !PwaPaths.IsInside( path ) ) )
-		{
-			HackLogger.Warn( nameof( HackFile ), $"Refused reading symlink or vault-escaping path '{path}'" );
-			return null;
-		}
-
-		HackFile hack;
-		if( initWithFileInfo )
-		{
-			FileInfo file = new( path );
-			hack = new( file, computeChecksum );
-			if( !file.Exists )
-				return hack;
-		}
-		else
-		{
-			hack = new()
-			{
-				Name = Path.GetFileName( path ),
-				FullPath = Path.GetFullPath( path ),
-				DirectoryName = directory ?? Path.GetDirectoryName( path ),
-				TypeExt = Path.GetExtension( path ),
-				ModifiedDate = File.GetLastWriteTime( path ).ToUniversalTime(),
-			};
-		}
-
-		hack.RelativePath = Path.Combine( [ PwaPaths.Root, .. PwaPaths.LocalSegments( hack.DirectoryName ) ?? [] ] );
-		return hack;
 	}
 
 	private string? IdentityPath
@@ -317,29 +276,18 @@ public sealed class HackFile
 			if( _identityResolved )
 				return _identityPath;
 			_identityResolved = true;
-
 			string? path = FullPath is { Length: > 0 } full
 				? full
 				: DirectoryName is { Length: > 0 } dir && Name is { Length: > 0 } name
-					? Path.Combine( dir, name )
-					: null;
-			if( path is null )
-				return _identityPath = null;
-			try { return _identityPath = Path.GetFullPath( path ); }
-			catch { return _identityPath = path; }
+					? Path.Combine( dir, name ) : null;
+			return _identityPath = path is null ? null : PwaPaths.TryFullPath( path );
 		}
 	}
 
 	public override bool Equals( object? obj )
-	{
-		if( ReferenceEquals( this, obj ) )
-			return true;
-		if( obj is not HackFile other )
-			return false;
-		string? mine = IdentityPath;
-		string? theirs = other.IdentityPath;
-		return mine is not null && theirs is not null && PwaPaths.PathComparer.Equals( mine, theirs );
-	}
+		=> ReferenceEquals( this, obj )
+			|| ( obj is HackFile other && IdentityPath is { } mine && other.IdentityPath is { } theirs
+				&& PwaPaths.PathComparer.Equals( mine, theirs ) );
 
 	public override int GetHashCode() => IdentityPath is { } path ? PwaPaths.PathComparer.GetHashCode( path ) : 0;
 }

@@ -3,19 +3,13 @@ using System.Reflection;
 
 using HackPDM.Automation;
 
-using Xunit;
-
 namespace HackPDM.Tests.Automation;
 
 public sealed class ViewModelDiscoveryPolicyTests
 {
 	private sealed class FakeNotifyVm : INotifyPropertyChanged
 	{
-		public event PropertyChangedEventHandler? PropertyChanged
-		{
-			add { }
-			remove { }
-		}
+		public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 	}
 
 	private sealed class FakePageWithVm
@@ -27,7 +21,6 @@ public sealed class ViewModelDiscoveryPolicyTests
 	{
 		public string ViewModel => "not-a-vm";
 	}
-
 	private sealed class FakePlainElement;
 
 	private class ItemsControl;
@@ -48,13 +41,13 @@ public sealed class ViewModelDiscoveryPolicyTests
 	[Fact]
 	public void GetViewModelProperty_FindsAndCachesNotifyPropertyChangedViewModelsOnly()
 	{
-		PropertyInfo? first = ViewModelDiscoveryPolicy.GetViewModelProperty( typeof( FakePageWithVm ) );
-		PropertyInfo? second = ViewModelDiscoveryPolicy.GetViewModelProperty( typeof( FakePageWithVm ) );
+		PropertyInfo? first = ViewModelRules.GetViewModelProperty( typeof( FakePageWithVm ) );
+		PropertyInfo? second = ViewModelRules.GetViewModelProperty( typeof( FakePageWithVm ) );
 		Assert.NotNull( first );
 		Assert.Same( first, second );
 
-		Assert.Null( ViewModelDiscoveryPolicy.GetViewModelProperty( typeof( FakeElementWithNonNotifyVm ) ) );
-		Assert.Null( ViewModelDiscoveryPolicy.GetViewModelProperty( typeof( FakePlainElement ) ) );
+		Assert.Null( ViewModelRules.GetViewModelProperty( typeof( FakeElementWithNonNotifyVm ) ) );
+		Assert.Null( ViewModelRules.GetViewModelProperty( typeof( FakePlainElement ) ) );
 	}
 
 	[Theory]
@@ -70,7 +63,5 @@ public sealed class ViewModelDiscoveryPolicyTests
 	[InlineData( typeof( Grid ), false )]
 	[InlineData( typeof( Border ), false )]
 	public void ShouldSkipSubtreeByTypeHierarchy_PrunesHeavyControls_AndKeepsNavigationContainers( Type type, bool expectedSkip )
-	{
-		Assert.Equal( expectedSkip, ViewModelDiscoveryPolicy.ShouldSkipSubtreeByTypeHierarchy( type ) );
-	}
+		=> Assert.Equal( expectedSkip, ViewModelRules.ShouldSkipSubtreeByTypeHierarchy( type ) );
 }

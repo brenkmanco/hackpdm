@@ -16,6 +16,31 @@ public static class ConfigHeaderReader
 	private const int VerField4 = 1341, VerParent = 2037, VerField7 = 2136, VerAltName = 2610,
 		VerField10 = 3928, VerField11 = 11142, VerField12 = 12155, VerField13 = 12216;
 	private const string VersionPrefix = "_MO_VERSION_";
+	private static readonly int[] TrailingU32Versions = [ VerField10, VerField11, VerField12, VerField13 ];
+
+	/// <summary>Reads configuration names from "Contents/CMgrHdr2" (or "Contents/CMgrHdr").</summary>
+	/// <param name="store">The document's streams.</param>
+	/// <returns>
+	/// Configuration index (the N in "Config-N-...") to name. Empty when the stream or the document version is missing;
+	/// when the stream stops making sense part-way, the names read before that point.
+	/// </returns>
+	public static Dictionary<int, string> ReadNames( SwStreamStore store )
+	{
+		Dictionary<int, string> names = [];
+		byte[]? stream = store.Get( "Contents/CMgrHdr2" ) ?? store.Get( "Contents/CMgrHdr" );
+		if( stream is null || DocumentVersion( store ) is not int version )
+			return names;
+		try
+		{
+			Reader reader = new( stream );
+			Parse( ref reader, version, names );
+		}
+		catch( Exception e ) when( e is ArgumentOutOfRangeException or InvalidDataException )
+		{
+			// keep what was read before the stream stopped making sense
+		}
+		return names;
+	}
 
 	/// <summary>Reads the document version from the name of its "_MO_VERSION_N/..." streams.</summary>
 	/// <param name="store">The document's streams.</param>
@@ -34,30 +59,6 @@ public static class ConfigHeaderReader
 		return null;
 	}
 
-	/// <summary>Reads configuration names from "Contents/CMgrHdr2" (or "Contents/CMgrHdr").</summary>
-	/// <param name="store">The document's streams.</param>
-	/// <returns>
-	/// Configuration index (the N in "Config-N-...") to name. Empty when the stream or the document version is missing;
-	/// when the stream stops making sense part-way, the names read before that point.
-	/// </returns>
-	public static Dictionary<int, string> ReadNames( SwStreamStore store )
-	{
-		var names = new Dictionary<int, string>();
-		byte[]? stream = store.Get( "Contents/CMgrHdr2" ) ?? store.Get( "Contents/CMgrHdr" );
-		if( stream is null || DocumentVersion( store ) is not int version )
-			return names;
-		try
-		{
-			var reader = new Reader( stream );
-			Parse( ref reader, version, names );
-		}
-		catch( Exception e ) when( e is ArgumentOutOfRangeException or InvalidDataException )
-		{
-			// keep what was read before the stream stopped making sense
-		}
-		return names;
-	}
-
 	private static void Parse( ref Reader r, int version, Dictionary<int, string> names )
 	{
 		r.ReadObjectTag();           // dmConfigMgrHeader_c
@@ -68,14 +69,25 @@ public static class ConfigHeaderReader
 			r.U32();
 			string name = r.CString();
 			int id = (int)r.U32();
-			if( version >= VerField4 ) r.U32();
-			if( version >= VerParent ) { r.CString(); r.U32(); }
-			if( version >= VerField7 ) r.U32();
-			if( version >= VerAltName ) { r.CString(); r.CString(); }
-			if( version >= VerField10 ) r.U32();
-			if( version >= VerField11 ) r.U32();
-			if( version >= VerField12 ) r.U32();
-			if( version >= VerField13 ) r.U32();
+			if( version >= VerField4 )
+				r.U32();
+			if( version >= VerParent )
+			{
+				r.CString();
+				r.U32();
+			}
+			if( version >= VerField7 )
+				r.U32();
+			if( version >= VerAltName )
+			{
+				r.CString();
+				r.CString();
+			}
+			foreach( int minVer in TrailingU32Versions )
+			{
+				if( version >= minVer )
+					r.U32();
+			}
 			if( name.Length > 0 )
 				names.TryAdd( id, name );
 		}
@@ -86,23 +98,18 @@ public static class ConfigHeaderReader
 		private readonly ReadOnlySpan<byte> _data = data;
 		private int _pos;
 
-		public byte U8() => _pos < _data.Length ? _data[ _pos++ ] : throw new InvalidDataException( "unexpected end of stream" );
-		public ushort U16()
+		private ReadOnlySpan<byte> ReadSpan( int size )
 		{
-			if( _data.Length - _pos < 2 )
+			if( _data.Length - _pos < size )
 				throw new InvalidDataException( "unexpected end of stream" );
-			var v = BinaryPrimitives.ReadUInt16LittleEndian( _data[ _pos.. ] );
-			_pos += 2;
-			return v;
+			ReadOnlySpan<byte> slice = _data.Slice( _pos, size );
+			_pos += size;
+			return slice;
 		}
-		public uint U32()
-		{
-			if( _data.Length - _pos < 4 )
-				throw new InvalidDataException( "unexpected end of stream" );
-			var v = BinaryPrimitives.ReadUInt32LittleEndian( _data[ _pos.. ] );
-			_pos += 4;
-			return v;
-		}
+
+		public byte U8() => ReadSpan( 1 )[ 0 ];
+		public ushort U16() => BinaryPrimitives.ReadUInt16LittleEndian( ReadSpan( 2 ) );
+		public uint U32() => BinaryPrimitives.ReadUInt32LittleEndian( ReadSpan( 4 ) );
 
 		/// <summary>MFC WriteObject tag: 0xFFFF + schema + class name for a new class, or a 0x8000|index class back-reference.</summary>
 		public void ReadObjectTag()
@@ -111,10 +118,7 @@ public static class ConfigHeaderReader
 			if( tag == 0xFFFF )
 			{
 				U16();                    // schema
-				int length = U16();
-				if( length > _data.Length - _pos )
-					throw new InvalidDataException( "object class name runs past the end of the stream" );
-				_pos += length;           // class name
+				ReadSpan( U16() );        // class name
 			}
 			else if( ( tag & 0x8000 ) == 0 )
 			{
@@ -152,10 +156,8 @@ public static class ConfigHeaderReader
 				long bytes = unicode ? (long)length * 2 : length;
 				if( bytes > _data.Length - _pos )
 					throw new InvalidDataException( "string runs past the end of the stream" );
-				ReadOnlySpan<byte> slice = _data.Slice( _pos, (int)bytes );
-				string s = unicode ? Encoding.Unicode.GetString( slice ) : Encoding.Latin1.GetString( slice );
-				_pos += (int)bytes;
-				return s;
+				ReadOnlySpan<byte> slice = ReadSpan( (int)bytes );
+				return unicode ? Encoding.Unicode.GetString( slice ) : Encoding.Latin1.GetString( slice );
 			}
 		}
 	}

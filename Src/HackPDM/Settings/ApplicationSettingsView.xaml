@@ -5,37 +5,19 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	Background="{ThemeResource BackgroundBrush}"
-	mc:Ignorable="d pp">
-	<!--
-		Settings hub (the navigation rail's gear), built from the Penpot frames "Settings — Light" / "— Dark": a page
-		header, then primary tabs (the shared Tab look: Primary label and underline) that swap the section page below.
-		Elements marked pp:Id are kept in step with those frames by tools/WyrmpdmSync (see design/README.md).
-	-->
-	<Grid>
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="*" />
-		</Grid.RowDefinitions>
-
+	mc:Ignorable="d">
+	<Grid RowDefinitions="Auto,Auto,*">
 		<StackPanel Margin="24,20,24,8" Spacing="4">
+			<TextBlock Style="{StaticResource HeadlineSmall}" Text="Settings" />
 			<TextBlock
-				pp:Id="settings.title"
-				Style="{StaticResource HeadlineSmall}"
-				Text="Settings" />
-			<TextBlock
-				pp:Id="settings.subtitle"
 				Foreground="{ThemeResource OnSurfaceVariantBrush}"
 				Style="{StaticResource BodyMedium}"
 				Text="Appearance, accessibility, status messages, and application updates." />
 		</StackPanel>
 
-		<!--  One tab per settings page; the page itself is shown in SectionFrame. Add more TabViewItems here.  -->
 		<TabView
 			x:Name="SettingsSections"
-			pp:Id="settings.tabs"
 			Grid.Row="1"
 			Margin="16,0"
 			IsAddTabButtonVisible="False"

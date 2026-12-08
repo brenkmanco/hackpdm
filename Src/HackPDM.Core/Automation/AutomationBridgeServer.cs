@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO.Pipes;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -39,6 +41,14 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 	private const int MaxLineBytes = 32 * 1024 * 1024;
 	private const int MaxConnections = 8;
+	private const int ErrParse = -32700;
+	private const int ErrInvalidRequest = -32600;
+	private const int ErrMethodNotFound = -32601;
+	private const int ErrInvalidParams = -32602;
+	private const int ErrInternal = -32603;
+	private const int ErrUnauthorized = -32001;
+	private const int ErrNotInitialized = -32002;
+	private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
 
 	private readonly AutomationRegistry _registry;
 	private readonly AutomationOptions _options;
@@ -92,41 +102,45 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 			try
 			{
 				pipe = new NamedPipeServerStream(
-					PipeName,
-					PipeDirection.InOut,
-					MaxConnections,
-					PipeTransmissionMode.Byte,
+					PipeName, PipeDirection.InOut, MaxConnections, PipeTransmissionMode.Byte,
 					PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly );
 				await pipe.WaitForConnectionAsync( token ).ConfigureAwait( false );
 				int id = Interlocked.Increment( ref _connectionIds );
 				NamedPipeServerStream connected = pipe;
 				pipe = null;
 				TaskCompletionSource gate = new( TaskCreationOptions.RunContinuationsAsynchronously );
-				Task connTask = Task.Run( async () =>
+				_connections[ id ] = Task.Run( async () =>
 				{
 					await gate.Task.ConfigureAwait( false );
-					try { await new Connection( this, connected, id ).RunAsync( token ).ConfigureAwait( false ); }
-					finally { _connections.TryRemove( id, out _ ); }
+					try
+					{
+						await new Connection( this, connected, id ).RunAsync( token ).ConfigureAwait( false );
+					}
+					finally
+					{
+						_connections.TryRemove( id, out _ );
+					}
 				}, CancellationToken.None );
-				_connections[ id ] = connTask;
 				gate.SetResult();
 			}
 			catch( OperationCanceledException ) when( token.IsCancellationRequested )
 			{
 				break;
 			}
-			catch( IOException e )
-			{
-				// all instances busy or a transient pipe error: back off and retry
-				HackLogger.Debug( "Automation", $"Bridge accept error: {e.Message}" );
-				try { await Task.Delay( 500, token ).ConfigureAwait( false ); }
-				catch( OperationCanceledException ) when( token.IsCancellationRequested ) { break; }
-			}
 			catch( Exception e )
 			{
-				HackLogger.Warn( "Automation", $"Bridge accept loop error: {e.Message}", e );
-				try { await Task.Delay( 1000, token ).ConfigureAwait( false ); }
-				catch( OperationCanceledException ) when( token.IsCancellationRequested ) { break; }
+				if( e is IOException )
+					HackLogger.Debug( "Automation", $"Bridge accept error: {e.Message}" );
+				else
+					HackLogger.Warn( "Automation", $"Bridge accept loop error: {e.Message}", e );
+				try
+				{
+					await Task.Delay( e is IOException ? 500 : 1000, token ).ConfigureAwait( false );
+				}
+				catch( OperationCanceledException ) when( token.IsCancellationRequested )
+				{
+					break;
+				}
 			}
 			finally
 			{
@@ -141,15 +155,9 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		if( Interlocked.Exchange( ref _disposed, 1 ) != 0 )
 			return;
 		DeleteDiscoveryFile();
-		try { _shutdown.Cancel(); }
-		catch( ObjectDisposedException ) { }
-		try
-		{
-			if( _acceptLoop is not null )
-				await _acceptLoop.WaitAsync( TimeSpan.FromSeconds( 2 ) ).ConfigureAwait( false );
-			await Task.WhenAll( _connections.Values ).WaitAsync( TimeSpan.FromSeconds( 2 ) ).ConfigureAwait( false );
-		}
-		catch { }
+		AutomationSafe.RunQuiet( _shutdown.Cancel );
+		await AutomationSafe.WaitQuietAsync( _acceptLoop, 2 ).ConfigureAwait( false );
+		await AutomationSafe.WaitQuietAsync( Task.WhenAll( _connections.Values ), 2 ).ConfigureAwait( false );
 		DeleteDiscoveryFile();
 		_shutdown.Dispose();
 	}
@@ -160,10 +168,8 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 	{
 		lock( _discoveryGate )
 		{
-			try { File.Delete( DiscoveryFile ); }
-			catch { }
-			try { File.Delete( DiscoveryFile + ".tmp" ); }
-			catch { }
+			AtomicFileStore.TryDelete( DiscoveryFile );
+			AtomicFileStore.TryDelete( DiscoveryFile + ".tmp" );
 		}
 	}
 
@@ -175,7 +181,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 				return;
 			try
 			{
-				Directory.CreateDirectory( _discoveryDirectory );
+				bool isWin = OperatingSystem.IsWindows();
 				JsonObject info = new()
 				{
 					[ "protocol" ] = "hackpdm-automation",
@@ -183,8 +189,8 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					[ "clientVersion" ] = Pdm.ClientUpdate.CurrentText,
 					[ "pid" ] = Environment.ProcessId,
 					[ "pipeName" ] = PipeName,
-					[ "unixSocketPath" ] = OperatingSystem.IsWindows() ? null : Path.Combine( Path.GetTempPath(), $"CoreFxPipe_{PipeName}" ),
-					[ "windowsPipePath" ] = OperatingSystem.IsWindows() ? $@"\\.\pipe\{PipeName}" : null,
+					[ "unixSocketPath" ] = isWin ? null : Path.Combine( Path.GetTempPath(), $"CoreFxPipe_{PipeName}" ),
+					[ "windowsPipePath" ] = isWin ? $@"\\.\pipe\{PipeName}" : null,
 					[ "token" ] = _options.Token,
 					[ "framing" ] = "ndjson",
 					[ "startedAt" ] = DateTimeOffset.Now.ToString( "O" ),
@@ -192,14 +198,11 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					{
 						[ "readOnly" ] = _options.Policy.ReadOnly,
 						[ "allowDestructive" ] = _options.Policy.AllowDestructive,
-						[ "denied" ] = new JsonArray( [ .. _options.Policy.Denied.Select( d => (JsonNode)d ) ] ),
+						[ "denied" ] = AutomationJson.ToValueArray( _options.Policy.Denied ),
 					},
 				};
-				string tmp = DiscoveryFile + ".tmp";
-				File.WriteAllText( tmp, info.ToJsonString( new JsonSerializerOptions { WriteIndented = true } ) );
-				if( !OperatingSystem.IsWindows() )
-					File.SetUnixFileMode( tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite );
-				File.Move( tmp, DiscoveryFile, overwrite: true );
+				UnixFileMode? unixMode = isWin ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+				AtomicFileStore.WriteAtomic( DiscoveryFile, info.ToJsonString( IndentedJson ), Encoding.UTF8, unixMode: unixMode );
 			}
 			catch( Exception e )
 			{
@@ -210,24 +213,28 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 	/// <summary>Removes discovery files whose process is gone (left behind by a crash).</summary>
 	private static void CleanStaleDiscoveryFiles( string discoveryDirectory )
-	{
-		try
+		=> AutomationSafe.RunQuiet( () =>
 		{
 			if( !Directory.Exists( discoveryDirectory ) )
 				return;
 			foreach( string file in Directory.EnumerateFiles( discoveryDirectory, "bridge-*.json" ) )
 			{
 				string stem = Path.GetFileNameWithoutExtension( file )[ "bridge-".Length.. ];
-				if( !int.TryParse( stem, out int pid ) || pid == Environment.ProcessId )
-					continue;
-				bool alive;
-				try { using System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById( pid ); alive = !p.HasExited; }
-				catch { alive = false; }
-				if( !alive )
-					File.Delete( file );
+				if( int.TryParse( stem, out int pid ) && pid != Environment.ProcessId && !IsProcessAlive( pid ) )
+					AtomicFileStore.TryDelete( file );
 			}
-		}
-		catch { }
+		} );
+
+	private static bool IsProcessAlive( int pid )
+		=> AutomationSafe.TryGet( () =>
+		{
+			using Process p = Process.GetProcessById( pid );
+			return !p.HasExited;
+		} );
+
+	private sealed class RpcErrorException( int code, string message ) : Exception( message )
+	{
+		public int Code { get; } = code;
 	}
 
 	private sealed class Connection( AutomationBridgeServer server, NamedPipeServerStream pipe, int id )
@@ -250,7 +257,9 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 			List<Task> pending = [];
 			try
 			{
-				using StreamReader reader = new( pipe, new UTF8Encoding( false ), detectEncodingFromByteOrderMarks: false, bufferSize: 64 * 1024, leaveOpen: true );
+				using StreamReader reader = new(
+					pipe, new UTF8Encoding( false ), detectEncodingFromByteOrderMarks: false,
+					bufferSize: 64 * 1024, leaveOpen: true );
 				while( !connToken.IsCancellationRequested && pipe.IsConnected )
 				{
 					string? line = await reader.ReadLineAsync( connToken ).ConfigureAwait( false );
@@ -258,22 +267,15 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 						break;
 					if( line.Length == 0 )
 						continue;
-					if( line.Length > MaxLineBytes )
-					{
-						await SendErrorAsync( null, -32600, "message too large", connToken ).ConfigureAwait( false );
-						continue;
-					}
 
-					JsonObject? request;
-					try { request = JsonNode.Parse( line ) as JsonObject; }
-					catch( JsonException e )
+					JsonObject request;
+					try
 					{
-						await SendErrorAsync( null, -32700, $"parse error: {e.Message}", connToken ).ConfigureAwait( false );
-						continue;
+						request = ParseRequestLine( line );
 					}
-					if( request is null )
+					catch( RpcErrorException e )
 					{
-						await SendErrorAsync( null, -32600, "request must be a JSON object", connToken ).ConfigureAwait( false );
+						await SendErrorAsync( null, e.Code, e.Message, connToken ).ConfigureAwait( false );
 						continue;
 					}
 
@@ -285,40 +287,26 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 						continue;
 					}
 
-					pending.RemoveAll( t => t.IsCompleted );
+					pending.RemoveAll( static t => t.IsCompleted );
 					pending.Add( HandleAsync( request, connToken ) );
 				}
 			}
-			catch( OperationCanceledException ) when( connToken.IsCancellationRequested ) { }
-			catch( IOException ) { }
+			catch( Exception e ) when(
+				e is IOException || ( e is OperationCanceledException && connToken.IsCancellationRequested ) )
+			{
+			}
 			catch( Exception e )
 			{
 				HackLogger.Warn( "Automation", $"Bridge connection #{id} failed: {e.Message}", e );
 			}
 			finally
 			{
-				try { connCts.Cancel(); }
-				catch( ObjectDisposedException ) { }
-
+				AutomationSafe.RunQuiet( connCts.Cancel );
 				foreach( InFlightRequest req in _inFlight.Values )
 					req.TryCancel();
-
-				EventSubscriptionPump? sub;
-				lock( _subGate )
-				{
-					_closed = true;
-					sub = _subscription;
-					_subscription = null;
-				}
-				if( sub is not null )
-					await sub.DisposeAsync().ConfigureAwait( false );
-
+				await SwapSubscriptionAsync( null, close: true ).ConfigureAwait( false );
 				if( pending.Count > 0 )
-				{
-					try { await Task.WhenAll( pending ).WaitAsync( TimeSpan.FromSeconds( 1 ) ).ConfigureAwait( false ); }
-					catch { }
-				}
-
+					await AutomationSafe.WaitQuietAsync( Task.WhenAll( pending ), 1 ).ConfigureAwait( false );
 				await pipe.DisposeAsync().ConfigureAwait( false );
 				_writeLock.Dispose();
 				connCts.Dispose();
@@ -326,185 +314,127 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 			}
 		}
 
+		private static JsonObject ParseRequestLine( string line )
+		{
+			if( line.Length > MaxLineBytes )
+				throw new RpcErrorException( ErrInvalidRequest, "message too large" );
+			try
+			{
+				return JsonNode.Parse( line ) as JsonObject
+					?? throw new RpcErrorException( ErrInvalidRequest, "request must be a JSON object" );
+			}
+			catch( JsonException e )
+			{
+				throw new RpcErrorException( ErrParse, $"parse error: {e.Message}" );
+			}
+		}
+
 		private async Task<bool> HandshakeAsync( JsonObject request, CancellationToken token )
 		{
 			JsonNode? reqId = request[ "id" ]?.DeepClone();
-			if( !TryGetOptionalString( request, "method", out string? method ) || method != "initialize" )
+			try
 			{
-				await SendErrorAsync( reqId, -32002, "the first request must be 'initialize' with the token from the discovery file", token ).ConfigureAwait( false );
+				const string InitRequired = "the first request must be 'initialize' with the token from the discovery file";
+				if( OptionalString( request, "method", ErrNotInitialized, InitRequired ) != "initialize" )
+					throw new RpcErrorException( ErrNotInitialized, InitRequired );
+				JsonObject parameters = ParamsObject( request );
+				string? supplied = OptionalString( parameters, "token" );
+				if( supplied is null || !CryptographicOperations.FixedTimeEquals(
+					Encoding.UTF8.GetBytes( supplied ), Encoding.UTF8.GetBytes( server._options.Token ) ) )
+				{
+					HackLogger.Warn( "Automation", $"Bridge connection #{id} sent a wrong token; closing" );
+					throw new RpcErrorException( ErrUnauthorized, "invalid token" );
+				}
+				_authenticated = true;
+				if( OptionalString( parameters, "clientName" ) is { Length: > 0 } name )
+					_clientName = $"bridge:{name}#{id}";
+				server._registry.Events.Publish( "bridge.connected", new { client = _clientName } );
+				await SendResultAsync( reqId, new JsonObject
+				{
+					[ "protocolVersion" ] = ProtocolVersion,
+					[ "product" ] = "HackPDM",
+					[ "clientVersion" ] = Pdm.ClientUpdate.CurrentText,
+					[ "pid" ] = Environment.ProcessId,
+					[ "commandCount" ] = server._registry.Count,
+				}, token ).ConfigureAwait( false );
+				return true;
+			}
+			catch( RpcErrorException e )
+			{
+				await SendErrorAsync( reqId, e.Code, e.Message, token ).ConfigureAwait( false );
 				return false;
 			}
-			if( !TryGetParamsObject( request, out JsonObject? parameters ) )
-			{
-				await SendErrorAsync( reqId, -32602, "'params' must be a JSON object", token ).ConfigureAwait( false );
-				return false;
-			}
-			if( !TryGetOptionalString( parameters!, "token", out string? supplied ) )
-			{
-				await SendErrorAsync( reqId, -32602, "'token' must be a string", token ).ConfigureAwait( false );
-				return false;
-			}
-			if( supplied is null || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-				Encoding.UTF8.GetBytes( supplied ), Encoding.UTF8.GetBytes( server._options.Token ) ) )
-			{
-				HackLogger.Warn( "Automation", $"Bridge connection #{id} sent a wrong token; closing" );
-				await SendErrorAsync( reqId, -32001, "invalid token", token ).ConfigureAwait( false );
-				return false;
-			}
-			if( !TryGetOptionalString( parameters!, "clientName", out string? clientName ) )
-			{
-				await SendErrorAsync( reqId, -32602, "'clientName' must be a string", token ).ConfigureAwait( false );
-				return false;
-			}
-			_authenticated = true;
-			if( clientName is { Length: > 0 } name )
-				_clientName = $"bridge:{name}#{id}";
-			server._registry.Events.Publish( "bridge.connected", new { client = _clientName } );
-			await SendResultAsync( reqId, new JsonObject
-			{
-				[ "protocolVersion" ] = ProtocolVersion,
-				[ "product" ] = "HackPDM",
-				[ "clientVersion" ] = Pdm.ClientUpdate.CurrentText,
-				[ "pid" ] = Environment.ProcessId,
-				[ "commandCount" ] = server._registry.Count,
-			}, token ).ConfigureAwait( false );
-			return true;
 		}
 
 		private async Task HandleAsync( JsonObject request, CancellationToken token )
 		{
 			JsonNode? reqId = request[ "id" ]?.DeepClone();
-			if( !TryGetOptionalString( request, "method", out string? method ) )
-			{
-				await SendErrorAsync( reqId, -32600, "'method' must be a string", token ).ConfigureAwait( false );
-				return;
-			}
-			if( !TryGetParamsObject( request, out JsonObject? parameters ) )
-			{
-				await SendErrorAsync( reqId, -32602, "'params' must be a JSON object", token ).ConfigureAwait( false );
-				return;
-			}
+			string? method = null;
 			try
 			{
-				switch( method )
-				{
-					case "ping":
-						await SendResultAsync( reqId, new JsonObject { [ "pong" ] = true, [ "time" ] = DateTimeOffset.Now.ToString( "O" ) }, token ).ConfigureAwait( false );
-						break;
-
-					case "commands.list":
-					{
-						if( !TryGetOptionalString( parameters!, "category", out string? category ) || !TryGetOptionalString( parameters!, "search", out string? search ) )
-						{
-							await SendErrorAsync( reqId, -32602, "'category' and 'search' must be strings", token ).ConfigureAwait( false );
-							break;
-						}
-						JsonArray list = [ .. server._registry.List( category, search ).Select( i => (JsonNode)i.ToJson() ) ];
-						await SendResultAsync( reqId, new JsonObject { [ "commands" ] = list }, token ).ConfigureAwait( false );
-						break;
-					}
-
-					case "commands.invoke":
-						await InvokeAsync( reqId, parameters!, token ).ConfigureAwait( false );
-						break;
-
-					case "events.subscribe":
-					{
-						if( !TryGetOptionalString( parameters!, "kindPrefix", out string? prefix ) )
-						{
-							await SendErrorAsync( reqId, -32602, "'kindPrefix' must be a string", token ).ConfigureAwait( false );
-							break;
-						}
-						CancellationToken subToken = _connCts?.Token ?? token;
-						EventSubscriptionPump next = new( this, server._registry.Events, prefix, subToken );
-						EventSubscriptionPump? previous;
-						bool closed;
-						lock( _subGate )
-						{
-							closed = _closed;
-							if( closed )
-							{
-								previous = null;
-							}
-							else
-							{
-								previous = _subscription;
-								_subscription = next;
-							}
-						}
-						if( closed )
-						{
-							await next.DisposeAsync().ConfigureAwait( false );
-							break;
-						}
-						if( previous is not null )
-							await previous.DisposeAsync().ConfigureAwait( false );
-						await SendResultAsync( reqId, new JsonObject { [ "subscribed" ] = true, [ "lastSequence" ] = server._registry.Events.LastSequence }, token ).ConfigureAwait( false );
-						break;
-					}
-
-					case "events.unsubscribe":
-					{
-						EventSubscriptionPump? previous;
-						lock( _subGate )
-						{
-							previous = _subscription;
-							_subscription = null;
-						}
-						if( previous is not null )
-							await previous.DisposeAsync().ConfigureAwait( false );
-						await SendResultAsync( reqId, new JsonObject { [ "subscribed" ] = false }, token ).ConfigureAwait( false );
-						break;
-					}
-
-					case "$/cancelRequest":
-					{
-						string? key = parameters![ "id" ]?.ToJsonString();
-						bool found = key is not null && _inFlight.TryGetValue( key, out InFlightRequest? req ) && req.TryCancel( byRequest: true );
-						if( reqId is not null )
-							await SendResultAsync( reqId, new JsonObject { [ "cancelled" ] = found }, token ).ConfigureAwait( false );
-						break;
-					}
-
-					case "initialize":
-						await SendErrorAsync( reqId, -32600, "already initialized", token ).ConfigureAwait( false );
-						break;
-
-					default:
-						await SendErrorAsync( reqId, -32601, $"method not found: {method}", token ).ConfigureAwait( false );
-						break;
-				}
+				method = OptionalString( request, "method", ErrInvalidRequest );
+				JsonNode? result = await DispatchAsync( method, reqId, ParamsObject( request ), token ).ConfigureAwait( false );
+				if( result is not null )
+					await SendResultAsync( reqId, result, token ).ConfigureAwait( false );
 			}
-			catch( OperationCanceledException ) when( token.IsCancellationRequested ) { }
+			catch( RpcErrorException e )
+			{
+				await SendErrorAsync( reqId, e.Code, e.Message, token ).ConfigureAwait( false );
+			}
+			catch( OperationCanceledException ) when( token.IsCancellationRequested )
+			{
+			}
 			catch( Exception e )
 			{
 				HackLogger.Warn( "Automation", $"Bridge request '{method}' failed: {e.Message}", e );
-				await SendErrorAsync( reqId, -32603, e.Message, token ).ConfigureAwait( false );
+				await SendErrorAsync( reqId, ErrInternal, e.Message, token ).ConfigureAwait( false );
 			}
 		}
 
-		private async Task InvokeAsync( JsonNode? reqId, JsonObject parameters, CancellationToken token )
+		private async Task<JsonNode?> DispatchAsync( string? method, JsonNode? reqId, JsonObject parameters, CancellationToken token )
+			=> method switch
+			{
+				"ping" => new JsonObject { [ "pong" ] = true, [ "time" ] = DateTimeOffset.Now.ToString( "O" ) },
+				"commands.list" => new JsonObject
+				{
+					[ "commands" ] = AutomationJson.ToJsonArray( server._registry
+						.List( OptionalString( parameters, "category" ), OptionalString( parameters, "search" ) )
+						.Select( static i => (JsonNode)i.ToJson() ) ),
+				},
+				"commands.invoke" => await InvokeAsync( reqId, parameters, token ).ConfigureAwait( false ),
+				"events.subscribe" => await SubscribeAsync( parameters, token ).ConfigureAwait( false ),
+				"events.unsubscribe" => await UnsubscribeAsync().ConfigureAwait( false ),
+				"$/cancelRequest" => new JsonObject
+				{
+					[ "cancelled" ] = parameters[ "id" ]?.ToJsonString() is { } key
+						&& _inFlight.TryGetValue( key, out InFlightRequest? req )
+						&& req.TryCancel( byRequest: true ),
+				},
+				"initialize" => throw new RpcErrorException( ErrInvalidRequest, "already initialized" ),
+				_ => throw new RpcErrorException( ErrMethodNotFound, $"method not found: {method}" ),
+			};
+
+		private async Task<JsonNode> UnsubscribeAsync()
 		{
-			if( !TryGetOptionalString( parameters, "name", out string? name ) || string.IsNullOrEmpty( name ) )
-			{
-				await SendErrorAsync( reqId, -32602, "'name' is required and must be a string", token ).ConfigureAwait( false );
-				return;
-			}
-			int? timeoutMs = null;
-			if( parameters.TryGetPropertyValue( "timeoutMs", out JsonNode? rawTimeout ) && rawTimeout is not null )
-			{
-				if( rawTimeout is not JsonValue t || !t.TryGetValue( out int ms ) )
-				{
-					await SendErrorAsync( reqId, -32602, "'timeoutMs' must be an integer", token ).ConfigureAwait( false );
-					return;
-				}
-				if( ms <= 0 )
-				{
-					await SendErrorAsync( reqId, -32602, "'timeoutMs' must be a positive integer", token ).ConfigureAwait( false );
-					return;
-				}
-				timeoutMs = ms;
-			}
+			await SwapSubscriptionAsync( null ).ConfigureAwait( false );
+			return new JsonObject { [ "subscribed" ] = false };
+		}
+
+		private async Task<JsonNode?> SubscribeAsync( JsonObject parameters, CancellationToken token )
+		{
+			EventSubscriptionPump next = new(
+				this, server._registry.Events, OptionalString( parameters, "kindPrefix" ), _connCts?.Token ?? token );
+			return await SwapSubscriptionAsync( next ).ConfigureAwait( false )
+				? new JsonObject { [ "subscribed" ] = true, [ "lastSequence" ] = server._registry.Events.LastSequence }
+				: null;
+		}
+
+		private async Task<JsonNode> InvokeAsync( JsonNode? reqId, JsonObject parameters, CancellationToken token )
+		{
+			string? name = OptionalString( parameters, "name", ErrInvalidParams, "'name' is required and must be a string" );
+			if( string.IsNullOrEmpty( name ) )
+				throw new RpcErrorException( ErrInvalidParams, "'name' is required and must be a string" );
+			int? timeoutMs = OptionalPositiveInt( parameters, "timeoutMs" );
 			string argsJson = parameters[ "arguments" ]?.ToJsonString() ?? "{}";
 
 			InFlightRequest inFlight = new( token, timeoutMs );
@@ -512,16 +442,24 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 			if( key is not null && !_inFlight.TryAdd( key, inFlight ) )
 			{
 				inFlight.Dispose();
-				await SendErrorAsync( reqId, -32600, $"duplicate request id {key}", token ).ConfigureAwait( false );
-				return;
+				throw new RpcErrorException( ErrInvalidRequest, $"duplicate request id {key}" );
 			}
-			AutomationResult result;
 			try
 			{
-				result = await server._registry.InvokeAsync( name, argsJson, _clientName, inFlight.Token ).ConfigureAwait( false );
-				if( !result.Ok && result.ErrorCode == AutomationErrorCodes.Cancelled && timeoutMs is > 0 && !token.IsCancellationRequested
-					&& inFlight.Token.IsCancellationRequested && !inFlight.WasCancelledByRequest && result.ElapsedMs >= timeoutMs.Value - 50 )
+				AutomationResult result = await server._registry
+					.InvokeAsync( name, argsJson, _clientName, inFlight.Token )
+					.ConfigureAwait( false );
+				if( !result.Ok
+					&& result.ErrorCode == AutomationErrorCodes.Cancelled
+					&& timeoutMs is > 0
+					&& !token.IsCancellationRequested
+					&& inFlight.Token.IsCancellationRequested
+					&& !inFlight.WasCancelledByRequest
+					&& result.ElapsedMs >= timeoutMs.Value - 50 )
+				{
 					result = result with { ErrorCode = AutomationErrorCodes.Timeout, ErrorMessage = $"timed out after {timeoutMs} ms" };
+				}
+				return result.ToJson();
 			}
 			finally
 			{
@@ -529,56 +467,67 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					_inFlight.TryRemove( key, out _ );
 				inFlight.Dispose();
 			}
-			await SendResultAsync( reqId, result.ToJson(), token ).ConfigureAwait( false );
 		}
 
-		private static bool TryGetOptionalString( JsonObject obj, string property, out string? value )
+		private async Task<bool> SwapSubscriptionAsync( EventSubscriptionPump? next, bool close = false )
 		{
-			if( !obj.TryGetPropertyValue( property, out JsonNode? node ) || node is null )
+			EventSubscriptionPump? toDispose;
+			bool accepted;
+			lock( _subGate )
 			{
-				value = null;
+				if( close )
+					_closed = true;
+				accepted = !( _closed && next is not null );
+				toDispose = accepted ? _subscription : next;
+				if( accepted )
+					_subscription = next;
+			}
+			if( toDispose is not null )
+				await toDispose.DisposeAsync().ConfigureAwait( false );
+			return accepted;
+		}
+
+		private static bool TryProp( JsonObject obj, string property, out JsonNode node )
+		{
+			if( obj.TryGetPropertyValue( property, out JsonNode? raw ) && raw is not null )
+			{
+				node = raw;
 				return true;
 			}
-			if( node is JsonValue jv && jv.TryGetValue( out string? s ) )
-			{
-				value = s;
-				return true;
-			}
-			value = null;
+			node = null!;
 			return false;
 		}
 
-		private static bool TryGetParamsObject( JsonObject request, out JsonObject? parameters )
+		private static string? OptionalString(
+			JsonObject obj, string property, int errorCode = ErrInvalidParams, string? errorMessage = null )
+			=> !TryProp( obj, property, out JsonNode node ) ? null
+				: node is JsonValue jv && jv.TryGetValue( out string? s ) ? s
+				: throw new RpcErrorException( errorCode, errorMessage ?? $"'{property}' must be a string" );
+
+		private static int? OptionalPositiveInt( JsonObject obj, string property )
 		{
-			if( !request.TryGetPropertyValue( "params", out JsonNode? raw ) || raw is null )
-			{
-				parameters = [];
-				return true;
-			}
-			if( raw is JsonObject obj )
-			{
-				parameters = obj;
-				return true;
-			}
-			parameters = null;
-			return false;
+			if( !TryProp( obj, property, out JsonNode raw ) )
+				return null;
+			if( raw is not JsonValue v || !v.TryGetValue( out int ms ) )
+				throw new RpcErrorException( ErrInvalidParams, $"'{property}' must be an integer" );
+			return ms > 0 ? ms : throw new RpcErrorException( ErrInvalidParams, $"'{property}' must be a positive integer" );
 		}
+
+		private static JsonObject ParamsObject( JsonObject request )
+			=> !TryProp( request, "params", out JsonNode raw ) ? []
+				: raw as JsonObject ?? throw new RpcErrorException( ErrInvalidParams, "'params' must be a JSON object" );
 
 		private Task SendResultAsync( JsonNode? reqId, JsonNode result, CancellationToken token )
-			=> reqId is null
-				? Task.CompletedTask
-				: WriteAsync( new JsonObject { [ "jsonrpc" ] = "2.0", [ "id" ] = reqId.DeepClone(), [ "result" ] = result }, token );
+			=> reqId is null ? Task.CompletedTask : WriteAsync( Rpc( reqId, "result", result ), token );
 
 		private Task SendErrorAsync( JsonNode? reqId, int code, string message, CancellationToken token )
-			=> WriteAsync( new JsonObject
-			{
-				[ "jsonrpc" ] = "2.0",
-				[ "id" ] = reqId?.DeepClone(),
-				[ "error" ] = new JsonObject { [ "code" ] = code, [ "message" ] = message },
-			}, token );
+			=> WriteAsync( Rpc( reqId, "error", new JsonObject { [ "code" ] = code, [ "message" ] = message } ), token );
 
 		private Task SendNotificationAsync( string method, JsonNode @params, CancellationToken token )
 			=> WriteAsync( new JsonObject { [ "jsonrpc" ] = "2.0", [ "method" ] = method, [ "params" ] = @params }, token );
+
+		private static JsonObject Rpc( JsonNode? reqId, string key, JsonNode value )
+			=> new() { [ "jsonrpc" ] = "2.0", [ "id" ] = reqId?.DeepClone(), [ key ] = value };
 
 		private async Task WriteAsync( JsonObject message, CancellationToken token )
 		{
@@ -593,36 +542,33 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 				await pipe.WriteAsync( bytes, token ).ConfigureAwait( false );
 				await pipe.FlushAsync( token ).ConfigureAwait( false );
 			}
-			catch( IOException ) { }
-			catch( ObjectDisposedException ) { }
-			catch( OperationCanceledException ) when( token.IsCancellationRequested ) { }
+			catch( Exception e ) when( e is IOException or ObjectDisposedException
+				|| ( e is OperationCanceledException && token.IsCancellationRequested ) )
+			{
+			}
 			finally
 			{
 				if( entered )
-				{
-					try { _writeLock.Release(); }
-					catch( ObjectDisposedException ) { }
-				}
+					AutomationSafe.RunQuiet( () => _writeLock.Release() );
 			}
 		}
 
-		private sealed class InFlightRequest( CancellationToken token, int? timeoutMs ) : IDisposable
+		private sealed class InFlightRequest : IDisposable
 		{
 			private readonly Lock _gate = new();
-			private readonly CancellationTokenSource _cts = CreateCts( token, timeoutMs );
+			private readonly CancellationTokenSource _cts;
 			private bool _completed;
 			private bool _cancelledByRequest;
 
-			public CancellationToken Token => _cts.Token;
-
-			public bool WasCancelledByRequest
+			public InFlightRequest( CancellationToken token, int? timeoutMs )
 			{
-				get
-				{
-					lock( _gate )
-						return _cancelledByRequest;
-				}
+				_cts = CancellationTokenSource.CreateLinkedTokenSource( token );
+				if( timeoutMs is > 0 )
+					_cts.CancelAfter( timeoutMs.Value );
 			}
+
+			public CancellationToken Token => _cts.Token;
+			public bool WasCancelledByRequest => Volatile.Read( ref _cancelledByRequest );
 
 			public bool TryCancel( bool byRequest = false )
 			{
@@ -631,13 +577,8 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					if( _completed || _cts.IsCancellationRequested )
 						return false;
 					if( byRequest )
-						_cancelledByRequest = true;
-					try { _cts.Cancel(); }
-					catch( ObjectDisposedException )
-					{
-						_cancelledByRequest = false;
-						return false;
-					}
+						Volatile.Write( ref _cancelledByRequest, true );
+					_cts.Cancel();
 					return true;
 				}
 			}
@@ -651,14 +592,6 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					_completed = true;
 					_cts.Dispose();
 				}
-			}
-
-			private static CancellationTokenSource CreateCts( CancellationToken token, int? timeoutMs )
-			{
-				CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource( token );
-				if( timeoutMs is > 0 )
-					cts.CancelAfter( timeoutMs.Value );
-				return cts;
 			}
 		}
 
@@ -680,7 +613,8 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 				} );
 				_subscription = hub.Subscribe( e =>
 				{
-					if( Volatile.Read( ref _disposed ) == 0 && ( prefix is null || e.Kind.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ) )
+					if( Volatile.Read( ref _disposed ) == 0
+						&& ( prefix is null || e.Kind.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ) )
 						_channel.Writer.TryWrite( e );
 				} );
 				_pumpTask = Task.Run( () => PumpAsync( conn, token ), CancellationToken.None );
@@ -693,7 +627,9 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					await foreach( AutomationEvent e in _channel.Reader.ReadAllAsync( token ).ConfigureAwait( false ) )
 						await conn.SendNotificationAsync( "event", e.ToJson(), token ).ConfigureAwait( false );
 				}
-				catch( OperationCanceledException ) when( token.IsCancellationRequested ) { }
+				catch( OperationCanceledException ) when( token.IsCancellationRequested )
+				{
+				}
 				catch( Exception ex )
 				{
 					HackLogger.Debug( "Automation", $"Bridge event pump stopped: {ex.Message}" );
@@ -706,8 +642,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					return;
 				_subscription.Dispose();
 				_channel.Writer.TryComplete();
-				try { await _pumpTask.WaitAsync( TimeSpan.FromSeconds( 1 ) ).ConfigureAwait( false ); }
-				catch { }
+				await AutomationSafe.WaitQuietAsync( _pumpTask, 1 ).ConfigureAwait( false );
 			}
 		}
 	}

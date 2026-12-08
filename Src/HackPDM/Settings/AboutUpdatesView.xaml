@@ -5,14 +5,8 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	Background="{ThemeResource BackgroundBrush}"
-	mc:Ignorable="d pp">
-	<!--
-		Settings → About & Updates tab, on the shared Material styles (same layout as the Status tab): a section
-		title, the app's identity on a tinted card, then outlined cards for updates and diagnostics. Its Penpot frames
-		("Settings / About — Light" / "— Dark") are owed; the pp:Id markers are ready for the link (see design/README.md).
-	-->
+	mc:Ignorable="d">
 	<ScrollViewer>
 		<StackPanel
 			MaxWidth="820"
@@ -20,12 +14,8 @@
 			HorizontalAlignment="Left"
 			Spacing="16">
 			<StackPanel Spacing="4">
+				<TextBlock Style="{StaticResource TitleLarge}" Text="About &amp; Updates" />
 				<TextBlock
-					pp:Id="about.title"
-					Style="{StaticResource TitleLarge}"
-					Text="About &amp; Updates" />
-				<TextBlock
-					pp:Id="about.subtitle"
 					Foreground="{ThemeResource OnSurfaceVariantBrush}"
 					Style="{StaticResource BodyMedium}"
 					Text="Version details, software updates, and diagnostics."
@@ -33,11 +23,7 @@
 			</StackPanel>
 
 			<!--  Identity  -->
-			<Border
-				pp:Id="about.identity"
-				Padding="20"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneTintedStyle}">
+			<Border Padding="20" Style="{StaticResource HackPaneTintedStyle}">
 				<Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
 					<Border
 						Width="56"
@@ -67,18 +53,15 @@
 								Style="{StaticResource HackCaptionStyle}"
 								Text="{x:Bind ViewModel.RuntimeText}" />
 						</StackPanel>
-						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="License: GNU GPL-3.0  •  Repository: github.com/moonxbears/wyrmpdm" />
+						<TextBlock
+							Style="{StaticResource HackCaptionStyle}"
+							Text="License: GNU GPL-3.0  •  Repository: github.com/moonxbears/wyrmpdm" />
 					</StackPanel>
 				</Grid>
 			</Border>
 
 			<!--  Updates  -->
-			<Border
-				pp:Id="about.updates"
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="12">
 					<StackPanel Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Software Updates" />
@@ -110,12 +93,7 @@
 			</Border>
 
 			<!--  Diagnostics  -->
-			<Border
-				pp:Id="about.diagnostics"
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="12">
 					<StackPanel Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Diagnostics &amp; Logs" />

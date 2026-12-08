@@ -5,12 +5,16 @@ namespace HackPDM.Core.Odoo.Models;
 public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 {
 	public static string ModelName => "hp.pdm.commit";
-	public static string[] AllFields { get; } =
-	[
-		nameof( name ), nameof( committed_at ), nameof( commit_finished_at ),
-		nameof( committed ), nameof( errored ), nameof( message_exception ),
-		nameof( commit_summary ), nameof( node_by ), nameof( staged_ids ),
-	];
+	public static OdooFieldMap<HpPDMCommit> FieldMap { get; } = new(
+		OdooField<HpPDMCommit>.String( nameof( name ), static ( r, v ) => r.name = v, static r => r.name ),
+		OdooField<HpPDMCommit>.DateTime( nameof( committed_at ), static ( r, v ) => r.committed_at = v, static r => r.committed_at ),
+		OdooField<HpPDMCommit>.DateTime( nameof( commit_finished_at ), static ( r, v ) => r.commit_finished_at = v, static r => r.commit_finished_at ),
+		OdooField<HpPDMCommit>.Bool( nameof( committed ), static ( r, v ) => r.committed = v, static r => r.committed ),
+		OdooField<HpPDMCommit>.Bool( nameof( errored ), static ( r, v ) => r.errored = v, static r => r.errored ),
+		OdooField<HpPDMCommit>.String( nameof( message_exception ), static ( r, v ) => r.message_exception = v, static r => r.message_exception ),
+		OdooField<HpPDMCommit>.String( nameof( commit_summary ), static ( r, v ) => r.commit_summary = v, static r => r.commit_summary ),
+		OdooField<HpPDMCommit>.Many2One( nameof( node_by ), static ( r, v ) => r.node_by = v, static r => r.node_by ),
+		OdooField<HpPDMCommit>.One2Many( nameof( staged_ids ), static ( r, v ) => r.staged_ids = v, static r => r.staged_ids ) );
 
 	public static int CommitTimeoutMs { get; set; } = 15 * 60_000;
 
@@ -24,48 +28,16 @@ public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 	public Many2One? node_by { get; set; }
 	public One2Many? staged_ids { get; set; }
 
-	public override bool TrySetField( string field, object? value )
-	{
-		switch( field )
-		{
-			case nameof( name ): name = OdooValues.ReadString( value ); return true;
-			case nameof( committed_at ): committed_at = OdooValues.ReadDateTime( value ); return true;
-			case nameof( commit_finished_at ): commit_finished_at = OdooValues.ReadDateTime( value ); return true;
-			case nameof( committed ): committed = OdooValues.ReadBool( value ); return true;
-			case nameof( errored ): errored = OdooValues.ReadBool( value ); return true;
-			case nameof( message_exception ): message_exception = OdooValues.ReadString( value ); return true;
-			case nameof( commit_summary ): commit_summary = OdooValues.ReadString( value ); return true;
-			case nameof( node_by ): node_by = OdooValues.ReadMany2One( value ); return true;
-			case nameof( staged_ids ): staged_ids = OdooValues.ReadOne2Many( value ); return true;
-			default: return false;
-		}
-	}
-
-	public override Dictionary<string, object?> ToOdoo() => new()
-	{
-		[ nameof( name ) ] = name,
-		[ nameof( committed_at ) ] = OdooValues.OutDateTime( committed_at ),
-		[ nameof( commit_finished_at ) ] = OdooValues.OutDateTime( commit_finished_at ),
-		[ nameof( committed ) ] = OdooValues.OutBool( committed ),
-		[ nameof( errored ) ] = OdooValues.OutBool( errored ),
-		[ nameof( message_exception ) ] = message_exception,
-		[ nameof( commit_summary ) ] = commit_summary,
-		[ nameof( node_by ) ] = node_by?.id,
-		[ nameof( staged_ids ) ] = OdooValues.OutX2Many( staged_ids ),
-	};
-
 	public async Task<(bool Committed, string? Error)> ServerCommit( CancellationToken token = default )
 	{
-		Result<IReadOnlyList<OdooRow>> response = await OdooRpc.ExecuteAsync<IReadOnlyList<OdooRow>>(
-			ModelName,
-			"start_commit",
-			[ id ],
-			CommitTimeoutMs,
-			token ).ConfigureAwait( false );
-		if( response.Ok )
-			return ApplyServerRow( response.Value );
-		return await ResolveAfterFailedStartAsync( response.Error, token ).ConfigureAwait( false );
+		Result<IReadOnlyList<OdooRow>> response = await StartCommitRpcAsync( token ).ConfigureAwait( false );
+		return response.Ok
+			? ApplyServerRow( response.Value )
+			: await ResolveAfterFailedStartAsync( response.Error, token ).ConfigureAwait( false );
 	}
+
+	private Task<Result<IReadOnlyList<OdooRow>>> StartCommitRpcAsync( CancellationToken token )
+		=> OdooRpc.ExecuteAsync<IReadOnlyList<OdooRow>>( ModelName, "start_commit", [ id ], CommitTimeoutMs, token );
 
 	/// <summary>Delays between checks of a commit whose <c>start_commit</c> call failed in transit.</summary>
 	internal static int[] OutcomeRetryDelaysMs { get; set; } = [ 2_000, 5_000, 10_000 ];
@@ -86,15 +58,13 @@ public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 			if( await ReadOutcomeAsync( token ).ConfigureAwait( false ) is { } decided )
 				return decided;
 			await Task.Delay( delayMs, token ).ConfigureAwait( false );
-			Result<IReadOnlyList<OdooRow>> retry = await OdooRpc.ExecuteAsync<IReadOnlyList<OdooRow>>(
-				ModelName, "start_commit", [ id ], CommitTimeoutMs, token ).ConfigureAwait( false );
+			Result<IReadOnlyList<OdooRow>> retry = await StartCommitRpcAsync( token ).ConfigureAwait( false );
 			if( retry.Ok )
 				return ApplyServerRow( retry.Value );
 			lastError = retry.Error;
 		}
-		if( await ReadOutcomeAsync( token ).ConfigureAwait( false ) is { } final )
-			return final;
-		return ( false, $"{lastError ?? "no response from the server"}. The server may still finish this commit; refresh before committing again." );
+		return await ReadOutcomeAsync( token ).ConfigureAwait( false )
+			?? ( false, $"{lastError ?? "no response from the server"}. The server may still finish this commit; refresh before committing again." );
 	}
 
 	/// <summary>The commit's outcome when the server has decided it (committed or errored), otherwise null.</summary>
@@ -106,11 +76,9 @@ public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 			[ nameof( committed ), nameof( errored ), nameof( message_exception ) ],
 			OdooRpc.LongTimeout,
 			token ).ConfigureAwait( false );
-		if( state.Value is not [ var row, .. ] )
-			return null;
-		if( row.Bool( nameof( committed ) ) || row.Bool( nameof( errored ) ) )
-			return ApplyServerRow( state.Value );
-		return null;
+		return state.Value is [ var row, .. ] && ( row.Bool( nameof( committed ) ) || row.Bool( nameof( errored ) ) )
+			? ApplyServerRow( state.Value )
+			: null;
 	}
 
 	private (bool Committed, string? Error) ApplyServerRow( IReadOnlyList<OdooRow>? rows )

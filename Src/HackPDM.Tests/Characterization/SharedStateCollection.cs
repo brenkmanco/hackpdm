@@ -1,54 +1,33 @@
-using System;
-using System.IO;
-
-using HackPDM.Tests.Integration;
-
-using Xunit;
-
 namespace HackPDM.Tests.Characterization;
 
-/// <summary>
-/// Tests that change process-wide statics (<see cref="HackDefaults.Instance"/>) run here, one at a
-/// time and never alongside other collections.
-/// </summary>
+/// <summary>Tests that change process-wide statics (<see cref="HackDefaults.Instance"/>) run serially here.</summary>
 [CollectionDefinition( Name, DisableParallelization = true )]
 public sealed class SharedStateCollection
 {
 	public const string Name = "Process-wide state";
 }
 
-/// <summary>
-/// Points <see cref="HackDefaults.Instance"/> at a fake working folder for one test and restores the
-/// previous settings afterwards. The folder is not created on disk unless <paramref name="create"/>.
-/// </summary>
+/// <summary>Points <see cref="HackDefaults.Instance"/> at a fake working folder for one test and restores previous settings.</summary>
 internal sealed class PwaScope : IDisposable
 {
-	private readonly ISettingsProvider? _previousSettings;
-	private readonly string _previousRelative;
+	private readonly ISettingsProvider? _previousSettings = HackDefaults.Instance.SettingsProvider;
+	private readonly string _previousRelative = HackDefaults.Instance.PwaPathRelative;
+	private readonly TempDir? _ownedRoot;
 
 	public string Absolute { get; }
 	public string Relative { get; }
 
-	private readonly bool _ownsFolder;
-
-	public PwaScope( bool create = false )
-		: this( Path.Combine( Path.GetTempPath(), $"hackpdm-char-{Guid.NewGuid():N}", "PWA" ), owns: true )
-	{
-		if( create ) Directory.CreateDirectory( Absolute );
-	}
-
+	public PwaScope( bool create = false ) : this( new TempDir( "char", create: false ), create ) { }
 	/// <summary>Uses an existing folder as the working folder; it is left in place afterwards.</summary>
-	public PwaScope( string existingFolder ) : this( existingFolder, owns: false ) { }
+	public PwaScope( string existingFolder ) : this( null, false, existingFolder ) { }
 
-	private PwaScope( string absolute, bool owns )
+	private PwaScope( TempDir? ownedRoot, bool create, string? existingFolder = null )
 	{
-		_previousSettings = HackDefaults.Instance.SettingsProvider;
-		_previousRelative = HackDefaults.Instance.PwaPathRelative;
-		_ownsFolder = owns;
-
-		Absolute = absolute;
-		Relative = Path.GetFileName( absolute );
-
+		_ownedRoot = ownedRoot;
+		Absolute = existingFolder ?? ownedRoot!.Combine( "PWA" );
+		if( create )
+			Directory.CreateDirectory( Absolute );
+		Relative = Path.GetFileName( Absolute );
 		HackDefaults.Instance.SettingsProvider = new InMemorySettingsProvider();
 		HackDefaults.Instance.PwaPathAbsolute = Absolute;
 		HackDefaults.Instance.PwaPathRelative = Relative;
@@ -58,7 +37,6 @@ internal sealed class PwaScope : IDisposable
 	{
 		HackDefaults.Instance.SettingsProvider = _previousSettings;
 		HackDefaults.Instance.PwaPathRelative = _previousRelative;
-		if( _ownsFolder )
-			try { Directory.Delete( Path.GetDirectoryName( Absolute )!, true ); } catch { }
+		_ownedRoot?.Dispose();
 	}
 }

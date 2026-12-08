@@ -1,11 +1,10 @@
 using System;
 using System.Threading;
 
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Theming;
+using HackPDM.Infrastructure;
 
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -23,12 +22,12 @@ public sealed class SampleRow( string name, string status, string size, string m
 /// <summary>Theme editor plus a preview of every control type the app uses.</summary>
 public sealed partial class ThemeEditorView : Page
 {
+	private const int PhaseDelayMs = 16;
+
 	public ThemeEditorViewModel ViewModel { get; } = AppComposition.CreateThemeEditor();
 
-	// true while the view model is driving the picker, so its ColorChanged isn't sent back as an edit
 	private bool _syncingPicker;
 	private bool _dialogOpen;
-	private bool _unloaded;
 	private CancellationTokenSource? _loadCts;
 
 	public ThemeEditorView()
@@ -38,120 +37,72 @@ public sealed partial class ThemeEditorView : Page
 		Unloaded += OnUnloaded;
 	}
 
-	private async void OnLoaded( object sender, RoutedEventArgs e )
+	private void OnLoaded( object sender, RoutedEventArgs e )
 	{
-		_unloaded = false;
 		ViewModel.SelectedColorValueChanged -= ShowInPicker;
 		ViewModel.SelectedColorValueChanged += ShowInPicker;
 
-		CancellationTokenSource cts = CtsHelper.Replace( ref _loadCts );
-		CancellationToken token = cts.Token;
-		try
-		{
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsColorListLoaded = true;
-
-			int nextColorIndex = ViewModel.DisplayedColors.Count;
-			while( nextColorIndex < ViewModel.Colors.Count )
+		_ = PageHelpers.RunPhasedLoadAsync(
+			this, CtsHelper.Replace( ref _loadCts ).Token, "ThemeEditor", "Phased theme preview load",
+			async token =>
 			{
-				await System.Threading.Tasks.Task.Delay( 16, token );
-				await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-				if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-					return;
-				int batchEnd = Math.Min( nextColorIndex + 3, ViewModel.Colors.Count );
-				for( ; nextColorIndex < batchEnd; nextColorIndex++ )
-					ViewModel.DisplayedColors.Add( ViewModel.Colors[ nextColorIndex ] );
-				if( ColorList is not null && ViewModel.SelectedColor is { } selected
-					&& ViewModel.DisplayedColors.Contains( selected )
-					&& !ReferenceEquals( ColorList.SelectedItem, selected ) )
+				ViewModel.IsColorListLoaded = true;
+				for( int i = ViewModel.DisplayedColors.Count; i < ViewModel.Colors.Count; )
 				{
-					ColorList.SelectedItem = selected;
+					if( !await PageHelpers.WaitPhaseAsync( this, PhaseDelayMs, token ) )
+						return;
+					int batchEnd = Math.Min( i + 3, ViewModel.Colors.Count );
+					for( ; i < batchEnd; i++ )
+						ViewModel.DisplayedColors.Add( ViewModel.Colors[ i ] );
+					if( ColorList is not null && ViewModel.SelectedColor is { } sel
+						&& ViewModel.DisplayedColors.Contains( sel )
+						&& !ReferenceEquals( ColorList.SelectedItem, sel ) )
+						ColorList.SelectedItem = sel;
 				}
-			}
 
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsPickerLoaded = true;
-			ShowInPicker( ArgbColor.TryParse( ViewModel.SelectedColor?.Hex, out var c ) ? c : null );
-
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsPreviewTopLoaded = true;
-
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsPreviewButtonsLoaded = true;
-
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsPreviewMiddleLoaded = true;
-
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsPreviewInputs2Loaded = true;
-
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsPreviewNavLoaded = true;
-			FillNavigationSamples();
-
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsPreviewListsLoaded = true;
-			FillListSample();
-
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsPreviewTreeLoaded = true;
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			FillTreeSample();
-
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsPreviewTableLoaded = true;
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			FillTableSample();
-
-			await System.Threading.Tasks.Task.Delay( 16, token );
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.IsPreviewStatusLoaded = true;
-		}
-		catch( OperationCanceledException ) { }
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "ThemeEditor", $"Phased theme preview load failed: {ex.Message}", ex );
-		}
+				(int DelayMs, Action Step)[] phases =
+				[
+					(PhaseDelayMs, () =>
+					{
+						ViewModel.IsPickerLoaded = true;
+						ShowInPicker( ArgbColor.TryParse( ViewModel.SelectedColor?.Hex, out ArgbColor c ) ? c : null );
+					}),
+					(PhaseDelayMs, () => ViewModel.IsPreviewTopLoaded = true),
+					(PhaseDelayMs, () => ViewModel.IsPreviewButtonsLoaded = true),
+					(PhaseDelayMs, () => ViewModel.IsPreviewMiddleLoaded = true),
+					(PhaseDelayMs, () => ViewModel.IsPreviewInputs2Loaded = true),
+					(PhaseDelayMs, () =>
+					{
+						ViewModel.IsPreviewNavLoaded = true;
+						if( SampleBreadcrumb is not null )
+							SampleBreadcrumb.ItemsSource = new[] { "root", "projects", "widget", "parts" };
+					}),
+					(PhaseDelayMs, () =>
+					{
+						ViewModel.IsPreviewListsLoaded = true;
+						if( SampleList is { ItemsSource: null } )
+						{
+							SampleList.ItemsSource = new[] { "List item", "Selected list item", "Another item" };
+							SampleList.SelectedIndex = 1;
+						}
+					}),
+					(PhaseDelayMs, () => ViewModel.IsPreviewTreeLoaded = true),
+					(0, FillTreeSample),
+					(PhaseDelayMs, () => ViewModel.IsPreviewTableLoaded = true),
+					(0, FillTableSample),
+					(PhaseDelayMs, () => ViewModel.IsPreviewStatusLoaded = true),
+				];
+				foreach( var (delayMs, step) in phases )
+				{
+					if( !await PageHelpers.WaitPhaseAsync( this, delayMs, token ) )
+						return;
+					step();
+				}
+			} );
 	}
 
 	private void OnUnloaded( object sender, RoutedEventArgs e )
 	{
-		_unloaded = true;
 		CtsHelper.CancelAndDispose( ref _loadCts );
 		ViewModel.SelectedColorValueChanged -= ShowInPicker;
 	}
@@ -166,23 +117,17 @@ public sealed partial class ThemeEditorView : Page
 	{
 		if( Picker is null )
 			return;
-		_syncingPicker = true;
-		try
+		UiGuards.RunSuppressed( ref _syncingPicker, () =>
 		{
 			if( color is { } c )
 				Picker.Color = c.ToUiColor();
-		}
-		finally
-		{
-			_syncingPicker = false;
-		}
+		} );
 	}
 
 	private void Picker_ColorChanged( ColorPicker sender, ColorChangedEventArgs args )
 	{
-		if( _syncingPicker )
-			return;
-		ViewModel.SetSelectedColor( args.NewColor.ToArgbColor() );
+		if( !_syncingPicker )
+			ViewModel.SetSelectedColor( args.NewColor.ToArgbColor() );
 	}
 
 	private async void ShowDialog_Click( object sender, RoutedEventArgs e )
@@ -192,7 +137,7 @@ public sealed partial class ThemeEditorView : Page
 		_dialogOpen = true;
 		try
 		{
-			var dialog = new ContentDialog
+			await new ContentDialog
 			{
 				XamlRoot = XamlRoot,
 				Title = "Dialog",
@@ -201,8 +146,7 @@ public sealed partial class ThemeEditorView : Page
 				CloseButtonText = "Cancel",
 				DefaultButton = ContentDialogButton.Primary,
 				RequestedTheme = ActualTheme,
-			};
-			await dialog.ShowAsync();
+			}.ShowAsync();
 		}
 		catch( Exception ex )
 		{
@@ -214,51 +158,29 @@ public sealed partial class ThemeEditorView : Page
 		}
 	}
 
-	#region Sample data for the preview
-
-	private void FillNavigationSamples()
-	{
-		if( SampleBreadcrumb is not null )
-			SampleBreadcrumb.ItemsSource = new[] { "root", "projects", "widget", "parts" };
-	}
-
-	private void FillListSample()
-	{
-		if( SampleList is not null && SampleList.ItemsSource is null )
-		{
-			SampleList.ItemsSource = new[] { "List item", "Selected list item", "Another item" };
-			SampleList.SelectedIndex = 1;
-		}
-		// (RichEditBox.Document isn't implemented in Uno, so the rich edit sample starts empty)
-	}
-
 	private void FillTreeSample()
 	{
-		if( SampleTree is not null && SampleTree.RootNodes.Count == 0 )
-		{
-			var root = new TreeViewNode { Content = "root", IsExpanded = true };
-			var projects = new TreeViewNode { Content = "projects", IsExpanded = true };
-			projects.Children.Add( new TreeViewNode { Content = "widget" } );
-			projects.Children.Add( new TreeViewNode { Content = "gadget" } );
-			root.Children.Add( projects );
-			root.Children.Add( new TreeViewNode { Content = "library" } );
-			SampleTree.RootNodes.Add( root );
-		}
+		if( SampleTree is not { RootNodes.Count: 0 } )
+			return;
+		TreeViewNode projects = new() { Content = "projects", IsExpanded = true };
+		projects.Children.Add( new TreeViewNode { Content = "widget" } );
+		projects.Children.Add( new TreeViewNode { Content = "gadget" } );
+		TreeViewNode root = new() { Content = "root", IsExpanded = true };
+		root.Children.Add( projects );
+		root.Children.Add( new TreeViewNode { Content = "library" } );
+		SampleTree.RootNodes.Add( root );
 	}
 
 	private void FillTableSample()
 	{
-		if( SampleTable is not null && SampleTable.ItemsSource is null )
+		if( SampleTable is not { ItemsSource: null } )
+			return;
+		SampleTable.ItemsSource = new[]
 		{
-			SampleTable.ItemsSource = new[]
-			{
-				new SampleRow( "bracket.sldprt", "ok", "1.2 MB", "admin" ),
-				new SampleRow( "housing.sldasm", "checked out", "4.8 MB", "jdoe" ),
-				new SampleRow( "drawing.slddrw", "local only", "860 KB", "" ),
-				new SampleRow( "spec.pdf", "remote only", "210 KB", "admin" ),
-			};
-		}
+			new SampleRow( "bracket.sldprt", "ok", "1.2 MB", "admin" ),
+			new SampleRow( "housing.sldasm", "checked out", "4.8 MB", "jdoe" ),
+			new SampleRow( "drawing.slddrw", "local only", "860 KB", "" ),
+			new SampleRow( "spec.pdf", "remote only", "210 KB", "admin" ),
+		};
 	}
-
-	#endregion
 }

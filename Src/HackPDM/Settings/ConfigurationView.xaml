@@ -5,14 +5,8 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	Background="{ThemeResource BackgroundBrush}"
-	mc:Ignorable="d pp">
-	<!--
-		Material look for this screen, built from the Penpot frames "Configuration — Light" / "— Dark", which also show
-		the two forms hosted here (OdooSettingsView, HackSettingsView). Elements marked pp:Id are kept in step with
-		those frames by tools/WyrmpdmSync (see design/README.md).
-	-->
+	mc:Ignorable="d">
 	<ScrollViewer>
 		<StackPanel
 			MaxWidth="820"
@@ -20,54 +14,28 @@
 			HorizontalAlignment="Stretch"
 			Spacing="16">
 			<StackPanel Spacing="4">
+				<TextBlock Style="{StaticResource HeadlineSmall}" Text="Configuration" />
 				<TextBlock
-					pp:Id="config.title"
-					Style="{StaticResource HeadlineSmall}"
-					Text="Configuration" />
-				<TextBlock
-					pp:Id="config.subtitle"
 					Foreground="{ThemeResource OnSurfaceVariantBrush}"
 					Style="{StaticResource BodyMedium}"
 					Text="Manage Odoo server credentials and local workspace folders." />
 			</StackPanel>
 
-			<Border
-				pp:Id="config.odoo"
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="16">
 					<StackPanel Spacing="2">
-						<TextBlock
-							pp:Id="config.odooTitle"
-							Style="{StaticResource HackPaneTitleStyle}"
-							Text="Odoo Connection" />
-						<TextBlock
-							pp:Id="config.odooCaption"
-							Style="{StaticResource HackCaptionStyle}"
-							Text="Endpoint host, database, and login account." />
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Odoo Connection" />
+						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Endpoint host, database, and login account." />
 					</StackPanel>
 					<Frame x:Name="OdooFrame" />
 				</StackPanel>
 			</Border>
 
-			<Border
-				pp:Id="config.folders"
-				Padding="20"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneOutlinedStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="16">
 					<StackPanel Spacing="2">
-						<TextBlock
-							pp:Id="config.foldersTitle"
-							Style="{StaticResource HackPaneTitleStyle}"
-							Text="Local Folders" />
-						<TextBlock
-							pp:Id="config.foldersCaption"
-							Style="{StaticResource HackCaptionStyle}"
-							Text="Local vault directory (PWA) and temporary preview/working folder." />
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Local Folders" />
+						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Local vault directory (PWA) and temporary preview/working folder." />
 					</StackPanel>
 					<Frame x:Name="HackFrame" />
 				</StackPanel>

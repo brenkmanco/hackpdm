@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace HackPDM.Core.Graph;
 
 /// <summary>What <see cref="LinkRaster.Render"/> draws.</summary>
@@ -101,69 +103,12 @@ public static class LinkRaster
 		return new LinkRasterImage( w, h, bgra );
 	}
 
-	/// <summary>Draws one-pixel grid lines at multiples of the spacing, under what is already drawn.</summary>
-	private static void GridUnder( byte[] bgra, int w, int h, LinkRasterRequest q )
-	{
-		uint c = q.GridColor;
-		int a = (int)( c >> 24 );
-		int r = (int)( ( c >> 16 ) & 0xFF ) * a / 255, g = (int)( ( c >> 8 ) & 0xFF ) * a / 255, b = (int)( c & 0xFF ) * a / 255;
-		void Under( int o )
-		{
-			// destination over: the grid shows only where the links leave room
-			int keep = 255 - bgra[ o + 3 ];
-			if( keep == 0 )
-				return;
-			bgra[ o ] = (byte)( bgra[ o ] + b * keep / 255 );
-			bgra[ o + 1 ] = (byte)( bgra[ o + 1 ] + g * keep / 255 );
-			bgra[ o + 2 ] = (byte)( bgra[ o + 2 ] + r * keep / 255 );
-			bgra[ o + 3 ] = (byte)( bgra[ o + 3 ] + a * keep / 255 );
-		}
-		for( double x = Math.Ceiling( q.X / q.GridSpacing ) * q.GridSpacing; x < q.X + q.Width; x += q.GridSpacing )
-		{
-			int px = (int)( ( x - q.X ) * q.Scale );
-			if( (uint)px >= (uint)w )
-				continue;
-			for( int y = 0; y < h; y++ )
-				Under( ( y * w + px ) * 4 );
-		}
-		for( double y = Math.Ceiling( q.Y / q.GridSpacing ) * q.GridSpacing; y < q.Y + q.Height; y += q.GridSpacing )
-		{
-			int py = (int)( ( y - q.Y ) * q.Scale );
-			if( (uint)py >= (uint)h )
-				continue;
-			for( int x = 0, o = py * w * 4; x < w; x++, o += 4 )
-				Under( o );
-		}
-	}
-
-	/// <summary>Paints an ARGB color over the pixels the rectangle covers (at least one pixel, so tiny boxes still show).</summary>
-	private static void FillRect( byte[] bgra, int w, int h, double x0, double y0, double x1, double y1, uint color )
-	{
-		int left = Math.Max( 0, (int)Math.Floor( x0 ) ), top = Math.Max( 0, (int)Math.Floor( y0 ) );
-		int right = Math.Min( w, Math.Max( left + 1, (int)Math.Ceiling( x1 ) ) ), bottom = Math.Min( h, Math.Max( top + 1, (int)Math.Ceiling( y1 ) ) );
-		int a = (int)( color >> 24 );
-		if( a == 0 || left >= right || top >= bottom )
-			return;
-		int r = (int)( ( color >> 16 ) & 0xFF ) * a / 255, g = (int)( ( color >> 8 ) & 0xFF ) * a / 255, b = (int)( color & 0xFF ) * a / 255;
-		int keep = 255 - a;
-		for( int y = top; y < bottom; y++ )
-		{
-			for( int x = left, o = ( y * w + left ) * 4; x < right; x++, o += 4 )
-			{
-				bgra[ o ] = (byte)( b + bgra[ o ] * keep / 255 );
-				bgra[ o + 1 ] = (byte)( g + bgra[ o + 1 ] * keep / 255 );
-				bgra[ o + 2 ] = (byte)( r + bgra[ o + 2 ] * keep / 255 );
-				bgra[ o + 3 ] = (byte)( a + bgra[ o + 3 ] * keep / 255 );
-			}
-		}
-	}
-
 	/// <summary>Colors the coverage: the glow first, the lines over it.</summary>
 	private static byte[] Compose( byte[] line, byte[]? glow, uint lineColor, uint glowColor )
 	{
 		byte[] bgra = new byte[ line.Length * 4 ];
-		int la = (int)( lineColor >> 24 ), lr = (int)( ( lineColor >> 16 ) & 0xFF ), lg = (int)( ( lineColor >> 8 ) & 0xFF ), lb = (int)( lineColor & 0xFF );
-		int ga = (int)( glowColor >> 24 ), gr = (int)( ( glowColor >> 16 ) & 0xFF ), gg = (int)( ( glowColor >> 8 ) & 0xFF ), gb = (int)( glowColor & 0xFF );
+		(int la, int lr, int lg, int lb) = Unpack( lineColor );
+		(int ga, int gr, int gg, int gb) = Unpack( glowColor );
 		for( int i = 0, o = 0; i < line.Length; i++, o += 4 )
 		{
 			int al = line[ i ] * la / 255;
@@ -180,22 +125,86 @@ public static class LinkRaster
 		return bgra;
 	}
 
+	/// <summary>Draws one-pixel grid lines at multiples of the spacing, under what is already drawn.</summary>
+	private static void GridUnder( byte[] bgra, int w, int h, LinkRasterRequest q )
+	{
+		(int a, int r, int g, int b) = UnpackPremul( q.GridColor );
+		void Under( int o )
+		{
+			// destination over: the grid shows only where the links leave room
+			int keep = 255 - bgra[ o + 3 ];
+			if( keep == 0 )
+				return;
+			bgra[ o ] = (byte)( bgra[ o ] + b * keep / 255 );
+			bgra[ o + 1 ] = (byte)( bgra[ o + 1 ] + g * keep / 255 );
+			bgra[ o + 2 ] = (byte)( bgra[ o + 2 ] + r * keep / 255 );
+			bgra[ o + 3 ] = (byte)( bgra[ o + 3 ] + a * keep / 255 );
+		}
+		for( double x = Math.Ceiling( q.X / q.GridSpacing ) * q.GridSpacing; x < q.X + q.Width; x += q.GridSpacing )
+		{
+			int px = (int)( ( x - q.X ) * q.Scale );
+			if( (uint)px < (uint)w )
+				for( int y = 0; y < h; y++ )
+					Under( ( y * w + px ) * 4 );
+		}
+		for( double y = Math.Ceiling( q.Y / q.GridSpacing ) * q.GridSpacing; y < q.Y + q.Height; y += q.GridSpacing )
+		{
+			int py = (int)( ( y - q.Y ) * q.Scale );
+			if( (uint)py < (uint)h )
+				for( int x = 0, o = py * w * 4; x < w; x++, o += 4 )
+					Under( o );
+		}
+	}
+
+	/// <summary>Paints an ARGB color over the pixels the rectangle covers (at least one pixel, so tiny boxes still show).</summary>
+	private static void FillRect( byte[] bgra, int w, int h, double x0, double y0, double x1, double y1, uint color )
+	{
+		int left = Math.Max( 0, (int)Math.Floor( x0 ) ), top = Math.Max( 0, (int)Math.Floor( y0 ) );
+		int right = Math.Min( w, Math.Max( left + 1, (int)Math.Ceiling( x1 ) ) ), bottom = Math.Min( h, Math.Max( top + 1, (int)Math.Ceiling( y1 ) ) );
+		(int a, int r, int g, int b) = UnpackPremul( color );
+		if( a == 0 || left >= right || top >= bottom )
+			return;
+		int keep = 255 - a;
+		for( int y = top; y < bottom; y++ )
+		{
+			for( int x = left, o = ( y * w + left ) * 4; x < right; x++, o += 4 )
+			{
+				bgra[ o ] = (byte)( b + bgra[ o ] * keep / 255 );
+				bgra[ o + 1 ] = (byte)( g + bgra[ o + 1 ] * keep / 255 );
+				bgra[ o + 2 ] = (byte)( r + bgra[ o + 2 ] * keep / 255 );
+				bgra[ o + 3 ] = (byte)( a + bgra[ o + 3 ] * keep / 255 );
+			}
+		}
+	}
+
+	[MethodImpl( MethodImplOptions.AggressiveInlining )]
+	private static (int A, int R, int G, int B) Unpack( uint color )
+		=> ( (int)( color >> 24 ), (int)( ( color >> 16 ) & 0xFF ), (int)( ( color >> 8 ) & 0xFF ), (int)( color & 0xFF ) );
+
+	[MethodImpl( MethodImplOptions.AggressiveInlining )]
+	private static (int A, int R, int G, int B) UnpackPremul( uint color )
+	{
+		(int a, int r, int g, int b) = Unpack( color );
+		return ( a, r * a / 255, g * a / 255, b * a / 255 );
+	}
+
 	/// <summary>Draws paths as antialiased lines into a coverage buffer (0..255 per pixel).</summary>
 	private sealed class Rasterizer( byte[] coverage, int width, int height, double layoutX, double layoutY, double scale, double widthPx ) : ILinkPathSink
 	{
 		// the line drawing puts pixel i's center at i; in the image pixel i spans i..i+1, so shift by half a pixel
-		private readonly double originX = layoutX + 0.5 / scale, originY = layoutY + 0.5 / scale;
-		private double _x, _y;
+		private readonly double _originX = layoutX + 0.5 / scale;
+		private readonly double _originY = layoutY + 0.5 / scale;
+		private double _x;
+		private double _y;
 
-		public void MoveTo( double x, double y )
-		{
-			_x = ( x - originX ) * scale;
-			_y = ( y - originY ) * scale;
-		}
+		[MethodImpl( MethodImplOptions.AggressiveInlining )]
+		private (double X, double Y) ToPx( double x, double y ) => ( ( x - _originX ) * scale, ( y - _originY ) * scale );
+
+		public void MoveTo( double x, double y ) => ( _x, _y ) = ToPx( x, y );
 
 		public void LineTo( double x, double y )
 		{
-			double px = ( x - originX ) * scale, py = ( y - originY ) * scale;
+			(double px, double py) = ToPx( x, y );
 			Segment( _x, _y, px, py );
 			_x = px;
 			_y = py;
@@ -203,52 +212,57 @@ public static class LinkRaster
 
 		public void CubicTo( double x1, double y1, double x2, double y2, double x3, double y3 )
 		{
-			double ax = _x, ay = _y;
-			double bx = ( x1 - originX ) * scale, by = ( y1 - originY ) * scale;
-			double cx = ( x2 - originX ) * scale, cy = ( y2 - originY ) * scale;
-			double dx = ( x3 - originX ) * scale, dy = ( y3 - originY ) * scale;
+			double ax = _x;
+			double ay = _y;
+			(double bx, double by) = ToPx( x1, y1 );
+			(double cx, double cy) = ToPx( x2, y2 );
+			(double dx, double dy) = ToPx( x3, y3 );
+			_x = dx;
+			_y = dy;
 			if( OutsideTogether( ax, ay, bx, by, cx, cy, dx, dy ) )
-			{
-				_x = dx;
-				_y = dy;
 				return;
-			}
 			double length = Dist( ax, ay, bx, by ) + Dist( bx, by, cx, cy ) + Dist( cx, cy, dx, dy );
 			int steps = (int)Math.Clamp( Math.Ceiling( length / 6 ), 1, 64 );
-			double px = ax, py = ay;
+			double px = ax;
+			double py = ay;
 			for( int i = 1; i <= steps; i++ )
 			{
-				double t = (double)i / steps, u = 1 - t;
-				double a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+				double t = (double)i / steps;
+				double u = 1 - t;
+				double a = u * u * u;
+				double b = 3 * u * u * t;
+				double c = 3 * u * t * t;
+				double d = t * t * t;
 				double nx = a * ax + b * bx + c * cx + d * dx;
 				double ny = a * ay + b * by + c * cy + d * dy;
 				Segment( px, py, nx, ny );
 				px = nx;
 				py = ny;
 			}
-			_x = dx;
-			_y = dy;
 		}
 
 		public void QuadTo( double x1, double y1, double x2, double y2 )
 		{
-			double ax = _x, ay = _y;
-			double bx = ( x1 - originX ) * scale, by = ( y1 - originY ) * scale;
-			double cx = ( x2 - originX ) * scale, cy = ( y2 - originY ) * scale;
+			double ax = _x;
+			double ay = _y;
+			(double bx, double by) = ToPx( x1, y1 );
+			(double cx, double cy) = ToPx( x2, y2 );
+			_x = cx;
+			_y = cy;
 			double length = Dist( ax, ay, bx, by ) + Dist( bx, by, cx, cy );
 			int steps = (int)Math.Clamp( Math.Ceiling( length / 6 ), 1, 16 );
-			double px = ax, py = ay;
+			double px = ax;
+			double py = ay;
 			for( int i = 1; i <= steps; i++ )
 			{
-				double t = (double)i / steps, u = 1 - t;
+				double t = (double)i / steps;
+				double u = 1 - t;
 				double nx = u * u * ax + 2 * u * t * bx + t * t * cx;
 				double ny = u * u * ay + 2 * u * t * by + t * t * cy;
 				Segment( px, py, nx, ny );
 				px = nx;
 				py = ny;
 			}
-			_x = cx;
-			_y = cy;
 		}
 
 		private static double Dist( double ax, double ay, double bx, double by )
@@ -308,33 +322,34 @@ public static class LinkRaster
 			}
 			double dx = x1 - x0;
 			double gradient = dx < 1e-9 ? 0 : ( y1 - y0 ) / dx;
-			int limit = ( steep ? height : width ) - 1;
+			int xLimit = ( steep ? height : width ) - 1;
+			int yLimit = steep ? width : height;
 			int start = (int)Math.Round( x0 ), end = (int)Math.Round( x1 );
-			if( end < 0 || start > limit )
+			if( end < 0 || start > xLimit )
 				return;
 			start = Math.Max( start, 0 );
-			end = Math.Min( end, limit );
+			end = Math.Min( end, xLimit );
 			double y = y0 + gradient * ( start - x0 );
 			for( int x = start; x <= end; x++, y += gradient )
 			{
 				int yi = (int)Math.Floor( y );
 				double f = y - yi;
-				Plot( steep, x, yi, ( 1 - f ) * intensity );
-				Plot( steep, x, yi + 1, f * intensity );
+				Plot( x, yi, ( 1 - f ) * intensity, steep, yLimit );
+				Plot( x, yi + 1, f * intensity, steep, yLimit );
 			}
 		}
 
-		private void Plot( bool steep, int a, int b, double c )
+		[MethodImpl( MethodImplOptions.AggressiveInlining )]
+		private void Plot( int x, int y, double weight, bool steep, int yLimit )
 		{
-			int px = steep ? b : a, py = steep ? a : b;
-			if( (uint)px >= (uint)width || (uint)py >= (uint)height )
+			if( (uint)y >= (uint)yLimit )
 				return;
-			int add = (int)( c * 255 );
+			int add = (int)( weight * 255 );
 			if( add <= 0 )
 				return;
-			int i = py * width + px;
-			int cur = coverage[ i ];
-			coverage[ i ] = (byte)( cur + add * ( 255 - cur ) / 255 );
+			int idx = steep ? x * width + y : y * width + x;
+			int cur = coverage[ idx ];
+			coverage[ idx ] = (byte)( cur + add * ( 255 - cur ) / 255 );
 		}
 	}
 }

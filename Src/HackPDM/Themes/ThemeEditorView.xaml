@@ -3,68 +3,48 @@
 	x:Class="HackPDM.Themes.ThemeEditorView"
 	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-	xmlns:conv="using:HackPDM.Common"
+	xmlns:conv="using:HackPDM.Controls"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	xmlns:not_win="http://uno.ui/not_win"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
 	xmlns:tv="using:WinUI.TableView"
 	xmlns:ut="using:Uno.Themes"
 	xmlns:utu="using:Uno.Toolkit.UI"
 	xmlns:vm="using:HackPDM.Themes"
 	xmlns:win="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 	Background="{ThemeResource BackgroundBrush}"
-	mc:Ignorable="d not_win pp">
-	<!--
-		Settings → Theme tab, on the shared Material styles: the editor (preset, shape style, the color list and a
-		picker) on the left, and a preview of the controls the app uses on the right, built from the same shared
-		styles as the pages themselves so a color change shows how the app will look. Its Penpot frames
-		("Settings / Theme — Light" / "— Dark") are owed; the pp:Id markers are ready for the link (see design/README.md).
-	-->
+	mc:Ignorable="d not_win">
 	<Page.Resources>
-		<conv:HexToBrushConverter x:Key="HexToBrush" />
-		<conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
-		<Style x:Key="GallerySection" BasedOn="{StaticResource HackPaneOutlinedStyle}" TargetType="Border">
-			<Setter Property="Padding" Value="20" />
-		</Style>
 		<Style x:Key="SectionHeader" BasedOn="{StaticResource HackPaneTitleStyle}" TargetType="TextBlock">
 			<Setter Property="Margin" Value="0,0,0,8" />
 		</Style>
-		<Style x:Key="SampleCellTextStyle" BasedOn="{StaticResource BodyMedium}" TargetType="TextBlock">
-			<Setter Property="VerticalAlignment" Value="Center" />
-			<Setter Property="TextTrimming" Value="CharacterEllipsis" />
-		</Style>
+		<DataTemplate x:Key="SampleNameCellTemplate" x:DataType="vm:SampleRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Name}" />
+		</DataTemplate>
+		<DataTemplate x:Key="SampleStatusCellTemplate" x:DataType="vm:SampleRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Status}" />
+		</DataTemplate>
+		<DataTemplate x:Key="SampleSizeCellTemplate" x:DataType="vm:SampleRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Size}" />
+		</DataTemplate>
+		<DataTemplate x:Key="SampleModUserCellTemplate" x:DataType="vm:SampleRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind ModUser}" />
+		</DataTemplate>
 	</Page.Resources>
 
-	<Grid Padding="24,20,0,0" ColumnSpacing="24">
-		<Grid.ColumnDefinitions>
-			<ColumnDefinition Width="Auto" />
-			<ColumnDefinition Width="*" />
-		</Grid.ColumnDefinitions>
+	<Grid Padding="24,20,0,0" ColumnDefinitions="Auto,*" ColumnSpacing="24">
 
 		<!--  Editor: color list | picker and actions  -->
-		<!--  ScalesColumns: the two 300px columns widen with Settings → Accessibility → Text size  -->
 		<Grid
 			conv:RowSizing.ScalesColumns="True"
 			Margin="0,0,0,20"
+			ColumnDefinitions="300,300"
 			ColumnSpacing="16"
+			RowDefinitions="Auto,*,Auto,Auto"
 			RowSpacing="12">
-			<Grid.ColumnDefinitions>
-				<ColumnDefinition Width="300" />
-				<ColumnDefinition Width="300" />
-			</Grid.ColumnDefinitions>
-			<Grid.RowDefinitions>
-				<RowDefinition Height="Auto" />
-				<RowDefinition Height="*" />
-				<RowDefinition Height="Auto" />
-				<RowDefinition Height="Auto" />
-			</Grid.RowDefinitions>
 
 			<StackPanel Spacing="12">
-				<TextBlock
-					pp:Id="theme.title"
-					Style="{StaticResource TitleLarge}"
-					Text="Theme" />
+				<TextBlock Style="{StaticResource TitleLarge}" Text="Theme" />
 				<ComboBox
 					HorizontalAlignment="Stretch"
 					Header="Colors"
@@ -83,7 +63,9 @@
 						Text="{x:Bind ViewModel.FormDescription, Mode=OneWay}"
 						TextWrapping="Wrap" />
 				</StackPanel>
-				<CheckBox Content="Show branching guide lines in folder trees" IsChecked="{x:Bind ViewModel.ShowTreeBranchLines, Mode=TwoWay}" />
+				<CheckBox
+					Content="Show branching guide lines in folder trees"
+					IsChecked="{x:Bind ViewModel.ShowTreeBranchLines, Mode=TwoWay}" />
 				<TextBlock
 					Foreground="{ThemeResource OnSurfaceVariantBrush}"
 					Style="{StaticResource BodyMedium}"
@@ -93,7 +75,6 @@
 					<Run Text="colors. Color changes apply live, on top of the preset." />
 				</TextBlock>
 				<Border
-					pp:Id="theme.restartNotice"
 					Style="{StaticResource HackBannerWarningStyle}"
 					Visibility="{x:Bind ViewModel.ShowRestartNotice, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
 					<Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
@@ -116,11 +97,8 @@
 			<Border
 				x:Name="ColorListHost"
 				x:Load="{x:Bind ViewModel.IsColorListLoaded, Mode=OneWay}"
-				pp:Id="theme.colorList"
 				Grid.Row="1"
 				Grid.RowSpan="3"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
 				Style="{StaticResource HackPaneOutlinedStyle}">
 				<ListView
 					x:Name="ColorList"
@@ -138,12 +116,7 @@
 									Style="{StaticResource LabelLarge}"
 									Text="{x:Bind Group}"
 									Visibility="{x:Bind IsGroupStart, Converter={StaticResource BoolToVisibility}}" />
-								<Grid ColumnSpacing="12">
-									<Grid.ColumnDefinitions>
-										<ColumnDefinition Width="Auto" />
-										<ColumnDefinition Width="*" />
-										<ColumnDefinition Width="Auto" />
-									</Grid.ColumnDefinitions>
+								<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
 									<Border
 										Width="28"
 										Height="28"
@@ -201,21 +174,12 @@
 			</StackPanel>
 
 			<StackPanel
-				pp:Id="theme.actions"
 				Grid.Row="2"
 				Grid.RowSpan="2"
 				Grid.Column="1"
 				VerticalAlignment="Bottom"
 				Spacing="8">
-				<Grid ColumnSpacing="8" RowSpacing="8">
-					<Grid.ColumnDefinitions>
-						<ColumnDefinition Width="*" />
-						<ColumnDefinition Width="*" />
-					</Grid.ColumnDefinitions>
-					<Grid.RowDefinitions>
-						<RowDefinition Height="Auto" />
-						<RowDefinition Height="Auto" />
-					</Grid.RowDefinitions>
+				<Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto" RowSpacing="8">
 					<Button
 						HorizontalAlignment="Stretch"
 						Command="{x:Bind ViewModel.SaveCommand}"
@@ -255,158 +219,133 @@
 			</StackPanel>
 		</Grid>
 
-		<!--  Preview: the controls the app uses, from the shared styles  -->
+		<!--  Preview: controls from shared styles  -->
 		<ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Disabled">
 			<StackPanel Padding="0,0,24,20" Spacing="16">
-				<TextBlock
-					pp:Id="theme.previewTitle"
-					Style="{StaticResource TitleLarge}"
-					Text="Preview" />
+				<TextBlock Style="{StaticResource TitleLarge}" Text="Preview" />
 
 				<StackPanel
 					x:Name="PreviewTopHost"
 					x:Load="{x:Bind ViewModel.IsPreviewTopLoaded, Mode=OneWay}"
 					Spacing="16">
-				<Border
-					pp:Id="theme.previewText"
-					BorderThickness="{StaticResource HackPanelBorderThickness}"
-					CornerRadius="{StaticResource HackPanelCornerRadius}"
-					Style="{StaticResource GallerySection}">
-					<StackPanel Spacing="6">
-						<TextBlock Style="{StaticResource SectionHeader}" Text="Text" />
-						<TextBlock Style="{StaticResource HeadlineSmall}" Text="Page title" />
-						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Pane title" />
-						<TextBlock Style="{StaticResource BodyMedium}" Text="Body text: labels, list rows and most of the app." />
-						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Caption: descriptions, column headers and hints" />
-						<TextBlock
-							Foreground="{ThemeResource PrimaryBrush}"
-							Style="{StaticResource LabelLarge}"
-							Text="Primary text: group names and links" />
-						<TextBlock
-							Foreground="{ThemeResource ErrorBrush}"
-							Style="{StaticResource BodyMedium}"
-							Text="Error text" />
-						<HyperlinkButton Content="Hyperlink button" />
-						<StackPanel Orientation="Horizontal" Spacing="12">
-							<FontIcon Glyph="&#xE8B7;" />
-							<SymbolIcon Symbol="Document" />
-							<SymbolIcon Symbol="Folder" />
-							<Rectangle
-								Width="40"
-								Height="16"
-								Fill="{ThemeResource PrimaryBrush}"
-								RadiusX="4"
-								RadiusY="4" />
-							<Rectangle
-								Width="40"
-								Height="16"
-								Fill="{ThemeResource HackSurfaceContainerHighBrush}"
-								RadiusX="4"
-								RadiusY="4"
-								Stroke="{ThemeResource OutlineVariantBrush}" />
+					<Border Style="{StaticResource HackSettingsCardStyle}">
+						<StackPanel Spacing="6">
+							<TextBlock Style="{StaticResource SectionHeader}" Text="Text" />
+							<TextBlock Style="{StaticResource HeadlineSmall}" Text="Page title" />
+							<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Pane title" />
+							<TextBlock Style="{StaticResource BodyMedium}" Text="Body text: labels, list rows and most of the app." />
+							<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Caption: descriptions, column headers and hints" />
+							<TextBlock
+								Foreground="{ThemeResource PrimaryBrush}"
+								Style="{StaticResource LabelLarge}"
+								Text="Primary text: group names and links" />
+							<TextBlock
+								Foreground="{ThemeResource ErrorBrush}"
+								Style="{StaticResource BodyMedium}"
+								Text="Error text" />
+							<HyperlinkButton Content="Hyperlink button" />
+							<StackPanel Orientation="Horizontal" Spacing="12">
+								<FontIcon Glyph="&#xE8B7;" />
+								<SymbolIcon Symbol="Document" />
+								<SymbolIcon Symbol="Folder" />
+								<Rectangle
+									Width="40"
+									Height="16"
+									Fill="{ThemeResource PrimaryBrush}"
+									RadiusX="4"
+									RadiusY="4" />
+								<Rectangle
+									Width="40"
+									Height="16"
+									Fill="{ThemeResource HackSurfaceContainerHighBrush}"
+									RadiusX="4"
+									RadiusY="4"
+									Stroke="{ThemeResource OutlineVariantBrush}" />
+							</StackPanel>
 						</StackPanel>
-					</StackPanel>
-				</Border>
+					</Border>
 
-				<Border
-					x:Name="PreviewButtonsHost"
-					x:Load="{x:Bind ViewModel.IsPreviewButtonsLoaded, Mode=OneWay}"
-					pp:Id="theme.previewButtons"
-					BorderThickness="{StaticResource HackPanelBorderThickness}"
-					CornerRadius="{StaticResource HackPanelCornerRadius}"
-					Style="{StaticResource GallerySection}">
-					<StackPanel Spacing="12">
-						<TextBlock Style="{StaticResource SectionHeader}" Text="Buttons and commands" />
-						<StackPanel Orientation="Horizontal" Spacing="8">
-							<Button Content="Filled" Style="{StaticResource FilledButtonStyle}" />
-							<Button Content="Tonal" Style="{StaticResource FilledTonalButtonStyle}" />
-							<Button Content="Outlined" Style="{StaticResource OutlinedButtonStyle}" />
-							<Button Content="Text" Style="{StaticResource TextButtonStyle}" />
-							<Button
-								Content="Disabled"
-								IsEnabled="False"
-								Style="{StaticResource FilledButtonStyle}" />
-						</StackPanel>
-						<StackPanel Orientation="Horizontal" Spacing="8">
-							<Button Content="Menu" Style="{StaticResource OutlinedButtonStyle}">
-								<Button.Flyout>
-									<MenuFlyout>
-										<MenuFlyoutItem Icon="Download" Text="Get latest" />
-										<MenuFlyoutItem Icon="Upload" Text="Commit" />
-										<MenuFlyoutSeparator />
-										<MenuFlyoutSubItem Text="More">
-											<MenuFlyoutItem Text="Properties" />
-											<MenuFlyoutItem IsEnabled="False" Text="Disabled item" />
-										</MenuFlyoutSubItem>
-									</MenuFlyout>
-								</Button.Flyout>
-							</Button>
-							<Button
-								Click="ShowDialog_Click"
-								Content="Open dialog"
-								Style="{StaticResource OutlinedButtonStyle}" />
-							<Button Content="Assist chip" Style="{StaticResource AssistChipButtonStyle}" />
-						</StackPanel>
-						<StackPanel Orientation="Horizontal" Spacing="8">
-							<utu:Chip
-								CanRemove="False"
-								Content="Selected chip"
-								IsChecked="True"
-								Style="{StaticResource FilterChipStyle}" />
-							<utu:Chip
-								CanRemove="False"
-								Content="Chip"
-								Style="{StaticResource FilterChipStyle}" />
-						</StackPanel>
-						<!--  The pane toolbar (File Manager, Dependency Graph)  -->
-						<Border HorizontalAlignment="Left" Style="{StaticResource HackToolbarStyle}">
-							<StackPanel Orientation="Horizontal" Spacing="4">
-								<ToggleButton
-									IsChecked="True"
-									Style="{StaticResource PaneIconToggleButtonStyle}"
-									ToolTipService.ToolTip="Toggle (on)">
-									<FontIcon FontSize="16" Glyph="&#xE8B7;" />
-									<ut:ControlExtensions.AlternateContent>
-										<FontIcon
-											FontSize="16"
-											Foreground="{ThemeResource PrimaryBrush}"
-											Glyph="&#xE8B7;" />
-									</ut:ControlExtensions.AlternateContent>
-								</ToggleButton>
-								<Button Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Refresh">
-									<FontIcon FontSize="16" Glyph="&#xE72C;" />
-								</Button>
-								<Button Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Search">
-									<FontIcon FontSize="16" Glyph="&#xE721;" />
+					<Border
+						x:Name="PreviewButtonsHost"
+						x:Load="{x:Bind ViewModel.IsPreviewButtonsLoaded, Mode=OneWay}"
+						Style="{StaticResource HackSettingsCardStyle}">
+						<StackPanel Spacing="12">
+							<TextBlock Style="{StaticResource SectionHeader}" Text="Buttons and commands" />
+							<StackPanel Orientation="Horizontal" Spacing="8">
+								<Button Content="Filled" Style="{StaticResource FilledButtonStyle}" />
+								<Button Content="Tonal" Style="{StaticResource FilledTonalButtonStyle}" />
+								<Button Content="Outlined" Style="{StaticResource OutlinedButtonStyle}" />
+								<Button Content="Text" Style="{StaticResource TextButtonStyle}" />
+								<Button
+									Content="Disabled"
+									IsEnabled="False"
+									Style="{StaticResource FilledButtonStyle}" />
+							</StackPanel>
+							<StackPanel Orientation="Horizontal" Spacing="8">
+								<Button Content="Menu" Style="{StaticResource OutlinedButtonStyle}">
+									<Button.Flyout>
+										<MenuFlyout>
+											<MenuFlyoutItem Icon="Download" Text="Get latest" />
+											<MenuFlyoutItem Icon="Upload" Text="Commit" />
+											<MenuFlyoutSeparator />
+											<MenuFlyoutSubItem Text="More">
+												<MenuFlyoutItem Text="Properties" />
+												<MenuFlyoutItem IsEnabled="False" Text="Disabled item" />
+											</MenuFlyoutSubItem>
+										</MenuFlyout>
+									</Button.Flyout>
 								</Button>
 								<Button
-									IsEnabled="False"
-									Style="{StaticResource PaneIconButtonStyle}"
-									ToolTipService.ToolTip="Delete (disabled)">
-									<FontIcon FontSize="16" Glyph="&#xE74D;" />
-								</Button>
+									Click="ShowDialog_Click"
+									Content="Open dialog"
+									Style="{StaticResource OutlinedButtonStyle}" />
+								<Button Content="Assist chip" Style="{StaticResource AssistChipButtonStyle}" />
 							</StackPanel>
-						</Border>
-					</StackPanel>
-				</Border>
+							<StackPanel Orientation="Horizontal" Spacing="8">
+								<utu:Chip
+									Content="Selected chip"
+									IsChecked="True"
+									Style="{StaticResource HackFilterChipStyle}" />
+								<utu:Chip
+									Content="Chip"
+									Style="{StaticResource HackFilterChipStyle}" />
+							</StackPanel>
+							<Border HorizontalAlignment="Left" Style="{StaticResource HackToolbarStyle}">
+								<StackPanel Orientation="Horizontal" Spacing="4">
+									<ToggleButton
+										IsChecked="True"
+										Style="{StaticResource PaneIconToggleButtonStyle}"
+										ToolTipService.ToolTip="Toggle (on)">
+										<FontIcon FontSize="16" Glyph="&#xE8B7;" />
+										<ut:ControlExtensions.AlternateContent>
+											<FontIcon
+												FontSize="16"
+												Foreground="{ThemeResource PrimaryBrush}"
+												Glyph="&#xE8B7;" />
+										</ut:ControlExtensions.AlternateContent>
+									</ToggleButton>
+									<Button Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Refresh">
+										<FontIcon FontSize="16" Glyph="&#xE72C;" />
+									</Button>
+									<Button Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Search">
+										<FontIcon FontSize="16" Glyph="&#xE721;" />
+									</Button>
+									<Button IsEnabled="False" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Delete (disabled)">
+										<FontIcon FontSize="16" Glyph="&#xE74D;" />
+									</Button>
+								</StackPanel>
+							</Border>
+						</StackPanel>
+					</Border>
 				</StackPanel>
 
-				<StackPanel
+				<Border
 					x:Name="PreviewMiddleHost"
 					x:Load="{x:Bind ViewModel.IsPreviewMiddleLoaded, Mode=OneWay}"
-					Spacing="16">
-				<Border
-					pp:Id="theme.previewInputs"
-					BorderThickness="{StaticResource HackPanelBorderThickness}"
-					CornerRadius="{StaticResource HackPanelCornerRadius}"
-					Style="{StaticResource GallerySection}">
+					Style="{StaticResource HackSettingsCardStyle}">
 					<StackPanel Spacing="12">
 						<TextBlock Style="{StaticResource SectionHeader}" Text="Inputs" />
-						<Grid ColumnSpacing="16" RowSpacing="12">
-							<Grid.ColumnDefinitions>
-								<ColumnDefinition Width="*" />
-								<ColumnDefinition Width="*" />
-							</Grid.ColumnDefinitions>
+						<Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="12">
 							<TextBox
 								Header="Text field"
 								PlaceholderText="Placeholder text"
@@ -420,17 +359,10 @@
 						<Grid
 							x:Name="PreviewInputs2Grid"
 							x:Load="{x:Bind ViewModel.IsPreviewInputs2Loaded, Mode=OneWay}"
+							ColumnDefinitions="*,*"
 							ColumnSpacing="16"
+							RowDefinitions="Auto,Auto,Auto"
 							RowSpacing="12">
-							<Grid.ColumnDefinitions>
-								<ColumnDefinition Width="*" />
-								<ColumnDefinition Width="*" />
-							</Grid.ColumnDefinitions>
-							<Grid.RowDefinitions>
-								<RowDefinition Height="Auto" />
-								<RowDefinition Height="Auto" />
-								<RowDefinition Height="Auto" />
-							</Grid.RowDefinitions>
 							<NumberBox
 								Header="Number box"
 								SpinButtonPlacementMode="Inline"
@@ -467,7 +399,6 @@
 								IsEnabled="False"
 								Style="{StaticResource OutlinedTextBoxStyle}"
 								Text="Can't edit" />
-							<!--  RichEditBox is not implemented in Uno: a multi-line text box stands in elsewhere  -->
 							<win:RichEditBox
 								Grid.Row="2"
 								Grid.Column="1"
@@ -484,17 +415,11 @@
 						</Grid>
 					</StackPanel>
 				</Border>
-				</StackPanel>
 
-				<StackPanel
+				<Border
 					x:Name="PreviewNavHost"
 					x:Load="{x:Bind ViewModel.IsPreviewNavLoaded, Mode=OneWay}"
-					Spacing="16">
-				<Border
-					pp:Id="theme.previewNavigation"
-					BorderThickness="{StaticResource HackPanelBorderThickness}"
-					CornerRadius="{StaticResource HackPanelCornerRadius}"
-					Style="{StaticResource GallerySection}">
+					Style="{StaticResource HackSettingsCardStyle}">
 					<StackPanel Spacing="8">
 						<TextBlock Style="{StaticResource SectionHeader}" Text="Navigation" />
 						<BreadcrumbBar x:Name="SampleBreadcrumb" />
@@ -518,25 +443,12 @@
 						</TabView>
 					</StackPanel>
 				</Border>
-				</StackPanel>
 
 				<Border
 					x:Name="PreviewListsHost"
 					x:Load="{x:Bind ViewModel.IsPreviewListsLoaded, Mode=OneWay}"
-					pp:Id="theme.previewLists"
-					BorderThickness="{StaticResource HackPanelBorderThickness}"
-					CornerRadius="{StaticResource HackPanelCornerRadius}"
-					Style="{StaticResource GallerySection}">
-					<Grid ColumnSpacing="16">
-						<Grid.ColumnDefinitions>
-							<ColumnDefinition Width="220" />
-							<ColumnDefinition Width="*" />
-						</Grid.ColumnDefinitions>
-						<Grid.RowDefinitions>
-							<RowDefinition Height="Auto" />
-							<RowDefinition Height="Auto" />
-							<RowDefinition Height="Auto" />
-						</Grid.RowDefinitions>
+					Style="{StaticResource HackSettingsCardStyle}">
+					<Grid ColumnDefinitions="220,*" ColumnSpacing="16" RowDefinitions="Auto,Auto,Auto">
 						<TextBlock
 							Grid.ColumnSpan="2"
 							Style="{StaticResource SectionHeader}"
@@ -553,37 +465,24 @@
 							Grid.Row="1"
 							Grid.Column="1"
 							Height="170"
-							AutoGenerateColumns="False"
-							BorderThickness="0">
+							Style="{StaticResource HackReadOnlyTableStyle}">
 							<tv:TableView.Columns>
-								<tv:TableViewTemplateColumn Header="Name" SortMemberPath="Name">
-									<tv:TableViewTemplateColumn.CellTemplate>
-										<DataTemplate x:DataType="vm:SampleRow">
-											<TextBlock Style="{StaticResource SampleCellTextStyle}" Text="{x:Bind Name}" />
-										</DataTemplate>
-									</tv:TableViewTemplateColumn.CellTemplate>
-								</tv:TableViewTemplateColumn>
-								<tv:TableViewTemplateColumn Header="Status" SortMemberPath="Status">
-									<tv:TableViewTemplateColumn.CellTemplate>
-										<DataTemplate x:DataType="vm:SampleRow">
-											<TextBlock Style="{StaticResource SampleCellTextStyle}" Text="{x:Bind Status}" />
-										</DataTemplate>
-									</tv:TableViewTemplateColumn.CellTemplate>
-								</tv:TableViewTemplateColumn>
-								<tv:TableViewTemplateColumn Header="Size" SortMemberPath="Size">
-									<tv:TableViewTemplateColumn.CellTemplate>
-										<DataTemplate x:DataType="vm:SampleRow">
-											<TextBlock Style="{StaticResource SampleCellTextStyle}" Text="{x:Bind Size}" />
-										</DataTemplate>
-									</tv:TableViewTemplateColumn.CellTemplate>
-								</tv:TableViewTemplateColumn>
-								<tv:TableViewTemplateColumn Header="Mod User" SortMemberPath="ModUser">
-									<tv:TableViewTemplateColumn.CellTemplate>
-										<DataTemplate x:DataType="vm:SampleRow">
-											<TextBlock Style="{StaticResource SampleCellTextStyle}" Text="{x:Bind ModUser}" />
-										</DataTemplate>
-									</tv:TableViewTemplateColumn.CellTemplate>
-								</tv:TableViewTemplateColumn>
+								<tv:TableViewTemplateColumn
+									CellTemplate="{StaticResource SampleNameCellTemplate}"
+									Header="Name"
+									SortMemberPath="Name" />
+								<tv:TableViewTemplateColumn
+									CellTemplate="{StaticResource SampleStatusCellTemplate}"
+									Header="Status"
+									SortMemberPath="Status" />
+								<tv:TableViewTemplateColumn
+									CellTemplate="{StaticResource SampleSizeCellTemplate}"
+									Header="Size"
+									SortMemberPath="Size" />
+								<tv:TableViewTemplateColumn
+									CellTemplate="{StaticResource SampleModUserCellTemplate}"
+									Header="Mod User"
+									SortMemberPath="ModUser" />
 							</tv:TableView.Columns>
 						</tv:TableView>
 						<ListView
@@ -599,10 +498,7 @@
 				<Border
 					x:Name="PreviewStatusHost"
 					x:Load="{x:Bind ViewModel.IsPreviewStatusLoaded, Mode=OneWay}"
-					pp:Id="theme.previewStatus"
-					BorderThickness="{StaticResource HackPanelBorderThickness}"
-					CornerRadius="{StaticResource HackPanelCornerRadius}"
-					Style="{StaticResource GallerySection}">
+					Style="{StaticResource HackSettingsCardStyle}">
 					<StackPanel Spacing="8">
 						<TextBlock Style="{StaticResource SectionHeader}" Text="Status" />
 						<ProgressBar Value="60" />
@@ -612,7 +508,6 @@
 							<ProgressRing IsIndeterminate="False" Value="70" />
 							<InfoBadge Value="5" />
 						</StackPanel>
-						<!--  The shared banners (Login, Theme restart notice)  -->
 						<Border Style="{StaticResource HackBannerInfoStyle}">
 							<Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
 								<FontIcon

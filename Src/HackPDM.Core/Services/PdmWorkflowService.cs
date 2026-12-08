@@ -1,6 +1,9 @@
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
+using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Queries;
 
 namespace HackPDM.Core.Services;
 
@@ -15,18 +18,14 @@ public sealed record CheckoutPlan(
 public interface IPdmWorkflowService
 {
 	event Action? ResumableDownloadChanged;
+	IPdmOperationLock OperationLock => PdmOperationLock.NoOp;
 	bool HasActiveCommit { get; }
-	Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted = false );
-	Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted, CancellationToken token )
-		=> GetDirectoryEntryIdsAsync( directoryId, withSubdirectories, withDeleted ).WaitAsync( token );
+	Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync(
+		int directoryId, bool withSubdirectories, bool withDeleted = false, CancellationToken token = default );
 	Task GetLatestAsync( IReadOnlyList<int> entryIds );
-	Task GetLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token )
-		=> GetLatestAsync( entryIds ).WaitAsync( token );
-	Task CheckoutAsync( IReadOnlyList<int> entryIds );
-	Task CheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token )
-		=> CheckoutAsync( entryIds ).WaitAsync( token );
-	Task CheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default )
-		=> CheckoutAsync( entryIds, token );
+	Task GetLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => GetLatestAsync( entryIds ).WaitAsync( token );
+	Task CheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token );
+	Task CheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies = false, CancellationToken token = default );
 	Task CheckoutLatestAsync( IReadOnlyList<int> entryIds );
 	Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token )
 		=> CheckoutLatestAsync( entryIds ).WaitAsync( token );
@@ -35,61 +34,39 @@ public interface IPdmWorkflowService
 	Task UnCheckoutAsync( IReadOnlyList<int> entryIds );
 	Task UnCheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token )
 		=> UnCheckoutAsync( entryIds ).WaitAsync( token );
-	Task UnCheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies, bool revertLocalChanges = false, CancellationToken token = default )
-		=> UnCheckoutAsync( entryIds, token );
-	Task<CheckoutPlan> PlanCheckoutAsync( IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies = false, CancellationToken token = default )
+	Task UnCheckoutAsync(
+		IReadOnlyList<int> entryIds, bool includeDependencies, bool revertLocalChanges = false,
+		CancellationToken token = default ) => UnCheckoutAsync( entryIds, token );
+	Task<CheckoutPlan> PlanCheckoutAsync(
+		IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies = false, CancellationToken token = default )
 		=> Task.FromResult( new CheckoutPlan( entryIds, [], [] ) );
-	Task CommitAsync( IEnumerable<HackFile> hackFiles );
-	Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken token )
-		=> CommitAsync( hackFiles ).WaitAsync( token );
+	Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken token = default );
 	Task<HashSet<HackFile>> CollectCommitFilesAsync( IEnumerable<EntryRow> entries, CancellationToken token = default );
 	Task<List<HackFile>> CollectFolderCommitFilesAsync( string folderPath, CancellationToken token = default );
 	Task LogicalDeleteAsync( IReadOnlyList<int> entryIds );
 	Task LogicalDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken token )
 		=> LogicalDeleteAsync( entryIds ).WaitAsync( token );
-	Task RestoreDeletedInDirectoryAsync( int directoryId, bool withSubdirectories = false );
-	Task RestoreDeletedInDirectoryAsync( int directoryId, bool withSubdirectories, CancellationToken token )
-		=> RestoreDeletedInDirectoryAsync( directoryId, withSubdirectories ).WaitAsync( token );
-	Task<bool> IsCurrentUserPdmAdminAsync();
-	Task<bool> IsCurrentUserPdmAdminAsync( CancellationToken token )
-		=> IsCurrentUserPdmAdminAsync().WaitAsync( token );
-	Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds );
-	Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken token )
-		=> PermanentDeleteAsync( entryIds ).WaitAsync( token );
-	Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId );
-	Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId, CancellationToken token )
-		=> PlanVersionDownloadAsync( versionId ).WaitAsync( token );
-	Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds );
-	Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds, CancellationToken token )
-		=> DownloadVersionsAsync( versionIds ).WaitAsync( token );
+	Task RestoreDeletedInDirectoryAsync(
+		int directoryId, bool withSubdirectories = false, CancellationToken token = default );
+	Task<bool> IsCurrentUserPdmAdminAsync( CancellationToken token = default );
+	Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken token = default );
+	Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId, CancellationToken token = default );
+	Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds, CancellationToken token = default );
 	DownloadResumeState? GetResumableDownload();
-	Task<bool> ResumeDownloadAsync();
-	Task<bool> ResumeDownloadAsync( CancellationToken token )
-		=> ResumeDownloadAsync().WaitAsync( token );
+	Task<bool> ResumeDownloadAsync( CancellationToken token = default );
 	void ClearResumableDownload();
 	bool PrepareForShutdown();
 	Task WaitActiveCommitCleanupAsync( TimeSpan timeout );
 }
 
-public sealed partial class PdmWorkflowService(
+public sealed class PdmWorkflowService(
 	IOperationReporter reporter,
 	ILocalFileWatcher? localFiles = null,
-	DownloadResumeStore? resumeStore = null ) : IPdmWorkflowService
+	OpDownloadResume? resumeStore = null,
+	IPdmOperationLock? operationLock = null ) : IPdmWorkflowService
 {
-	private static readonly string[] HeavyEntryFields = [ nameof( HpEntry.type_id ), nameof( HpEntry.cat_id ) ];
-	private static readonly string[] DeleteExcludedFields = [ nameof( HpEntry.type_id ), nameof( HpEntry.cat_id ), nameof( HpEntry.checkout_node ) ];
-	private static readonly string[] LatestVersionIncludedFields =
-	[
-		nameof( HpVersion.id ),
-		nameof( HpVersion.name ),
-		nameof( HpVersion.checksum ),
-		nameof( HpVersion.file_size ),
-		nameof( HpVersion.windows_complete_name ),
-		nameof( HpVersion.entry_id ),
-		nameof( HpVersion.checkout_user ),
-	];
-
-	private readonly DownloadResumeStore _resumeStore = resumeStore ?? DownloadResumeStore.Default;
+	private readonly OpDownloadResume _resumeStore = resumeStore ?? OpDownloadResume.Default;
+	private readonly IPdmOperationLock _operationLock = operationLock ?? new PdmOperationLock();
 	private readonly Lock _stateGate = new();
 	private DownloadCheckpointTracker? _activeDownloadCheckpoint;
 	private bool _shutdownPreservingDownload;
@@ -98,24 +75,456 @@ public sealed partial class PdmWorkflowService(
 
 	public event Action? ResumableDownloadChanged;
 
+	public IPdmOperationLock OperationLock => _operationLock;
 	public bool HasActiveCommit => Volatile.Read( ref _activeCommitCount ) > 0;
 
-	private void Log( StatusMessage status, string message ) => reporter.Log( status, message );
+	public static DownloadResumeState? GetStoredResumableDownload( OpDownloadResume? store = null )
+		=> OpDownloadResume.GetStoredForCurrentAccount( store );
 
-	public Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted = false )
-		=> GetDirectoryEntryIdsAsync( directoryId, withSubdirectories, withDeleted, CancellationToken.None );
+	public DownloadResumeState? GetResumableDownload() => GetStoredResumableDownload( _resumeStore );
 
-	public async Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted, CancellationToken token )
+	public void ClearResumableDownload()
+	{
+		using IDisposable operationLease = _operationLock.AcquireOrThrow( "Clear Saved Download" );
+		DownloadCheckpointTracker? active;
+		lock( _stateGate )
+			active = _activeDownloadCheckpoint;
+		active?.Clear();
+		_resumeStore.Clear();
+		ResumableDownloadChanged?.Invoke();
+	}
+
+	public bool PrepareForShutdown()
+	{
+		bool persist = HackDefaults.Instance?.PersistDownloadResume ?? true;
+		DownloadCheckpointTracker? active;
+		lock( _stateGate )
+		{
+			active = _activeDownloadCheckpoint;
+			if( active is not null && persist )
+				_shutdownPreservingDownload = true;
+		}
+		if( active is not null )
+		{
+			if( persist )
+				active.FlushSync();
+			else
+				active.Clear();
+		}
+		return HasActiveCommit;
+	}
+
+	public async Task WaitActiveCommitCleanupAsync( TimeSpan timeout )
+	{
+		Task? task;
+		lock( _stateGate )
+			task = _activeCommitTask;
+		if( task is null || task.IsCompleted )
+			return;
+		try
+		{
+			await task.WaitAsync( timeout ).ConfigureAwait( false );
+		}
+		catch
+		{
+		}
+	}
+
+	public async Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync(
+		int directoryId, bool withSubdirectories, bool withDeleted = false, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
-		Result<IReadOnlyList<int>> ids = await HpDirectory.GetDirectoryEntryIDsAsync( directoryId, withSubdirectories, withDeleted, token ).ConfigureAwait( false );
+		Result<IReadOnlyList<int>> ids = await HpDirectory
+			.GetDirectoryEntryIDsAsync( directoryId, withSubdirectories, withDeleted, token ).ConfigureAwait( false );
 		if( !ids.Ok )
-			Log( StatusMessage.ERROR, $"Could not list the directory's entries: {ids.Error}" );
+			reporter.Log( StatusMessage.ERROR, $"Could not list the directory's entries: {ids.Error}" );
 		return ids.ValueOr( [] );
 	}
 
-	private static CancellationTokenRegistration LinkExternalCancellation( CancellationToken externalToken, CancellationTokenSource operationCts )
-		=> externalToken.CanBeCanceled
-			? externalToken.Register( static s => ( (CancellationTokenSource)s! ).Cancel(), operationCts )
-			: default;
+	public async Task<bool> IsCurrentUserPdmAdminAsync( CancellationToken token = default )
+	{
+		token.ThrowIfCancellationRequested();
+		Result<bool> res = await OdooRpc.ExecuteAsync<bool>(
+			"res.users", "has_group", [ "hackpdm.group_pdm_admin" ], token: token ).ConfigureAwait( false );
+		return res.ValueOr( false );
+	}
+
+	public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds ) => LogicalDeleteAsync( entryIds, CancellationToken.None );
+
+	public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken externalToken )
+	{
+		externalToken.ThrowIfCancellationRequested();
+		return HasItemsOrThrowIfLocked( entryIds, "Delete" )
+			? OpRunner.RunFuncAsync( ctx => OpDelete.SetDeletedByIdsAsync( entryIds, deleted: true, ctx ),
+				CreateOpContext(), new OpRunOptions( "Delete", "Logically Delete Files" ), externalToken )
+			: Task.CompletedTask;
+	}
+
+	public Task RestoreDeletedInDirectoryAsync(
+		int directoryId, bool withSubdirectories = false, CancellationToken externalToken = default )
+		=> OpRunner.RunFuncAsync( ctx => OpDelete.RestoreDirectoryAsync( directoryId, withSubdirectories, ctx ),
+			CreateOpContext(), new OpRunOptions( "Restore", "Logically UnDelete Files" ), externalToken );
+
+	public async Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken externalToken = default )
+	{
+		externalToken.ThrowIfCancellationRequested();
+		if( !HasItemsOrThrowIfLocked( entryIds, "Permanent Delete" ) )
+			return false;
+		OpRunResult<bool> result = await OpRunner.RunFuncAsync(
+			ctx => OpDelete.PermanentDeleteEntry( entryIds, ctx.Log, ctx.Token ),
+			CreateOpContext(), new OpRunOptions( "Permanent Delete", "Permanently Delete Files" ), externalToken )
+			.ConfigureAwait( false );
+		if( result.Completed && result.Value )
+			reporter.Log( StatusMessage.SUCCESS, "Completed permanent delete" );
+		return result.Completed && result.Value;
+	}
+
+	public Task CheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => CheckoutAsync( entryIds, false, token );
+
+	public Task CheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies = false, CancellationToken token = default )
+		=> ChangeCheckoutAsync( entryIds, true, includeDependencies, false, null, token );
+
+	public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds )
+		=> CheckoutLatestAsync( entryIds, false, CancellationToken.None );
+	public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token )
+		=> CheckoutLatestAsync( entryIds, false, token );
+
+	public async Task CheckoutLatestAsync(
+		IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default )
+	{
+		token.ThrowIfCancellationRequested();
+		if( !HasItemsOrThrowIfLocked( entryIds, "Checkout" ) )
+			return;
+		using IDisposable operationLease = _operationLock.AcquireOrThrow( "Checkout" );
+		IReadOnlyList<int>? expanded = await GetLatestCoreAsync(
+			entryIds, DownloadResumeKind.CheckoutLatest, entryIds, token ).ConfigureAwait( false );
+		if( expanded is { Count: > 0 } )
+			await ChangeCheckoutAsync(
+				entryIds, true, includeDependencies, false, includeDependencies ? expanded : entryIds, token )
+				.ConfigureAwait( false );
+	}
+
+	public Task UnCheckoutAsync( IReadOnlyList<int> entryIds )
+		=> UnCheckoutAsync( entryIds, false, false, CancellationToken.None );
+	public Task UnCheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token )
+		=> UnCheckoutAsync( entryIds, false, false, token );
+
+	public Task UnCheckoutAsync(
+		IReadOnlyList<int> entryIds, bool includeDependencies, bool revertLocalChanges = false,
+		CancellationToken token = default )
+		=> ChangeCheckoutAsync( entryIds, false, includeDependencies, revertLocalChanges, null, token );
+
+	public async Task<CheckoutPlan> PlanCheckoutAsync(
+		IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies = false, CancellationToken token = default )
+	{
+		token.ThrowIfCancellationRequested();
+		if( entryIds is null or { Count: 0 } )
+			return new CheckoutPlan( [], [], [] );
+
+		int[] selected = [ .. entryIds.Distinct() ];
+		HashSet<int> selectedSet = [ .. selected ];
+		IReadOnlyList<int> dependencyIds = includeDependencies
+			? [ .. ( await QueryDependencies.ExpandWithDependenciesAsync( selected, reporter.Log, token )
+				.ConfigureAwait( false ) ).Where( id => !selectedSet.Contains( id ) ) ]
+			: [];
+		if( checkout )
+			return new CheckoutPlan( selected, dependencyIds, [] );
+
+		Result<List<HpEntry>> entriesResult = await QueryDependencies.SearchEntriesByIdChunksAsync(
+			[ .. selected, .. dependencyIds ],
+			OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.Equal, OdooDefaults.Instance.OdooId ),
+			new( Excluded: OpCheckout.HeavyEntryFields ), token ).ConfigureAwait( false );
+		List<string> modifiedPaths = entriesResult.Ok && entriesResult.Value is { Count: > 0 } entries
+			? await OpCheckout.FindModifiedLocalPathsAsync( entries, token ).ConfigureAwait( false )
+			: [];
+		return new CheckoutPlan( selected, dependencyIds, modifiedPaths );
+	}
+
+	public Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken externalToken = default )
+	{
+		externalToken.ThrowIfCancellationRequested();
+		List<HackFile> files = [ .. hackFiles ];
+		if( !HasItemsOrThrowIfLocked( files, "Commit" ) )
+			return Task.CompletedTask;
+
+		TaskCompletionSource commitDone = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		lock( _stateGate )
+		{
+			_activeCommitCount++;
+			_activeCommitTask = commitDone.Task;
+		}
+
+		return OpRunner.RunFuncAsync(
+			ctx => OpCommit.RunWorkflowAsync( files, ctx ),
+			CreateOpContext(),
+			new OpRunOptions(
+				OperationName: "Commit", Caption: "Commit Files", CanPause: true, SuspendWatcher: true,
+				OnPauseChanged: MakePauseHandler(
+					"Commit paused at a safe stopping point. Click Resume to continue (commits do not persist across app restarts).",
+					"Resuming commit..." ),
+				OnCancelledAsync: ext => NotifyIfUserCancelledAsync( ext, "Cancelled Commit" ),
+				FinallyAction: () =>
+				{
+					commitDone.TrySetResult();
+					lock( _stateGate )
+					{
+						_activeCommitCount--;
+						if( ReferenceEquals( _activeCommitTask, commitDone.Task ) )
+							_activeCommitTask = null;
+					}
+				} ),
+			externalToken );
+	}
+
+	public async Task<HashSet<HackFile>> CollectCommitFilesAsync(
+		IEnumerable<EntryRow> entries, CancellationToken token = default )
+	{
+		reporter.Log( StatusMessage.PROCESSING, "checking entries and dependencies" );
+		var (hackFiles, brokenDeps) = await DependencyScanner.CollectEntryFilesAsync(
+			entries as EntryRow[] ?? [ .. entries ], OdooDefaults.Instance.Lookups.RestrictTypes is true, token )
+			.ConfigureAwait( false );
+		if( brokenDeps is { Count: > 0 } )
+		{
+			LogBrokenDependencies( brokenDeps, StatusMessage.ERROR, "Commit Terminated" );
+			return [];
+		}
+		if( hackFiles.Count == 0 )
+			reporter.Log( StatusMessage.INFO, "no valid entries to process" );
+		return hackFiles;
+	}
+
+	public async Task<List<HackFile>> CollectFolderCommitFilesAsync( string folderPath, CancellationToken token = default )
+	{
+		var (files, broken) = await DependencyScanner.GetFolderWithDependenciesAsync( folderPath, token )
+			.ConfigureAwait( false );
+		if( broken.Count > 0 )
+			LogBrokenDependencies(
+				broken, StatusMessage.WARNING, "SolidWorks files with missing references were left out of the commit" );
+		return files;
+	}
+
+	public Task GetLatestAsync( IReadOnlyList<int> entryIds ) => GetLatestAsync( entryIds, CancellationToken.None );
+
+	public Task GetLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token )
+		=> GetLatestCoreAsync( entryIds, DownloadResumeKind.GetLatest, null, token );
+
+	public async Task<bool> ResumeDownloadAsync( CancellationToken externalToken = default )
+	{
+		externalToken.ThrowIfCancellationRequested();
+		_operationLock.ThrowIfLockedByOther( "Resume Download" );
+		DownloadResumeState? state = GetResumableDownload();
+		if( state is null || !state.HasRemainingWork )
+		{
+			_resumeStore.Clear();
+			ResumableDownloadChanged?.Invoke();
+			return false;
+		}
+		using IDisposable operationLease = _operationLock.AcquireOrThrow( "Resume Download" );
+
+		if( state.RemainingVersionIds.Length == 0 && state.PendingEntryIds.Length > 0 )
+		{
+			if( string.Equals( state.OperationKind, DownloadResumeKind.CheckoutLatest, StringComparison.Ordinal ) )
+				await CheckoutLatestAsync( state.PendingEntryIds, externalToken ).ConfigureAwait( false );
+			else
+				await GetLatestAsync( state.PendingEntryIds, externalToken ).ConfigureAwait( false );
+			return GetResumableDownload() is null;
+		}
+
+		OpRunResult<(bool Succeeded, IReadOnlyList<int>? ExpandedIds)> result = await RunDownloadOpAsync(
+			operationName: null, "Resume Download", state.OperationKind, state.Label,
+			pendingEntryIds: null, state.CheckoutEntryIds, state, flushInitially: false,
+			( ctx, getCheckpoint ) => OpDownload.RunLatestAsync( null, state, "Resume Download", getCheckpoint, ctx ),
+			externalToken ).ConfigureAwait( false );
+		if( !result.Completed || !result.Value.Succeeded )
+			return false;
+
+		if( string.Equals( state.OperationKind, DownloadResumeKind.CheckoutLatest, StringComparison.Ordinal )
+			&& state.CheckoutEntryIds.Length > 0 )
+			await ChangeCheckoutAsync( state.CheckoutEntryIds, true, false, false, null, externalToken )
+				.ConfigureAwait( false );
+		return true;
+	}
+
+	public async Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId, CancellationToken token = default )
+	{
+		token.ThrowIfCancellationRequested();
+		if( versionId is 0 )
+			return null;
+
+		HpVersion? version = ( await HpVersion.GetRecordsByIdsAsync(
+			[ versionId ], excludedFields: HpVersion.UsualExcludedFields, token: token )
+			.ConfigureAwait( false ) )?.FirstOrDefault();
+		if( version is null )
+			return null;
+
+		HpEntry? entry = version.entry_id?.id is int entryId
+			? await HpEntry.GetRecordByIdAsync( entryId, token: token ).ConfigureAwait( false )
+			: null;
+		if( entry is not null && version.checkout_user?.id is null )
+			version.IsEntryCheckedOutToCurrentUser =
+				entry.checkout_user?.id is int holder && holder == OdooDefaults.Instance?.OdooId;
+		Result<IReadOnlyList<int>> deps = await OpDownload.GetVersionListAsync( [ versionId ], token )
+			.ConfigureAwait( false );
+		if( !deps.Ok )
+			reporter.Log( StatusMessage.WARNING, $"Dependencies of version {versionId} could not be listed: {deps.Error}" );
+		return new VersionDownloadPlan(
+			version, entry?.latest_version_id == versionId, [ .. deps.ValueOr( [] ).Append( versionId ).Distinct() ] );
+	}
+
+	public async Task<IReadOnlyList<int>> DownloadVersionsAsync(
+		IReadOnlyList<int> versionIds, CancellationToken externalToken = default )
+	{
+		externalToken.ThrowIfCancellationRequested();
+		int[] requestedIds = DownloadCheckpointTracker.PositiveIds( versionIds );
+		if( !HasItemsOrThrowIfLocked( requestedIds, "Download Versions" ) )
+			return [];
+
+		OpRunResult<IReadOnlyList<int>> result = await RunDownloadOpAsync(
+			"Download Versions", "Download Versions", DownloadResumeKind.DownloadVersions, "Download Versions",
+			pendingEntryIds: null, checkoutEntryIds: null,
+			new DownloadResumeState { TotalCount = requestedIds.Length, RemainingVersionIds = requestedIds },
+			flushInitially: true,
+			( ctx, getCheckpoint ) => OpDownload.RunVersionsAsync( requestedIds, getCheckpoint, ctx ),
+			externalToken ).ConfigureAwait( false );
+		return result.Completed ? result.Value ?? [] : [];
+	}
+
+	private OpContext CreateOpContext( IPdmOperationLock? opLock = null )
+		=> new( reporter, reporter.Log, localFiles, opLock ?? _operationLock );
+
+	private bool HasItemsOrThrowIfLocked<T>( IReadOnlyList<T>? items, string operationName )
+	{
+		if( items is { Count: > 0 } )
+			return true;
+		_operationLock.ThrowIfLockedByOther( operationName );
+		return false;
+	}
+
+	private Task NotifyIfUserCancelledAsync( CancellationToken externalToken, string message )
+		=> externalToken.IsCancellationRequested ? Task.CompletedTask : reporter.NotifyAsync( message );
+
+	private Action<OperationPauseState> MakePauseHandler(
+		string pausedMessage, string resumingMessage, Action? onPaused = null )
+		=> state =>
+		{
+			if( state == OperationPauseState.Paused )
+			{
+				onPaused?.Invoke();
+				reporter.Log( StatusMessage.INFO, pausedMessage );
+			}
+			else if( state == OperationPauseState.Running )
+			{
+				reporter.Log( StatusMessage.INFO, resumingMessage );
+			}
+		};
+
+	private void LogBrokenDependencies(
+		IReadOnlyList<BrokenDependency> broken, StatusMessage summaryLevel, string summaryMessage )
+	{
+		foreach( BrokenDependency b in broken )
+			reporter.Log( StatusMessage.ERROR, $"({b.Reason}) file: {b.FullPath}" );
+		reporter.Log( summaryLevel, summaryMessage );
+	}
+
+	private Task ChangeCheckoutAsync(
+		IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies,
+		bool revertLocalChanges, IReadOnlyList<int>? preExpandedIds, CancellationToken externalToken )
+	{
+		externalToken.ThrowIfCancellationRequested();
+		string opName = checkout ? "Checkout" : "Undo Checkout";
+		if( !HasItemsOrThrowIfLocked( entryIds, opName ) )
+			return Task.CompletedTask;
+
+		string opTitle = checkout ? "Checkout Files" : "UnCheckout Files";
+		return OpRunner.RunFuncAsync(
+			ctx => OpCheckout.RunWorkflowAsync(
+				entryIds, checkout, includeDependencies, revertLocalChanges, preExpandedIds, opTitle, ctx ),
+			CreateOpContext(),
+			new OpRunOptions( opName, opTitle, SuspendWatcher: true,
+				OnCancelledAsync: ext => NotifyIfUserCancelledAsync(
+					ext, checkout ? "Cancelled Checkout" : "Cancelled UnCheckout" ) ),
+			externalToken );
+	}
+
+	private async Task<IReadOnlyList<int>?> GetLatestCoreAsync(
+		IReadOnlyList<int> entryIds, string resumeKind, IReadOnlyList<int>? checkoutEntryIds,
+		CancellationToken externalToken )
+	{
+		externalToken.ThrowIfCancellationRequested();
+		bool isCheckoutLatest = resumeKind == DownloadResumeKind.CheckoutLatest;
+		string lockName = isCheckoutLatest ? "Checkout" : "Get Latest";
+		if( !HasItemsOrThrowIfLocked( entryIds, lockName ) )
+			return null;
+
+		string label = isCheckoutLatest ? "Checkout & Get Latest" : "Get Latest";
+		OpRunResult<(bool Succeeded, IReadOnlyList<int>? ExpandedIds)> result = await RunDownloadOpAsync(
+			lockName, "Get Latest", resumeKind, label, entryIds, checkoutEntryIds,
+			existingState: null, flushInitially: true,
+			( ctx, getCheckpoint ) => OpDownload.RunLatestAsync( entryIds, null, "Get Latest", getCheckpoint, ctx ),
+			externalToken ).ConfigureAwait( false );
+		return result.Completed && result.Value.Succeeded ? result.Value.ExpandedIds : null;
+	}
+
+	private Task<OpRunResult<TRes>> RunDownloadOpAsync<TRes>(
+		string? operationName, string caption, string resumeKind, string label,
+		IEnumerable<int>? pendingEntryIds, IEnumerable<int>? checkoutEntryIds,
+		DownloadResumeState? existingState, bool flushInitially,
+		Func<OpContext, Func<DownloadCheckpointTracker?>, Task<TRes>> body, CancellationToken externalToken )
+	{
+		bool persistEnabled = HackDefaults.Instance?.PersistDownloadResume ?? true;
+		DownloadCheckpointTracker? checkpoint = null;
+		string pausedMsg = persistEnabled
+			? "Download paused at a safe stopping point. Click Resume to continue (or close the app to resume later)."
+			: "Download paused at a safe stopping point. Click Resume to continue.";
+
+		return OpRunner.RunFuncAsync(
+			ctx => body( ctx, () => checkpoint ),
+			new OpContext( reporter, reporter.Log, localFiles, operationName is null ? null : _operationLock ),
+			new OpRunOptions(
+				OperationName: operationName, Caption: caption, CanPause: true, SuspendWatcher: true,
+				OnPauseChanged: MakePauseHandler( pausedMsg, "Resuming download...", () => checkpoint?.FlushSync() ),
+				OnCancelledAsync: ext => HandleDownloadCancellationAsync( checkpoint, ext ),
+				BeforeRun: _ =>
+				{
+					if( persistEnabled )
+					{
+						checkpoint = new DownloadCheckpointTracker(
+							_resumeStore, OpDownloadResume.CurrentAccountKey(),
+							HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty, resumeKind, label,
+							pendingEntryIds, checkoutEntryIds, existingState );
+						if( flushInitially )
+							checkpoint.FlushSync();
+					}
+					lock( _stateGate )
+					{
+						_shutdownPreservingDownload = false;
+						_activeDownloadCheckpoint = checkpoint;
+					}
+				},
+				FinallyAction: () =>
+				{
+					lock( _stateGate )
+					{
+						if( ReferenceEquals( _activeDownloadCheckpoint, checkpoint ) )
+							_activeDownloadCheckpoint = null;
+						_shutdownPreservingDownload = false;
+					}
+					ResumableDownloadChanged?.Invoke();
+				} ),
+			externalToken );
+	}
+
+	private Task HandleDownloadCancellationAsync( DownloadCheckpointTracker? checkpoint, CancellationToken externalToken )
+	{
+		bool preserve;
+		lock( _stateGate )
+			preserve = _shutdownPreservingDownload;
+		if( preserve && checkpoint is not null && checkpoint.HasWork() )
+		{
+			checkpoint.FlushSync();
+			return Task.CompletedTask;
+		}
+		checkpoint?.Clear();
+		return NotifyIfUserCancelledAsync( externalToken, "Cancelled Download" );
+	}
 }

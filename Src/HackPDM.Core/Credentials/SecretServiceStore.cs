@@ -1,4 +1,3 @@
-using System;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
@@ -31,8 +30,6 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 
 	public StoredCredential? Read( string target )
 	{
-		if( string.IsNullOrEmpty( target ) )
-			return null;
 		string? secret = null;
 		bool ok = Call( "read", target, ( schema, attributes, error ) =>
 		{
@@ -58,33 +55,23 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 			IntPtr value = Marshal.StringToCoTaskMemUTF8( secret );
 			try
 			{
-				if( label == IntPtr.Zero || value == IntPtr.Zero )
-					return false;
-				return secret_password_storev_sync( schema, attributes, IntPtr.Zero, label, value, IntPtr.Zero, error ) != 0;
+				return label != IntPtr.Zero && value != IntPtr.Zero
+					&& secret_password_storev_sync( schema, attributes, IntPtr.Zero, label, value, IntPtr.Zero, error ) != 0;
 			}
 			finally
 			{
-				if( value != IntPtr.Zero )
-				{
-					NativeMemory.Clear( (void*)value, (nuint)System.Text.Encoding.UTF8.GetByteCount( secret ) );
-					Marshal.FreeCoTaskMem( value );
-				}
-				if( label != IntPtr.Zero )
-					Marshal.FreeCoTaskMem( label );
+				FreeUtf8( value, System.Text.Encoding.UTF8.GetByteCount( secret ) );
+				FreeUtf8( label );
 			}
 		} );
 	}
 
 	public bool Delete( string target )
-	{
-		if( string.IsNullOrEmpty( target ) )
-			return false;
-		return Call( "delete", target, ( schema, attributes, error ) =>
+		=> Call( "delete", target, static ( schema, attributes, error ) =>
 		{
 			_ = secret_password_clearv_sync( schema, attributes, IntPtr.Zero, error ); // false when there was nothing to clear
 			return true;
 		} );
-	}
 
 	private delegate bool SecretCall( IntPtr schema, IntPtr attributes, IntPtr* error );
 
@@ -109,16 +96,7 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 				_ = g_hash_table_insert( attributes, key, value );
 				bool done = action( _schema, attributes, &error );
 				if( error != IntPtr.Zero )
-				{
-					string? message = Marshal.PtrToStringUTF8( Marshal.ReadIntPtr( error, 8 ) ); // GError { GQuark domain; gint code; gchar *message; }
-					g_error_free( error );
-					// only remember unavailability when the session bus / Secret Service daemon itself is missing;
-					// transient failures (locked keyring, cancelled prompt, timeouts) can succeed on retry
-					if( IsServiceUnavailableError( message ) )
-						_unavailable = true;
-					CredentialLog.Warn( Name, what, message ?? "unknown error" );
-					return false;
-				}
+					return HandleError( what, error );
 				return done;
 			}
 			catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException )
@@ -131,38 +109,22 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 			{
 				if( attributes != IntPtr.Zero )
 					g_hash_table_unref( attributes );
-				if( key != IntPtr.Zero )
-					Marshal.FreeCoTaskMem( key );
-				if( value != IntPtr.Zero )
-					Marshal.FreeCoTaskMem( value );
+				FreeUtf8( key );
+				FreeUtf8( value );
 			}
 		}
 	}
 
-	internal static bool IsServiceUnavailableError( string? message )
+	private bool HandleError( string what, IntPtr error )
 	{
-		if( string.IsNullOrWhiteSpace( message ) )
-			return false;
-		if( message.Contains( "cancel", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "locked", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "dismiss", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "denied", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "timeout", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "timed out", StringComparison.OrdinalIgnoreCase ) )
-			return false;
-
-		return message.Contains( "was not provided by any .service files", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "ServiceUnknown", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "NameHasNoOwner", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "No such service", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "autolaunch", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "dbus-launch", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "dbus-daemon", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "DBUS_SESSION_BUS_ADDRESS", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "No session bus", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "Cannot connect to", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "Failed to connect to socket", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "Connection refused", StringComparison.OrdinalIgnoreCase );
+		string? message = Marshal.PtrToStringUTF8( Marshal.ReadIntPtr( error, 8 ) ); // GError { GQuark domain; gint code; gchar *message; }
+		g_error_free( error );
+		// only remember unavailability when the session bus / Secret Service daemon itself is missing;
+		// transient failures (locked keyring, cancelled prompt, timeouts) can succeed on retry
+		if( IsServiceUnavailableError( message ) )
+			_unavailable = true;
+		CredentialLog.Warn( Name, what, message ?? "unknown error" );
+		return false;
 	}
 
 	// under Gate
@@ -170,18 +132,10 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 	{
 		if( _schema != IntPtr.Zero )
 			return true;
-		if( IntPtr.Size != 8 )
-		{
-			_unavailable = true;
-			return false;
-		}
 		try
 		{
-			if( !NativeLibrary.TryLoad( LibSecret, out _ ) || !NativeLibrary.TryLoad( LibGLib, out IntPtr glib ) )
-			{
-				_unavailable = true;
-				return false;
-			}
+			if( IntPtr.Size != 8 || !NativeLibrary.TryLoad( LibSecret, out _ ) || !NativeLibrary.TryLoad( LibGLib, out IntPtr glib ) )
+				return MarkUnavailable();
 			_strHash = NativeLibrary.GetExport( glib, "g_str_hash" );
 			_strEqual = NativeLibrary.GetExport( glib, "g_str_equal" );
 			_schema = BuildSchema();
@@ -189,9 +143,14 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 		}
 		catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException )
 		{
-			_unavailable = true;
-			return false;
+			return MarkUnavailable();
 		}
+	}
+
+	private static bool MarkUnavailable()
+	{
+		_unavailable = true;
+		return false;
 	}
 
 	/// <summary>
@@ -212,6 +171,31 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 		Marshal.WriteInt32( schema, attributesOffset + 8, 0 ); // SECRET_SCHEMA_ATTRIBUTE_STRING
 		// the next attribute's name stays NULL, which ends the list
 		return schema;
+	}
+
+	private static readonly string[] TransientMarkers = [ "cancel", "locked", "dismiss", "denied", "timeout", "timed out" ];
+	private static readonly string[] UnavailableMarkers =
+	[
+		"was not provided by any .service files", "ServiceUnknown", "NameHasNoOwner", "No such service",
+		"autolaunch", "dbus-launch", "dbus-daemon", "DBUS_SESSION_BUS_ADDRESS",
+		"No session bus", "Cannot connect to", "Failed to connect to socket", "Connection refused",
+	];
+
+	internal static bool IsServiceUnavailableError( string? message )
+		=> !string.IsNullOrWhiteSpace( message )
+			&& !ContainsAny( message, TransientMarkers )
+			&& ContainsAny( message, UnavailableMarkers );
+
+	private static bool ContainsAny( string text, string[] markers )
+		=> Array.Exists( markers, marker => text.Contains( marker, StringComparison.OrdinalIgnoreCase ) );
+
+	private static void FreeUtf8( IntPtr ptr, int clearByteCount = 0 )
+	{
+		if( ptr == IntPtr.Zero )
+			return;
+		if( clearByteCount > 0 )
+			NativeMemory.Clear( (void*)ptr, (nuint)clearByteCount );
+		Marshal.FreeCoTaskMem( ptr );
 	}
 
 	[LibraryImport( LibSecret )]

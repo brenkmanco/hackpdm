@@ -1,13 +1,10 @@
-"""The dependency graph of files, for the client's Dependency Graph page.
-
-Works on files (hp.entry), through their latest versions: a file's children are the files its latest
-version references (hp.version.child_ids); its parents are the files whose latest version references
-any version of it ("where used" by the current assemblies).
-"""
+"""File dependency graph (children, parents, or both) resolved through latest versions."""
 from itertools import zip_longest
 
 from odoo import api, fields, models
 from odoo.exceptions import UserError
+
+from . import hp_guard
 
 DIRECTIONS = ("children", "parents", "both")
 MAX_DEPTH = 50
@@ -19,35 +16,19 @@ class hp_entry_dependency_graph(models.Model):
 
     @api.model
     def dependency_graph(self, entry_ids, direction="children", max_depth=MAX_DEPTH, max_nodes=MAX_NODES):
-        """Returns the files that the given files use (children), are used by (parents), or both, as a graph.
-
-        Args:
-            entry_ids (int | list[int]): The files to start from (the "roots").
-            direction (str): "children", "parents" or "both".
-            max_depth (int): How many levels to follow in each direction; at most 50.
-            max_nodes (int): Stop adding files after this many; at most 2000.
-
-        Returns:
-            dict: roots (list[int], the starting entry ids that exist); nodes (list[dict] with id, name,
-            ext, size (bytes of the latest version), category, version_id, deleted, checked_out and path);
-            edges (list[[parent_entry_id, child_entry_id]]); truncated (bool, whether a limit cut it short).
-
-        Raises:
-            UserError: The arguments are invalid.
-            AccessError: The caller may not read the files.
-        """
+        """Return roots, node metadata, directed [parent, child] edges, and truncated flag."""
         if isinstance(entry_ids, int) and not isinstance(entry_ids, bool):
             entry_ids = [entry_ids]
-        if not isinstance(entry_ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in entry_ids):
+        if not isinstance(entry_ids, list) or not all(
+            isinstance(i, int) and not isinstance(i, bool) for i in entry_ids
+        ):
             raise UserError(f"dependency_graph expects entry ids, got {entry_ids!r}")
         if direction not in DIRECTIONS:
             raise UserError(f"dependency_graph: direction must be one of {', '.join(DIRECTIONS)}")
-        if not isinstance(max_depth, int) or isinstance(max_depth, bool) or max_depth < 0:
-            raise UserError(f"dependency_graph: invalid max_depth {max_depth!r}")
-        if not isinstance(max_nodes, int) or isinstance(max_nodes, bool) or max_nodes < 1:
-            raise UserError(f"dependency_graph: invalid max_nodes {max_nodes!r}")
-        max_depth = min(max_depth, MAX_DEPTH)
-        max_nodes = min(max_nodes, MAX_NODES)
+        depth_val = hp_guard.require_int(max_depth, f"dependency_graph: invalid max_depth {max_depth!r}", min_value=0)
+        nodes_val = hp_guard.require_int(max_nodes, f"dependency_graph: invalid max_nodes {max_nodes!r}")
+        max_depth = min(depth_val, MAX_DEPTH)
+        max_nodes = min(nodes_val, MAX_NODES)
 
         roots = self.browse(entry_ids).exists()
         roots.check_access_rights("read")
@@ -58,20 +39,11 @@ class hp_entry_dependency_graph(models.Model):
         parents_seen = set(roots.ids) if direction in ("parents", "both") else set()
         edges = set()
         truncated = self._walk_bidirectional(
-            roots,
-            direction,
-            total_seen,
-            children_seen,
-            parents_seen,
-            edges,
-            max_depth,
-            max_nodes,
+            roots, direction, total_seen, children_seen, parents_seen, edges, max_depth, max_nodes
         )
-
-        nodes = self.browse(sorted(total_seen))
         return {
             "roots": roots.ids,
-            "nodes": [self._graph_node(entry) for entry in nodes],
+            "nodes": [self._graph_node(entry) for entry in self.browse(sorted(total_seen))],
             "edges": sorted([parent, child] for parent, child in edges),
             "truncated": truncated,
         }
@@ -97,7 +69,7 @@ class hp_entry_dependency_graph(models.Model):
                 next_frontier |= neighbour
             return next_frontier
 
-        for _depth in range(max_depth):
+        for _ in range(max_depth):
             if not c_frontier and not p_frontier:
                 break
             c_steps = list(self._children_of(c_frontier)) if c_frontier else []
@@ -112,26 +84,23 @@ class hp_entry_dependency_graph(models.Model):
             c_frontier = c_next
             p_frontier = p_next
         else:
-            if c_frontier and any(n.id not in children_seen for n, _e in self._children_of(c_frontier)):
+            if c_frontier and any(n.id not in children_seen for n, _ in self._children_of(c_frontier)):
                 truncated = True
-            if p_frontier and any(n.id not in parents_seen for n, _e in self._parents_of(p_frontier)):
+            if p_frontier and any(n.id not in parents_seen for n, _ in self._parents_of(p_frontier)):
                 truncated = True
         return truncated
 
     def _children_of(self, entries):
-        """(child entry, (entry, child)) for each file the entries' latest versions reference."""
         for entry in entries:
             for child in entry.latest_version_id.child_ids.entry_id:
                 if child != entry:
                     yield child, (entry.id, child.id)
 
     def _parents_of(self, entries):
-        """(parent entry, (parent, entry)) for each file whose latest version references a version of the entries."""
         versions = entries.version_ids
         if not versions:
             return
-        users = self.env["hp.version"].search([("child_ids", "in", versions.ids)])
-        for parent_version in users:
+        for parent_version in self.env["hp.version"].search([("child_ids", "in", versions.ids)]):
             parent = parent_version.entry_id
             if not parent or parent.latest_version_id != parent_version:
                 continue
@@ -148,9 +117,9 @@ class hp_entry_dependency_graph(models.Model):
             "id": entry.id,
             "name": name,
             "ext": (ext or "").lower(),
-            "size": entry.latest_version_id.file_size or 0,
+            "size": latest.file_size or 0,
             "category": entry.cat_id.name or "",
-            "version_id": entry.latest_version_id.id or 0,
+            "version_id": latest.id or 0,
             "deleted": bool(entry.deleted),
             "checked_out": bool(entry.checkout_user),
             "checkout_user": entry.checkout_user.name or "",

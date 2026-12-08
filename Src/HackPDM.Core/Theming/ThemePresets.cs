@@ -1,11 +1,10 @@
-using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Text.Json.Serialization;
 
 namespace HackPDM.Core.Theming;
 
 /// <summary>The color presets: they color every window, page, dialog and the dependency graph.</summary>
-[JsonConverter( typeof( PaletteNameJsonConverter ) )]
+[JsonConverter( typeof( SafeEnumJsonConverter<PaletteName> ) )]
 public enum PaletteName
 {
 	Dark,
@@ -41,7 +40,7 @@ public sealed record AppPalette( PaletteName Name, string Title, bool IsDark, IR
 	public uint PanelStroke => Scheme[ MaterialRoles.OutlineVariant ];
 
 	/// <summary>The panel border in the Fancy style: the accent, softened.</summary>
-	public uint FancyPanelStroke => 0xC0000000 | ( Scheme[ MaterialRoles.Primary ] & 0x00FFFFFF );
+	public uint FancyPanelStroke => MaterialRoles.WithAlpha( Scheme[ MaterialRoles.Primary ], 0xC0 );
 
 	/// <summary>The page background (for contrast checks).</summary>
 	public uint PageBackground => Scheme[ MaterialRoles.Background ];
@@ -101,7 +100,7 @@ public static class ThemePresets
 	[
 		new( FormName.Compact, nameof( FormName.Compact ), "Small corners, tight rows and boxes: the most on screen",
 			CompactDensity: true, ControlCornerRadius: 2, OverlayCornerRadius: 4, PanelCornerRadius: 6, PanelBorderThickness: 1, AccentPanels: false ),
-		new( FormName.Default, nameof( FormName.Default ), "The standard HackPDM look, as designed in Penpot",
+		new( FormName.Default, nameof( FormName.Default ), "The standard HackPDM look",
 			CompactDensity: false, ControlCornerRadius: 4, OverlayCornerRadius: 8, PanelCornerRadius: 16, PanelBorderThickness: 1, AccentPanels: false ),
 		new( FormName.Modern, nameof( FormName.Modern ), "Roomy controls, rounder corners, thin borders",
 			CompactDensity: false, ControlCornerRadius: 8, OverlayCornerRadius: 12, PanelCornerRadius: 20, PanelBorderThickness: 1, AccentPanels: false ),
@@ -111,11 +110,11 @@ public static class ThemePresets
 
 	/// <summary>The palette named <paramref name="name"/>.</summary>
 	public static AppPalette Palette( PaletteName name )
-		=> EnumPresets.Find( Palettes, Enum.IsDefined( name ) ? name : PaletteName.Dark, "palette" );
+		=> EnumPresets.FindOrDefault( Palettes, name, PaletteName.Dark, "palette" );
 
 	/// <summary>The form named <paramref name="name"/>.</summary>
 	public static AppForm Form( FormName name )
-		=> EnumPresets.Find( Forms, Enum.IsDefined( name ) ? name : FormName.Default, "form" );
+		=> EnumPresets.FindOrDefault( Forms, name, FormName.Default, "form" );
 
 	/// <summary>The panel border color for a palette and form.</summary>
 	public static uint PanelStroke( AppPalette palette, AppForm form ) => form.AccentPanels ? palette.FancyPanelStroke : palette.PanelStroke;
@@ -146,7 +145,7 @@ public static class ThemePresets
 		Dictionary<string, uint> result = new( scheme, StringComparer.Ordinal );
 		uint text = dark ? 0xFFFFFFFF : 0xFF000000;
 		uint surface = scheme[ MaterialRoles.Surface ] | 0xFF000000;
-		uint Over( byte alpha ) => Blend( (uint)alpha << 24 | ( text & 0x00FFFFFF ), surface );
+		uint Over( byte alpha ) => Blend( MaterialRoles.WithAlpha( text, alpha ), surface );
 		result[ MaterialRoles.OnSurface ] = text;
 		result[ MaterialRoles.OnBackground ] = text;
 		// secondary text (captions, column headers, counts): about 90 % of the text color

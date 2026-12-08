@@ -13,14 +13,24 @@ FileStoreDir="${FILESTORE_DIR:-/var/lib/odoo}"
 PsqlName="${PSQL_USER:-odoo}"
 OdooDbName="${ODOO_DB:-hackpdm_prod}"
 
+gen_secret() {
+    python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+}
+
+as_odoo() {
+    sudo -u "$OdooServiceUser" "$@"
+}
+
 # Passwords come from the environment, or are generated securely; written only to /etc/odoo/odoo.conf (0600).
-PsqlPass="${PSQL_PASS:-$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')}"
-OdooMasterPass="${ODOO_MASTER_PASS:-$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')}"
+PsqlPass="${PSQL_PASS:-$(gen_secret)}"
+OdooMasterPass="${ODOO_MASTER_PASS:-$(gen_secret)}"
 
 # Worker sizing: 2 * CPU cores + 1, minimum 5 so large transfers never starve interactive browsing.
 CPU_CORES="$(nproc 2>/dev/null || echo 2)"
 DEFAULT_WORKERS="$(( CPU_CORES * 2 + 1 ))"
-(( DEFAULT_WORKERS < 5 )) && DEFAULT_WORKERS=5
+if (( DEFAULT_WORKERS < 5 )); then
+    DEFAULT_WORKERS=5
+fi
 OdooWorkers="${ODOO_WORKERS:-$DEFAULT_WORKERS}"
 
 # 1. System packages & PostgreSQL
@@ -29,7 +39,6 @@ sudo apt-get install -y \
     git python3 python3-pip python3-venv build-essential wget curl \
     python3-dev libpq-dev libxml2-dev libxslt1-dev libldap2-dev libsasl2-dev libffi-dev \
     libmagic1 wkhtmltopdf postgresql logrotate
-
 sudo systemctl enable --now postgresql
 
 # 2. Dedicated non-root service user
@@ -45,23 +54,20 @@ sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER USER \"${PsqlName}\" WITH PAS
 
 # 4. Clone Odoo 16.0 and create isolated Python venv with pinned compatible dependencies
 if [[ ! -d "${OdooHome}/src" ]]; then
-    sudo -u "$OdooServiceUser" git clone --depth 1 --branch 16.0 https://github.com/odoo/odoo.git "${OdooHome}/src"
+    as_odoo git clone --depth 1 --branch 16.0 https://github.com/odoo/odoo.git "${OdooHome}/src"
 fi
-
 if [[ ! -d "$OdooVenv" ]]; then
-    sudo -u "$OdooServiceUser" python3 -m venv "$OdooVenv"
+    as_odoo python3 -m venv "$OdooVenv"
 fi
-
-sudo -u "$OdooServiceUser" "${OdooVenv}/bin/pip" install --upgrade pip "setuptools<80" wheel
-sudo -u "$OdooServiceUser" "${OdooVenv}/bin/pip" install python-magic
-sudo -u "$OdooServiceUser" "${OdooVenv}/bin/pip" install -r "${OdooHome}/src/requirements.txt"
+as_odoo "${OdooVenv}/bin/pip" install --upgrade pip "setuptools<80" wheel
+as_odoo "${OdooVenv}/bin/pip" install python-magic -r "${OdooHome}/src/requirements.txt"
 
 # 5. Directories & production odoo.conf (loopback-only, multi-worker, no demo, list_db=False)
 sudo mkdir -p "$FileStoreDir" "$OdooConfigDir" "$OdooLogDir"
 sudo chown -R "${OdooServiceUser}:${OdooServiceUser}" "$FileStoreDir" "$OdooLogDir"
 sudo chmod 750 "$FileStoreDir" "$OdooLogDir"
 
-cat <<EOF | sudo tee "$OdooConfigFile" >/dev/null
+sudo tee "$OdooConfigFile" >/dev/null <<EOF
 [options]
 ; ---- database ----
 db_host = 127.0.0.1
@@ -105,7 +111,7 @@ if [[ -f "${SCRIPT_DIR}/deploy/logrotate-odoo" ]]; then
 fi
 
 # 7. Hardened systemd unit
-cat <<EOF | sudo tee /etc/systemd/system/odoo.service >/dev/null
+sudo tee /etc/systemd/system/odoo.service >/dev/null <<EOF
 [Unit]
 Description=HackPDM Odoo 16.0 Service
 After=network-online.target postgresql.service

@@ -4,11 +4,12 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
 using HackPDM.Core.Automation;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
 using HackPDM.Shell;
 
 using Microsoft.UI.Dispatching;
@@ -18,13 +19,13 @@ using Microsoft.UI.Xaml.Navigation;
 namespace HackPDM.Automation;
 
 /// <summary>
-/// Boots the automation surface inside the desktop client: fills <see cref="AutomationRegistry.Shared"/> with the core
-/// and UI commands, turns client activity into <see cref="AutomationEvent"/>s, loads in-process plugins and, when
-/// enabled, starts the local <see cref="AutomationBridgeServer"/>. Nothing listens unless automation is enabled
-/// (see <see cref="AutomationOptions"/>); the in-process registry is always available to code and tests.
+/// Boots the automation surface inside the desktop client: registers core/UI commands, bridges client
+/// activity to <see cref="AutomationEvent"/>s, loads plugins, and starts <see cref="AutomationBridgeServer"/>.
 /// </summary>
 internal static class AutomationHost
 {
+	private const string LogCategory = "Automation";
+
 	private static readonly CancellationTokenSource Shutdown = new();
 	private static readonly Lock StopGate = new();
 	private static readonly List<Action> DetachActions = [];
@@ -51,93 +52,86 @@ internal static class AutomationHost
 
 			CoreAutomationCommands.Register( registry, new CoreAutomationServices
 			{
-				Workflow = () => AppComposition.Workflow,
+				Workflow = static () => AppComposition.Workflow,
 				EntryDetails = AppComposition.EntryDetails,
 				EntryFiles = AppComposition.EntryFiles,
 				Settings = AppComposition.Settings,
 				Session = AppComposition.Session,
 				TrackOperation = TrackOperationAsync,
 				CancelOperation = static () => AppComposition.Reporter.CancelSilent(),
-				AfterStateChange = () => UiDispatcher.RunOrPost( () => AppComposition.FileManagerState.MarkStale( FileManagerRefresh.All ) ),
+				AfterStateChange = static () => UiDispatcher.RunOrPost(
+					static () => AppComposition.FileManagerState.MarkStale( FileManagerRefresh.All ) ),
 			} );
 			UiAutomationCommands.Register( registry );
 
 			AutomationWindows.Track( mainWindow );
 			HookEvents( registry );
-
-			AutomationPluginLoader.LoadFromEnvironment( new AutomationPluginContext { Registry = registry, Options = Options, Shutdown = Shutdown.Token } );
+			AutomationPluginLoader.LoadFromEnvironment(
+				new AutomationPluginContext { Registry = registry, Options = Options, Shutdown = Shutdown.Token } );
 
 			if( Options.BridgeEnabled )
-			{
-				AutomationBridgeServer bridge = new( registry, Options );
-				bool stopped;
-				lock( StopGate )
-					stopped = _stopTask is not null;
-				if( stopped )
-				{
-					_ = Task.Run( async () =>
-					{
-						try { await bridge.DisposeAsync().ConfigureAwait( false ); }
-						catch { }
-					} );
-				}
-				else
-				{
-					_bridge = bridge;
-					ScheduleBridgeStart( mainWindow, bridge );
-				}
-			}
-			HackLogger.Info( "Automation", $"Automation ready: {registry.Count} commands, bridge {( Options.BridgeEnabled ? $"on (pipe '{Options.PipeName}', deferred until first frame)" : "off" )}, policy readOnly={Options.Policy.ReadOnly} destructive={Options.Policy.AllowDestructive}" );
+				StartBridgeDeferred( mainWindow, registry );
+
+			string bridgeNote = Options.BridgeEnabled
+				? $"on (pipe '{Options.PipeName}', deferred until first frame)"
+				: "off";
+			HackLogger.Info(
+				LogCategory,
+				$"Automation ready: {registry.Count} commands, bridge {bridgeNote}, "
+				+ $"policy readOnly={Options.Policy.ReadOnly} destructive={Options.Policy.AllowDestructive}" );
 		}
-		catch( Exception e )
+		catch( Exception ex )
 		{
-			// automation must never stop the client from starting
-			HackLogger.Error( "Automation", $"Automation setup failed: {e.Message}", e );
+			HackLogger.Error( LogCategory, $"Automation setup failed: {ex.Message}", ex );
 		}
 	}
 
-	private static void ScheduleBridgeStart( Window mainWindow, AutomationBridgeServer bridge )
+	public static Task StopAsync( CancellationToken ct = default )
 	{
-		DispatcherQueue queue = mainWindow.DispatcherQueue;
-		void EnqueueLowPriorityStart()
+		Task stopTask;
+		lock( StopGate )
+			stopTask = _stopTask ??= StopCoreAsync();
+		return ct.CanBeCanceled ? stopTask.WaitAsync( ct ) : stopTask;
+	}
+
+	public static void Stop() => _ = StopAsync();
+
+	private static void StartBridgeDeferred( Window mainWindow, AutomationRegistry registry )
+	{
+		AutomationBridgeServer bridge = new( registry, Options );
+		lock( StopGate )
+		{
+			if( _stopTask is not null )
+			{
+				_ = Task.Run( () => AutomationSafe.WaitQuietAsync( bridge.DisposeAsync().AsTask(), 2 ) );
+				return;
+			}
+			_bridge = bridge;
+		}
+
+		void EnqueueStart()
 		{
 			if( Shutdown.IsCancellationRequested )
 				return;
-			if( !queue.TryEnqueue( DispatcherQueuePriority.Low, () => TryStartDeferredBridge( bridge ) ) )
+			if( !mainWindow.DispatcherQueue.TryEnqueue( DispatcherQueuePriority.Low, () => TryStartDeferredBridge( bridge ) ) )
 				TryStartDeferredBridge( bridge );
 		}
 
-		if( HackApp.HomePage is { } home )
+		if( HackApp.HomePage is not { IsLoaded: false } home )
 		{
-			if( home.IsLoaded )
-			{
-				EnqueueLowPriorityStart();
-				return;
-			}
-			RoutedEventHandler? onLoaded = null;
-			onLoaded = ( _, _ ) =>
-			{
-				home.Loaded -= onLoaded;
-				EnqueueLowPriorityStart();
-			};
-			home.Loaded += onLoaded;
-			bool attached;
-			lock( StopGate )
-			{
-				attached = _stopTask is null;
-				if( attached )
-					DetachActions.Add( () => UiDispatcher.RunOrPost( () =>
-					{
-						try { home.Loaded -= onLoaded; }
-						catch { }
-					} ) );
-			}
-			if( !attached )
-				home.Loaded -= onLoaded;
+			EnqueueStart();
 			return;
 		}
 
-		EnqueueLowPriorityStart();
+		RoutedEventHandler? onLoaded = null;
+		onLoaded = ( _, _ ) =>
+		{
+			home.Loaded -= onLoaded;
+			EnqueueStart();
+		};
+		home.Loaded += onLoaded;
+		if( !TryRegisterDetach( [ DetachOnUi( () => home.Loaded -= onLoaded ) ] ) )
+			home.Loaded -= onLoaded;
 	}
 
 	private static void TryStartDeferredBridge( AutomationBridgeServer bridge )
@@ -153,25 +147,14 @@ internal static class AutomationHost
 		{
 			bridge.Start();
 		}
-		catch( ObjectDisposedException ) { }
-		catch( Exception e )
+		catch( ObjectDisposedException )
 		{
-			HackLogger.Error( "Automation", $"Deferred automation bridge start failed: {e.Message}", e );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Error( LogCategory, $"Deferred automation bridge start failed: {ex.Message}", ex );
 		}
 	}
-
-	/// <summary>Asynchronously stops the bridge, detaches event subscriptions, and cancels plugins without blocking the calling thread.</summary>
-	public static Task StopAsync( CancellationToken ct = default )
-	{
-		Task stopTask;
-		lock( StopGate )
-			stopTask = _stopTask ??= StopCoreAsync();
-		return ct.CanBeCanceled ? stopTask.WaitAsync( ct ) : stopTask;
-	}
-
-	/// <summary>Non-blocking fallback that initiates bounded background shutdown; safe to call more than once.</summary>
-	public static void Stop()
-		=> _ = StopAsync();
 
 	private static async Task StopCoreAsync()
 	{
@@ -182,35 +165,29 @@ internal static class AutomationHost
 			DetachActions.Clear();
 		}
 		foreach( Action action in detach )
-		{
-			try { action(); }
-			catch( Exception ex ) { HackLogger.Warn( "Automation", $"Failed to detach automation event handler: {ex.Message}", ex ); }
-		}
+			RunWarned( action, "Failed to detach automation event handler" );
 
 		AutomationBridgeServer? bridge = Interlocked.Exchange( ref _bridge, null );
 		bridge?.CleanupDiscoveryFile();
-
-		try { Shutdown.Cancel(); }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex ) { HackLogger.Warn( "Automation", $"Error cancelling automation shutdown: {ex.Message}", ex ); }
+		RunWarned( Shutdown.Cancel, "Error cancelling automation shutdown", ignoreDisposed: true );
 
 		if( bridge is not null )
+			await Task.Run( () => DisposeBridgeAsync( bridge ) ).ConfigureAwait( false );
+	}
+
+	private static async Task DisposeBridgeAsync( AutomationBridgeServer bridge )
+	{
+		try
 		{
-			await Task.Run( async () =>
-			{
-				try
-				{
-					await bridge.DisposeAsync().AsTask().WaitAsync( TimeSpan.FromSeconds( 2 ) ).ConfigureAwait( false );
-				}
-				catch( TimeoutException ex )
-				{
-					HackLogger.Warn( "Automation", $"Timed out stopping automation bridge: {ex.Message}" );
-				}
-				catch( Exception ex )
-				{
-					HackLogger.Warn( "Automation", $"Error stopping automation bridge: {ex.Message}", ex );
-				}
-			} ).ConfigureAwait( false );
+			await bridge.DisposeAsync().AsTask().WaitAsync( TimeSpan.FromSeconds( 2 ) ).ConfigureAwait( false );
+		}
+		catch( TimeoutException ex )
+		{
+			HackLogger.Warn( LogCategory, $"Timed out stopping automation bridge: {ex.Message}" );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( LogCategory, $"Error stopping automation bridge: {ex.Message}", ex );
 		}
 	}
 
@@ -226,83 +203,96 @@ internal static class AutomationHost
 		AutomationEventHub events = registry.Events;
 		List<Action> detach = [];
 
-		Action<StatusMessage, string> onReporterLogged = ( status, message ) =>
+		void Sub<THandler>( Action<THandler> add, Action<THandler> remove, THandler handler )
 		{
-			// PROCESSING lines are high-volume progress chatter; keep them but they are easy to filter by 'status'
-			events.Publish( "status.log", new { status = status.ToString(), message } );
-		};
-		AppComposition.Reporter.Logged += onReporterLogged;
-		detach.Add( () => AppComposition.Reporter.Logged -= onReporterLogged );
+			add( handler );
+			detach.Add( () => remove( handler ) );
+		}
 
-		Action<BasicStatusMessage> onSessionMessage = m =>
-			events.Publish( "session.message", new { status = m.Status.ToString(), m.Category, m.Message } );
-		AppComposition.Session.MessageLogged += onSessionMessage;
-		detach.Add( () => AppComposition.Session.MessageLogged -= onSessionMessage );
+		Sub<Action<StatusMessage, string>>(
+			static h => AppComposition.Reporter.Logged += h, static h => AppComposition.Reporter.Logged -= h,
+			( status, message ) => events.Publish( "status.log", new { status = status.ToString(), message } ) );
 
-		Action<MessageBox.OpenDialog, bool, DialogResult?> onDialogChanged = ( dialog, opened, result ) =>
-		{
-			if( opened )
-				events.Publish( "dialog.opened", UiAutomationCommands.DescribeDialog( dialog ) );
-			else
-				events.Publish( "dialog.closed", new { id = dialog.Id, caption = dialog.Caption, result = result?.ToString() } );
-		};
-		MessageBox.DialogChanged += onDialogChanged;
-		detach.Add( () => MessageBox.DialogChanged -= onDialogChanged );
+		Sub<Action<BasicStatusMessage>>(
+			static h => AppComposition.Session.MessageLogged += h, static h => AppComposition.Session.MessageLogged -= h,
+			m => events.Publish( "session.message", new { status = m.Status.ToString(), m.Category, m.Message } ) );
 
-		Action<int, Window, bool> onWindowChanged = ( id, window, opened ) =>
-			events.Publish( opened ? "window.opened" : "window.closed", new { windowId = id, title = SafeTitle( window ) } );
-		AutomationWindows.Changed += onWindowChanged;
-		detach.Add( () => AutomationWindows.Changed -= onWindowChanged );
+		Sub<Action<MessageBox.OpenDialog, bool, DialogResult?>>(
+			static h => MessageBox.DialogChanged += h, static h => MessageBox.DialogChanged -= h,
+			( dialog, opened, result ) => events.Publish(
+				opened ? "dialog.opened" : "dialog.closed",
+				opened
+					? UiAutomationCommands.DescribeDialog( dialog )
+					: new { id = dialog.Id, caption = dialog.Caption, result = result?.ToString() } ) );
+
+		Sub<Action<int, Window, bool>>(
+			static h => AutomationWindows.Changed += h, static h => AutomationWindows.Changed -= h,
+			( id, window, opened ) => events.Publish(
+				opened ? "window.opened" : "window.closed",
+				new { windowId = id, title = AutomationSafe.TryGet( () => window.Title ) } ) );
 
 		if( HackApp.HomePage is { } home )
 		{
-			NavigatedEventHandler onNavigated = ( _, e ) =>
-				events.Publish( "ui.navigated", new { page = e.SourcePageType?.Name, railItem = home.CurrentMenu.ToString() } );
+			NavigatedEventHandler onNavigated = ( _, e ) => events.Publish(
+				"ui.navigated", new { page = e.SourcePageType?.Name, railItem = home.CurrentMenu.ToString() } );
 			home.ContentFrame.Navigated += onNavigated;
-			detach.Add( () => UiDispatcher.RunOrPost( () =>
-			{
-				try { home.ContentFrame.Navigated -= onNavigated; }
-				catch { }
-			} ) );
+			detach.Add( DetachOnUi( () => home.ContentFrame.Navigated -= onNavigated ) );
 		}
 
-		Action<IReadOnlyList<LocalFileChange>> onLocalFilesChanged = batch =>
-			events.Publish( "vault.changed", new
+		Sub<Action<IReadOnlyList<LocalFileChange>>>(
+			static h => AppComposition.LocalFiles.Changed += h, static h => AppComposition.LocalFiles.Changed -= h,
+			batch => events.Publish( "vault.changed", new
 			{
 				count = batch.Count,
-				changes = batch.Take( 25 ).Select( c => new { kind = c.Kind.ToString(), path = c.FullPath } ).ToList(),
+				changes = batch.Take( 25 ).Select( static c => new { kind = c.Kind.ToString(), path = c.FullPath } ).ToList(),
+			} ) );
+
+		Sub<Action<AutomationCommandInfo, AutomationContext, AutomationResult>>(
+			h => registry.Invoked += h, h => registry.Invoked -= h,
+			( info, ctx, result ) =>
+			{
+				if( !info.IsReadOnly )
+				{
+					events.Publish(
+						"automation.invoked",
+						new { command = info.Name, caller = ctx.Caller, ok = result.Ok, error = result.ErrorCode },
+						ctx.CallId );
+				}
 			} );
-		AppComposition.LocalFiles.Changed += onLocalFilesChanged;
-		detach.Add( () => AppComposition.LocalFiles.Changed -= onLocalFilesChanged );
 
-		Action<AutomationCommandInfo, AutomationContext, AutomationResult> onRegistryInvoked = ( info, ctx, result ) =>
-		{
-			if( !info.IsReadOnly )
-				events.Publish( "automation.invoked", new { command = info.Name, caller = ctx.Caller, ok = result.Ok, error = result.ErrorCode }, ctx.CallId );
-		};
-		registry.Invoked += onRegistryInvoked;
-		detach.Add( () => registry.Invoked -= onRegistryInvoked );
-
-		bool alreadyStopped;
-		lock( StopGate )
-		{
-			alreadyStopped = _stopTask is not null;
-			if( !alreadyStopped )
-				DetachActions.AddRange( detach );
-		}
-		if( alreadyStopped )
+		if( !TryRegisterDetach( detach ) )
 		{
 			foreach( Action action in detach )
-			{
-				try { action(); }
-				catch { }
-			}
+				AutomationSafe.RunQuiet( action );
 		}
 	}
 
-	private static string? SafeTitle( Window window )
+	private static Action DetachOnUi( Action remove )
+		=> () => UiDispatcher.RunOrPost( () => AutomationSafe.RunQuiet( remove ) );
+
+	private static bool TryRegisterDetach( IEnumerable<Action> detach )
 	{
-		try { return window.Title; }
-		catch { return null; }
+		lock( StopGate )
+		{
+			if( _stopTask is not null )
+				return false;
+			DetachActions.AddRange( detach );
+			return true;
+		}
+	}
+
+	private static void RunWarned( Action action, string prefix, bool ignoreDisposed = false )
+	{
+		try
+		{
+			action();
+		}
+		catch( ObjectDisposedException ) when( ignoreDisposed )
+		{
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( LogCategory, $"{prefix}: {ex.Message}", ex );
+		}
 	}
 }

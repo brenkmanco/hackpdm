@@ -1,0 +1,155 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+
+using HackPDM.Core.Services;
+using HackPDM.FileManager;
+using HackPDM.Infrastructure;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Data;
+
+using WinUI.TableView;
+
+namespace HackPDM.Controls;
+
+[Bindable]
+public sealed partial class EntryGroupHeader : ObservableObject
+{
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( ChevronGlyph ) )]
+	public partial bool IsExpanded { get; set; }
+
+	public EntryGroupHeader( object? key, string displayKey, IReadOnlyList<EntryRow> items, bool isExpanded )
+	{
+		Key = key;
+		DisplayKey = displayKey;
+		Items = items;
+		IsExpanded = isExpanded;
+	}
+
+	public object? Key { get; }
+	public string DisplayKey { get; }
+	public IReadOnlyList<EntryRow> Items { get; }
+	public int Count => Items.Count;
+	public string CountText => Count == 1 ? "1 item" : $"{Count} items";
+	public string ChevronGlyph => IsExpanded ? "\uE70D" : "\uE76C";
+}
+
+[Bindable]
+public sealed partial class EntryGroupTemplateSelector : DataTemplateSelector
+{
+	public DataTemplate? GroupHeaderTemplate { get; set; }
+	public DataTemplate? EntryRowTemplate { get; set; }
+
+	protected override DataTemplate? SelectTemplateCore( object item )
+		=> item is EntryGroupHeader ? GroupHeaderTemplate : EntryRowTemplate;
+
+	protected override DataTemplate? SelectTemplateCore( object item, DependencyObject container )
+		=> SelectTemplateCore( item );
+}
+
+/// <summary>Applies TableView grouping on Windows and builds flattened group lists on non-Windows Uno Desktop.</summary>
+internal static class EntryListGrouping
+{
+	private const string EmptyGroupLabel = "(None)";
+
+	public static void Apply( TableView grid, IList rows, Func<EntryRow, IComparable?>? groupKey )
+	{
+		if( !ReferenceEquals( grid.ItemsSource, rows ) )
+			grid.ItemsSource = rows;
+#if WINDOWS
+		if( groupKey is null )
+		{
+			if( grid.GroupDescriptions.Count > 0 )
+				grid.GroupDescriptions.Clear();
+			return;
+		}
+		if( grid.GroupDescriptions is [ SelectorGroupDescription current ] && ReferenceEquals( current.Selector, groupKey ) )
+		{
+			grid.RefreshGrouping();
+			return;
+		}
+
+		grid.GroupDescriptions.Clear();
+		grid.GroupDescriptions.Add( new SelectorGroupDescription( groupKey, item => item is EntryRow row ? groupKey( row ) : null ) );
+#endif
+	}
+
+	public static List<EntryGroupHeader> BuildGroups(
+		IEnumerable<EntryRow> rows,
+		Func<EntryRow, IComparable?> groupKey,
+		IReadOnlySet<string>? collapsedKeys = null,
+		bool defaultCollapsed = false,
+		IReadOnlySet<string>? expandedKeys = null )
+	{
+		List<(object? Key, string DisplayKey, List<EntryRow> Items)> buckets = [];
+		Dictionary<string, int> byDisplay = new( StringComparer.Ordinal );
+
+		foreach( EntryRow row in rows )
+		{
+			object? raw = groupKey( row );
+			string display = FormatGroupKey( raw );
+			if( !byDisplay.TryGetValue( display, out int index ) )
+			{
+				index = buckets.Count;
+				byDisplay[ display ] = index;
+				buckets.Add( (raw, display, []) );
+			}
+			buckets[ index ].Items.Add( row );
+		}
+
+		buckets.Sort( static ( a, b ) => SafeComparableComparer.Instance.Compare( a.Key, b.Key ) );
+
+		List<EntryGroupHeader> result = new( buckets.Count );
+		foreach( var (key, display, items) in buckets )
+		{
+			bool collapsed = collapsedKeys?.Contains( display ) == true
+				|| ( expandedKeys?.Contains( display ) != true && defaultCollapsed );
+			result.Add( new EntryGroupHeader( key, display, items, isExpanded: !collapsed ) );
+		}
+		return result;
+	}
+
+	public static List<object> FlattenVisible( IReadOnlyList<EntryGroupHeader> groups )
+	{
+		int total = groups.Count;
+		for( int i = 0; i < groups.Count; i++ )
+		{
+			if( groups[ i ].IsExpanded )
+				total += groups[ i ].Items.Count;
+		}
+
+		List<object> flat = new( total );
+		for( int i = 0; i < groups.Count; i++ )
+		{
+			EntryGroupHeader group = groups[ i ];
+			flat.Add( group );
+			if( group.IsExpanded )
+				flat.AddRange( group.Items );
+		}
+		return flat;
+	}
+
+	public static string FormatGroupKey( object? value ) => value switch
+	{
+		null => EmptyGroupLabel,
+		string s when string.IsNullOrWhiteSpace( s ) => EmptyGroupLabel,
+		DateTime dt when dt.Year <= 1 => EmptyGroupLabel,
+		DateTime dt => ( dt.Kind == DateTimeKind.Local ? dt : DateTime.SpecifyKind( dt, DateTimeKind.Utc ).ToLocalTime() )
+			.ToString( "yyyy-MM-dd", CultureInfo.InvariantCulture ),
+		_ => value.ToString() is { Length: > 0 } text ? text : EmptyGroupLabel,
+	};
+
+#if WINDOWS
+	private sealed class SelectorGroupDescription( object selector, Func<object?, object?> valueDelegate )
+		: GroupDescription( null, SortDirection.Ascending, SafeComparableComparer.Instance, valueDelegate )
+	{
+		public object Selector { get; } = selector;
+	}
+#endif
+}

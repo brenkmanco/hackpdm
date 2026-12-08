@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
 
+using HackPDM.Core.Services;
+
 namespace HackPDM.Core.Automation;
 
 /// <summary>One event raised inside the client (a log line, a navigation, a dialog opening, an operation finishing …).</summary>
@@ -7,15 +9,14 @@ namespace HackPDM.Core.Automation;
 /// <param name="Kind">Dotted event kind, e.g. <c>status.log</c>, <c>ui.navigated</c>, <c>dialog.opened</c>.</param>
 public sealed record AutomationEvent( long Sequence, DateTimeOffset Timestamp, string Kind, JsonNode? Payload, string? CallId )
 {
-	public JsonObject ToJson()
-		=> new()
-		{
-			[ "seq" ] = Sequence,
-			[ "time" ] = Timestamp.ToString( "O" ),
-			[ "kind" ] = Kind,
-			[ "callId" ] = CallId,
-			[ "payload" ] = Payload?.DeepClone(),
-		};
+	public JsonObject ToJson() => new()
+	{
+		[ "seq" ] = Sequence,
+		[ "time" ] = Timestamp.ToString( "O" ),
+		[ "kind" ] = Kind,
+		[ "callId" ] = CallId,
+		[ "payload" ] = Payload?.DeepClone(),
+	};
 }
 
 /// <summary>
@@ -46,10 +47,7 @@ public sealed class AutomationEventHub( int capacity = 2000 )
 			subscribers = [ .. _subscribers ];
 		}
 		foreach( Action<AutomationEvent> subscriber in subscribers )
-		{
-			try { subscriber( evt ); }
-			catch { }
-		}
+			AutomationSafe.RunQuiet( () => subscriber( evt ) );
 		return evt;
 	}
 
@@ -58,7 +56,11 @@ public sealed class AutomationEventHub( int capacity = 2000 )
 	{
 		lock( _gate )
 			_subscribers.Add( handler );
-		return new Subscription( this, handler );
+		return new DisposeAction( () =>
+		{
+			lock( _gate )
+				_subscribers.Remove( handler );
+		} );
 	}
 
 	/// <summary>Events with a sequence greater than <paramref name="afterSequence"/>, optionally filtered by kind prefix.</summary>
@@ -74,8 +76,12 @@ public sealed class AutomationEventHub( int capacity = 2000 )
 		}
 	}
 
+	internal List<JsonNode?> PayloadsSince( long afterSequence, int max, string kindPrefix )
+		=> Since( afterSequence, max, kindPrefix ).Select( static e => e.Payload ).ToList();
+
 	/// <summary>Waits for the first event after <paramref name="afterSequence"/> matching <paramref name="predicate"/>.</summary>
-	public async Task<AutomationEvent?> WaitForAsync( long afterSequence, Func<AutomationEvent, bool> predicate, TimeSpan timeout, CancellationToken token = default )
+	public async Task<AutomationEvent?> WaitForAsync(
+		long afterSequence, Func<AutomationEvent, bool> predicate, TimeSpan timeout, CancellationToken token = default )
 	{
 		TaskCompletionSource<AutomationEvent> tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
 		using IDisposable sub = Subscribe( e =>
@@ -83,11 +89,8 @@ public sealed class AutomationEventHub( int capacity = 2000 )
 			if( e.Sequence > afterSequence && predicate( e ) )
 				tcs.TrySetResult( e );
 		} );
-		foreach( AutomationEvent existing in Since( afterSequence, int.MaxValue ) )
-		{
-			if( predicate( existing ) )
-				return existing;
-		}
+		if( Since( afterSequence, int.MaxValue ).FirstOrDefault( predicate ) is { } existing )
+			return existing;
 		using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource( token );
 		cts.CancelAfter( timeout );
 		try
@@ -97,23 +100,6 @@ public sealed class AutomationEventHub( int capacity = 2000 )
 		catch( OperationCanceledException ) when( !token.IsCancellationRequested )
 		{
 			return null;
-		}
-	}
-
-	private void Unsubscribe( Action<AutomationEvent> handler )
-	{
-		lock( _gate )
-			_subscribers.Remove( handler );
-	}
-
-	private sealed class Subscription( AutomationEventHub hub, Action<AutomationEvent> handler ) : IDisposable
-	{
-		private int _disposed;
-
-		public void Dispose()
-		{
-			if( Interlocked.Exchange( ref _disposed, 1 ) == 0 )
-				hub.Unsubscribe( handler );
 		}
 	}
 }

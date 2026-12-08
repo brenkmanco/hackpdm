@@ -1,0 +1,79 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+using HackPDM.Core.Odoo;
+using HackPDM.Core.Queries;
+using HackPDM.Core.Services;
+
+namespace HackPDM.Search;
+
+/// <summary>Pure WinUI-free query building, property filter validation, and status formatting rules for <see cref="SearchOdooViewModel"/>.</summary>
+internal static class SearchRules
+{
+	public static bool TryParseMaxResults( string? raw, out int maxResults )
+		=> int.TryParse( raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out maxResults ) && maxResults > 0;
+
+	public static (bool IsValid, string? ErrorMessage) ValidatePropertyFilter(
+		SearchPropertiesRow? property,
+		OperatorsRow? op,
+		string? rawValue,
+		string? propType )
+	{
+		if( property is null || op is null )
+			return (false, "Select both a Property and a Comparer before adding a filter.");
+
+		string propName = !string.IsNullOrWhiteSpace( property.Name ) ? property.Name : $"#{property.ID}";
+		string trimmed = rawValue?.Trim() ?? string.Empty;
+		return propType switch
+		{
+			"number" when !double.TryParse( trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double num ) || !double.IsFinite( num )
+				=> (false, $"Property '{propName}' requires a valid number."),
+			"yesno" when !TryParseYesNo( trimmed )
+				=> (false, $"Property '{propName}' requires true/false (or yes/no, 1/0)."),
+			"date" when trimmed.Length == 0 || !DateTime.TryParse( trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out _ )
+				=> (false, $"Property '{propName}' requires a valid date."),
+			_ => (true, null),
+		};
+	}
+
+	public static EntrySearchQuery BuildQuery(
+		string? fileName,
+		string? comparerRepr,
+		bool checkedOutMe,
+		bool deletedRemotely,
+		bool localOnly,
+		int maxResults,
+		IReadOnlyList<SearchPropertiesRow> activeProperties )
+		=> new(
+			fileName ?? string.Empty,
+			comparerRepr ?? "=",
+			checkedOutMe,
+			deletedRemotely,
+			localOnly,
+			maxResults,
+			localOnly ? Array.Empty<SearchPropertiesRow>() : new List<SearchPropertiesRow>( activeProperties ) );
+
+	public static string FormatSearchStatusText( Result<List<SearchRow>> result )
+	{
+		if( !result.Ok )
+			return $"Search failed: {result.Error ?? "unknown error"}";
+		return ( result.Value?.Count ?? 0 ) switch
+		{
+			0 => "No matching files found.",
+			1 => "1 file found",
+			int count => $"{count} files found",
+		};
+	}
+
+	public static bool HasSessionOrLookupsChanged(
+		string? previousAccountKey,
+		string currentAccountKey,
+		object? previousLookups,
+		object currentLookups )
+		=> !ReferenceEquals( previousLookups, currentLookups )
+			|| ( previousAccountKey is not null && !string.Equals( previousAccountKey, currentAccountKey, StringComparison.OrdinalIgnoreCase ) );
+
+	private static bool TryParseYesNo( string trimmed )
+		=> trimmed.ToLowerInvariant() is "true" or "yes" or "1" or "false" or "no" or "0";
+}

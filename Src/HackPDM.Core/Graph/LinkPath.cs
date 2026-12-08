@@ -35,24 +35,7 @@ public static class LinkPath
 			return;
 		}
 
-		double x0 = r.FromX, y0 = r.FromY;
-		int bendCount = r.BendPoints.Count;
-		for( int i = 0; i <= bendCount; i++ )
-		{
-			var (x1, y1) = i < bendCount ? r.BendPoints[ i ] : (r.ToX, r.ToY);
-			double dx = x1 - x0;
-			double dy = y1 - y0;
-			if( Math.Abs( dy ) < 0.5 || Math.Abs( dx ) < 0.5 )
-				m.LineTo( x1, y1 );
-			else
-			{
-				double bend = Math.Max( 20, Math.Abs( dx ) * 0.5 );
-				double dir = Math.Sign( dx );
-				m.CubicTo( x0 + dir * bend, y0, x1 - dir * bend, y1, x1, y1 );
-			}
-			x0 = x1;
-			y0 = y1;
-		}
+		WriteRoutedBends( r, m, elbow: false );
 	}
 
 	/// <summary>Orthogonal routed link with rounded bends placed cleanly inside empty column gaps.</summary>
@@ -68,16 +51,28 @@ public static class LinkPath
 			WriteElbowSegment( m, r.FromX, r.FromY, r.ToX, r.ToY, mid );
 			return;
 		}
+		WriteRoutedBends( r, m, elbow: true );
+	}
 
+	private static void WriteRoutedBends( EdgeRoute r, ILinkPathSink m, bool elbow )
+	{
 		double x0 = r.FromX, y0 = r.FromY;
 		int bendCount = r.BendPoints.Count;
 		for( int i = 0; i <= bendCount; i++ )
 		{
-			var (x1, y1) = i < bendCount ? r.BendPoints[ i ] : ( r.ToX, r.ToY );
-			if( Math.Abs( y1 - y0 ) < 0.5 || Math.Abs( x1 - x0 ) < 0.5 )
+			(double x1, double y1) = i < bendCount ? r.BendPoints[ i ] : (r.ToX, r.ToY);
+			double dx = x1 - x0;
+			double dy = y1 - y0;
+			if( Math.Abs( dy ) < 0.5 || Math.Abs( dx ) < 0.5 )
 				m.LineTo( x1, y1 );
+			else if( elbow )
+				WriteElbowSegment( m, x0, y0, x1, y1, x0 + dx / 2 );
 			else
-				WriteElbowSegment( m, x0, y0, x1, y1, x0 + ( x1 - x0 ) / 2 );
+			{
+				double bend = Math.Max( 20, Math.Abs( dx ) * 0.5 );
+				double dir = Math.Sign( dx );
+				m.CubicTo( x0 + dir * bend, y0, x1 - dir * bend, y1, x1, y1 );
+			}
 			x0 = x1;
 			y0 = y1;
 		}

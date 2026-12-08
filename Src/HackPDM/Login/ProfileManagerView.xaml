@@ -3,41 +3,27 @@
 	x:Class="HackPDM.Login.ProfileManagerView"
 	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:controls="using:HackPDM.Controls"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-	xmlns:common="using:HackPDM.Common"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:pp="urn:wyrmpdm:penpot-sync"
-	xmlns:rep="using:HackPDM.Core.Services"
-	xmlns:tv="using:WinUI.TableView"
 	Background="{ThemeResource BackgroundBrush}"
-	mc:Ignorable="d pp">
-	<!--
-		Material look for this screen, built from the Penpot frames "Login — Light" / "— Dark". Elements marked pp:Id
-		are kept in step with those frames by tools/WyrmpdmSync (see design/README.md). The banner's style and text
-		colors follow the message kind (info / success Secondary Container, warnings Tertiary Container, errors Error
-		Container) and are set in ProfileManagerView.xaml.cs from theme brushes, repainted on theme changes.
-	-->
-	<Grid Margin="16" RowSpacing="12">
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="Auto" />
-			<RowDefinition Height="*" />
-			<RowDefinition Height="Auto" />
-		</Grid.RowDefinitions>
+	mc:Ignorable="d">
+	<Page.Resources>
+		<Style x:Key="StatusFilterComboStyle" BasedOn="{StaticResource HackOutlinedComboBoxStyle}" TargetType="ComboBox">
+			<Setter Property="MinWidth" Value="136" />
+		</Style>
+	</Page.Resources>
+
+	<Grid Margin="16" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12">
 
 		<!--  Active profile card  -->
 		<Border
-			pp:Id="login.profile"
 			Grid.Row="0"
 			Padding="16,12"
-			CornerRadius="{StaticResource HackPanelCornerRadius}"
 			Style="{StaticResource HackPaneTintedStyle}">
 			<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
 				<StackPanel VerticalAlignment="Center" Spacing="2">
-					<TextBlock
-						pp:Id="login.profileLabel"
-						Style="{StaticResource HackCaptionStyle}"
-						Text="Active Profile" />
+					<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Active Profile" />
 					<TextBlock
 						Style="{StaticResource TitleMedium}"
 						Text="{x:Bind ViewModel.ConnectionTargetText, Mode=OneWay}"
@@ -45,7 +31,6 @@
 				</StackPanel>
 				<StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
 					<Border
-						pp:Id="login.badge"
 						Padding="12,6"
 						VerticalAlignment="Center"
 						Background="{ThemeResource SecondaryContainerBrush}"
@@ -56,11 +41,10 @@
 							Text="{x:Bind ViewModel.ConnectionBadgeText, Mode=OneWay}" />
 					</Border>
 					<Button
-						pp:Id="login.signOut"
 						VerticalAlignment="Center"
 						Command="{x:Bind ViewModel.LogoutCommand}"
 						Content="Sign Out"
-						IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+						IsEnabled="{x:Bind ViewModel.CanMutateSession, Mode=OneWay}"
 						Style="{StaticResource OutlinedButtonStyle}"
 						Visibility="{x:Bind ViewModel.IsLoggedIn, Mode=OneWay}" />
 				</StackPanel>
@@ -68,10 +52,9 @@
 		</Border>
 
 		<StackPanel Grid.Row="1" Spacing="8">
-			<!--  Result banner (style set in code from the message kind)  -->
+			<!--  Result banner  -->
 			<Border
 				x:Name="ResultBanner"
-				pp:Id="login.banner"
 				Style="{StaticResource HackBannerInfoStyle}"
 				Visibility="{x:Bind ViewModel.HasBanner, Mode=OneWay}">
 				<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
@@ -111,7 +94,6 @@
 			<!--  Sign-in progress  -->
 			<Border
 				Padding="16,12"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
 				Style="{StaticResource HackPaneTintedStyle}"
 				Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}">
 				<StackPanel Spacing="8">
@@ -133,29 +115,15 @@
 		</StackPanel>
 
 		<!--  Status messages pane  -->
-		<Border
-			pp:Id="login.messages"
-			Grid.Row="2"
-			BorderThickness="{StaticResource HackPanelBorderThickness}"
-			CornerRadius="{StaticResource HackPanelCornerRadius}"
-			Style="{StaticResource HackPaneOutlinedStyle}">
-			<Grid>
-				<Grid.RowDefinitions>
-					<RowDefinition Height="Auto" />
-					<RowDefinition Height="*" />
-					<RowDefinition Height="Auto" />
-				</Grid.RowDefinitions>
-
+		<Border Grid.Row="2" Style="{StaticResource HackPaneOutlinedStyle}">
+			<Grid RowDefinitions="Auto,*,Auto">
 				<Grid
 					Grid.Row="0"
 					Margin="16,12,12,8"
 					ColumnDefinitions="*,Auto"
 					ColumnSpacing="12">
 					<StackPanel VerticalAlignment="Center" Spacing="2">
-						<TextBlock
-							pp:Id="login.messagesTitle"
-							Style="{StaticResource HackPaneTitleStyle}"
-							Text="Status Messages" />
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Status Messages" />
 						<TextBlock
 							Style="{StaticResource HackCaptionStyle}"
 							Text="{x:Bind ViewModel.StatusCountsText, Mode=OneWay}"
@@ -163,17 +131,15 @@
 					</StackPanel>
 					<StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
 						<ComboBox
-							MinWidth="136"
 							Header="Area"
 							ItemsSource="{x:Bind ViewModel.CategoryFilterOptions, Mode=OneWay}"
 							SelectedIndex="{x:Bind ViewModel.SelectedCategoryFilterIndex, Mode=TwoWay}"
-							Style="{StaticResource HackOutlinedComboBoxStyle}" />
+							Style="{StaticResource StatusFilterComboStyle}" />
 						<ComboBox
-							MinWidth="136"
 							Header="Level"
 							ItemsSource="{x:Bind ViewModel.LevelFilterOptions, Mode=OneWay}"
 							SelectedIndex="{x:Bind ViewModel.SelectedLevelFilterIndex, Mode=TwoWay}"
-							Style="{StaticResource HackOutlinedComboBoxStyle}" />
+							Style="{StaticResource StatusFilterComboStyle}" />
 						<Button
 							VerticalAlignment="Center"
 							Command="{x:Bind ViewModel.CheckStatusCommand}"
@@ -194,66 +160,12 @@
 				</Grid>
 
 				<Grid Grid.Row="1" Margin="8,0,8,8">
-					<common:EntryTableView
+					<controls:EntryTableView
 						x:Name="ProfileManStatusList"
 						x:Load="{x:Bind IsStatusTableLoaded, Mode=OneWay}"
-						AutoGenerateColumns="False"
-						BorderThickness="0"
-						IsReadOnly="True"
 						ItemsSource="{x:Bind ViewModel.FilteredStatus, Mode=OneWay}"
-						SelectionBatchCompleted="ProfileManStatusList_SelectionBatchCompleted"
-						SelectionChanged="ProfileManStatusList_SelectionChanged"
-						SelectionMode="Single"
-						SelectionUnit="Row"
-						ShowDragRectangle="False">
-						<tv:TableView.Columns>
-							<tv:TableViewTemplateColumn Width="86" Header="Time" SortMemberPath="TimestampText">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:BasicStatusMessage">
-										<TextBlock
-											Padding="4,0"
-											VerticalAlignment="Center"
-											Text="{x:Bind TimestampText}"
-											TextTrimming="CharacterEllipsis" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
-							<tv:TableViewTemplateColumn Width="92" Header="Level" SortMemberPath="Status">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:BasicStatusMessage">
-										<TextBlock
-											Padding="4,0"
-											VerticalAlignment="Center"
-											Text="{x:Bind Status}"
-											TextTrimming="CharacterEllipsis" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
-							<tv:TableViewTemplateColumn Width="118" Header="Area" SortMemberPath="Category">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:BasicStatusMessage">
-										<TextBlock
-											Padding="4,0"
-											VerticalAlignment="Center"
-											Text="{x:Bind Category}"
-											TextTrimming="CharacterEllipsis" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
-							<tv:TableViewTemplateColumn Width="*" Header="Message" SortMemberPath="Message">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:BasicStatusMessage">
-										<TextBlock
-											Padding="4,0"
-											VerticalAlignment="Center"
-											Text="{x:Bind Message}"
-											TextTrimming="CharacterEllipsis"
-											ToolTipService.ToolTip="{x:Bind Message}" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
-						</tv:TableView.Columns>
-					</common:EntryTableView>
+						Loaded="ProfileManStatusList_Loaded"
+						Style="{StaticResource HackReadOnlyEntryTableStyle}" />
 					<StackPanel
 						Padding="20"
 						HorizontalAlignment="Center"
@@ -297,36 +209,26 @@
 		</Border>
 
 		<!--  Actions  -->
-		<Grid Grid.Row="3" ColumnSpacing="8">
-			<Grid.ColumnDefinitions>
-				<ColumnDefinition Width="Auto" />
-				<ColumnDefinition Width="Auto" />
-				<ColumnDefinition Width="*" />
-				<ColumnDefinition Width="Auto" />
-			</Grid.ColumnDefinitions>
-
+		<Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
 			<Button
-				pp:Id="login.configurations"
 				Grid.Column="0"
 				Command="{x:Bind ViewModel.OpenSettingsCommand}"
 				Content="Configurations…"
 				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
 				Style="{StaticResource TextButtonStyle}" />
 			<Button
-				pp:Id="login.test"
 				Grid.Column="1"
 				Command="{x:Bind ViewModel.TestConnectionCommand}"
 				Content="{x:Bind ViewModel.TestConnectionButtonText, Mode=OneWay}"
 				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
 				Style="{StaticResource OutlinedButtonStyle}" />
 			<Button
-				pp:Id="login.signIn"
 				Grid.Column="2"
 				MinWidth="140"
 				HorizontalAlignment="Stretch"
 				Command="{x:Bind ViewModel.LoginCommand}"
 				Content="{x:Bind ViewModel.LoginButtonText, Mode=OneWay}"
-				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+				IsEnabled="{x:Bind ViewModel.CanMutateSession, Mode=OneWay}"
 				Style="{StaticResource FilledButtonStyle}" />
 			<Button
 				Grid.Column="3"

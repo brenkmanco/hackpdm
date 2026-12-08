@@ -42,6 +42,9 @@ public class RowData
 [Bindable( true )]
 public sealed class EntryRow : RowData
 {
+	private FileInfo? _localFile;
+	private bool _localFileChecked;
+
 	public int? Id { get; set; }
 	public string? Type { get; set; }
 	public long? Size { get; set; }
@@ -52,8 +55,9 @@ public sealed class EntryRow : RowData
 	public HpCategory? Category { get; set; }
 	public DateTime? LocalDate { get; set; }
 	public DateTime? RemoteDate { get; set; }
-	private FileInfo? _localFile;
-	private bool _localFileChecked;
+	public int? LatestId { get; set; }
+	public int? LatestReleaseId { get; set; }
+	public RemoteEntryDto? Remote { get; set; }
 
 	public string? FullName
 	{
@@ -61,23 +65,19 @@ public sealed class EntryRow : RowData
 		set
 		{
 			field = value;
-			_localFile = null;
-			_localFileChecked = false;
+			InvalidateLocalFile();
 		}
 	}
-	public int? LatestId { get; set; }
-	public int? LatestReleaseId { get; set; }
+
 	public EntryReprType? ReprType
 	{
 		get;
 		set
 		{
 			field = value;
-			_localFile = null;
-			_localFileChecked = false;
+			InvalidateLocalFile();
 		}
 	}
-	public RemoteEntryDto? Remote { get; set; }
 
 	public FileInfo? LocalFile
 	{
@@ -86,23 +86,29 @@ public sealed class EntryRow : RowData
 			if( _localFileChecked || _localFile is not null )
 				return _localFile;
 			_localFileChecked = true;
-
 			string? path = ReprType switch
 			{
 				EntryReprType.Both or EntryReprType.Remote => PwaPaths.ToAbsolute( FullName ),
 				EntryReprType.Local => FullName,
 				_ => null,
 			};
-
 			FileInfo? file = string.IsNullOrEmpty( path ) ? null : new( path );
-			_localFile = file?.Exists is true ? file : null;
-			return _localFile;
+			return _localFile = file?.Exists is true ? file : null;
 		}
 		set
 		{
 			_localFile = value;
 			_localFileChecked = true;
 		}
+	}
+
+	internal string? ResolveLocalPath()
+		=> ReprType is EntryReprType.Local ? FullName : PwaPaths.ToAbsolute( FullName );
+
+	private void InvalidateLocalFile()
+	{
+		_localFile = null;
+		_localFileChecked = false;
 	}
 }
 
@@ -111,7 +117,8 @@ public static class EntryRowKeys
 {
 	private static readonly Func<EntryRow, IComparable?> NullKey = static _ => null;
 
-	private static readonly FrozenDictionary<string, Func<EntryRow, IComparable?>> SortKeys = new Dictionary<string, Func<EntryRow, IComparable?>>
+	private static readonly FrozenDictionary<string, Func<EntryRow, IComparable?>> SortKeys =
+		new Dictionary<string, Func<EntryRow, IComparable?>>
 	{
 		[ nameof( EntryRow.Name ) ] = static e => e.Name ?? "",
 		[ nameof( EntryRow.Id ) ] = static e => e.Id ?? 0,
@@ -126,7 +133,8 @@ public static class EntryRowKeys
 		[ nameof( EntryRow.FullName ) ] = static e => e.FullName ?? "",
 	}.ToFrozenDictionary();
 
-	private static readonly FrozenDictionary<string, Func<EntryRow, IComparable?>> GroupKeys = new Dictionary<string, Func<EntryRow, IComparable?>>( SortKeys )
+	private static readonly FrozenDictionary<string, Func<EntryRow, IComparable?>> GroupKeys =
+		new Dictionary<string, Func<EntryRow, IComparable?>>( SortKeys )
 	{
 		[ nameof( EntryRow.RemoteDate ) ] = static e => e.RemoteDate?.Date,
 		[ nameof( EntryRow.LocalDate ) ] = static e => e.LocalDate?.Date,
@@ -233,7 +241,6 @@ public sealed class OperatorsRow : RowData
 			OpRepr = OperatorNames.ToOdoo( value );
 		}
 	}
-
 	public string? OpRepr { get; set; }
 }
 

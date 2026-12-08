@@ -4,8 +4,8 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
 using HackPDM.Core.Automation;
+using HackPDM.Infrastructure;
 
 using Microsoft.UI.Xaml;
 
@@ -18,7 +18,11 @@ internal static class UiThread
 		=> RunAsync( () => Task.FromResult( work() ), token );
 
 	public static Task RunAsync( Action work, CancellationToken token = default )
-		=> RunAsync( () => { work(); return Task.FromResult( true ); }, token );
+		=> RunAsync( () =>
+		{
+			work();
+			return Task.FromResult( true );
+		}, token );
 
 	public static Task<T> RunAsync<T>( Func<Task<T>> work, CancellationToken token = default )
 	{
@@ -33,11 +37,7 @@ internal static class UiThread
 		{
 			try
 			{
-				if( token.IsCancellationRequested )
-				{
-					tcs.TrySetCanceled( token );
-					return;
-				}
+				token.ThrowIfCancellationRequested();
 				tcs.TrySetResult( await work() );
 			}
 			catch( OperationCanceledException ) when( token.IsCancellationRequested )
@@ -52,7 +52,7 @@ internal static class UiThread
 		if( !posted )
 		{
 			reg.Dispose();
-			tcs.TrySetException( new AutomationException( AutomationErrorCodes.UiUnavailable, "the UI dispatcher did not accept the work item (shutting down?)" ) );
+			tcs.TrySetException( AutomationException.UiUnavailable( "the UI dispatcher did not accept the work item (shutting down?)" ) );
 		}
 		else
 		{
@@ -102,12 +102,10 @@ internal static class AutomationWindows
 			{
 				lock( Gate )
 					Windows.RemoveAll( w => w.Id == trackId );
-				try { Changed?.Invoke( trackId, window, false ); }
-				catch { }
+				AutomationSafe.RunQuiet( () => Changed?.Invoke( trackId, window, false ) );
 			};
 		}
-		try { Changed?.Invoke( trackId, window, true ); }
-		catch { }
+		AutomationSafe.RunQuiet( () => Changed?.Invoke( trackId, window, true ) );
 		return trackId;
 	}
 
@@ -117,13 +115,13 @@ internal static class AutomationWindows
 		{
 			lock( Gate )
 			{
-				Windows.RemoveAll( w => !w.Window.TryGetTarget( out _ ) );
-				return [ .. Windows.Select( w => ( w.Id, w.Window.TryGetTarget( out Window? win ) ? win : null! ) ).Where( w => w.Item2 is not null ) ];
+				Windows.RemoveAll( static w => !w.Window.TryGetTarget( out _ ) );
+				return [ .. Windows
+					.Select( static w => ( w.Id, w.Window.TryGetTarget( out Window? win ) ? win : null! ) )
+					.Where( static w => w.Item2 is not null ) ];
 			}
 		}
 	}
 
 	public static Window? Find( int id ) => All.FirstOrDefault( w => w.Id == id ).Window;
-
-	public static int? IdOf( Window window ) => All.FirstOrDefault( w => ReferenceEquals( w.Window, window ) ) is { Window: not null } found ? found.Id : null;
 }

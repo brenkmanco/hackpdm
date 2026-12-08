@@ -3,16 +3,17 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
 
 namespace HackPDM.Status;
 
-/// <summary>Reports PDM operation logs, progress, and cancellation directly to <see cref="StatusDialogViewModel"/>.</summary>
+/// <summary>Reports PDM operation logs, progress, and cancellation to <see cref="StatusDialogViewModel"/>.</summary>
 public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDialogViewModel?> status ) : IOperationReporter
 {
-	private readonly object _gate = new();
+	private readonly Lock _gate = new();
 	private readonly List<OperationState> _activeOps = [];
 	private readonly AsyncLocal<OperationState?> _currentOp = new();
 	private readonly AsyncLocal<OperationScope?> _currentScope = new();
@@ -21,14 +22,16 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 	/// <summary>Tracks per-operation cancellation and error state across nested or multi-stage PDM workflows.</summary>
 	public sealed class OperationScope : IDisposable
 	{
+		private const int FlagError = 1;
+		private const int FlagCancelled = 2;
+		private const int FlagCompletionDialog = 4;
+		private const int FlagCancelDialog = 8;
+		private const int FlagDisposed = 16;
+
 		private readonly AsyncLocal<OperationScope?> _slot;
 		private readonly OperationScope? _previous;
 		private readonly Func<StatusDialogViewModel?> _status;
-		private int _hasErrors;
-		private int _wasCancelled;
-		private int _completionDialogShown;
-		private int _cancelDialogShown;
-		private int _disposed;
+		private int _flags;
 
 		internal OperationScope( AsyncLocal<OperationScope?> slot, Func<StatusDialogViewModel?> status )
 		{
@@ -39,189 +42,95 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 			status()?.BeginOuterScope();
 		}
 
-		public bool HasErrors => Volatile.Read( ref _hasErrors ) != 0;
-		public bool WasCancelled => Volatile.Read( ref _wasCancelled ) != 0;
+		public bool HasErrors => ( Volatile.Read( ref _flags ) & FlagError ) != 0;
+		public bool WasCancelled => ( Volatile.Read( ref _flags ) & FlagCancelled ) != 0;
 		public bool CompletedWithoutErrors => !WasCancelled && !HasErrors;
 
-		internal void RecordError() => Interlocked.Exchange( ref _hasErrors, 1 );
-		internal void RecordCancelled() => Interlocked.Exchange( ref _wasCancelled, 1 );
-		internal bool TryClaimCompletionDialog() => Interlocked.Exchange( ref _completionDialogShown, 1 ) == 0;
-		internal bool TryClaimCancelDialog() => Interlocked.Exchange( ref _cancelDialogShown, 1 ) == 0;
+		internal void RecordError() => Interlocked.Or( ref _flags, FlagError );
+		internal void RecordCancelled() => Interlocked.Or( ref _flags, FlagCancelled );
+		internal bool TryClaimCompletionDialog() => TrySetFlag( FlagCompletionDialog );
+		internal bool TryClaimCancelDialog() => TrySetFlag( FlagCancelDialog );
 
 		public void Dispose()
 		{
-			if( Interlocked.Exchange( ref _disposed, 1 ) == 0 )
-			{
-				_slot.Value = _previous;
-				_status()?.EndOuterScope( WasCancelled, HasErrors );
-			}
+			if( !TrySetFlag( FlagDisposed ) )
+				return;
+			_slot.Value = _previous;
+			_status()?.EndOuterScope( WasCancelled, HasErrors );
 		}
+
+		private bool TrySetFlag( int bit ) => ( Interlocked.Or( ref _flags, bit ) & bit ) == 0;
 	}
 
 	private sealed class OperationState( long token, OperationScope? scope, OperationPauseController? pause )
 	{
-		public long Token { get; } = token;
-		public OperationScope? Scope { get; } = scope;
-		public OperationPauseController? Pause { get; } = pause;
-		public Action<OperationPauseState>? PauseHandler { get; set; }
-		public CancellationTokenSource Cts { get; } = new();
-		public CancellationTokenRegistration CancelRegistration { get; set; }
-		public bool SuppressCancelDialog { get; set; }
-		public bool HasCompleted { get; set; }
-		public bool WasCancelled { get; set; }
+		public readonly long Token = token;
+		public readonly OperationScope? Scope = scope;
+		public readonly OperationPauseController? Pause = pause;
+		public readonly CancellationTokenSource Cts = new();
+		public Action<OperationPauseState>? PauseHandler;
+		public CancellationTokenRegistration CancelRegistration;
+		public bool HasCompleted;
+		public bool WasCancelled;
+		public bool IsActive => !HasCompleted && !WasCancelled;
 	}
 
-	/// <summary>Starts a scope that captures errors and cancellations across one or more workflow calls on the current async flow.</summary>
-	public OperationScope BeginTrackingScope() => new( _currentScope, status );
-
-	/// <summary>Raised for every status line an operation logs (on the logging thread); used by automation to stream progress.</summary>
 	public event Action<StatusMessage, string>? Logged;
+	public OperationScope BeginTrackingScope() => new( _currentScope, status );
+	public OperationPauseController? PauseController => _currentOp.Value?.Pause;
+
+	private long? CurrentOpToken => _currentOp.Value?.Token;
 
 	public void Log( StatusMessage statusMessage, string message )
 	{
-		try { Logged?.Invoke( statusMessage, message ); }
+		try
+		{
+			Logged?.Invoke( statusMessage, message );
+		}
 		catch { }
 		if( statusMessage == StatusMessage.ERROR )
-		{
-			OperationState? op = _currentOp.Value;
-			OperationScope? scope = op?.Scope ?? _currentScope.Value;
-			scope?.RecordError();
-		}
+			( _currentOp.Value?.Scope ?? _currentScope.Value )?.RecordError();
 		status()?.AddLog( new BasicStatusMessage { Status = statusMessage, Message = message } );
 	}
 
 	public void ShowWindow() => dialogs.ShowStatusWindow();
-
-	public OperationPauseController? PauseController => _currentOp.Value?.Pause;
-
 	public CancellationTokenSource BeginOperation() => BeginOperation( canPause: false );
 
 	public CancellationTokenSource BeginOperation( bool canPause )
 	{
-		OperationScope? scope = _currentScope.Value;
 		OperationPauseController? pause = canPause ? new OperationPauseController() : null;
 		OperationState op;
-		long token;
 		lock( _gate )
 		{
-			token = ++_nextToken;
-			op = new OperationState( token, scope, pause );
+			long token = ++_nextToken;
+			op = new OperationState( token, _currentScope.Value, pause );
 			if( pause is not null )
 			{
 				op.PauseHandler = state => status()?.SetPauseState( canPause: true, state, token );
 				pause.StateChanged += op.PauseHandler;
 			}
-			op.CancelRegistration = op.Cts.Token.Register( static state =>
+			op.CancelRegistration = op.Cts.Token.Register( static s =>
 			{
-				var (reporter, operation) = ((StatusWindowReporter, OperationState))state!;
+				var (reporter, operation) = ( (StatusWindowReporter, OperationState) )s!;
 				reporter.OnOperationCancelled( operation );
 			}, ( this, op ) );
 			_activeOps.Add( op );
 		}
 		_currentOp.Value = op;
 		StatusDialogViewModel? vm = status();
-		vm?.SetInProcess( true, token );
-		vm?.SetPauseState( canPause, pause?.State ?? OperationPauseState.None, token );
+		vm?.SetInProcess( true, op.Token );
+		SyncPauseState( vm, op );
 		return op.Cts;
 	}
 
 	public void TogglePause()
 	{
-		List<OperationPauseController>? targets = null;
-		lock( _gate )
-		{
-			for( int i = 0; i < _activeOps.Count; i++ )
-			{
-				OperationState op = _activeOps[ i ];
-				if( !op.HasCompleted && !op.WasCancelled && op.Pause is { } pause )
-					( targets ??= [] ).Add( pause );
-			}
-		}
-		if( targets is null )
-			return;
-		for( int i = 0; i < targets.Count; i++ )
-			targets[ i ].TogglePause();
+		foreach( OperationState op in SnapshotOps( static o => o.IsActive && o.Pause is not null ) )
+			op.Pause!.TogglePause();
 	}
 
-	public void Cancel() => CancelCore( silent: false );
-
-	internal void CancelSilent() => CancelCore( silent: true );
-
-	private void CancelCore( bool silent )
-	{
-		List<OperationState>? toCancel = null;
-		lock( _gate )
-		{
-			if( _activeOps.Count == 0 )
-				return;
-			toCancel = new List<OperationState>( _activeOps.Count );
-			for( int i = 0; i < _activeOps.Count; i++ )
-			{
-				OperationState op = _activeOps[ i ];
-				if( op.HasCompleted || op.Cts.IsCancellationRequested )
-					continue;
-				if( silent || toCancel.Count > 0 )
-					op.SuppressCancelDialog = true;
-				toCancel.Add( op );
-			}
-		}
-		if( toCancel is null || toCancel.Count == 0 )
-			return;
-		for( int i = 0; i < toCancel.Count; i++ )
-		{
-			OperationState op = toCancel[ i ];
-			DetachPauseHandler( op );
-			op.Pause?.ResetForCompletion();
-			try { op.Cts.Cancel(); }
-			catch( ObjectDisposedException ) { }
-		}
-	}
-
-	private static void DetachPauseHandler( OperationState op )
-	{
-		if( op.Pause is { } pause && op.PauseHandler is { } handler )
-		{
-			pause.StateChanged -= handler;
-			op.PauseHandler = null;
-		}
-	}
-
-	private void OnOperationCancelled( OperationState op )
-	{
-		OperationState? nextActiveOp = null;
-		lock( _gate )
-		{
-			if( op.HasCompleted || op.WasCancelled )
-				return;
-			op.WasCancelled = true;
-			op.Scope?.RecordCancelled();
-
-			for( int i = _activeOps.Count - 1; i >= 0; i-- )
-			{
-				OperationState other = _activeOps[ i ];
-				if( !other.HasCompleted && !other.WasCancelled )
-				{
-					nextActiveOp = other;
-					break;
-				}
-			}
-		}
-
-		Log( StatusMessage.WARNING, "Operation cancelled" );
-		status()?.RecordCancelled( op.Token );
-		// S3-07: Do not pop a redundant "Cancelled Operation" modal here; PdmWorkflowService calls NotifyAsync("Cancelled ...")
-		UiDispatcher.RunOrPost( () =>
-		{
-			StatusDialogViewModel? vm = status();
-			if( vm is null )
-				return;
-			vm.TryClearInProcess( op.Token );
-			if( nextActiveOp is not null )
-				vm.SetPauseState( nextActiveOp.Pause is not null, nextActiveOp.Pause?.State ?? OperationPauseState.None, nextActiveOp.Token );
-		} );
-	}
-
-	private long? CurrentOpToken => _currentOp.Value?.Token;
+	public void Cancel() => CancelCore();
+	internal void CancelSilent() => CancelCore();
 
 	public void SetTotal( int total ) => status()?.ResetProgress( total, CurrentOpToken );
 	public void Advance( int processed, int skipped = 0 ) => status()?.Advance( processed, skipped, CurrentOpToken );
@@ -238,65 +147,37 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 	public void Complete()
 	{
 		OperationState? op = _currentOp.Value;
-		long? tokenToComplete = null;
-		OperationState? nextActiveOp = null;
-		bool wasCancelled = false;
-		bool hasErrors = false;
-		CancellationTokenRegistration registration = default;
-		OperationState? opToDispose = null;
+		OperationState? nextActiveOp;
+		bool wasCancelled;
+		bool hasErrors;
+		CancellationTokenRegistration registration;
 		lock( _gate )
 		{
-			if( op is null )
-			{
-				if( _activeOps.Count > 0 )
-					op = _activeOps[ ^1 ];
-				else
-					return;
-			}
-			if( op.HasCompleted )
+			op ??= _activeOps.Count > 0 ? _activeOps[ ^1 ] : null;
+			if( op is null || op.HasCompleted )
 				return;
 
 			op.HasCompleted = true;
 			if( op.Cts.IsCancellationRequested && !op.WasCancelled )
-			{
-				op.WasCancelled = true;
-				op.Scope?.RecordCancelled();
-			}
+				MarkCancelledLocked( op );
 			wasCancelled = op.WasCancelled || ( op.Scope?.WasCancelled ?? false );
 			hasErrors = op.Scope?.HasErrors ?? false;
 			registration = op.CancelRegistration;
 			op.CancelRegistration = default;
 			_activeOps.Remove( op );
-			opToDispose = op;
-			tokenToComplete = op.Token;
-
-			for( int i = _activeOps.Count - 1; i >= 0; i-- )
-			{
-				OperationState other = _activeOps[ i ];
-				if( !other.HasCompleted && !other.WasCancelled )
-				{
-					nextActiveOp = other;
-					break;
-				}
-			}
+			nextActiveOp = FindLatestActiveOpLocked();
 		}
-		if( ReferenceEquals( _currentOp.Value, opToDispose ) )
+
+		if( ReferenceEquals( _currentOp.Value, op ) )
 			_currentOp.Value = null;
-		if( opToDispose is not null )
-		{
-			DetachPauseHandler( opToDispose );
-			opToDispose.Pause?.ResetForCompletion();
-		}
+		CleanupPause( op );
 		registration.Dispose();
-		opToDispose?.Cts.Dispose();
+		op.Cts.Dispose();
 
-		if( tokenToComplete is long token )
-		{
-			StatusDialogViewModel? vm = status();
-			vm?.CompleteProgress( token, wasCancelled, hasErrors );
-			if( nextActiveOp is not null )
-				vm?.SetPauseState( nextActiveOp.Pause is not null, nextActiveOp.Pause?.State ?? OperationPauseState.None, nextActiveOp.Token );
-		}
+		StatusDialogViewModel? vm = status();
+		vm?.CompleteProgress( op.Token, wasCancelled, hasErrors );
+		if( nextActiveOp is not null )
+			SyncPauseState( vm, nextActiveOp );
 	}
 
 	public Task NotifyAsync( string message, string caption = "Status" )
@@ -317,12 +198,93 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 		{
 			scope?.RecordError();
 		}
-		else if( message.StartsWith( "Completed!", StringComparison.OrdinalIgnoreCase ) )
+		else if( message.StartsWith( "Completed!", StringComparison.OrdinalIgnoreCase )
+			&& scope is not null
+			&& !scope.TryClaimCompletionDialog() )
 		{
-			// S3-07: Deduplicate consecutive "Completed!" dialogs in multi-phase flows (e.g. CheckoutLatestAsync)
-			if( scope is not null && !scope.TryClaimCompletionDialog() )
-				return Task.CompletedTask;
+			return Task.CompletedTask;
 		}
 		return dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.OK );
 	}
+
+	private void CancelCore()
+	{
+		foreach( OperationState op in SnapshotOps( static o => !o.HasCompleted && !o.Cts.IsCancellationRequested ) )
+		{
+			CleanupPause( op );
+			try
+			{
+				op.Cts.Cancel();
+			}
+			catch( ObjectDisposedException ) { }
+		}
+	}
+
+	private List<OperationState> SnapshotOps( Func<OperationState, bool> predicate )
+	{
+		List<OperationState> matches = [];
+		lock( _gate )
+		{
+			foreach( OperationState op in _activeOps )
+			{
+				if( predicate( op ) )
+					matches.Add( op );
+			}
+		}
+		return matches;
+	}
+
+	private void OnOperationCancelled( OperationState op )
+	{
+		OperationState? nextActiveOp;
+		lock( _gate )
+		{
+			if( !op.IsActive )
+				return;
+			MarkCancelledLocked( op );
+			nextActiveOp = FindLatestActiveOpLocked();
+		}
+
+		Log( StatusMessage.WARNING, "Operation cancelled" );
+		status()?.RecordCancelled( op.Token );
+		UiDispatcher.RunOrPost( () =>
+		{
+			if( status() is not { } vm )
+				return;
+			vm.TryClearInProcess( op.Token );
+			if( nextActiveOp is not null )
+				SyncPauseState( vm, nextActiveOp );
+		} );
+	}
+
+	private static void MarkCancelledLocked( OperationState op )
+	{
+		op.WasCancelled = true;
+		op.Scope?.RecordCancelled();
+	}
+
+	private OperationState? FindLatestActiveOpLocked()
+	{
+		for( int i = _activeOps.Count - 1; i >= 0; i-- )
+		{
+			if( _activeOps[ i ].IsActive )
+				return _activeOps[ i ];
+		}
+		return null;
+	}
+
+	private static void CleanupPause( OperationState op )
+	{
+		if( op.Pause is not { } pause )
+			return;
+		if( op.PauseHandler is { } handler )
+		{
+			pause.StateChanged -= handler;
+			op.PauseHandler = null;
+		}
+		pause.ResetForCompletion();
+	}
+
+	private static void SyncPauseState( StatusDialogViewModel? vm, OperationState op )
+		=> vm?.SetPauseState( op.Pause is not null, op.Pause?.State ?? OperationPauseState.None, op.Token );
 }

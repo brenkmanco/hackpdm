@@ -7,22 +7,25 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
 using HackPDM.Core.Automation;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
 using HackPDM.Shell;
 
 using Microsoft.UI.Xaml;
 
 namespace HackPDM.Automation;
 
-/// <summary>Registers the commands that drive the desktop UI: navigation, panels, the visual tree, dialogs, view models and the file manager.</summary>
+/// <summary>Registers the commands that drive the desktop UI: navigation, panels, visual tree, dialogs, view models and workflows.</summary>
 internal static partial class UiAutomationCommands
 {
 	private const AutomationHints UiRead = AutomationHints.ReadOnly | AutomationHints.RequiresUi;
 	private const AutomationHints UiChange = AutomationHints.ChangesUi | AutomationHints.RequiresUi;
 	private const AutomationHints UiAct = AutomationHints.RequiresUi;
+
+	private static readonly string[] DialogResultValues = [ "OK", "Cancel", "Yes", "No", "Retry", "Abort", "Ignore", "TryAgain", "Continue" ];
+	private static readonly string[] PanelActionValues = [ "show", "close", "toggle", "detach", "dock", "minimal", "full" ];
 
 	private const string DialogsArgDescription =
 		"How dialogs raised while it runs are handled: 'auto_ok' (default; OK-only notices answered, questions shown — answer them with dialogs.respond), "
@@ -39,100 +42,109 @@ internal static partial class UiAutomationCommands
 		RegisterOperations( r );
 	}
 
+	private static void AddUi(
+		this CommandGroup g, string name, string title, string desc, Action<SchemaBuilder>? schema,
+		Func<AutomationArgs, AutomationContext, object?> work, AutomationHints? hints = null )
+		=> g.Add( name, title, desc, schema, ( a, ctx, token ) => UiThread.RunAsync( () => work( a, ctx ), token ), hints );
+
+	private static void AddUi(
+		this CommandGroup g, string name, string title, string desc,
+		Func<AutomationArgs, AutomationContext, object?> work, AutomationHints? hints = null )
+		=> g.AddUi( name, title, desc, null, work, hints );
+
+	private static void AddVm(
+		this CommandGroup g, string name, string title, string desc, Action<SchemaBuilder> extraSchema,
+		Func<LiveViewModel, AutomationArgs, object?> work, AutomationHints? hints = null, string vmDesc = "View model key" )
+		=> g.AddUi( name, title, desc, s => extraSchema( s.Vm( vmDesc ) ),
+			( a, _ ) => work( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a ), hints );
+
+	private static SchemaBuilder UiDialogs( this SchemaBuilder s, bool withEnum = true )
+		=> s.Dialogs( DialogsArgDescription, withEnum );
+
+	private static Task EnsurePageAsync<TView>( NavigatePageMenu page, CancellationToken token )
+		=> UiThread.RunAsync( () =>
+		{
+			if( HackApp.HomePage?.ContentFrame.Content is not TView )
+				AppComposition.Navigation.NavigateTo( page );
+		}, token );
+
 	// ------------------------------------------------------------------ navigation & panels
 
 	private static void RegisterNavigation( AutomationRegistry r )
 	{
-		r.Register(
-			"nav.current",
-			"Current page",
-			"The page shown in the main window, the rail item selected, whether the status/search drawers are open, and all open windows.",
-			null,
-			UiRead,
-			( _, _, token ) => UiThread.RunAsync<object?>( CurrentNav, token ) );
+		CommandGroup nav = r.Group( "nav", UiChange );
 
-		r.Register(
-			"nav.pages",
-			"Available pages",
-			"The pages of the navigation rail: HackFileManager (vault browser), DependencyGraph, ProfileManager (login/profiles), Configuration (Odoo + client settings), Settings (app settings/theme). "
-				+ "File manager and graph require login.",
-			null,
-			UiRead,
-			( _, _ ) => Enum.GetValues<NavigatePageMenu>().Select( p => new
+		nav.AddUi( "current", "Current page",
+			"The page shown in the main window, the rail item selected, whether the status/search drawers are open, and all open windows.",
+			static ( _, _ ) => CurrentNav(), UiRead );
+
+		nav.Add( "pages", "Available pages",
+			"The pages of the navigation rail: HackFileManager (vault browser), DependencyGraph, ProfileManager (login/profiles), Configuration (Odoo + client settings), Settings (app settings/theme). File manager and graph require login.",
+			static ( _, _ ) => Enum.GetValues<NavigatePageMenu>().Select( static p => new
 			{
 				page = p.ToString(),
 				view = HomeView.PageTypeOf( p ).Name,
 				requiresLogin = p is NavigatePageMenu.HackFileManager or NavigatePageMenu.DependencyGraph,
-			} ).ToList() );
+			} ).ToList(), UiRead );
 
-		r.Register(
-			"nav.go",
-			"Navigate to a page",
+		nav.Add( "go", "Navigate to a page",
 			"Shows a page of the main window (like clicking its rail item) and waits until it is displayed. Pages needing login show the 'not signed in' page instead when signed out.",
-			s => s.String( "page", "Page to show", required: true, @enum: Enum.GetNames<NavigatePageMenu>() )
-				.Integer( "timeout_ms", "How long to wait for the page", @default: 10_000, minimum: 0, maximum: 60_000 ),
-			UiChange,
-			async ( a, ctx, token ) =>
+			static s => s.Enum<NavigatePageMenu>( "page", "Page to show", required: true )
+				.TimeoutMs( 10_000, "How long to wait for the page", 0, 60_000 ),
+			static async ( a, _, token ) =>
 			{
-				NavigatePageMenu page = a.Enum<NavigatePageMenu>( "page" ) ?? throw AutomationArgs.Missing( "page" );
+				NavigatePageMenu page = a.RequiredEnum<NavigatePageMenu>( "page" );
 				Type expected = HomeView.PageTypeOf( page );
 				await UiThread.RunAsync( () => AppComposition.Navigation.NavigateTo( page ), token );
 				bool shown = await UiThread.WaitUntilAsync(
-					() => HackApp.HomePage?.ContentFrame.CurrentSourcePageType is { } t && ( t == expected || t == typeof( NotLoggedInView ) ),
-					TimeSpan.FromMilliseconds( a.Int( "timeout_ms", 10_000 ) ),
-					token );
-				object state = await UiThread.RunAsync( CurrentNav, token );
-				return new { requested = page.ToString(), shown, state };
+					() => HackApp.HomePage?.ContentFrame.CurrentSourcePageType is { } t
+						&& ( t == expected || t == typeof( NotLoggedInView ) ),
+					a.TimeSpanMs( "timeout_ms", 10_000 ), token );
+				return new { requested = page.ToString(), shown, state = await UiThread.RunAsync( CurrentNav, token ) };
 			} );
 
-		r.Register(
-			"nav.back",
-			"Go back",
+		nav.Add( "back", "Go back",
 			"Goes back to the previously shown page (the rail's back button).",
-			null,
-			UiChange,
-			( _, _, token ) => UiThread.RunAsync<object?>( async () =>
+			static ( _, _, token ) => UiThread.RunAsync<object?>( async () =>
 			{
-				HomeView home = HackApp.HomePage ?? throw new AutomationException( AutomationErrorCodes.UiUnavailable, "the home page is not loaded" );
+				HomeView home = HackApp.HomePage ?? throw AutomationException.UiUnavailable( "the home page is not loaded" );
 				await home.GoBackAsync();
 				return CurrentNav();
 			}, token ) );
 
-		foreach( (string panel, string title) in (ValueTuple<string, string>[])[ ( "status", "Status Log" ), ( "search", "Search Vault" ) ] )
+		CommandGroup panels = r.Group( "panels", UiChange );
+		foreach( var (panel, title, isStatus) in new[] { ("status", "Status Log", true), ("search", "Search Vault", false) } )
 		{
-			r.Register(
-				$"panels.{panel}",
-				$"{title} panel",
+			panels.Add( panel, $"{title} panel",
 				$"Shows, hides or rearranges the {title} panel: show, close, toggle, detach (own window), dock (drawer in the main window), minimal (compact) or full.",
-				s => s.String( "action", "What to do", required: true, @enum: [ "show", "close", "toggle", "detach", "dock", "minimal", "full" ] ),
-				UiChange,
+				static s => s.String( "action", "What to do", required: true, @enum: PanelActionValues ),
 				async ( a, _, token ) =>
 				{
-					IDialogService d = AppComposition.Dialogs;
 					string action = a.RequiredString( "action" ).ToLowerInvariant();
-					Func<Task> run = ( panel, action ) switch
-					{
-						( "status", "show" ) => () => { d.ShowStatusWindow(); return Task.CompletedTask; },
-						( "status", "close" ) => () => { d.CloseStatusWindow(); return Task.CompletedTask; },
-						( "status", "toggle" ) => () => { d.ToggleStatusWindow(); return Task.CompletedTask; },
-						( "status", "detach" ) => () => d.DetachStatusWindowAsync( token ),
-						( "status", "dock" ) => () => { d.DockStatusWindow(); return Task.CompletedTask; },
-						( "status", "minimal" ) => () => { d.SetStatusMinimalMode( true ); return Task.CompletedTask; },
-						( "status", "full" ) => () => { d.ShowFullStatusWindow(); return Task.CompletedTask; },
-						( "search", "show" ) => () => { d.ShowSearchWindow(); return Task.CompletedTask; },
-						( "search", "close" ) => () => { d.CloseSearchWindow(); return Task.CompletedTask; },
-						( "search", "toggle" ) => () => { d.ToggleSearchWindow(); return Task.CompletedTask; },
-						( "search", "detach" ) => () => d.DetachSearchWindowAsync( token ),
-						( "search", "dock" ) => () => { d.DockSearchWindow(); return Task.CompletedTask; },
-						( "search", "minimal" ) => () => { d.SetSearchMinimalMode( true ); return Task.CompletedTask; },
-						( "search", "full" ) => () => { d.ShowFullSearchWindow(); return Task.CompletedTask; },
-						_ => throw AutomationArgs.Invalid( "action", "show, close, toggle, detach, dock, minimal or full" ),
-					};
-					await UiThread.RunAsync( run, token );
+					await UiThread.RunAsync( () => ExecutePanelActionAsync( isStatus, action, token ), token );
 					await Task.Delay( 250, token );
 					return await UiThread.RunAsync( CurrentNav, token );
 				} );
 		}
+	}
+
+	private static Task ExecutePanelActionAsync( bool isStatus, string action, CancellationToken token )
+	{
+		IDialogService d = AppComposition.Dialogs;
+		if( action == "detach" )
+			return isStatus ? d.DetachStatusWindowAsync( token ) : d.DetachSearchWindowAsync( token );
+		Action act = action switch
+		{
+			"show" => isStatus ? d.ShowStatusWindow : d.ShowSearchWindow,
+			"close" => isStatus ? d.CloseStatusWindow : d.CloseSearchWindow,
+			"toggle" => isStatus ? d.ToggleStatusWindow : d.ToggleSearchWindow,
+			"dock" => isStatus ? d.DockStatusWindow : d.DockSearchWindow,
+			"minimal" => isStatus ? () => d.SetStatusMinimalMode( true ) : () => d.SetSearchMinimalMode( true ),
+			"full" => isStatus ? d.ShowFullStatusWindow : d.ShowFullSearchWindow,
+			_ => throw AutomationArgs.Invalid( "action", "show, close, toggle, detach, dock, minimal or full" ),
+		};
+		act();
+		return Task.CompletedTask;
 	}
 
 	private static object CurrentNav()
@@ -146,409 +158,321 @@ internal static partial class UiAutomationCommands
 			statusDrawerOpen = home?.IsStatusDrawerOpen ?? false,
 			searchDrawerOpen = home?.IsSearchDrawerOpen ?? false,
 			loggedIn = AppComposition.Session.IsLoggedIn,
-			windows = AutomationWindows.All.Select( w => UiInspector.DescribeWindow( w.Id, w.Window ) ).ToList(),
+			windows = AutomationWindows.All.Select( static w => UiInspector.DescribeWindow( w.Id, w.Window ) ).ToList(),
 		};
 	}
 
 	// ------------------------------------------------------------------ visual tree
 
-	private static UiQuery QueryFrom( AutomationArgs a, bool interactiveDefault )
-		=> new(
-			WindowId: a.Int( "window_id" ),
-			RootId: a.String( "root_id" ),
-			InteractiveOnly: a.Bool( "interactive_only", interactiveDefault ),
-			IncludeHidden: a.Bool( "include_hidden", false ),
-			IncludeText: a.Bool( "include_text", true ),
-			MaxDepth: a.Int( "max_depth", 64 ),
-			MaxNodes: a.Int( "max_nodes", 1500 ),
-			Name: a.String( "name" ),
-			Type: a.String( "type" ),
-			Text: a.String( "text" ),
-			AutomationId: a.String( "automation_id" ) );
+	private static UiQuery QueryFrom( AutomationArgs a, bool interactiveDefault ) => new(
+		WindowId: a.Int( "window_id" ),
+		RootId: a.String( "root_id" ),
+		InteractiveOnly: a.Bool( "interactive_only", interactiveDefault ),
+		IncludeHidden: a.Bool( "include_hidden", false ),
+		IncludeText: a.Bool( "include_text", true ),
+		MaxDepth: a.Int( "max_depth", 64 ),
+		MaxNodes: a.Int( "max_nodes", 1500 ),
+		Name: a.String( "name" ),
+		Type: a.String( "type" ),
+		Text: a.String( "text" ),
+		AutomationId: a.String( "automation_id" ) );
 
-	private static void SelectorSchema( SchemaBuilder s )
-		=> s.String( "name", "x:Name of the element (exact, case-insensitive)" )
-			.String( "type", "Control type, e.g. Button, TextBox, ComboBox, CheckBox, ListView, TreeViewItem (base types match too)" )
-			.String( "text", "Substring of the label (automation name, content, header, tooltip) or current text" )
-			.String( "automation_id", "AutomationProperties.AutomationId" )
-			.Integer( "window_id", "Only this window (see nav.current)" )
+	private static SchemaBuilder SelectorSchema( SchemaBuilder s )
+		=> s.Strings(
+				("name", "x:Name of the element (exact, case-insensitive)"),
+				("type", "Control type, e.g. Button, TextBox, ComboBox, CheckBox, ListView, TreeViewItem (base types match too)"),
+				("text", "Substring of the label (automation name, content, header, tooltip) or current text"),
+				("automation_id", "AutomationProperties.AutomationId") )
+			.WindowId( "Only this window (see nav.current)" )
 			.String( "root_id", "Only below this element id" );
 
 	private static void RegisterUiTree( AutomationRegistry r )
 	{
-		r.Register(
-			"ui.snapshot",
-			"Snapshot the UI",
-			"Describes what is on screen. Default: a flat list per window of interactive elements (buttons, text boxes, combo boxes, lists, toggles, tree items) plus visible text, "
-				+ "each with an 'id' to pass to ui.act, its type, x:Name, label, value, available actions, enabled state, bounds and a landmark 'path'. "
-				+ "Use mode='tree' for the nested structure, interactive_only=false for every element, root_id/window_id to narrow it down. Ids stay valid while the element lives.",
-			s =>
-			{
-				s.String( "mode", "flat or tree", @default: "flat", @enum: [ "flat", "tree" ] )
-					.Integer( "window_id", "Only this window" )
-					.String( "root_id", "Start at this element id" )
-					.Boolean( "interactive_only", "Only actionable elements, visible text and named landmarks", @default: true )
-					.Boolean( "include_text", "Include TextBlocks", @default: true )
-					.Boolean( "include_hidden", "Include collapsed elements", @default: false )
-					.Integer( "max_depth", "Maximum depth", @default: 64 )
-					.Integer( "max_nodes", "Maximum elements", @default: 1500, minimum: 1, maximum: 20_000 );
-			},
-			UiRead,
-			( a, _, token ) => UiThread.RunAsync( () => UiInspector.Snapshot( QueryFrom( a, true ), a.String( "mode" ) == "tree" ), token ) );
+		CommandGroup ui = r.Group( "ui", UiRead );
 
-		r.Register(
-			"ui.find",
-			"Find UI elements",
+		ui.AddUi( "snapshot", "Snapshot the UI",
+			"Describes what is on screen. Default: a flat list per window of interactive elements (buttons, text boxes, combo boxes, lists, toggles, tree items) plus visible text, each with an 'id' to pass to ui.act, its type, x:Name, label, value, available actions, enabled state, bounds and a landmark 'path'. Use mode='tree' for the nested structure, interactive_only=false for every element, root_id/window_id to narrow it down. Ids stay valid while the element lives.",
+			static s => s.String( "mode", "flat or tree", @default: "flat", @enum: [ "flat", "tree" ] )
+				.WindowId()
+				.String( "root_id", "Start at this element id" )
+				.Booleans(
+					("interactive_only", "Only actionable elements, visible text and named landmarks", true),
+					("include_text", "Include TextBlocks", true),
+					("include_hidden", "Include collapsed elements", false) )
+				.Integer( "max_depth", "Maximum depth", @default: 64 )
+				.Integer( "max_nodes", "Maximum elements", @default: 1500, minimum: 1, maximum: 20_000 ),
+			static ( a, _ ) => UiInspector.Snapshot( QueryFrom( a, true ), a.String( "mode" ) == "tree" ) );
+
+		ui.AddUi( "find", "Find UI elements",
 			"Finds elements by x:Name, type, label/text or automation id (all optional, combined with AND). Returns their ids, labels, values and actions.",
-			s => { SelectorSchema( s ); s.Boolean( "interactive_only", "Only actionable elements", @default: false ).Boolean( "include_hidden", "Include collapsed elements", @default: false ).Integer( "max", "Maximum matches", @default: 50 ); },
-			UiRead,
-			( a, _, token ) => UiThread.RunAsync( () =>
-			{
-				List<FrameworkElement> found = UiInspector.Find( QueryFrom( a, false ), a.Int( "max", 50 ) );
-				return found.Select( fe => UiInspector.Describe( fe, fe.XamlRoot?.Content ) ).ToList();
-			}, token ) );
+			static s => SelectorSchema( s )
+				.Booleans(
+					("interactive_only", "Only actionable elements", false),
+					("include_hidden", "Include collapsed elements", false) )
+				.Integer( "max", "Maximum matches", @default: 50 ),
+			static ( a, _ ) => UiInspector.Find( QueryFrom( a, false ), a.Int( "max", 50 ) )
+				.Select( static fe => UiInspector.Describe( fe, fe.XamlRoot?.Content ) )
+				.ToList() );
 
-		r.Register(
-			"ui.element",
-			"Inspect an element",
+		ui.AddUi( "element", "Inspect an element",
 			"Full description of one element (by id from ui.snapshot/ui.find), its data context type and its parent chain.",
-			s => s.String( "id", "Element id", required: true ),
-			UiRead,
-			( a, _, token ) => UiThread.RunAsync( () =>
-			{
-				FrameworkElement fe = UiInspector.Resolve( a.RequiredString( "id" ) );
-				JsonObject json = UiInspector.Describe( fe, fe.XamlRoot?.Content );
-				json[ "dataContext" ] = fe.DataContext?.GetType().Name;
-				json[ "dataItem" ] = fe.DataContext is RowData row ? AutomationJson.ToNode( row, AutomationJson.SnapshotLimits.Shallow ) : null;
-				List<string> parents = [];
-				for( DependencyObject? p = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent( fe ); p is not null && parents.Count < 40; p = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent( p ) )
-				{
-					if( p is FrameworkElement pf )
-						parents.Add( pf.Name is { Length: > 0 } n ? $"{pf.GetType().Name}#{n}" : pf.GetType().Name );
-				}
-				json[ "ancestors" ] = new JsonArray( [ .. parents.Select( p => (JsonNode)p ) ] );
-				return json;
-			}, token ) );
+			static s => s.String( "id", "Element id", required: true ),
+			static ( a, _ ) => UiInspector.DescribeWithAncestors( UiInspector.Resolve( a.RequiredString( "id" ) ) ) );
 
-		r.Register(
-			"ui.act",
-			"Act on a UI element",
-			"Performs a user action on an element given by 'id' (from ui.snapshot/ui.find) or by selector (first match): "
-				+ "invoke (click a button/menu/list item), toggle (check box/switch; value true/false or omit to flip), set_text (text/password/search boxes), "
-				+ "set_value (number box/slider), select (combo box/list: value = index, item text, or array for multi-select; tree view: node text), "
-				+ "expand/collapse (expanders, combo drop-downs, tree items), focus, scroll_into_view. "
-				+ "If the action opens a dialog, the call returns at once; see dialogs.list. Prefer vm.invoke when a view-model command exists for the same action.",
-			s =>
+		ui.Add( "act", "Act on a UI element",
+			"Performs a user action on an element given by 'id' (from ui.snapshot/ui.find) or by selector (first match): invoke (click a button/menu/list item), toggle (check box/switch; value true/false or omit to flip), set_text (text/password/search boxes), set_value (number box/slider), select (combo box/list: value = index, item text, or array for multi-select; tree view: node text), expand/collapse (expanders, combo drop-downs, tree items), focus, scroll_into_view. If the action opens a dialog, the call returns at once; see dialogs.list. Prefer vm.invoke when a view-model command exists for the same action.",
+			static s => SelectorSchema( s.String( "id", "Element id" ) )
+				.String( "action", "Action to perform", required: true, @enum: UiInspector.SupportedActions )
+				.Any( "value", "Action value (text, number, boolean, index, item text or array)" )
+				.Integer( "settle_ms", "Wait this long after acting before describing the element again", @default: 150, minimum: 0, maximum: 10_000 ),
+			static async ( a, ctx, token ) =>
 			{
-				s.String( "id", "Element id" );
-				SelectorSchema( s );
-				s.String( "action", "Action to perform", required: true, @enum: [ "invoke", "toggle", "set_text", "set_value", "select", "expand", "collapse", "focus", "scroll_into_view" ] )
-					.Any( "value", "Action value (text, number, boolean, index, item text or array)" )
-					.Integer( "settle_ms", "Wait this long after acting before describing the element again", @default: 150, minimum: 0, maximum: 10_000 );
-			},
-			UiAct,
-			async ( a, ctx, token ) =>
-			{
-				JsonElement value = a.TryGet( "value", out JsonElement v ) ? v : default;
-				JsonObject result = await UiThread.RunAsync( async () =>
+				JsonElement value = a.OptionalJson( "value" );
+				string action = a.RequiredString( "action" );
+				JsonObject result = await UiThread.RunAsync( () =>
 				{
-					FrameworkElement fe = a.String( "id" ) is { Length: > 0 } id
+					FrameworkElement fe = a.NonEmpty( "id" ) is { } id
 						? UiInspector.Resolve( id )
 						: UiInspector.Find( QueryFrom( a, false ) with { IncludeHidden = false }, 1 ).FirstOrDefault()
-							?? throw new AutomationException( AutomationErrorCodes.NotFound, "no element matches the selector" );
-					return await UiInspector.PerformAsync( fe, a.RequiredString( "action" ), value );
+							?? throw AutomationException.NotFound( "no element matches the selector" );
+					return UiInspector.PerformAsync( fe, action, value );
 				}, token );
-				int settle = a.Int( "settle_ms", 150 );
-				if( settle > 0 )
+				if( a.Int( "settle_ms", 150 ) is int settle and > 0 )
 					await Task.Delay( settle, token );
-				ctx.Emit( "ui.acted", new { action = a.RequiredString( "action" ), element = result[ "element" ]?[ "id" ]?.GetValue<string>() } );
+				ctx.Emit( "ui.acted", new { action, element = result[ "element" ]?[ "id" ]?.GetValue<string>() } );
 				return result;
-			} );
+			}, UiAct );
 
-		r.Register(
-			"ui.wait_for",
-			"Wait for an element",
+		ui.Add( "wait_for", "Wait for an element",
 			"Waits until an element matching the selector appears (or disappears with gone=true), e.g. a page finishing loading or a dialog opening.",
-			s => { SelectorSchema( s ); s.Boolean( "gone", "Wait for it to disappear instead", @default: false ).Integer( "timeout_ms", "Maximum wait", @default: 10_000, minimum: 0, maximum: 300_000 ); },
-			UiRead,
-			async ( a, _, token ) =>
+			static s => SelectorSchema( s )
+				.Boolean( "gone", "Wait for it to disappear instead", @default: false )
+				.TimeoutMs( 10_000, "Maximum wait", 0, 300_000 ),
+			static async ( a, _, token ) =>
 			{
 				UiQuery q = QueryFrom( a, false );
 				bool gone = a.Bool( "gone", false );
-				bool met = await UiThread.WaitUntilAsync( () => UiInspector.Find( q, 1 ).Count > 0 != gone, TimeSpan.FromMilliseconds( a.Int( "timeout_ms", 10_000 ) ), token, pollMs: 150 );
-				JsonNode? element = gone || !met ? null : await UiThread.RunAsync( () => (JsonNode)UiInspector.Describe( UiInspector.Find( q, 1 )[ 0 ] ), token );
+				bool met = await UiThread.WaitUntilAsync(
+					() => UiInspector.Find( q, 1 ).Count > 0 != gone,
+					a.TimeSpanMs( "timeout_ms", 10_000 ), token, pollMs: 150 );
+				JsonNode? element = gone || !met
+					? null
+					: await UiThread.RunAsync( () => (JsonNode)UiInspector.Describe( UiInspector.Find( q, 1 )[ 0 ] ), token );
 				return new { met, element };
 			} );
 
-		r.Register(
-			"ui.screenshot",
-			"Screenshot",
+		ui.Add( "screenshot", "Screenshot",
 			"Captures a window (default: the main window) or one element as a PNG. Returns base64 PNG data (when include_data is true) and/or saves it to 'save_path'.",
-			s => s.Integer( "window_id", "Window to capture (default main window)" )
-				.String( "element_id", "Capture only this element" )
-				.String( "save_path", "Also write the PNG to this absolute path" )
+			static s => s.WindowId( "Window to capture (default main window)" )
+				.Strings( ("element_id", "Capture only this element"), ("save_path", "Also write the PNG to this absolute path") )
 				.Boolean( "include_data", "Return the PNG as base64", @default: true ),
-			UiRead,
-			async ( a, _, token ) =>
-			{
-				(byte[] bgra, int w, int h) = await UiThread.RunAsync( async () =>
-				{
-					UIElement target = a.String( "element_id" ) is { Length: > 0 } eid
-						? UiInspector.Resolve( eid )
-						: ( a.Int( "window_id" ) is int wid ? AutomationWindows.Find( wid ) : HackApp.Window )?.Content
-							?? throw new AutomationException( AutomationErrorCodes.NotFound, "no such window" );
-					return await UiInspector.CapturePixelsAsync( target );
-				}, token );
-				byte[] png = await Task.Run( () => Core.Automation.PngEncoder.FromBgra( bgra, w, h ), token );
-				string? saved = null;
-				if( a.String( "save_path" ) is { Length: > 0 } path )
-				{
-					Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( path ) )! );
-					await File.WriteAllBytesAsync( path, png, token );
-					saved = Path.GetFullPath( path );
-				}
-				return new
-				{
-					mimeType = "image/png",
-					width = w,
-					height = h,
-					bytes = png.Length,
-					savedTo = saved,
-					base64 = a.Bool( "include_data", true ) ? Convert.ToBase64String( png ) : null,
-				};
-			} );
+			CaptureScreenshotAsync );
 
-		r.Register(
-			"ui.close_window",
-			"Close a window",
+		ui.AddUi( "close_window", "Close a window",
 			"Closes a secondary window (detached panel, preview window, message box). The main window cannot be closed this way.",
-			s => s.Integer( "window_id", "Window id from nav.current", required: true ),
-			UiChange,
-			( a, _, token ) => UiThread.RunAsync( () =>
+			static s => s.WindowId( "Window id from nav.current", required: true ),
+			static ( a, _ ) =>
 			{
-				Window window = AutomationWindows.Find( a.RequiredInt( "window_id" ) ) ?? throw new AutomationException( AutomationErrorCodes.NotFound, "no such window" );
+				Window window = AutomationWindows.Find( a.RequiredInt( "window_id" ) )
+					?? throw AutomationException.NotFound( "no such window" );
 				if( ReferenceEquals( window, HackApp.Window ) )
-					throw new AutomationException( AutomationErrorCodes.InvalidArguments, "the main window cannot be closed through automation" );
+					throw AutomationException.Invalid( "the main window cannot be closed through automation" );
 				window.Close();
 				return new { closed = true };
-			}, token ) );
+			}, UiChange );
+	}
+
+	private static async Task<object?> CaptureScreenshotAsync( AutomationArgs a, AutomationContext _, CancellationToken token )
+	{
+		(byte[] bgra, int w, int h) = await UiThread.RunAsync( () =>
+		{
+			UIElement target = a.NonEmpty( "element_id" ) is { } eid
+				? UiInspector.Resolve( eid )
+				: ( a.Int( "window_id" ) is int wid ? AutomationWindows.Find( wid ) : HackApp.Window )?.Content
+					?? throw AutomationException.NotFound( "no such window" );
+			return UiInspector.CapturePixelsAsync( target );
+		}, token );
+
+		byte[] png = await Task.Run( () => PngEncoder.FromBgra( bgra, w, h ), token );
+		string? saved = null;
+		if( a.NonEmpty( "save_path" ) is { } path )
+		{
+			Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( path ) )! );
+			await File.WriteAllBytesAsync( path, png, token );
+			saved = Path.GetFullPath( path );
+		}
+		return new
+		{
+			mimeType = "image/png",
+			width = w,
+			height = h,
+			bytes = png.Length,
+			savedTo = saved,
+			base64 = a.Bool( "include_data", true ) ? Convert.ToBase64String( png ) : null,
+		};
 	}
 
 	// ------------------------------------------------------------------ dialogs
 
 	private static void RegisterDialogs( AutomationRegistry r )
 	{
-		r.Register(
-			"dialogs.list",
-			"Open dialogs",
-			"Message boxes currently waiting for an answer: id, caption, message, the buttons offered and the results they give. "
-				+ "An operation that raised one is paused until it is answered with dialogs.respond.",
-			null,
-			UiRead,
-			( _, _ ) => MessageBox.OpenDialogs.Select( DescribeDialog ).ToList() );
+		CommandGroup dialogs = r.Group( "dialogs", UiRead );
 
-		r.Register(
-			"dialogs.respond",
-			"Answer a dialog",
-			"Answers an open message box as if its button were clicked. 'result' is the button: OK, Cancel, Yes, No, Retry, Abort, Ignore, TryAgain, Continue. "
-				+ "Without 'id' the most recently opened dialog is answered.",
-			s => s.Integer( "id", "Dialog id from dialogs.list (default: newest)" )
-				.String( "result", "Button to press", required: true, @enum: [ "OK", "Cancel", "Yes", "No", "Retry", "Abort", "Ignore", "TryAgain", "Continue" ] ),
-			UiAct,
-			( a, _, token ) => UiThread.RunAsync( () =>
+		dialogs.Add( "list", "Open dialogs",
+			"Message boxes currently waiting for an answer: id, caption, message, the buttons offered and the results they give. An operation that raised one is paused until it is answered with dialogs.respond.",
+			static ( _, _ ) => MessageBox.OpenDialogs.Select( DescribeDialog ).ToList() );
+
+		dialogs.AddUi( "respond", "Answer a dialog",
+			"Answers an open message box as if its button were clicked. 'result' is the button: OK, Cancel, Yes, No, Retry, Abort, Ignore, TryAgain, Continue. Without 'id' the most recently opened dialog is answered.",
+			static s => s.Integer( "id", "Dialog id from dialogs.list (default: newest)" )
+				.String( "result", "Button to press", required: true, @enum: DialogResultValues ),
+			static ( a, _ ) =>
 			{
 				IReadOnlyList<MessageBox.OpenDialog> open = MessageBox.OpenDialogs;
 				if( open.Count == 0 )
-					throw new AutomationException( AutomationErrorCodes.NotFound, "no dialog is open" );
+					throw AutomationException.NotFound( "no dialog is open" );
 				MessageBox.OpenDialog dialog = a.Int( "id" ) is int id
-					? open.FirstOrDefault( d => d.Id == id ) ?? throw new AutomationException( AutomationErrorCodes.NotFound, $"no open dialog {id}" )
+					? open.FirstOrDefault( d => d.Id == id ) ?? throw AutomationException.NotFound( $"no open dialog {id}" )
 					: open[ ^1 ];
-				DialogResult result = a.Enum<DialogResult>( "result" ) ?? throw AutomationArgs.Missing( "result" );
+				DialogResult result = a.RequiredEnum<DialogResult>( "result" );
 				IReadOnlyList<DialogResult> allowed = MessageBox.ResultsFor( dialog.Buttons );
 				if( !allowed.Contains( result ) )
-					throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"dialog {dialog.Id} offers {string.Join( ", ", allowed )}, not {result}" );
+				{
+					throw AutomationException.Invalid(
+						$"dialog {dialog.Id} offers {string.Join( ", ", allowed )}, not {result}" );
+				}
 				dialog.Page.RespondForAutomation( result );
 				return new { answered = dialog.Id, result = result.ToString() };
-			}, token ) );
+			}, UiAct );
 	}
 
-	internal static object DescribeDialog( MessageBox.OpenDialog d )
-		=> new
-		{
-			id = d.Id,
-			caption = d.Caption,
-			message = d.Message,
-			buttons = d.Buttons.ToString(),
-			results = MessageBox.ResultsFor( d.Buttons ).Select( x => x.ToString() ).ToList(),
-			openedAt = d.OpenedAt,
-		};
+	internal static object DescribeDialog( MessageBox.OpenDialog d ) => new
+	{
+		id = d.Id,
+		caption = d.Caption,
+		message = d.Message,
+		buttons = d.Buttons.ToString(),
+		results = MessageBox.ResultsFor( d.Buttons ).Select( static x => x.ToString() ).ToList(),
+		openedAt = d.OpenedAt,
+	};
 
-	// ------------------------------------------------------------------ view models
+	// ------------------------------------------------------------------ view models & operations
 
 	private static void RegisterViewModels( AutomationRegistry r )
 	{
-		r.Register(
-			"vm.list",
-			"Live view models",
-			"The view models behind the pages and panels that are open (plus the always-present StatusDialogViewModel and SearchOdooViewModel), "
-				+ "with the commands each exposes. Commands are the same actions as the buttons and context menus. Open a page with nav.go to make its view model live.",
-			null,
-			UiRead,
-			( _, _, token ) => UiThread.RunAsync( () => ViewModelAutomation.Discover().Select( vm =>
+		CommandGroup vm = r.Group( "vm", UiRead );
+
+		vm.AddUi( "list", "Live view models",
+			"The view models behind the pages and panels that are open (plus the always-present StatusDialogViewModel and SearchOdooViewModel), with the commands each exposes. Commands are the same actions as the buttons and context menus. Open a page with nav.go to make its view model live.",
+			static ( _, _ ) => ViewModelAutomation.Discover().Select( static m => new JsonObject
 			{
-				JsonObject d = ViewModelAutomation.Describe( vm, includeValues: false );
-				return new JsonObject
-				{
-					[ "key" ] = vm.Key,
-					[ "page" ] = vm.Page,
-					[ "windowId" ] = vm.WindowId,
-					[ "commands" ] = new JsonArray( [ .. d[ "commands" ]!.AsArray().Select( c => (JsonNode)c![ "name" ]!.GetValue<string>() ) ] ),
-				};
-			} ).ToList(), token ) );
+				[ "key" ] = m.Key,
+				[ "page" ] = m.Page,
+				[ "windowId" ] = m.WindowId,
+				[ "commands" ] = ViewModelAutomation.CommandNames( m ),
+			} ).ToList() );
 
-		r.Register(
-			"vm.describe",
-			"Describe a view model",
+		vm.AddVm( "describe", "Describe a view model",
 			"A view model's commands (with canExecute/isRunning and parameter type), properties (type, writable, current value or item count) and public methods.",
-			s => s.String( "vm", "View model key from vm.list, e.g. HackFileManagerViewModel (the 'ViewModel' suffix may be omitted)", required: true )
-				.Boolean( "values", "Include current property values", @default: true ),
-			UiRead,
-			( a, _, token ) => UiThread.RunAsync( () => ViewModelAutomation.Describe( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.Bool( "values", true ) ), token ) );
+			static s => s.Boolean( "values", "Include current property values", @default: true ),
+			static ( m, a ) => ViewModelAutomation.Describe( m, a.Bool( "values", true ) ),
+			vmDesc: "View model key from vm.list, e.g. HackFileManagerViewModel (the 'ViewModel' suffix may be omitted)" );
 
-		r.Register(
-			"vm.get",
-			"Read a view-model property",
+		vm.AddVm( "get", "Read a view-model property",
 			"Reads one property of a live view model. Collections (Entries, OHistories, OStatus …) are paged with offset/max_items.",
-			s => s.String( "vm", "View model key", required: true )
-				.String( "property", "Property name", required: true )
+			static s => s.String( "property", "Property name", required: true )
 				.Integer( "offset", "First item for collections", @default: 0, minimum: 0 )
 				.Integer( "max_items", "Items for collections", @default: 100, minimum: 1, maximum: 5000 ),
-			UiRead,
-			( a, _, token ) => UiThread.RunAsync( () => ViewModelAutomation.ReadProperty( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "property" ), a.Int( "max_items", 100 ), a.Int( "offset", 0 ) ), token ) );
+			static ( m, a ) => ViewModelAutomation.ReadProperty(
+				m, a.RequiredString( "property" ), a.Int( "max_items", 100 ), a.Int( "offset", 0 ) ) );
 
-		r.Register(
-			"vm.set",
-			"Set a view-model property",
-			"Sets a writable property of a live view model (e.g. a search text, a filter flag, ShowInactive, IsGroupingEnabled, SelectedEntries). "
-				+ "Row-typed values can be given as an id, a name or {id}/{name}; they are looked up in the view model's lists.",
-			s => s.String( "vm", "View model key", required: true )
-				.String( "property", "Property name", required: true )
-				.Any( "value", "New value", required: true ),
-			UiChange,
-			( a, _, token ) => UiThread.RunAsync( () => ViewModelAutomation.SetProperty( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "property" ), a.Required( "value" ) ), token ) );
+		vm.AddVm( "set", "Set a view-model property",
+			"Sets a writable property of a live view model (e.g. a search text, a filter flag, ShowInactive, IsGroupingEnabled, SelectedEntries). Row-typed values can be given as an id, a name or {id}/{name}; they are looked up in the view model's lists.",
+			static s => s.String( "property", "Property name", required: true ).Any( "value", "New value", required: true ),
+			static ( m, a ) => ViewModelAutomation.SetProperty( m, a.RequiredString( "property" ), a.Required( "value" ) ),
+			UiChange );
 
-		r.Register(
-			"vm.invoke",
-			"Run a view-model command",
-			"Executes a command of a live view model — the same code path as the button or menu item — e.g. HackFileManagerViewModel.GetLatestSelectedCommand, "
-				+ "ProfileManagerViewModel.LoginCommand, SearchOdooViewModel.SearchCommand. Waits for async commands unless wait=false. "
-				+ "Returns the command outcome plus any status log lines and dialogs it produced.",
-			s => s.String( "vm", "View model key", required: true )
+		vm.Add( "invoke", "Run a view-model command",
+			"Executes a command of a live view model — the same code path as the button or menu item — e.g. HackFileManagerViewModel.GetLatestSelectedCommand, ProfileManagerViewModel.LoginCommand, SearchOdooViewModel.SearchCommand. Waits for async commands unless wait=false. Returns the command outcome plus any status log lines and dialogs it produced.",
+			static s => s.Vm()
 				.String( "command", "Command name, with or without the 'Command' suffix", required: true )
 				.Any( "parameter", "Command parameter, if it takes one" )
 				.Boolean( "wait", "Wait for an async command to finish", @default: true )
-				.String( "dialogs", DialogsArgDescription, @default: "auto_ok", @enum: [ "auto_ok", "auto_accept", "auto_decline", "show" ] ),
-			UiAct,
-			( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
-			{
-				JsonElement parameter = a.TryGet( "parameter", out JsonElement p ) ? p : default;
-				return ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "command" ), parameter, a.Bool( "wait", true ) );
-			} ) );
+				.UiDialogs(),
+			static ( a, ctx, token ) => InvokeVmCommandInScopeAsync(
+				a, ctx, token, a.RequiredString( "vm" ), a.RequiredString( "command" ),
+				a.OptionalJson( "parameter" ), a.Bool( "wait", true ) ), UiAct );
 
-		r.Register(
-			"vm.call",
-			"Call a view-model method",
-			"Calls a public method of a live view model (see vm.describe 'methods'), e.g. HackFileManagerViewModel.SortEntriesAsync(fieldName, descending). "
-				+ "'args' is an array (positional) or an object (by parameter name). Row-typed arguments can be ids or names.",
-			s => s.String( "vm", "View model key", required: true )
+		vm.Add( "call", "Call a view-model method",
+			"Calls a public method of a live view model (see vm.describe 'methods'), e.g. HackFileManagerViewModel.SortEntriesAsync(fieldName, descending). 'args' is an array (positional) or an object (by parameter name). Row-typed arguments can be ids or names.",
+			static s => s.Vm()
 				.String( "method", "Method name", required: true )
 				.Any( "args", "Arguments: array or object" )
-				.String( "dialogs", DialogsArgDescription, @default: "auto_ok" ),
-			UiAct,
-			( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
-			{
-				JsonElement args = a.TryGet( "args", out JsonElement x ) ? x : default;
-				return ViewModelAutomation.CallMethodAsync( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "method" ), args );
-			} ) );
+				.UiDialogs( withEnum: false ),
+			static ( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () => ViewModelAutomation.CallMethodAsync(
+				ViewModelAutomation.Get( a.RequiredString( "vm" ) ),
+				a.RequiredString( "method" ), a.OptionalJson( "args" ) ) ), UiAct );
 	}
-
-	/// <summary>
-	/// Runs UI work with the requested dialog policy active on the UI thread's async flow, and returns its result with
-	/// the dialogs and status lines it produced.
-	/// </summary>
-	private static async Task<object?> RunInUiScopeAsync( AutomationArgs a, AutomationContext ctx, CancellationToken token, Func<Task<object?>> work )
-	{
-		AutomationDialogMode mode = AutomationDialogScope.TryParseMode( a.String( "dialogs" ), out AutomationDialogMode parsed ) ? parsed : AutomationDialogMode.AutoOk;
-		List<CapturedDialog> dialogs = [];
-		long startSeq = ctx.Registry.Events.LastSequence;
-		object? result = await UiThread.RunAsync( async () =>
-		{
-			// begun on the UI thread so the scope flows into the command's own continuations
-			using IDisposable _ = AutomationDialogScope.Begin( mode, dialogs );
-			return await work();
-		}, token );
-		return new
-		{
-			result,
-			dialogs = dialogs.Select( d => new { d.Caption, d.Message, buttons = d.Buttons.ToString(), autoAnswer = d.AutoAnswer?.ToString() } ).ToList(),
-			openDialogs = MessageBox.OpenDialogs.Select( DescribeDialog ).ToList(),
-			log = ctx.Registry.Events.Since( startSeq, 300, "status.log" ).Select( e => e.Payload ).ToList(),
-		};
-	}
-
-	// ------------------------------------------------------------------ operations
 
 	private static void RegisterOperations( AutomationRegistry r )
 	{
-		r.Register(
-			"operations.cancel",
-			"Cancel the running operation",
+		CommandGroup ops = r.Group( "operations", UiAct );
+
+		ops.AddUi( "cancel", "Cancel the running operation",
 			"Cancels the PDM operation in progress (download, commit, checkout …), like the status panel's Cancel button.",
-			s => s.Boolean( "silent", "Cancel without the confirmation notice", @default: true ),
-			AutomationHints.RequiresUi,
-			( a, _, token ) => UiThread.RunAsync<object?>( () =>
+			static s => s.Boolean( "silent", "Cancel without the confirmation notice", @default: true ),
+			static ( a, _ ) =>
 			{
 				if( a.Bool( "silent", true ) )
 					AppComposition.Reporter.CancelSilent();
 				else
 					AppComposition.Reporter.Cancel();
 				return new { cancelRequested = true };
-			}, token ) );
+			} );
 
-		r.Register(
-			"operations.toggle_pause",
-			"Pause / resume",
+		ops.AddUi( "toggle_pause", "Pause / resume",
 			"Pauses the running PDM operation, or resumes it if paused.",
-			null,
-			AutomationHints.RequiresUi,
-			( _, _, token ) => UiThread.RunAsync<object?>( () =>
+			static ( _, _ ) =>
 			{
 				AppComposition.Reporter.TogglePause();
 				return new { toggled = true };
-			}, token ) );
+			} );
 
-		r.Register(
-			"operations.status",
-			"Operation progress",
+		ops.AddUi( "status", "Operation progress",
 			"Progress of the current/last PDM operation as the status panel shows it (counts, bytes, rates, pause state) and the latest log lines.",
-			s => s.Integer( "lines", "Recent log lines", @default: 30, minimum: 0, maximum: 1000 ),
-			UiRead,
-			( a, ctx, token ) => UiThread.RunAsync<object?>( () =>
+			static s => s.Integer( "lines", "Recent log lines", @default: 30, minimum: 0, maximum: 1000 ),
+			static ( a, ctx ) => new
 			{
-				JsonObject vm = ViewModelAutomation.Describe( ViewModelAutomation.Get( "StatusDialogViewModel" ), includeValues: true );
-				JsonObject props = [];
-				foreach( JsonNode? p in vm[ "properties" ]!.AsArray() )
-				{
-					if( p?[ "value" ] is { } v && p[ "name" ]?.GetValue<string>() is { } n )
-						props[ n ] = v.DeepClone();
-				}
-				int lines = a.Int( "lines", 30 );
-				return (object)new
-				{
-					state = props,
-					log = ctx.Registry.Events.Since( Math.Max( 0, ctx.Registry.Events.LastSequence - 5000 ), int.MaxValue, "status.log" ).TakeLast( lines ).Select( e => e.Payload ).ToList(),
-					openDialogs = MessageBox.OpenDialogs.Select( DescribeDialog ).ToList(),
-				};
-			}, token ) );
+				state = ViewModelAutomation.ReadScalarValues( ViewModelAutomation.Get( "StatusDialogViewModel" ) ),
+				log = ctx.Registry.Events
+					.PayloadsSince( Math.Max( 0, ctx.Registry.Events.LastSequence - 5000 ), int.MaxValue, "status.log" )
+					.TakeLast( a.Int( "lines", 30 ) )
+					.ToList(),
+				openDialogs = MessageBox.OpenDialogs.Select( DescribeDialog ).ToList(),
+			}, UiRead );
+	}
+
+	private static Task<object?> InvokeVmCommandInScopeAsync(
+		AutomationArgs a, AutomationContext ctx, CancellationToken token,
+		string vmKey, string command, JsonElement parameter = default, bool wait = true )
+		=> RunInUiScopeAsync( a, ctx, token, () =>
+			ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( vmKey ), command, parameter, wait ) );
+
+	private static async Task<object?> RunInUiScopeAsync(
+		AutomationArgs a, AutomationContext ctx, CancellationToken token, Func<Task<object?>> work )
+	{
+		DialogCaptureRun capture = new( a, ctx.Registry.Events, maxLog: 300 );
+		object? result = await UiThread.RunAsync( async () =>
+		{
+			using IDisposable _ = capture.Begin();
+			return await work();
+		}, token );
+		return new
+		{
+			result,
+			dialogs = capture.DialogSummaries(),
+			openDialogs = MessageBox.OpenDialogs.Select( DescribeDialog ).ToList(),
+			log = capture.StatusLog(),
+		};
 	}
 }
