@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import atexit
+from contextlib import suppress
 from pathlib import Path
 import shutil
 import signal
 import subprocess
 import threading
 import time
-from typing import Sequence
+from typing import Any, Sequence
 import urllib.error
 import urllib.request
 from uuid import uuid4
@@ -22,6 +23,7 @@ from tests.e2e.harness.config import (
 
 
 ADDONS_PATH_ARG = "--addons-path=/usr/lib/python3/dist-packages/odoo/addons,/mnt/extra-addons"
+_MANAGED_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
 class DockerStackError(RuntimeError):
@@ -56,8 +58,7 @@ class EphemeralOdooStack:
         self._started = False
         self._cleaned = False
         self._atexit_registered = False
-        self._prev_sigint = None
-        self._prev_sigterm = None
+        self._prev_signals: dict[int, Any] = {}
         self._lock = threading.Lock()
 
     def _assert_safe_names(self) -> None:
@@ -87,6 +88,15 @@ class EphemeralOdooStack:
     def _addon_mount_spec(self) -> str:
         return f"{self.addon_host_dir}:/mnt/extra-addons/hackpdm:ro"
 
+    def _odoo_container_base_args(self) -> list[str]:
+        return [
+            "--network", self.net_name,
+            "-e", f"HOST={self.pg_name}",
+            "-e", "USER=odoo",
+            "-e", "PASSWORD=odoo",
+            "-v", self._addon_mount_spec,
+        ]
+
     def _run_docker(
         self,
         args: Sequence[str],
@@ -99,11 +109,7 @@ class EphemeralOdooStack:
         cmd = ["docker", *args]
         try:
             proc = subprocess.run(
-                cmd,
-                text=True,
-                capture_output=capture_output,
-                timeout=timeout,
-                check=False,
+                cmd, text=True, capture_output=capture_output, timeout=timeout, check=False
             )
         except subprocess.TimeoutExpired as exc:
             raise DockerStackError(f"Docker command timed out after {timeout}s: {' '.join(cmd)}") from exc
@@ -117,18 +123,11 @@ class EphemeralOdooStack:
     def ensure_images(self) -> None:
         """Verify Docker daemon reachability and ensure Odoo/Postgres images exist."""
         self._run_docker(["info"], timeout=15.0)
-        inspect_odoo = self._run_docker(
-            ["image", "inspect", self.config.odoo_image], check=False, timeout=15.0
-        )
+        inspect_odoo = self._run_docker(["image", "inspect", self.config.odoo_image], check=False, timeout=15.0)
         if inspect_odoo.returncode != 0 or self.config.build_odoo_image:
             dockerfile_dir = self.config.repo_root / "Odoo" / "ci"
-            self._run_docker(
-                ["build", "-t", self.config.odoo_image, str(dockerfile_dir)],
-                timeout=600.0,
-            )
-        inspect_pg = self._run_docker(
-            ["image", "inspect", self.config.pg_image], check=False, timeout=15.0
-        )
+            self._run_docker(["build", "-t", self.config.odoo_image, str(dockerfile_dir)], timeout=600.0)
+        inspect_pg = self._run_docker(["image", "inspect", self.config.pg_image], check=False, timeout=15.0)
         if inspect_pg.returncode != 0:
             self._run_docker(["pull", self.config.pg_image], timeout=300.0)
 
@@ -137,22 +136,17 @@ class EphemeralOdooStack:
             atexit.register(self._atexit_cleanup)
             self._atexit_registered = True
         if threading.current_thread() is threading.main_thread():
-            if self._prev_sigint is None:
-                self._prev_sigint = signal.getsignal(signal.SIGINT)
-                signal.signal(signal.SIGINT, self._handle_signal)
-            if self._prev_sigterm is None:
-                self._prev_sigterm = signal.getsignal(signal.SIGTERM)
-                signal.signal(signal.SIGTERM, self._handle_signal)
+            for sig in _MANAGED_SIGNALS:
+                if sig not in self._prev_signals:
+                    self._prev_signals[sig] = signal.getsignal(sig)
+                    signal.signal(sig, self._handle_signal)
 
     def _restore_signal_handlers(self) -> None:
         if threading.current_thread() is not threading.main_thread():
             return
-        if self._prev_sigint is not None:
-            signal.signal(signal.SIGINT, self._prev_sigint)
-            self._prev_sigint = None
-        if self._prev_sigterm is not None:
-            signal.signal(signal.SIGTERM, self._prev_sigterm)
-            self._prev_sigterm = None
+        for sig, prev in list(self._prev_signals.items()):
+            signal.signal(sig, prev)
+            self._prev_signals.pop(sig, None)
 
     def _atexit_cleanup(self) -> None:
         if not self.config.keep_stack and not self._cleaned:
@@ -160,16 +154,54 @@ class EphemeralOdooStack:
 
     def _handle_signal(self, signum: int, frame) -> None:
         if not self.config.keep_stack:
-            try:
+            with suppress(Exception):
                 self.stop()
-            except Exception:
-                pass
-        prev = self._prev_sigint if signum == signal.SIGINT else self._prev_sigterm
+        prev = self._prev_signals.get(signum)
         self._restore_signal_handlers()
         if callable(prev):
             prev(signum, frame)
         elif prev == signal.SIG_DFL:
             raise KeyboardInterrupt if signum == signal.SIGINT else SystemExit(128 + signum)
+
+    def _start_postgres(self) -> None:
+        self._run_docker(
+            [
+                "run", "-d", "--name", self.pg_name, "--network", self.net_name,
+                "-e", "POSTGRES_USER=odoo", "-e", "POSTGRES_PASSWORD=odoo", "-e", "POSTGRES_DB=postgres",
+                self.config.pg_image,
+            ],
+            timeout=60.0,
+        )
+        self._wait_postgres_ready(timeout=60.0)
+
+    def _init_odoo_db(self) -> None:
+        init_log = self.config.artifacts_dir / "odoo-init.log"
+        init_proc = self.run_odoo_cli(
+            ["-d", self.config.db_name, "-i", "hackpdm", "--without-demo=all", "--stop-after-init"],
+            log_path=init_log,
+            timeout=240.0,
+        )
+        if init_proc.returncode != 0:
+            tail = "\n".join(init_proc.stdout.splitlines()[-60:])
+            raise DockerStackError(
+                f"Odoo DB initialization failed (rc={init_proc.returncode}). Log: {init_log}\n{tail}"
+            )
+        module_state = self.exec_psql("SELECT state FROM ir_module_module WHERE name = 'hackpdm';").strip()
+        if module_state != "installed":
+            raise DockerStackError(f"Expected hackpdm module state 'installed', got {module_state!r}.")
+
+    def _start_odoo_server(self) -> None:
+        self._run_docker(
+            [
+                "run", "-d", "--name", self.odoo_name,
+                "-p", f"127.0.0.1:{self.config.odoo_port}:8069",
+                *self._odoo_container_base_args(),
+                self.config.odoo_image, "odoo",
+                "-d", self.config.db_name, f"--db-filter=^{self.config.db_name}$",
+                "--without-demo=all", ADDONS_PATH_ARG,
+            ],
+            timeout=60.0,
+        )
 
     def start(self, wait_timeout: float = 120.0) -> "EphemeralOdooStack":
         """Create isolated network, start Postgres 15, initialize hackpdm DB, start Odoo 16."""
@@ -183,92 +215,12 @@ class EphemeralOdooStack:
         self._cleaned = False
 
         try:
-            # Remove any stale resources sharing the exact same run_tag.
             self._remove_containers_and_network()
-
-            # 1. Create dedicated bridge network.
             self._run_docker(["network", "create", self.net_name], timeout=30.0)
             self._started = True
-
-            # 2. Start PostgreSQL 15 WITHOUT publishing port 5432 to host.
-            self._run_docker(
-                [
-                    "run",
-                    "-d",
-                    "--name",
-                    self.pg_name,
-                    "--network",
-                    self.net_name,
-                    "-e",
-                    "POSTGRES_USER=odoo",
-                    "-e",
-                    "POSTGRES_PASSWORD=odoo",
-                    "-e",
-                    "POSTGRES_DB=postgres",
-                    self.config.pg_image,
-                ],
-                timeout=60.0,
-            )
-            self._wait_postgres_ready(timeout=60.0)
-
-            # 3. Initialize database with hackpdm addon (--without-demo=all).
-            init_log = self.config.artifacts_dir / "odoo-init.log"
-            init_proc = self.run_odoo_cli(
-                [
-                    "-d",
-                    self.config.db_name,
-                    "-i",
-                    "hackpdm",
-                    "--without-demo=all",
-                    "--stop-after-init",
-                ],
-                log_path=init_log,
-                timeout=240.0,
-            )
-            if init_proc.returncode != 0:
-                tail = "\n".join(init_proc.stdout.splitlines()[-60:])
-                raise DockerStackError(
-                    f"Odoo DB initialization failed (rc={init_proc.returncode}). Log: {init_log}\n{tail}"
-                )
-
-            module_state = self.exec_psql(
-                "SELECT state FROM ir_module_module WHERE name = 'hackpdm';"
-            ).strip()
-            if module_state != "installed":
-                raise DockerStackError(
-                    f"Expected hackpdm module state 'installed', got {module_state!r}."
-                )
-
-            # 4. Start Odoo server bound ONLY to 127.0.0.1:<odoo_port>:8069.
-            self._run_docker(
-                [
-                    "run",
-                    "-d",
-                    "--name",
-                    self.odoo_name,
-                    "--network",
-                    self.net_name,
-                    "-p",
-                    f"127.0.0.1:{self.config.odoo_port}:8069",
-                    "-e",
-                    f"HOST={self.pg_name}",
-                    "-e",
-                    "USER=odoo",
-                    "-e",
-                    "PASSWORD=odoo",
-                    "-v",
-                    self._addon_mount_spec,
-                    self.config.odoo_image,
-                    "odoo",
-                    "-d",
-                    self.config.db_name,
-                    f"--db-filter=^{self.config.db_name}$",
-                    "--without-demo=all",
-                    ADDONS_PATH_ARG,
-                ],
-                timeout=60.0,
-            )
-
+            self._start_postgres()
+            self._init_odoo_db()
+            self._start_odoo_server()
             self.wait_ready(timeout=wait_timeout)
             return self
         except Exception:
@@ -280,11 +232,7 @@ class EphemeralOdooStack:
         deadline = time.monotonic() + timeout
         last_err = ""
         while time.monotonic() < deadline:
-            proc = self._run_docker(
-                ["exec", self.pg_name, "pg_isready", "-U", "odoo"],
-                check=False,
-                timeout=10.0,
-            )
+            proc = self._run_docker(["exec", self.pg_name, "pg_isready", "-U", "odoo"], check=False, timeout=10.0)
             if proc.returncode == 0:
                 return
             last_err = proc.stderr or proc.stdout
@@ -298,13 +246,12 @@ class EphemeralOdooStack:
         last_error: str | None = None
         while time.monotonic() < deadline:
             if not self.is_running():
-                logs = self._read_odoo_logs(tail=80)
                 raise DockerStackError(
-                    f"Odoo container {self.odoo_name} exited prematurely while waiting for readiness.\n{logs}"
+                    f"Odoo container {self.odoo_name} exited prematurely while waiting for readiness.\n"
+                    f"{self._read_odoo_logs(tail=80)}"
                 )
             try:
-                req = urllib.request.Request(health_url, method="GET")
-                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                with urllib.request.urlopen(urllib.request.Request(health_url, method="GET"), timeout=5.0) as resp:
                     if resp.status == 200:
                         return
                     last_error = f"HTTP {resp.status}"
@@ -312,25 +259,20 @@ class EphemeralOdooStack:
                 last_error = str(exc)
             time.sleep(1.0)
 
-        logs = self._read_odoo_logs(tail=80)
         raise DockerStackError(
             f"Odoo did not become healthy at {health_url} within {timeout}s (last error: {last_error}).\n"
-            f"Container logs tail:\n{logs}"
+            f"Container logs tail:\n{self._read_odoo_logs(tail=80)}"
         )
 
-    def _read_odoo_logs(self, tail: int = 100) -> str:
-        proc = self._run_docker(
-            ["logs", "--tail", str(tail), self.odoo_name],
-            check=False,
-            timeout=15.0,
-        )
+    def _read_odoo_logs(self, tail: int | None = 100) -> str:
+        args = ["logs", *(["--tail", str(tail)] if tail is not None else []), self.odoo_name]
+        proc = self._run_docker(args, check=False, timeout=30.0 if tail is None else 15.0)
         return (proc.stdout or "") + (proc.stderr or "")
 
     def exec_psql(self, sql: str, db: str | None = None) -> str:
         """Execute SQL inside the ephemeral Postgres container via docker exec."""
-        target_db = db or self.config.db_name
         proc = self._run_docker(
-            ["exec", self.pg_name, "psql", "-U", "odoo", "-d", target_db, "-tAc", sql],
+            ["exec", self.pg_name, "psql", "-U", "odoo", "-d", db or self.config.db_name, "-tAc", sql],
             timeout=30.0,
         )
         return proc.stdout
@@ -343,34 +285,12 @@ class EphemeralOdooStack:
     ) -> subprocess.CompletedProcess[str]:
         """Run a one-off Odoo CLI command against the ephemeral Postgres container."""
         self._assert_safe_names()
-        cmd = [
-            "docker",
-            "run",
-            "--rm",
-            "--network",
-            self.net_name,
-            "-e",
-            f"HOST={self.pg_name}",
-            "-e",
-            "USER=odoo",
-            "-e",
-            "PASSWORD=odoo",
-            "-v",
-            self._addon_mount_spec,
-            self.config.odoo_image,
-            "odoo",
-            *args,
-        ]
+        cmd = ["docker", "run", "--rm", *self._odoo_container_base_args(), self.config.odoo_image, "odoo", *args]
         if ADDONS_PATH_ARG not in args and not any(a.startswith("--addons-path") for a in args):
             cmd.append(ADDONS_PATH_ARG)
 
         proc = subprocess.run(
-            cmd,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=timeout,
-            check=False,
+            cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=False
         )
         if log_path is not None:
             log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -380,9 +300,7 @@ class EphemeralOdooStack:
     def is_running(self) -> bool:
         """Return True if the ephemeral Odoo container is currently running."""
         proc = self._run_docker(
-            ["inspect", "-f", "{{.State.Running}}", self.odoo_name],
-            check=False,
-            timeout=10.0,
+            ["inspect", "-f", "{{.State.Running}}", self.odoo_name], check=False, timeout=10.0
         )
         return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
 
@@ -399,18 +317,11 @@ class EphemeralOdooStack:
             self._cleaned = True
             try:
                 if self._started and self.config.artifacts_dir is not None:
-                    try:
+                    with suppress(Exception):
                         self.config.artifacts_dir.mkdir(parents=True, exist_ok=True)
-                        logs_proc = self._run_docker(
-                            ["logs", self.odoo_name], check=False, timeout=30.0
-                        )
-                        combined = (logs_proc.stdout or "") + (logs_proc.stderr or "")
+                        combined = self._read_odoo_logs(tail=None)
                         if combined:
-                            (self.config.artifacts_dir / "odoo-server.log").write_text(
-                                combined, encoding="utf-8"
-                            )
-                    except Exception:
-                        pass
+                            (self.config.artifacts_dir / "odoo-server.log").write_text(combined, encoding="utf-8")
                 self._remove_containers_and_network()
             finally:
                 self._restore_signal_handlers()

@@ -4,48 +4,45 @@ from __future__ import annotations
 
 import atexit
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
-import struct
-import subprocess
 import sys
-import time
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 import unittest
 from urllib.parse import urlparse
-from uuid import uuid4
-import zlib
 
 from tests.e2e.harness.client_driver import (
     AutomationBridgeClient,
     AutomationCommandError,
     DesktopClientProcess,
+    ResponsivenessMetrics,
     ShutdownMetrics,
+    wait_until,
 )
 from tests.e2e.harness.config import E2EConfig
 from tests.e2e.harness.docker_stack import EphemeralOdooStack
-from tests.e2e.harness.odoo_rpc import AuthenticatedSession, OdooJsonRpcClient
-from tests.e2e.harness.seed_e2e import SeededUser, SeededVault, seed_vault
+from tests.e2e.harness.odoo_rpc import AuthenticatedSession, OdooJsonRpcClient, b64_encode
+from tests.e2e.harness.seed_e2e import (
+    TINY_PNG_B64,
+    TINY_PNG_BYTES,
+    SeededUser,
+    SeededVault,
+    approve_release_review,
+    create_entry_with_version,
+    safe_permanent_delete,
+    safe_unlink,
+    seed_vault,
+    temporary_hp_settings,
+    unique_name,
+)
 
-
-def _make_1x1_png() -> bytes:
-    def _chunk(tag: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
-
-    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    idat = zlib.compress(b"\x00\xff\x00\x00")
-    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
-
-
-TINY_PNG_BYTES = _make_1x1_png()
-TINY_PNG_B64 = base64.b64encode(TINY_PNG_BYTES).decode("ascii")
 
 KITBOT_SUBDIR = Path("support_files") / "KitBot FRC 2026_SW2026"
 KITBOT_SCREW_ASSY = (
@@ -71,14 +68,7 @@ class E2EContext:
     stack: EphemeralOdooStack | None = None
 
     def user_for(self, role: str) -> SeededUser:
-        mapping = {
-            "viewer": self.vault.viewer,
-            "engineer": self.vault.engineer,
-            "engineer2": self.vault.engineer2,
-            "pdm_admin": self.vault.pdm_admin,
-            "sys_admin": self.vault.sys_admin,
-        }
-        return mapping[role]
+        return getattr(self.vault, role)
 
     def session_for(self, role: str) -> AuthenticatedSession:
         if role == "admin":
@@ -106,28 +96,19 @@ def get_e2e_context() -> E2EContext:
         atexit.register(stack.stop)
 
     parsed = urlparse(config.odoo_url)
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or config.odoo_port
-
     rpc_client = OdooJsonRpcClient(config.odoo_url, config.db_name, timeout=60.0)
     admin_sess = rpc_client.authenticate(config.admin_login, config.admin_password)
-    vault = seed_vault(admin_sess)
-
     ctx = E2EContext(
         config=config,
         rpc_client=rpc_client,
         admin=admin_sess,
-        vault=vault,
-        odoo_host=host,
-        odoo_port=port,
+        vault=seed_vault(admin_sess),
+        odoo_host=parsed.hostname or "127.0.0.1",
+        odoo_port=parsed.port or config.odoo_port,
         stack=stack,
     )
     _CONTEXT_CACHE[cache_key] = ctx
     return ctx
-
-
-def unique_name(prefix: str, ext: str = "") -> str:
-    return f"{prefix}_{uuid4().hex[:8]}{ext}"
 
 
 def sha1_of_bytes(data: bytes) -> str:
@@ -137,33 +118,38 @@ def sha1_of_bytes(data: bytes) -> str:
 def sha1_of_file(path: Path) -> str:
     h = hashlib.sha1()
     with open(path, "rb") as fh:
-        while True:
-            chunk = fh.read(1024 * 1024)
-            if not chunk:
-                break
+        while chunk := fh.read(1024 * 1024):
             h.update(chunk)
     return h.hexdigest()
 
 
-def wait_until(
-    predicate: Callable[[], Any],
-    timeout: float = 15.0,
-    interval: float = 0.15,
-    desc: str = "condition",
-) -> Any:
-    deadline = time.monotonic() + timeout
-    last_exc: Exception | None = None
-    while time.monotonic() < deadline:
-        try:
-            val = predicate()
-            if val:
-                return val
-        except Exception as exc:
-            last_exc = exc
-        time.sleep(interval)
-    if last_exc is not None:
-        raise TimeoutError(f"Timed out after {timeout:.1f}s waiting for {desc}; last error: {last_exc}")
-    raise TimeoutError(f"Timed out after {timeout:.1f}s waiting for {desc}.")
+def attempt_login(
+    bridge: AutomationBridgeClient,
+    ctx: E2EContext,
+    client_proc: DesktopClientProcess,
+    user: SeededUser,
+    *,
+    vault_dir: Path | None = None,
+    timeout: float = 60.0,
+    include_timeout_ms: bool = False,
+    **overrides: Any,
+) -> dict[str, Any]:
+    target_vault = vault_dir or client_proc.vault_dir
+    target_vault.mkdir(parents=True, exist_ok=True)
+    params: dict[str, Any] = {
+        "address": ctx.odoo_host,
+        "port": str(ctx.odoo_port),
+        "https": False,
+        "database": ctx.config.db_name,
+        "user": user.login,
+        "password": user.password,
+        "vault_path": str(target_vault),
+        "dialogs": "auto_ok",
+        **overrides,
+    }
+    if include_timeout_ms:
+        params.setdefault("timeout_ms", int(timeout * 1000))
+    return bridge.call("session.login", params, timeout=timeout + 10.0)
 
 
 def login_bridge(
@@ -174,22 +160,8 @@ def login_bridge(
     vault_dir: Path | None = None,
     timeout: float = 90.0,
 ) -> dict[str, Any]:
-    target_vault = vault_dir or client_proc.vault_dir
-    target_vault.mkdir(parents=True, exist_ok=True)
-    res = bridge.call(
-        "session.login",
-        {
-            "address": ctx.odoo_host,
-            "port": str(ctx.odoo_port),
-            "https": False,
-            "database": ctx.config.db_name,
-            "user": user.login,
-            "password": user.password,
-            "vault_path": str(target_vault),
-            "timeout_ms": int(timeout * 1000),
-            "dialogs": "auto_ok",
-        },
-        timeout=timeout + 10.0,
+    res = attempt_login(
+        bridge, ctx, client_proc, user, vault_dir=vault_dir, timeout=timeout, include_timeout_ms=True
     )
     if not isinstance(res, dict) or res.get("loggedIn") is not True:
         raise AssertionError(f"session.login failed for {user.login}: {res!r}")
@@ -210,31 +182,25 @@ def spawn_client(
     stop_timeout: float = 10.0,
     auto_initialize: bool = True,
 ) -> Iterator[tuple[DesktopClientProcess, AutomationBridgeClient]]:
-    proc = DesktopClientProcess(
-        ctx.config,
-        isolated_home=isolated_home,
-        no_destructive=no_destructive,
-        read_only=read_only,
-        deny=deny,
-        extra_env=extra_env,
-    )
+    proc_kwargs = {
+        "isolated_home": isolated_home,
+        "no_destructive": no_destructive,
+        "read_only": read_only,
+        "deny": deny,
+        "extra_env": extra_env,
+    }
+    proc = DesktopClientProcess(ctx.config, **proc_kwargs)
     try:
-        try:
-            bridge = proc.start(timeout=timeout, auto_initialize=auto_initialize)
-        except ConnectionRefusedError:
-            # Handle the brief window between NamedPipeServerStream bind() and WaitForConnectionAsync listen()
-            if proc._proc is None or proc._proc.poll() is not None:
-                raise
-            proc.stop(timeout=stop_timeout)
-            proc = DesktopClientProcess(
-                ctx.config,
-                isolated_home=isolated_home,
-                no_destructive=no_destructive,
-                read_only=read_only,
-                deny=deny,
-                extra_env=extra_env,
-            )
-            bridge = proc.start(timeout=timeout, auto_initialize=auto_initialize)
+        for attempt in range(2):
+            try:
+                bridge = proc.start(timeout=timeout, auto_initialize=auto_initialize)
+                break
+            except ConnectionRefusedError:
+                # Handle brief window between NamedPipeServerStream bind() and WaitForConnectionAsync listen()
+                if attempt == 1 or proc._proc is None or proc._proc.poll() is not None:
+                    raise
+                proc.stop(timeout=stop_timeout)
+                proc = DesktopClientProcess(ctx.config, **proc_kwargs)
         if auto_initialize and auto_login_user is not None:
             login_bridge(bridge, ctx, proc, auto_login_user)
         yield proc, bridge
@@ -242,15 +208,78 @@ def spawn_client(
         proc.stop(timeout=stop_timeout)
 
 
-class SharedClientTestCase(unittest.TestCase):
+class ClientE2ETestCase(unittest.TestCase):
+    """Base TestCase providing shared E2EContext and auto-cleaned isolated server fixtures."""
+
+    ctx: E2EContext
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.ctx = get_e2e_context()
+
+    def isolated_folder(
+        self, prefix: str, parent_dir_id: int | None = None
+    ) -> tuple[int, str, list[int]]:
+        dir_id, _, rel_path = create_isolated_server_folder(
+            self.ctx.admin,
+            self.ctx.vault.projects_dir_id if parent_dir_id is None else parent_dir_id,
+            prefix,
+        )
+        tracked_eids: list[int] = []
+        self.addCleanup(
+            lambda: (
+                safe_permanent_delete(self.ctx.admin, tracked_eids),
+                safe_unlink(self.ctx.admin, "hp.directory", [dir_id]),
+            )
+        )
+        return dir_id, rel_path, tracked_eids
+
+    def _track_entry(self, eid: int, tracked_eids: list[int] | None) -> None:
+        if tracked_eids is not None:
+            tracked_eids.append(eid)
+        else:
+            self.addCleanup(safe_permanent_delete, self.ctx.admin, [eid])
+
+    def seed_managed_entry(
+        self, dir_id: int, name: str, content: bytes, *, type_key: str = "txt",
+        tracked_eids: list[int] | None = None, preview_b64: str | None = None,
+        child_version_ids: list[int] | None = None,
+    ) -> tuple[int, int]:
+        eid, vid = seed_entry_with_version(
+            self.ctx.admin, dir_id, name, self.ctx.vault.sample_types[type_key],
+            content, preview_b64=preview_b64, child_version_ids=child_version_ids,
+        )
+        self._track_entry(eid, tracked_eids)
+        return eid, vid
+
+    def find_managed_entry(
+        self, dir_id: int, name: str, *, tracked_eids: list[int] | None = None
+    ) -> tuple[int, int]:
+        entries = self.ctx.admin.search_read(
+            "hp.entry", [("dir_id", "=", dir_id), ("name", "=", name)], fields=["id", "latest_version_id"]
+        )
+        self.assertEqual(len(entries), 1, f"Expected single hp.entry for {name!r} in dir {dir_id}: {entries!r}")
+        eid = int(entries[0]["id"])
+        latest = entries[0].get("latest_version_id")
+        vid = int(latest[0]) if isinstance(latest, (list, tuple)) and latest else 0
+        self._track_entry(eid, tracked_eids)
+        return eid, vid
+
+    def assert_records_absent(self, checks: Iterable[tuple[str, int]]) -> None:
+        for model, rec_id in checks:
+            self.assertEqual(self.ctx.admin.search(model, [("id", "=", rec_id)]), [])
+
+
+class SharedClientTestCase(ClientE2ETestCase):
     """Class-scoped DesktopClientProcess sharing to keep E2E execution fast without state leaks."""
 
     LOGIN_ROLE: str | None = "engineer"
     NO_DESTRUCTIVE: bool = False
     READ_ONLY: bool = False
     DENY: str | None = None
+    RESET_PANELS: bool = False
 
-    ctx: E2EContext
     client_proc: DesktopClientProcess
     bridge: AutomationBridgeClient
     shutdown_metrics: ShutdownMetrics | None = None
@@ -258,7 +287,6 @@ class SharedClientTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
-        cls.ctx = get_e2e_context()
         cls.client_proc = DesktopClientProcess(
             cls.ctx.config,
             no_destructive=cls.NO_DESTRUCTIVE,
@@ -268,8 +296,7 @@ class SharedClientTestCase(unittest.TestCase):
         try:
             cls.bridge = cls.client_proc.start(timeout=45.0, auto_initialize=True)
             if cls.LOGIN_ROLE is not None:
-                user = cls.ctx.user_for(cls.LOGIN_ROLE)
-                login_bridge(cls.bridge, cls.ctx, cls.client_proc, user)
+                login_bridge(cls.bridge, cls.ctx, cls.client_proc, cls.ctx.user_for(cls.LOGIN_ROLE))
         except Exception:
             cls.client_proc.stop(timeout=10.0)
             raise
@@ -282,9 +309,17 @@ class SharedClientTestCase(unittest.TestCase):
         finally:
             super().tearDownClass()
 
+    def setUp(self) -> None:
+        super().setUp()
+        if self.LOGIN_ROLE is not None:
+            self.ensure_logged_in(self.LOGIN_ROLE)
+        self.close_open_dialogs_best_effort()
+        if self.RESET_PANELS:
+            for panel in ("panels.status", "panels.search"):
+                self.bridge.call(panel, {"action": "close"}, raise_on_failure=False)
+
     def ensure_logged_in(self, role: str | None = None) -> dict[str, Any]:
-        target_role = role or self.LOGIN_ROLE or "engineer"
-        user = self.ctx.user_for(target_role)
+        user = self.ctx.user_for(role or self.LOGIN_ROLE or "engineer")
         status = self.bridge.call("session.status")
         if status.get("loggedIn") and status.get("account") == user.login:
             return status
@@ -292,9 +327,8 @@ class SharedClientTestCase(unittest.TestCase):
         return self.bridge.call("session.status")
 
     def close_open_dialogs_best_effort(self) -> None:
-        try:
-            open_dialogs = self.bridge.call("dialogs.list", timeout=5.0)
-            for dlg in reversed(open_dialogs or []):
+        with suppress(Exception):
+            for dlg in reversed(self.bridge.call("dialogs.list", timeout=5.0) or []):
                 results = dlg.get("results") or []
                 choice = "Cancel" if "Cancel" in results else (results[0] if results else "OK")
                 self.bridge.call(
@@ -303,8 +337,6 @@ class SharedClientTestCase(unittest.TestCase):
                     raise_on_failure=False,
                     timeout=5.0,
                 )
-        except Exception:
-            pass
 
 
 def create_isolated_server_folder(
@@ -314,51 +346,13 @@ def create_isolated_server_folder(
 ) -> tuple[int, str, str]:
     """Create a fresh hp.directory under parent_dir_id and return (id, name, tree_rel_path)."""
     folder_name = unique_name(name_prefix)
-    dir_id = int(
-        admin_sess.execute_kw(
-            "hp.directory",
-            "create",
-            [{"name": folder_name, "parent_id": parent_dir_id}],
-        )
-    )
-    row = admin_sess.execute_kw(
-        "hp.directory",
-        "read",
-        [[dir_id], ["complete_name"]],
-    )[0]
-    complete = (row.get("complete_name") or "").replace("\\", "/").strip("/")
-    parts = [p.strip() for p in complete.split("/") if p.strip()]
-    rel_path = "/".join(parts[1:]) if len(parts) > 1 else folder_name
-    return dir_id, folder_name, rel_path
+    dir_id = int(admin_sess.create("hp.directory", {"name": folder_name, "parent_id": parent_dir_id}))
+    raw_complete = admin_sess.read_field("hp.directory", dir_id, "complete_name") or ""
+    parts = [p.strip() for p in raw_complete.replace("\\", "/").strip("/").split("/") if p.strip()]
+    return dir_id, folder_name, ("/".join(parts[1:]) if len(parts) > 1 else folder_name)
 
 
-def seed_entry_with_version(
-    admin_sess: AuthenticatedSession,
-    dir_id: int,
-    name: str,
-    type_id: int,
-    content: bytes,
-    preview_b64: str | None = None,
-    child_version_ids: list[int] | None = None,
-) -> tuple[int, int]:
-    entry_id = int(
-        admin_sess.execute_kw(
-            "hp.entry",
-            "create",
-            [{"name": name, "dir_id": dir_id, "type_id": type_id}],
-        )
-    )
-    vals: dict[str, Any] = {
-        "entry_id": entry_id,
-        "dir_id": dir_id,
-        "file_contents": base64.b64encode(content).decode("ascii"),
-    }
-    if preview_b64 is not None:
-        vals["preview_image"] = preview_b64
-    if child_version_ids:
-        vals["child_ids"] = [(6, 0, child_version_ids)]
-    version_id = int(admin_sess.execute_kw("hp.version", "create", [vals]))
-    return entry_id, version_id
+seed_entry_with_version = create_entry_with_version
 
 
 def seed_bulk_entries(
@@ -368,215 +362,189 @@ def seed_bulk_entries(
     count: int = 150,
     prefix: str = "item",
 ) -> list[int]:
-    """Create `count` hp.entry + hp.version records in `dir_id` using batch RPC."""
-    entry_vals = [
-        {"name": f"{prefix}_{i:04d}.txt", "dir_id": dir_id, "type_id": txt_type_id}
-        for i in range(count)
-    ]
-    raw_eids = admin_sess.execute_kw("hp.entry", "create", [entry_vals])
-    entry_ids = [int(eid) for eid in raw_eids]
+    """Create ``count`` hp.entry + hp.version records in ``dir_id`` using batch RPC."""
+    entry_ids = admin_sess.create(
+        "hp.entry",
+        [{"name": f"{prefix}_{i:04d}.txt", "dir_id": dir_id, "type_id": txt_type_id} for i in range(count)],
+    )
     ver_vals = [
         {
             "entry_id": eid,
             "dir_id": dir_id,
-            "file_contents": base64.b64encode(f"bulk payload {idx:04d} {'x' * ((idx % 17) * 8)}\n".encode("ascii")).decode("ascii"),
+            "file_contents": b64_encode(f"bulk payload {idx:04d} {'x' * ((idx % 17) * 8)}\n".encode("ascii")),
         }
         for idx, eid in enumerate(entry_ids)
     ]
-    admin_sess.execute_kw("hp.version", "create", [ver_vals])
+    admin_sess.create("hp.version", ver_vals)
     return entry_ids
+
+
+def _copy_fixture(src: Path, dst: Path, label: str) -> Path:
+    if not src.is_file():
+        raise FileNotFoundError(f"Missing {label} fixture: {src}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    return dst
 
 
 def copy_kitbot_screw_assembly(repo_root: Path, dest_dir: Path) -> tuple[Path, list[Path]]:
     """Copy KitBot ScrewAndNutsAssembly (.SLDASM + 3 .SLDPRT) into dest_dir."""
     src_root = repo_root / KITBOT_SUBDIR
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    assy_src = src_root / KITBOT_SCREW_ASSY
-    if not assy_src.is_file():
-        raise FileNotFoundError(f"Missing KitBot assembly fixture: {assy_src}")
-    assy_dst = dest_dir / KITBOT_SCREW_ASSY
-    shutil.copy2(assy_src, assy_dst)
-
-    part_dsts: list[Path] = []
-    for part_name in KITBOT_SCREW_PARTS:
-        part_src = src_root / part_name
-        if not part_src.is_file():
-            raise FileNotFoundError(f"Missing KitBot part fixture: {part_src}")
-        dst = dest_dir / part_name
-        shutil.copy2(part_src, dst)
-        part_dsts.append(dst)
-    return assy_dst, part_dsts
+    names = (KITBOT_SCREW_ASSY, *KITBOT_SCREW_PARTS)
+    copied = [_copy_fixture(src_root / name, dest_dir / name, "KitBot") for name in names]
+    return copied[0], copied[1:]
 
 
 def copy_large_solidworks_file(
-    repo_root: Path,
-    dest_dir: Path,
-    filename: str = "large_part.sldprt",
+    repo_root: Path, dest_dir: Path, filename: str = "large_part.sldprt"
 ) -> Path:
     """Copy support_files/new.SLDPRT (~42.3 MiB > 8 MiB chunk threshold, self-contained part) into dest_dir."""
-    src = repo_root / "support_files" / "new.SLDPRT"
-    if not src.is_file():
-        raise FileNotFoundError(f"Missing large SolidWorks fixture: {src}")
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dst = dest_dir / filename
-    shutil.copy2(src, dst)
-    return dst
+    return _copy_fixture(repo_root / "support_files" / "new.SLDPRT", dest_dir / filename, "large SolidWorks")
 
 
 def make_large_payload_file(
-    dest_dir: Path,
-    filename: str = "large_payload.txt",
-    size_bytes: int = 9_600_000,
+    dest_dir: Path, filename: str = "large_payload.txt", size_bytes: int = 9_600_000
 ) -> Path:
     """Create a deterministic >8 MiB file (exercising multi-chunk hp.upload & download)."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     dst = dest_dir / filename
     pattern = b"HACKPDM_E2E_CHUNKED_8MIB_PAYLOAD_"
     block = (pattern * ((65536 // len(pattern)) + 1))[:65536]
-    remaining = size_bytes
+    full_blocks, rem = divmod(size_bytes, len(block))
     with open(dst, "wb") as fh:
-        while remaining > 0:
-            chunk = block if remaining >= len(block) else block[:remaining]
-            fh.write(chunk)
-            remaining -= len(chunk)
+        for _ in range(full_blocks):
+            fh.write(block)
+        if rem:
+            fh.write(block[:rem])
     return dst
-
-
-@contextmanager
-def temporary_hp_settings(
-    admin_sess: AuthenticatedSession,
-    overrides: dict[str, tuple[str, str, Any]],
-) -> Iterator[None]:
-    """Temporarily update or create hp.settings keys and restore exact prior state on exit.
-
-    ``overrides`` maps ``setting_name -> (setting_type, field_name, new_value)``,
-    e.g. ``{"client_version": ("char", "char_value", ">=99.0.0")}``.
-    """
-    names = list(overrides.keys())
-    existing = admin_sess.execute_kw(
-        "hp.settings",
-        "search_read",
-        [[("name", "in", names)]],
-        {"fields": ["id", "name", "type", "bool_value", "int_value", "char_value", "float_value"]},
-    )
-    by_name = {row["name"]: row for row in existing}
-    created_ids: list[int] = []
-    try:
-        for name, (stype, field_name, new_val) in overrides.items():
-            if name in by_name:
-                admin_sess.execute_kw(
-                    "hp.settings",
-                    "write",
-                    [[by_name[name]["id"]], {"type": stype, field_name: new_val}],
-                )
-            else:
-                new_id = int(
-                    admin_sess.execute_kw(
-                        "hp.settings",
-                        "create",
-                        [{"name": name, "type": stype, field_name: new_val}],
-                    )
-                )
-                created_ids.append(new_id)
-        yield
-    finally:
-        field_map = {
-            "bool": "bool_value",
-            "int": "int_value",
-            "char": "char_value",
-            "float": "float_value",
-        }
-        first_err: Exception | None = None
-        for _, orig in by_name.items():
-            try:
-                orig_type = orig.get("type") or ""
-                fname = field_map.get(orig_type)
-                vals: dict[str, Any] = {}
-                if orig_type:
-                    vals["type"] = orig_type
-                if fname:
-                    vals[fname] = orig.get(fname)
-                if vals:
-                    admin_sess.execute_kw(
-                        "hp.settings",
-                        "write",
-                        [[orig["id"]], vals],
-                    )
-            except Exception as exc:
-                if first_err is None:
-                    first_err = exc
-        for cid in created_ids:
-            try:
-                admin_sess.execute_kw("hp.settings", "unlink", [[cid]])
-            except Exception as exc:
-                if first_err is None:
-                    first_err = exc
-        if first_err is not None:
-            raise first_err
-
-
-def safe_permanent_delete(admin_sess: AuthenticatedSession, entry_ids: list[int]) -> None:
-    ids = [int(i) for i in entry_ids if i]
-    if not ids:
-        return
-    try:
-        admin_sess.execute_kw("hp.entry", "permanent_delete", [ids])
-    except Exception:
-        pass
-
-
-def safe_unlink(admin_sess: AuthenticatedSession, model: str, rec_ids: list[int]) -> None:
-    ids = [int(i) for i in rec_ids if i]
-    if not ids:
-        return
-    try:
-        existing = admin_sess.execute_kw(model, "search", [[("id", "in", ids)]])
-        if existing:
-            admin_sess.execute_kw(model, "unlink", [existing])
-    except Exception:
-        pass
 
 
 def wait_file_manager_idle(bridge: AutomationBridgeClient, timeout: float = 25.0) -> dict[str, Any]:
     def _done() -> dict[str, Any] | None:
         st = bridge.call("file_manager.state", {"rows": 5}, timeout=10.0)
-        if st.get("IsTreeLoaded") and not st.get("IsTreeLoading") and not st.get("IsEntriesLoading"):
-            return st
-        return None
+        ready = st.get("IsTreeLoaded") and not st.get("IsTreeLoading") and not st.get("IsEntriesLoading")
+        return st if ready else None
 
     return wait_until(_done, timeout=timeout, interval=0.15, desc="FileManager idle")
 
 
 def wait_graph_idle(bridge: AutomationBridgeClient, timeout: float = 20.0) -> bool:
-    def _done() -> bool:
-        busy = bridge.call(
-            "vm.get",
-            {"vm": "DependencyGraphViewModel", "property": "IsGraphLoading"},
-            timeout=10.0,
+    return bool(
+        wait_until(
+            lambda: bridge.vm_get("DependencyGraphViewModel", "IsGraphLoading", timeout=10.0) is False,
+            timeout=timeout,
+            interval=0.15,
+            desc="DependencyGraph idle",
         )
-        return busy is False
+    )
 
-    return bool(wait_until(_done, timeout=timeout, interval=0.15, desc="DependencyGraph idle"))
+
+def nav_wait_vm(
+    bridge: AutomationBridgeClient, page: str, vms: str | Sequence[str], timeout: float = 10.0
+) -> None:
+    bridge.call("nav.go", {"page": page})
+    if isinstance(vms, str):
+        bridge.wait_vm(vms, timeout=timeout)
+    else:
+        bridge.wait_vms(vms, timeout=timeout)
+
+
+def open_graph_with_root(
+    bridge: AutomationBridgeClient, entry_id: int, direction: str = "Children"
+) -> None:
+    nav_wait_vm(bridge, "DependencyGraph", "DependencyGraphViewModel")
+    bridge.vm_set("DependencyGraphViewModel", "Direction", direction)
+    bridge.vm_call("DependencyGraphViewModel", "SetRoots", [[entry_id], False])
+    wait_graph_idle(bridge, timeout=20.0)
+
+
+def select_theme_preset(
+    bridge: AutomationBridgeClient,
+    palette_key: str,
+    form_key: str,
+    *,
+    save: bool = False,
+) -> tuple[int, int]:
+    nav_wait_vm(bridge, "Settings", "ThemeEditorViewModel")
+    palettes = bridge.vm_get("ThemeEditorViewModel", "PaletteTitles")["items"]
+    forms = bridge.vm_get("ThemeEditorViewModel", "FormTitles")["items"]
+    p_idx = next(i for i, title in enumerate(palettes) if palette_key in title.lower())
+    f_idx = next(i for i, title in enumerate(forms) if form_key in title.lower())
+    bridge.vm_set("ThemeEditorViewModel", "SelectedPaletteIndex", p_idx)
+    bridge.vm_set("ThemeEditorViewModel", "SelectedFormIndex", f_idx)
+    if save and bridge.vm_get("ThemeEditorViewModel", "HasUnsavedChanges"):
+        bridge.vm_invoke("ThemeEditorViewModel", "Save", wait=True)
+    return p_idx, f_idx
+
+
+def read_settings_json(proc: DesktopClientProcess) -> dict[str, Any]:
+    return json.loads((proc.config_dir / "settings.json").read_text(encoding="utf-8"))
+
+
+def wait_settings_json(
+    proc: DesktopClientProcess,
+    predicate: Callable[[dict[str, Any]], Any],
+    timeout: float = 5.0,
+    desc: str = "settings.json update",
+) -> Any:
+    def _check() -> Any:
+        if not (proc.config_dir / "settings.json").is_file():
+            return None
+        return predicate(read_settings_json(proc))
+
+    return wait_until(_check, timeout=timeout, desc=desc)
+
+
+def read_log_tail(bridge: AutomationBridgeClient, lines: int = 200) -> str:
+    return "\n".join(bridge.call("logs.tail", {"lines": lines}).get("lines") or [])
+
+
+def assert_non_admin_purge_rejected(
+    testcase: unittest.TestCase, bridge: AutomationBridgeClient, entry_id: int
+) -> None:
+    res = bridge.call("pdm.permanent_delete", {"entry_ids": [entry_id]}, raise_on_failure=False, timeout=30.0)
+    if res.get("ok"):
+        testcase.assertIs((res.get("value") or {}).get("deleted"), False)
+
+
+def call_pdm_ok(
+    testcase: unittest.TestCase,
+    bridge: AutomationBridgeClient,
+    cmd: str,
+    params: dict[str, Any],
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    res = bridge.call(cmd, params, timeout=timeout)
+    testcase.assertIs(res.get("completedWithoutErrors"), True, f"{cmd} had errors: {res!r}")
+    return res
+
+
+def wait_and_respond_dialog(
+    bridge: AutomationBridgeClient,
+    result: str = "OK",
+    timeout: float = 10.0,
+    desc: str = "dialog",
+) -> dict[str, Any]:
+    dlgs = wait_until(lambda: bridge.call("dialogs.list") or None, timeout=timeout, desc=desc)
+    bridge.call("dialogs.respond", {"id": dlgs[0]["id"], "result": result})
+    return dlgs[0]
+
+
+def _assert_file_mode(
+    testcase: unittest.TestCase, path: Path, mask: int, expect_zero: bool, label: str
+) -> None:
+    testcase.assertTrue(path.is_file(), f"Expected file to exist: {path}")
+    mode = stat.S_IMODE(path.stat().st_mode)
+    check = testcase.assertEqual if expect_zero else testcase.assertNotEqual
+    check(mode & mask, 0, f"Expected {label} permissions on {path}, got mode {oct(mode)}")
 
 
 def assert_read_only_file(testcase: unittest.TestCase, path: Path) -> None:
-    testcase.assertTrue(path.is_file(), f"Expected file to exist: {path}")
-    mode = stat.S_IMODE(path.stat().st_mode)
-    testcase.assertEqual(
-        mode & 0o222,
-        0,
-        f"Expected read-only permissions on {path}, got mode {oct(mode)}",
-    )
+    _assert_file_mode(testcase, path, 0o222, True, "read-only")
 
 
 def assert_writable_file(testcase: unittest.TestCase, path: Path) -> None:
-    testcase.assertTrue(path.is_file(), f"Expected file to exist: {path}")
-    mode = stat.S_IMODE(path.stat().st_mode)
-    testcase.assertNotEqual(
-        mode & stat.S_IWUSR,
-        0,
-        f"Expected user-writable permissions on {path}, got mode {oct(mode)}",
-    )
+    _assert_file_mode(testcase, path, stat.S_IWUSR, False, "user-writable")
 
 
 def assert_command_error(
@@ -589,24 +557,88 @@ def assert_command_error(
         res = fn()
     except AutomationCommandError as exc:
         testcase.assertIn(
-            exc.code,
-            codes,
-            f"Expected command error code in {codes!r}, got {exc.code!r}: {exc.message}",
+            exc.code, codes, f"Expected command error code in {codes!r}, got {exc.code!r}: {exc.message}"
         )
         return exc
     testcase.fail(f"Expected AutomationCommandError in {codes!r}, but succeeded with {res!r}.")
     raise AssertionError("unreachable")
 
 
+def assert_commands_error(
+    testcase: unittest.TestCase,
+    bridge: AutomationBridgeClient,
+    calls: Iterable[tuple[str, dict[str, Any] | None]],
+    expected_codes: str | tuple[str, ...] | list[str],
+) -> None:
+    for cmd, params in calls:
+        assert_command_error(testcase, lambda c=cmd, p=params: bridge.call(c, p), expected_codes)
+
+
+def assert_clean_shutdown(
+    testcase: unittest.TestCase, metrics: ShutdownMetrics, max_ms: float | None = 10000.0
+) -> None:
+    testcase.assertFalse(metrics.timed_out, f"Shutdown timed out: {metrics}")
+    testcase.assertTrue(metrics.clean_exit, f"Unclean shutdown: {metrics}")
+    if max_ms is not None:
+        testcase.assertLess(metrics.elapsed_ms, max_ms)
+    testcase.assertTrue(metrics.discovery_cleaned, f"Discovery file not cleaned: {metrics}")
+
+
+def assert_secrets_redacted(
+    testcase: unittest.TestCase, bridge: AutomationBridgeClient, secret: str, lines: int = 300
+) -> None:
+    testcase.assertNotIn(secret, str(bridge.call("session.status")))
+    testcase.assertNotIn(secret, str(bridge.call("config.get")))
+    testcase.assertNotIn(secret, read_log_tail(bridge, lines=lines))
+
+
+def assert_png_screenshot(
+    testcase: unittest.TestCase,
+    shot: dict[str, Any],
+    shot_path: Path,
+    *,
+    check_mime: bool = False,
+    check_dimensions: bool = True,
+    verify_b64_exact: bool = False,
+) -> None:
+    if check_mime:
+        testcase.assertEqual(shot.get("mimeType"), "image/png")
+    if check_dimensions:
+        testcase.assertGreater(shot.get("width", 0), 0)
+        testcase.assertGreater(shot.get("height", 0), 0)
+    testcase.assertTrue(shot_path.is_file())
+    raw = shot_path.read_bytes()
+    testcase.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
+    testcase.assertEqual(shot.get("bytes"), len(raw))
+    b64_val = shot.get("base64") or ""
+    testcase.assertTrue(b64_val.startswith("iVBORw0KGgo"))
+    if verify_b64_exact and len(b64_val) <= 65536:
+        testcase.assertEqual(base64.b64decode(b64_val), raw)
+
+
+def run_responsive(
+    testcase: unittest.TestCase,
+    bridge: AutomationBridgeClient,
+    workload: Callable[[], Any],
+    *,
+    desc: str = "workload",
+    check_errors: bool = False,
+) -> tuple[Any, ResponsivenessMetrics]:
+    result, metrics = bridge.measure_ui_responsiveness(workload)
+    if check_errors:
+        testcase.assertEqual(metrics.error_count, 0)
+    testcase.assertEqual(
+        metrics.stalled_probes,
+        0,
+        f"UI stalled during {desc}: max={metrics.max_latency_ms:.1f}ms ({metrics})",
+    )
+    return result, metrics
+
+
 def parse_vector4(raw: Any) -> tuple[int, int, int, int] | None:
     """Parse UiSettings Vector4<int> serialized as '(x, y, z, w)' or dict."""
     if isinstance(raw, dict):
-        return (
-            int(raw.get("x", 0)),
-            int(raw.get("y", 0)),
-            int(raw.get("z", 0)),
-            int(raw.get("w", 0)),
-        )
+        return (int(raw.get("x", 0)), int(raw.get("y", 0)), int(raw.get("z", 0)), int(raw.get("w", 0)))
     if isinstance(raw, str):
         m = re.match(r"^\s*\(?\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*\)?\s*$", raw)
         if m:
@@ -614,82 +646,6 @@ def parse_vector4(raw: Any) -> tuple[int, int, int, int] | None:
     return None
 
 
-def find_x11_window(proc: DesktopClientProcess, title_prefix: str) -> str | None:
-    """Return X11 window id (hex string) owned by `proc` matching `title_prefix`, if `wmctrl` is available."""
-    wmctrl = shutil.which("wmctrl")
-    if wmctrl is None:
-        return None
-    env = dict(os.environ)
-    if proc.config.display:
-        env["DISPLAY"] = proc.config.display
-    probe = subprocess.run(
-        [wmctrl, "-lp"],
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=5.0,
-        check=False,
-    )
-    if probe.returncode != 0:
-        return None
-    app_pid = (proc._discovery_info or {}).get("pid")
-    if not isinstance(app_pid, int) and proc._proc is not None:
-        app_pid = proc._proc.pid
-    pre_existing = getattr(proc, "_pre_existing_window_ids", set())
-    for line in probe.stdout.splitlines():
-        parts = line.split(None, 4)
-        if len(parts) < 5:
-            continue
-        win_id, _, pid_str, _, title = parts
-        win_pid = int(pid_str) if pid_str.isdigit() else -1
-        if not (title == title_prefix or title.startswith(title_prefix)):
-            continue
-        if isinstance(app_pid, int) and win_pid == app_pid:
-            return win_id
-        if win_pid == 0 and win_id not in pre_existing:
-            return win_id
-    return None
-
-
-def resize_x11_window(proc: DesktopClientProcess, win_id: str, width: int, height: int) -> bool:
-    wmctrl = shutil.which("wmctrl")
-    if wmctrl is None:
-        return False
-    env = dict(os.environ)
-    if proc.config.display:
-        env["DISPLAY"] = proc.config.display
-    subprocess.run(
-        [wmctrl, "-i", "-r", win_id, "-b", "remove,maximized_vert,maximized_horz"],
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=5.0,
-        check=False,
-    )
-    res = subprocess.run(
-        [wmctrl, "-i", "-r", win_id, "-e", f"0,-1,-1,{int(width)},{int(height)}"],
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=5.0,
-        check=False,
-    )
-    return res.returncode == 0
-
-
-def get_x11_window_props(proc: DesktopClientProcess, win_id: str, *prop_names: str) -> str:
-    xprop = shutil.which("xprop")
-    if xprop is None:
-        return ""
-    env = dict(os.environ)
-    if proc.config.display:
-        env["DISPLAY"] = proc.config.display
-    res = subprocess.run(
-        [xprop, "-id", win_id, *prop_names],
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=5.0,
-        check=False,
-    )
-    return res.stdout if res.returncode == 0 else ""
+find_x11_window = DesktopClientProcess.find_x11_window
+resize_x11_window = DesktopClientProcess.resize_x11_window
+get_x11_window_props = DesktopClientProcess.get_x11_window_props
