@@ -9,12 +9,7 @@ class ResUsersDomainGuard(models.Model):
     _inherit = "res.users"
 
     def _auto_init(self):
-        # ResUsersDomainGuard adds no columns, indexes, or SQL constraints to res.users —
-        # only Python read/search/read_group access guards. Skipping schema auto-init while
-        # initializing/upgrading 'hackpdm' prevents _check_removed_columns() from issuing
-        # ALTER TABLE "res_users" ... DROP NOT NULL for columns defined by downstream
-        # modules that have not loaded yet (such as 'mail.notification_type'), which would
-        # otherwise require an ACCESS EXCLUSIVE lock on res_users and time out across workers.
+        # Adds no schema columns; skip DDL during hackpdm init/upgrade to avoid locking res_users.
         if self.env.context.get("module") == "hackpdm":
             return
         return super()._auto_init()
@@ -26,9 +21,9 @@ class ResUsersDomainGuard(models.Model):
                     raise AccessError("Access denied to unrestricted fields on 'res.users'.")
                 if not isinstance(fields, (list, tuple, set)):
                     raise UserError(f"fields must be a list of field names, got {fields!r}.")
-                for f in fields:
-                    if not isinstance(f, str) or f not in hp_guard._SAFE_RES_USERS_TRAVERSAL_FIELDS:
-                        raise AccessError(f"Access denied to user field '{f}' on 'res.users'.")
+                for field in fields:
+                    if not isinstance(field, str) or field not in hp_guard._SAFE_RES_USERS_TRAVERSAL_FIELDS:
+                        raise AccessError(f"Access denied to user field '{field}' on 'res.users'.")
         return super().read(fields=fields, load=load)
 
     @api.model
@@ -60,10 +55,7 @@ class ResUsersDomainGuard(models.Model):
     def _name_search(self, name="", args=None, operator="ilike", limit=100, name_get_uid=None):
         hp_guard.check_domain(self, args)
         if not self.env.su and not hp_guard.is_pdm_admin(self.env):
-            if operator == "ilike" and not (name or "").strip():
-                domain = []
-            else:
-                domain = [("name", operator, name)]
+            domain = [] if (operator == "ilike" and not (name or "").strip()) else [("name", operator, name)]
             if args:
                 domain = expression.AND([domain, list(args)])
             return self._search(domain, limit=limit, access_rights_uid=name_get_uid)

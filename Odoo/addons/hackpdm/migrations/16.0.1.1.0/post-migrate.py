@@ -9,7 +9,8 @@ upgrade."""
 def migrate(cr, version):
     cr.execute(
         """SELECT column_name FROM information_schema.columns
-           WHERE table_name = 'hp_entry' AND column_name IN ('checkout_user', 'checkout_date', 'checkout_node', 'is_checked_out')"""
+           WHERE table_name = 'hp_entry'
+             AND column_name IN ('checkout_user', 'checkout_date', 'checkout_node', 'is_checked_out')"""
     )
     columns = {row[0] for row in cr.fetchall()}
     if "checkout_user" not in columns:
