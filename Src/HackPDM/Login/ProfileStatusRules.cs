@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
+using System.Linq;
 
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
@@ -15,21 +15,21 @@ internal static class ProfileStatusRules
 {
 	public const int MaxStatusMessages = 200;
 
-	public static StatusCounts Increment( StatusCounts counts, StatusMessage status )
-		=> status switch
-		{
-			StatusMessage.ERROR => counts with { Error = counts.Error + 1 },
-			StatusMessage.WARNING => counts with { Warning = counts.Warning + 1 },
-			_ => counts with { Info = counts.Info + 1 },
-		};
+	private static readonly string[] ConfigKeywords =
+		[ "must be set", "database", "address is not set", "not a valid server" ];
 
-	public static StatusCounts Decrement( StatusCounts counts, StatusMessage status )
-		=> status switch
-		{
-			StatusMessage.ERROR => counts with { Error = Math.Max( 0, counts.Error - 1 ) },
-			StatusMessage.WARNING => counts with { Warning = Math.Max( 0, counts.Warning - 1 ) },
-			_ => counts with { Info = Math.Max( 0, counts.Info - 1 ) },
-		};
+	private static readonly string[] ConnectionKeywords =
+		[ "unencrypted", "timeout", "timed out", "refused", "unreachable", "ssl", "tls", "connect" ];
+
+	public static StatusCounts Increment( StatusCounts counts, StatusMessage status ) => Adjust( counts, status, 1 );
+	public static StatusCounts Decrement( StatusCounts counts, StatusMessage status ) => Adjust( counts, status, -1 );
+
+	private static StatusCounts Adjust( StatusCounts counts, StatusMessage status, int delta ) => status switch
+	{
+		StatusMessage.ERROR => counts with { Error = Math.Max( 0, counts.Error + delta ) },
+		StatusMessage.WARNING => counts with { Warning = Math.Max( 0, counts.Warning + delta ) },
+		_ => counts with { Info = Math.Max( 0, counts.Info + delta ) },
+	};
 
 	public static void AppendCapped(
 		IList<BasicStatusMessage> oStatus,
@@ -50,7 +50,6 @@ internal static class ProfileStatusRules
 			if( ReferenceEquals( evicted, selectedMessage ) )
 				clearSelected = true;
 		}
-
 		oStatus.Add( entry );
 		counts = Increment( counts, entry.Status );
 		if( matchesFilter( entry ) )
@@ -77,12 +76,10 @@ internal static class ProfileStatusRules
 			capped.Add( item );
 			counts = Increment( counts, item.Status );
 		}
-
 		for( int i = capped.Count - 1; i >= 0; i-- )
 		{
-			BasicStatusMessage item = capped[ i ];
-			if( matchesFilter( item ) )
-				filtered.Add( item );
+			if( matchesFilter( capped[ i ] ) )
+				filtered.Add( capped[ i ] );
 		}
 
 		replaceOStatus( capped );
@@ -97,11 +94,9 @@ internal static class ProfileStatusRules
 		IReadOnlyList<string> categoryFilterOptions,
 		int selectedLevelFilterIndex )
 	{
-		if( selectedCategoryFilterIndex > 0 && selectedCategoryFilterIndex < categoryFilterOptions.Count )
-		{
-			if( !string.Equals( item.Category, categoryFilterOptions[ selectedCategoryFilterIndex ], StringComparison.OrdinalIgnoreCase ) )
-				return false;
-		}
+		if( selectedCategoryFilterIndex > 0 && selectedCategoryFilterIndex < categoryFilterOptions.Count
+			&& !string.Equals( item.Category, categoryFilterOptions[ selectedCategoryFilterIndex ], StringComparison.OrdinalIgnoreCase ) )
+			return false;
 
 		return selectedLevelFilterIndex switch
 		{
@@ -116,45 +111,20 @@ internal static class ProfileStatusRules
 	{
 		if( totalCount == 0 )
 			return "No status messages";
-
-		StringBuilder sb = new( 32 );
+		List<string> parts = new( 3 );
 		if( counts.Error > 0 )
-			sb.Append( counts.Error ).Append( counts.Error == 1 ? " error" : " errors" );
+			parts.Add( counts.Error == 1 ? "1 error" : $"{counts.Error} errors" );
 		if( counts.Warning > 0 )
-		{
-			if( sb.Length > 0 )
-				sb.Append( " · " );
-			sb.Append( counts.Warning ).Append( counts.Warning == 1 ? " warning" : " warnings" );
-		}
+			parts.Add( counts.Warning == 1 ? "1 warning" : $"{counts.Warning} warnings" );
 		if( counts.Info > 0 )
-		{
-			if( sb.Length > 0 )
-				sb.Append( " · " );
-			sb.Append( counts.Info ).Append( " info" );
-		}
-		return sb.ToString();
+			parts.Add( $"{counts.Info} info" );
+		return string.Join( " · ", parts );
 	}
 
 	public static string ClassifyErrorCategory( string message )
-	{
-		if( message.Contains( "must be set", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "database", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "address is not set", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "not a valid server", StringComparison.OrdinalIgnoreCase ) )
-			return ProfileStatusCategory.Configuration;
-
-		if( message.Contains( "unencrypted", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "timeout", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "timed out", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "refused", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "unreachable", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "ssl", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "tls", StringComparison.OrdinalIgnoreCase )
-			|| message.Contains( "connect", StringComparison.OrdinalIgnoreCase ) )
-			return ProfileStatusCategory.Connection;
-
-		return ProfileStatusCategory.Login;
-	}
+		=> ContainsAny( message, ConfigKeywords ) ? ProfileStatusCategory.Configuration
+			: ContainsAny( message, ConnectionKeywords ) ? ProfileStatusCategory.Connection
+			: ProfileStatusCategory.Login;
 
 	public static string FormatConnectionTarget(
 		string? rawAddress,
@@ -172,4 +142,7 @@ internal static class ProfileStatusRules
 		string db = rawDb is { Length: > 0 } d ? d : "(no db)";
 		return $"{user} @ {db} — {url}";
 	}
+
+	private static bool ContainsAny( string text, string[] keywords )
+		=> keywords.Any( k => text.Contains( k, StringComparison.OrdinalIgnoreCase ) );
 }

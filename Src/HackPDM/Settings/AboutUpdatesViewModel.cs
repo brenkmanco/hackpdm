@@ -20,161 +20,28 @@ namespace HackPDM.Settings;
 
 /// <summary>View model for <see cref="AboutUpdatesView"/>: version metadata, update checks/install, and diagnostics links.</summary>
 [Bindable]
-public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposable
+public sealed partial class AboutUpdatesViewModel : SettingsViewModelBase
 {
-	private sealed class UpdateController
-	{
-		private readonly Lock _gate = new();
-		private CancellationTokenSource? _updateCts;
+	private const string DefaultStatus = "Click Check for Updates to query your Odoo server and GitHub Releases.";
 
-		public bool IsUpdating { get; private set; }
-		public UpdateInfo? AvailableUpdate { get; private set; }
-		public string UpdateStatusText { get; private set; } = "Click Check for Updates to query your Odoo server and GitHub Releases.";
-		public string ReleaseNotesUrl { get; private set; } = UpdateRules.DefaultReleaseNotesUrl;
-		public string? ServerPolicyOverride { get; private set; }
+	private static readonly Lock StateGate = new();
+	private static CancellationTokenSource? _updateCts;
+	private static bool _sharedUpdating;
+	private static UpdateInfo? _sharedUpdate;
+	private static string _sharedStatus = DefaultStatus;
+	private static string _sharedReleaseNotesUrl = UpdateRules.DefaultReleaseNotesUrl;
+	private static string? _sharedPolicyOverride;
+	private static event Action? SharedStateChanged;
 
-		public event Action? StateChanged;
-
-		public void Cancel()
-			=> CtsHelper.CancelAndDispose( ref _updateCts );
-
-		public async Task CheckUpdatesAsync( Func<string> computeServerPolicy )
-		{
-			CancellationToken token;
-			lock( _gate )
-			{
-				if( IsUpdating )
-					return;
-				IsUpdating = true;
-				AvailableUpdate = null;
-				UpdateStatusText = "Checking for updates…";
-				token = CtsHelper.Replace( ref _updateCts ).Token;
-			}
-			NotifyStateChanged();
-
-			try
-			{
-				Result<UpdateInfo?> result = await HackUpdater.CheckForUpdateAsync( allowGitHubFallback: true, token: token );
-				if( token.IsCancellationRequested )
-					return;
-
-				lock( _gate )
-				{
-					ServerPolicyOverride = computeServerPolicy();
-					if( !result.Ok )
-					{
-						UpdateStatusText = $"Update check failed: {result.Error}";
-						return;
-					}
-					if( result.Value is null )
-					{
-						UpdateStatusText = $"You are up to date (HackPDM {ClientUpdate.CurrentText}).";
-						return;
-					}
-
-					UpdateInfo update = result.Value;
-					AvailableUpdate = update;
-					if( !string.IsNullOrWhiteSpace( update.ReleaseNotesUrl ) )
-						ReleaseNotesUrl = update.ReleaseNotesUrl;
-
-					string kind = update.IsMandatory ? "Required update" : "Update";
-					UpdateStatusText = $"{kind} available: HackPDM {update.Version} (from {update.Source}).";
-				}
-			}
-			catch( OperationCanceledException ) when( token.IsCancellationRequested )
-			{
-			}
-			catch( Exception ex )
-			{
-				HackLogger.Error( "Updater", $"Manual update check failed: {ex.Message}", ex );
-				lock( _gate )
-					UpdateStatusText = $"Update check failed: {ex.Message}";
-			}
-			finally
-			{
-				lock( _gate )
-				{
-					ServerPolicyOverride = computeServerPolicy();
-					IsUpdating = false;
-				}
-				NotifyStateChanged();
-			}
-		}
-
-		public async Task InstallUpdateAsync()
-		{
-			UpdateInfo update;
-			CancellationToken token;
-			lock( _gate )
-			{
-				if( IsUpdating || AvailableUpdate is not { } available )
-					return;
-				update = available;
-				IsUpdating = true;
-				UpdateStatusText = $"Downloading and verifying HackPDM {update.Version}…";
-				token = CtsHelper.Replace( ref _updateCts ).Token;
-			}
-			NotifyStateChanged();
-
-			try
-			{
-				bool ok = await HackUpdater.InstallUpdateAsync( update, token );
-				if( token.IsCancellationRequested )
-					return;
-				lock( _gate )
-					UpdateStatusText = ok ? "Update package downloaded." : "Update was not installed.";
-			}
-			catch( OperationCanceledException ) when( token.IsCancellationRequested )
-			{
-			}
-			catch( Exception ex )
-			{
-				HackLogger.Error( "Updater", $"Installing update failed: {ex.Message}", ex );
-				lock( _gate )
-					UpdateStatusText = $"Update failed: {ex.Message}";
-			}
-			finally
-			{
-				lock( _gate )
-					IsUpdating = false;
-				NotifyStateChanged();
-			}
-		}
-
-		public void Snapshot( out bool isUpdating, out UpdateInfo? availableUpdate, out string statusText, out string releaseNotesUrl, out string? policy )
-		{
-			lock( _gate )
-			{
-				isUpdating = IsUpdating;
-				availableUpdate = AvailableUpdate;
-				statusText = UpdateStatusText;
-				releaseNotesUrl = ReleaseNotesUrl;
-				policy = ServerPolicyOverride;
-			}
-		}
-
-		private void NotifyStateChanged()
-			=> UiDispatcher.RunOrPost( () => StateChanged?.Invoke() );
-	}
-
-	private static readonly UpdateController Controller = new();
-
-	private readonly OperationLockGate _lockGate;
 	private string _releaseNotesUrl = UpdateRules.DefaultReleaseNotesUrl;
 
-	public AboutUpdatesViewModel( IPdmOperationLock? operationLock = null )
-	{
-		_lockGate = new OperationLockGate( operationLock, OnOperationLockChanged );
-		Attach();
-	}
-
-	public bool IsOperationLocked => _lockGate.IsLocked;
+	public AboutUpdatesViewModel( IPdmOperationLock? operationLock = null ) : base( operationLock ) => Attach();
 
 	public string VersionText { get; } = $"Version {ClientUpdate.CurrentText}";
 	public string RuntimeText { get; } = $"{RuntimeInformation.FrameworkDescription}  •  {RuntimeInformation.OSDescription.Trim()}";
 
 	[ObservableProperty] public partial string ServerPolicyText { get; set; } = string.Empty;
-	[ObservableProperty] public partial string UpdateStatusText { get; set; } = "Click Check for Updates to query your Odoo server and GitHub Releases.";
+	[ObservableProperty] public partial string UpdateStatusText { get; set; } = DefaultStatus;
 
 	[ObservableProperty]
 	[NotifyCanExecuteChangedFor( nameof( CheckUpdatesCommand ), nameof( InstallUpdateCommand ) )]
@@ -188,36 +55,40 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 	public bool HasAvailableUpdate => AvailableUpdate is not null;
 	public string InstallButtonText => AvailableUpdate is { } u ? $"Download & Install {u.Version}" : "Download & Install";
 
-	private bool CanCheckUpdates() => !IsUpdating;
-	private bool CanInstallUpdate() => !IsUpdating && !IsOperationLocked && AvailableUpdate is not null;
+	public void RefreshServerPolicy() => ServerPolicyText = FormatServerPolicy();
+	public void CancelPendingUpdates() => CtsHelper.CancelAndDispose( ref _updateCts );
 
-	public void Attach()
+	protected override void OnAttached()
 	{
-		if( _lockGate.IsAttached )
-			return;
-		_lockGate.Attach();
-		Controller.StateChanged += OnControllerStateChanged;
-		SyncFromController();
+		SharedStateChanged += OnSharedStateChanged;
+		SyncFromSharedState();
 		RefreshServerPolicy();
 	}
 
-	public void Detach()
+	protected override void OnDetached() => SharedStateChanged -= OnSharedStateChanged;
+	protected override void OnOperationLockChanged() => InstallUpdateCommand.NotifyCanExecuteChanged();
+
+	private bool CanCheckUpdates() => !IsUpdating;
+	private bool CanInstallUpdate() => !IsUpdating && !IsOperationLocked && AvailableUpdate is not null;
+
+	private void OnSharedStateChanged()
 	{
-		if( !_lockGate.IsAttached )
-			return;
-		_lockGate.Detach();
-		Controller.StateChanged -= OnControllerStateChanged;
+		if( LockGate.IsAttached )
+			SyncFromSharedState();
 	}
 
-	public void Dispose() => Detach();
-
-	private void OnOperationLockChanged()
+	private void SyncFromSharedState()
 	{
-		OnPropertyChanged( nameof( IsOperationLocked ) );
-		InstallUpdateCommand.NotifyCanExecuteChanged();
+		lock( StateGate )
+		{
+			IsUpdating = _sharedUpdating;
+			AvailableUpdate = _sharedUpdate;
+			UpdateStatusText = _sharedStatus;
+			_releaseNotesUrl = _sharedReleaseNotesUrl;
+			if( _sharedPolicyOverride is not null )
+				ServerPolicyText = _sharedPolicyOverride;
+		}
 	}
-
-	public void RefreshServerPolicy() => ServerPolicyText = FormatServerPolicy();
 
 	private static string FormatServerPolicy()
 	{
@@ -232,52 +103,117 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 		};
 	}
 
-	public void CancelPendingUpdates() => Controller.Cancel();
-
-	private void OnControllerStateChanged()
-	{
-		if( _lockGate.IsAttached )
-			SyncFromController();
-	}
-
-	private void SyncFromController()
-	{
-		Controller.Snapshot( out bool isUpdating, out UpdateInfo? available, out string status, out string releaseNotes, out string? policy );
-		IsUpdating = isUpdating;
-		AvailableUpdate = available;
-		UpdateStatusText = status;
-		_releaseNotesUrl = releaseNotes;
-		if( policy is not null )
-			ServerPolicyText = policy;
-	}
-
 	[RelayCommand( CanExecute = nameof( CanCheckUpdates ) )]
-	private Task CheckUpdatesAsync() => Controller.CheckUpdatesAsync( FormatServerPolicy );
+	private Task CheckUpdatesAsync() => RunSharedUpdateAsync(
+		static () => "Checking for updates…",
+		clearAvailable: true,
+		async token =>
+		{
+			Result<UpdateInfo?> result = await HackUpdater.CheckForUpdateAsync( allowGitHubFallback: true, token: token );
+			if( token.IsCancellationRequested )
+				return;
+			lock( StateGate )
+			{
+				_sharedPolicyOverride = FormatServerPolicy();
+				if( !result.Ok )
+					_sharedStatus = $"Update check failed: {result.Error}";
+				else if( result.Value is not { } update )
+					_sharedStatus = $"You are up to date (HackPDM {ClientUpdate.CurrentText}).";
+				else
+				{
+					_sharedUpdate = update;
+					if( !string.IsNullOrWhiteSpace( update.ReleaseNotesUrl ) )
+						_sharedReleaseNotesUrl = update.ReleaseNotesUrl;
+					string kind = update.IsMandatory ? "Required update" : "Update";
+					_sharedStatus = $"{kind} available: HackPDM {update.Version} (from {update.Source}).";
+				}
+			}
+		},
+		"Manual update check failed",
+		"Update check failed",
+		onFinallyLocked: static () => _sharedPolicyOverride = FormatServerPolicy() );
 
 	[RelayCommand( CanExecute = nameof( CanInstallUpdate ) )]
-	private async Task InstallUpdateAsync()
+	private Task InstallUpdateAsync() => RunWithLockAsync( AppComposition.Dialogs, "Install Update", () =>
 	{
-		(bool acquired, IDisposable? lease) = await _lockGate.TryAcquireAsync( AppComposition.Dialogs, "Install Update" );
-		if( !acquired )
-			return;
-		using( lease )
-			await Controller.InstallUpdateAsync();
+		UpdateInfo? target = null;
+		return RunSharedUpdateAsync(
+			() => ( target = _sharedUpdate ) is null ? null : $"Downloading and verifying HackPDM {target.Version}…",
+			clearAvailable: false,
+			async token =>
+			{
+				bool ok = await HackUpdater.InstallUpdateAsync( target!, token );
+				if( !token.IsCancellationRequested )
+				{
+					lock( StateGate )
+						_sharedStatus = ok ? "Update package downloaded." : "Update was not installed.";
+				}
+			},
+			"Installing update failed",
+			"Update failed" );
+	} );
+
+	private static async Task RunSharedUpdateAsync(
+		Func<string?> resolveStatus,
+		bool clearAvailable,
+		Func<CancellationToken, Task> work,
+		string logPrefix,
+		string statusPrefix,
+		Action? onFinallyLocked = null )
+	{
+		CancellationToken token;
+		lock( StateGate )
+		{
+			if( _sharedUpdating || resolveStatus() is not { } statusText )
+				return;
+			_sharedUpdating = true;
+			if( clearAvailable )
+				_sharedUpdate = null;
+			_sharedStatus = statusText;
+			token = CtsHelper.Replace( ref _updateCts ).Token;
+		}
+		UiDispatcher.RunOrPost( static () => SharedStateChanged?.Invoke() );
+
+		try
+		{
+			await work( token );
+		}
+		catch( OperationCanceledException ) when( token.IsCancellationRequested )
+		{
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Error( "Updater", $"{logPrefix}: {ex.Message}", ex );
+			lock( StateGate )
+				_sharedStatus = $"{statusPrefix}: {ex.Message}";
+		}
+		finally
+		{
+			lock( StateGate )
+			{
+				onFinallyLocked?.Invoke();
+				_sharedUpdating = false;
+			}
+			UiDispatcher.RunOrPost( static () => SharedStateChanged?.Invoke() );
+		}
 	}
 
 	[RelayCommand]
 	private void OpenReleaseNotes() => ShellLauncher.OpenUrl( _releaseNotesUrl );
 
 	[RelayCommand]
-	private async Task OpenLogsAsync()
-	{
-		await Task.Run( static () =>
-		{
-			try { Directory.CreateDirectory( HackLogger.LogDirectory ); }
-			catch { }
-			ShellLauncher.OpenFolder( HackLogger.LogDirectory );
-		} );
-	}
+	private void OpenRepo() => ShellLauncher.OpenUrl( "https://github.com/moonxbears/wyrmpdm" );
 
 	[RelayCommand]
-	private void OpenRepo() => ShellLauncher.OpenUrl( "https://github.com/moonxbears/wyrmpdm" );
+	private Task OpenLogsAsync() => Task.Run( static () =>
+	{
+		try
+		{
+			Directory.CreateDirectory( HackLogger.LogDirectory );
+		}
+		catch
+		{
+		}
+		ShellLauncher.OpenFolder( HackLogger.LogDirectory );
+	} );
 }

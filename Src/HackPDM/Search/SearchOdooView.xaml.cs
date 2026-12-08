@@ -12,32 +12,27 @@ using HackPDM.Windowing;
 
 using CommunityToolkit.Mvvm.Input;
 
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 
+using Windows.System;
 using WinUI.TableView;
+
+using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
 
 namespace HackPDM.Search;
 
 /// <summary>View for <see cref="SearchOdooViewModel"/>: supports both full search and compact bar + quick-jump combolist.</summary>
 public sealed partial class SearchOdooView : Page, IDockablePanel
 {
-	public static readonly DependencyProperty IsMinimalModeProperty = DependencyProperty.Register(
-		nameof( IsMinimalMode ), typeof( bool ), typeof( SearchOdooView ), new PropertyMetadata( false ) );
+	public static readonly DependencyProperty IsMinimalModeProperty = RegisterBoolDp( nameof( IsMinimalMode ) );
+	public static readonly DependencyProperty IsFullModeProperty = RegisterBoolDp( nameof( IsFullMode ), defaultValue: true );
+	public static readonly DependencyProperty IsQueryLoadedProperty = RegisterBoolDp( nameof( IsQueryLoaded ) );
+	public static readonly DependencyProperty IsRulesLoadedProperty = RegisterBoolDp( nameof( IsRulesLoaded ) );
+	public static readonly DependencyProperty IsResultsLoadedProperty = RegisterBoolDp( nameof( IsResultsLoaded ) );
 
-	public static readonly DependencyProperty IsFullModeProperty = DependencyProperty.Register(
-		nameof( IsFullMode ), typeof( bool ), typeof( SearchOdooView ), new PropertyMetadata( true ) );
-
-	public static readonly DependencyProperty IsQueryLoadedProperty = DependencyProperty.Register(
-		nameof( IsQueryLoaded ), typeof( bool ), typeof( SearchOdooView ), new PropertyMetadata( false ) );
-
-	public static readonly DependencyProperty IsRulesLoadedProperty = DependencyProperty.Register(
-		nameof( IsRulesLoaded ), typeof( bool ), typeof( SearchOdooView ), new PropertyMetadata( false ) );
-
-	public static readonly DependencyProperty IsResultsLoadedProperty = DependencyProperty.Register(
-		nameof( IsResultsLoaded ), typeof( bool ), typeof( SearchOdooView ), new PropertyMetadata( false ) );
+	private static readonly GridLength Star = new( 1, GridUnitType.Star );
 
 	public SearchOdooViewModel ViewModel => AppComposition.SearchOdoo;
 
@@ -94,66 +89,12 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		private set => SetValue( IsResultsLoadedProperty, value );
 	}
 
-	private void EnsureFullSearchWired()
-	{
-		if( WireTableSelection<SearchRow>( OdooSearchResults, ref _wiredResultsTable, rows => ViewModel.SelectedResults = rows ) )
-		{
-			_lastCompact = null;
-			_lastVeryNarrow = null;
-			_propertyRuleTwoRows = null;
-		}
-		WireTableSelection<SearchPropertiesRow>( OdooSearchPropList, ref _wiredPropsTable, rows => ViewModel.SelectedActiveProperties = rows );
-	}
-
-	private static bool WireTableSelection<TRow>( EntryTableView? table, ref EntryTableView? wiredSlot, Action<IReadOnlyList<TRow>> applySelection )
-		where TRow : class
-	{
-		if( table is null || ReferenceEquals( wiredSlot, table ) )
-			return false;
-		wiredSlot = table;
-		table.SelectionChanged += ( _, _ ) =>
-		{
-			if( !table.IsUpdatingSelection )
-				applySelection( table.SelectedItems.ExtractSelected<TRow>() );
-		};
-		table.SelectionBatchCompleted += ( _, _ ) => applySelection( table.SelectedItems.ExtractSelected<TRow>() );
-		return true;
-	}
-
-	private void FullSearchRoot_Loaded( object sender, RoutedEventArgs e )
-	{
-		EnsureFullSearchWired();
-		UpdateHostButtons();
-		UpdateResponsiveLayout();
-	}
-
-	private void QueryBuilderCard_Loaded( object sender, RoutedEventArgs e )
-	{
-		_lastCompact = null;
-		_lastVeryNarrow = null;
-		_propertyRuleTwoRows = null;
-		UpdateResponsiveLayout();
-		if( PropertySection is { ActualWidth: > 0 } section )
-		{
-			bool twoRows = section.ActualWidth < 600;
-			_propertyRuleTwoRows = twoRows;
-			ArrangePropertyRule( twoRows );
-		}
-	}
-
-	private void FullSearchTable_Loaded( object sender, RoutedEventArgs e )
-		=> EnsureFullSearchWired();
-
-	private void MinimalSearchRoot_Loaded( object sender, RoutedEventArgs e )
-		=> UpdateHostButtons();
-
 	public Window? HostWindow
 	{
 		get => _parentWindow;
 		set => StoreWindowInstance( value );
 	}
 
-	/// <summary>Remembers the window this page is shown in, or clears it when docked inside the main window.</summary>
 	public void StoreWindowInstance( Window? window )
 	{
 		_parentWindow = window;
@@ -190,6 +131,61 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		UpdateResponsiveLayout();
 	}
 
+	// ------------------------------------------------------------------ lifecycle & wiring
+
+	private void EnsureFullSearchWired()
+	{
+		if( WireTableSelection<SearchRow>( OdooSearchResults, ref _wiredResultsTable, rows => ViewModel.SelectedResults = rows ) )
+			ResetResponsiveCache();
+		WireTableSelection<SearchPropertiesRow>( OdooSearchPropList, ref _wiredPropsTable, rows => ViewModel.SelectedActiveProperties = rows );
+	}
+
+	private static bool WireTableSelection<TRow>(
+		EntryTableView? table,
+		ref EntryTableView? wiredSlot,
+		Action<IReadOnlyList<TRow>> applySelection )
+		where TRow : class
+	{
+		if( table is null || ReferenceEquals( wiredSlot, table ) )
+			return false;
+		wiredSlot = table;
+		table.SelectionChanged += ( _, _ ) =>
+		{
+			if( !table.IsUpdatingSelection )
+				applySelection( table.SelectedItems.ExtractSelected<TRow>() );
+		};
+		table.SelectionBatchCompleted += ( _, _ ) => applySelection( table.SelectedItems.ExtractSelected<TRow>() );
+		return true;
+	}
+
+	private void ResetResponsiveCache()
+	{
+		_lastCompact = null;
+		_lastVeryNarrow = null;
+		_propertyRuleTwoRows = null;
+	}
+
+	private void FullSearchRoot_Loaded( object sender, RoutedEventArgs e )
+	{
+		EnsureFullSearchWired();
+		UpdateHostButtons();
+		UpdateResponsiveLayout();
+	}
+
+	private void QueryBuilderCard_Loaded( object sender, RoutedEventArgs e )
+	{
+		ResetResponsiveCache();
+		UpdateResponsiveLayout();
+		if( PropertySection is { ActualWidth: > 0 } section )
+		{
+			_propertyRuleTwoRows = section.ActualWidth < 600;
+			ArrangePropertyRule( _propertyRuleTwoRows.Value );
+		}
+	}
+
+	private void FullSearchTable_Loaded( object sender, RoutedEventArgs e ) => EnsureFullSearchWired();
+	private void MinimalSearchRoot_Loaded( object sender, RoutedEventArgs e ) => UpdateHostButtons();
+
 	private void UpdateHostButtons()
 	{
 		bool canDock = _parentWindow is not null && HackApp.HomePage is not null;
@@ -202,37 +198,32 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	{
 		ViewModel.SearchCompleted -= OnSearchCompleted;
 		ViewModel.SearchCompleted += OnSearchCompleted;
-		CancellationTokenSource cts = CtsHelper.Replace( ref _loadCts );
-		CancellationToken token = cts.Token;
+		CancellationToken token = CtsHelper.Replace( ref _loadCts ).Token;
 		try
 		{
-			async Task<bool> StepAsync()
-			{
-				await Task.Delay( 16, token );
-				await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-				return !token.IsCancellationRequested && IsLoaded;
-			}
-
 			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
 			if( token.IsCancellationRequested || !IsLoaded )
 				return;
+
 			if( IsFullMode )
 			{
-				IsQueryLoaded = true;
-				if( !await StepAsync() )
-					return;
-				IsRulesLoaded = true;
-				EnsureFullSearchWired();
-				if( !await StepAsync() )
-					return;
-				IsResultsLoaded = true;
-				EnsureFullSearchWired();
-				if( !await StepAsync() )
-					return;
+				DependencyProperty[] loadProps = [ IsQueryLoadedProperty, IsRulesLoadedProperty, IsResultsLoadedProperty ];
+				foreach( DependencyProperty prop in loadProps )
+				{
+					SetValue( prop, true );
+					if( prop != IsQueryLoadedProperty )
+						EnsureFullSearchWired();
+					await Task.Delay( 16, token );
+					await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
+					if( token.IsCancellationRequested || !IsLoaded )
+						return;
+				}
 			}
 			ViewModel.LoadLookups();
 		}
-		catch( OperationCanceledException ) { }
+		catch( OperationCanceledException )
+		{
+		}
 		catch( Exception ex )
 		{
 			HackLogger.Warn( "Search", $"Deferred search lookup load failed: {ex.Message}", ex );
@@ -261,9 +252,12 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		{
 			_suppressComboNavigate = false;
 		}
+
 		if( count > 0 && IsLoaded )
 			MiniResultsCombo.IsDropDownOpen = true;
 	}
+
+	// ------------------------------------------------------------------ responsive layout
 
 	private void UpdateResponsiveLayout()
 	{
@@ -273,70 +267,37 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		bool veryNarrow = compact && ActualWidth < 430;
 		if( _lastCompact == compact && _lastVeryNarrow == veryNarrow )
 			return;
+
 		bool compactChanged = _lastCompact != compact;
 		_lastCompact = compact;
 		_lastVeryNarrow = veryNarrow;
 
 		if( compactChanged )
 		{
-			FullSearchRoot.Margin = compact ? new Thickness( 10 ) : new Thickness( 16 );
+			FullSearchRoot.Margin = new Thickness( compact ? 10 : 16 );
 			FullSearchRoot.RowSpacing = compact ? 8 : 12;
-			QueryBuilderCard.Padding = compact ? new Thickness( 10 ) : new Thickness( 14 );
+			QueryBuilderCard.Padding = new Thickness( compact ? 10 : 14 );
 			if( OdooSearchPropList is not null )
 				OdooSearchPropList.Height = compact ? 84 : 110;
 			btnSearch.MinWidth = compact ? 110 : 200;
 
-			QueryLayoutGrid.ColumnDefinitions.Clear();
-			QueryLayoutGrid.RowDefinitions.Clear();
-			if( compact )
-			{
-				QueryLayoutGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = new GridLength( 1, GridUnitType.Star ) } );
-				QueryLayoutGrid.RowDefinitions.Add( new RowDefinition { Height = GridLength.Auto } );
-				QueryLayoutGrid.RowDefinitions.Add( new RowDefinition { Height = GridLength.Auto } );
-				QueryLayoutGrid.RowDefinitions.Add( new RowDefinition { Height = GridLength.Auto } );
-
-				FilenameSection.SetGrid( 0, 0 );
-				QueryDivider.Width = double.NaN;
-				QueryDivider.Height = 1;
-				QueryDivider.SetGrid( 1, 0 );
-				PropertySection.SetGrid( 2, 0 );
-			}
-			else
-			{
-				QueryLayoutGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = new GridLength( 1, GridUnitType.Star ) } );
-				QueryLayoutGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = GridLength.Auto } );
-				QueryLayoutGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = new GridLength( 1.15, GridUnitType.Star ) } );
-				QueryLayoutGrid.RowDefinitions.Add( new RowDefinition { Height = GridLength.Auto } );
-
-				FilenameSection.SetGrid( 0, 0 );
-				QueryDivider.Width = 1;
-				QueryDivider.Height = double.NaN;
-				QueryDivider.SetGrid( 0, 1 );
-				PropertySection.SetGrid( 0, 2 );
-			}
+			SetGridLayout(
+				QueryLayoutGrid,
+				compact ? [ Star ] : [ Star, GridLength.Auto, new GridLength( 1.15, GridUnitType.Star ) ],
+				rowCount: compact ? 3 : 1 );
+			FilenameSection.SetGrid( 0, 0 );
+			QueryDivider.Width = compact ? double.NaN : 1;
+			QueryDivider.Height = compact ? 1 : double.NaN;
+			QueryDivider.SetGrid( compact ? 1 : 0, compact ? 0 : 1 );
+			PropertySection.SetGrid( compact ? 2 : 0, compact ? 0 : 2 );
 		}
 
-		if( compact )
-		{
-			CheckboxesPanel.Orientation = veryNarrow ? Orientation.Vertical : Orientation.Horizontal;
-			CheckboxesPanel.Spacing = veryNarrow ? 4 : 8;
-		}
-		else
-		{
-			CheckboxesPanel.Orientation = Orientation.Horizontal;
-			CheckboxesPanel.Spacing = 16;
-		}
+		CheckboxesPanel.Orientation = veryNarrow ? Orientation.Vertical : Orientation.Horizontal;
+		CheckboxesPanel.Spacing = compact ? ( veryNarrow ? 4 : 8 ) : 16;
 	}
 
-	/// <summary>
-	/// Lays out the property rule's controls in one row (Property | Comparer | Value | Add Rule), or, when the section is
-	/// narrow (the docked drawer, or half of a mid-size window), in two: Property across the full width, then Comparer | Value | Add Rule. Four columns don't fit the
-	/// drawer: the boxes got so narrow their text broke mid-word.
-	/// </summary>
 	private void PropertySection_SizeChanged( object sender, SizeChangedEventArgs e )
 	{
-		// The section is ~450px wide both in the docked drawer and in the right half of a mid-size window, so it
-		// goes by its own width rather than the page's.
 		bool twoRows = e.NewSize.Width > 0 && e.NewSize.Width < 600;
 		if( _propertyRuleTwoRows == twoRows )
 			return;
@@ -348,40 +309,33 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	{
 		if( PropertyRuleGrid is null || PropertyCombo is null || ComparerCombo is null || PropertyValueBox is null || AddRuleButton is null )
 			return;
-		PropertyRuleGrid.ColumnDefinitions.Clear();
-		PropertyRuleGrid.RowDefinitions.Clear();
-		if( twoRows )
-		{
-			PropertyRuleGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = new GridLength( 116 ) } );
-			PropertyRuleGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = new GridLength( 1, GridUnitType.Star ) } );
-			PropertyRuleGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = GridLength.Auto } );
-			PropertyRuleGrid.RowDefinitions.Add( new RowDefinition { Height = GridLength.Auto } );
-			PropertyRuleGrid.RowDefinitions.Add( new RowDefinition { Height = GridLength.Auto } );
-			PropertyCombo.SetGrid( 0, 0 );
-			Grid.SetColumnSpan( PropertyCombo, 3 );
-			ComparerCombo.SetGrid( 1, 0 );
-			PropertyValueBox.SetGrid( 1, 1 );
-			AddRuleButton.SetGrid( 1, 2 );
-			AddRuleButton.MinWidth = 0;
-		}
-		else
-		{
-			PropertyRuleGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = new GridLength( 1, GridUnitType.Star ) } );
-			PropertyRuleGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = new GridLength( 124 ) } );
-			PropertyRuleGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = new GridLength( 1, GridUnitType.Star ) } );
-			PropertyRuleGrid.ColumnDefinitions.Add( new ColumnDefinition { Width = GridLength.Auto } );
-			PropertyRuleGrid.RowDefinitions.Add( new RowDefinition { Height = GridLength.Auto } );
-			PropertyCombo.SetGrid( 0, 0 );
-			Grid.SetColumnSpan( PropertyCombo, 1 );
-			ComparerCombo.SetGrid( 0, 1 );
-			PropertyValueBox.SetGrid( 0, 2 );
-			AddRuleButton.SetGrid( 0, 3 );
-			AddRuleButton.MinWidth = 84;
-		}
+
+		SetGridLayout(
+			PropertyRuleGrid,
+			twoRows ? [ new GridLength( 116 ), Star, GridLength.Auto ] : [ Star, new GridLength( 124 ), Star, GridLength.Auto ],
+			rowCount: twoRows ? 2 : 1 );
+		PropertyCombo.SetGrid( 0, 0 );
+		Grid.SetColumnSpan( PropertyCombo, twoRows ? 3 : 1 );
+		ComparerCombo.SetGrid( twoRows ? 1 : 0, twoRows ? 0 : 1 );
+		PropertyValueBox.SetGrid( twoRows ? 1 : 0, twoRows ? 1 : 2 );
+		AddRuleButton.SetGrid( twoRows ? 1 : 0, twoRows ? 2 : 3 );
+		AddRuleButton.MinWidth = twoRows ? 0 : 84;
 	}
 
-	private void SwitchToMinimalSearch_Click( object sender, RoutedEventArgs e )
-		=> AppComposition.Dialogs.SetSearchMinimalMode( true );
+	private static void SetGridLayout( Grid grid, GridLength[] columns, int rowCount )
+	{
+		grid.ColumnDefinitions.Clear();
+		grid.RowDefinitions.Clear();
+		foreach( GridLength width in columns )
+			grid.ColumnDefinitions.Add( new ColumnDefinition { Width = width } );
+		for( int i = 0; i < rowCount; i++ )
+			grid.RowDefinitions.Add( new RowDefinition { Height = GridLength.Auto } );
+	}
+
+	// ------------------------------------------------------------------ UI events
+
+	private void SwitchToMinimalSearch_Click( object sender, RoutedEventArgs e ) => AppComposition.Dialogs.SetSearchMinimalMode( true );
+	private void OdooDock_Click( object sender, RoutedEventArgs e ) => AppComposition.Dialogs.DockSearchWindow();
 
 	private void OpenFullSearch_Click( object sender, RoutedEventArgs e )
 	{
@@ -402,9 +356,6 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private async void MiniLocate_Click( object sender, RoutedEventArgs e )
 		=> await LocateRowSafeAsync( MiniResultsCombo?.SelectedItem as SearchRow );
-
-	private void OdooDock_Click( object sender, RoutedEventArgs e )
-		=> AppComposition.Dialogs.DockSearchWindow();
 
 	private void OdooCancel_Click( object sender, RoutedEventArgs e )
 	{
@@ -445,11 +396,10 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private void SearchOdooView_KeyDown( object sender, KeyRoutedEventArgs e )
 	{
-		if( e.Key == Windows.System.VirtualKey.Escape )
-		{
-			e.Handled = true;
-			OdooCancel_Click( sender, e );
-		}
+		if( e.Key != VirtualKey.Escape )
+			return;
+		e.Handled = true;
+		OdooCancel_Click( sender, e );
 	}
 
 	private async void FileNameTextbox_KeyDown( object sender, KeyRoutedEventArgs e )
@@ -460,7 +410,7 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private static async Task ExecuteOnEnterAsync( KeyRoutedEventArgs e, IAsyncRelayCommand command, string actionName )
 	{
-		if( e.Key != Windows.System.VirtualKey.Enter || !command.CanExecute( null ) )
+		if( e.Key != VirtualKey.Enter || !command.CanExecute( null ) )
 			return;
 		e.Handled = true;
 		try
@@ -472,4 +422,7 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			HackLogger.Warn( "Search", $"{actionName} failed: {ex.Message}", ex );
 		}
 	}
+
+	private static DependencyProperty RegisterBoolDp( string name, bool defaultValue = false )
+		=> DependencyProperty.Register( name, typeof( bool ), typeof( SearchOdooView ), new PropertyMetadata( defaultValue ) );
 }

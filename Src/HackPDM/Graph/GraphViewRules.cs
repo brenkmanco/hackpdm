@@ -28,20 +28,14 @@ internal static class GraphViewRules
 		int loadedNodeCount,
 		int layoutNodeCount )
 	{
-		if( loadedNodeCount == 0 || layoutNodeCount == 0 )
+		GraphThemeTransitionKind kind = ( targetTheme == currentTheme, loadedNodeCount == 0 || layoutNodeCount == 0 ) switch
 		{
-			return targetTheme == currentTheme
-				? new GraphThemeTransition( GraphThemeTransitionKind.CancelPendingOnly )
-				: new GraphThemeTransition( GraphThemeTransitionKind.ApplyThemeOnly );
-		}
-
-		if( targetTheme == currentTheme )
-			return new GraphThemeTransition( GraphThemeTransitionKind.CancelPendingOnly );
-
-		if( targetTheme.Form.Layout == currentTheme.Form.Layout )
-			return new GraphThemeTransition( GraphThemeTransitionKind.RecolorSync );
-
-		return new GraphThemeTransition( GraphThemeTransitionKind.ArrangeAsync );
+			( true, _ ) => GraphThemeTransitionKind.CancelPendingOnly,
+			( false, true ) => GraphThemeTransitionKind.ApplyThemeOnly,
+			_ when targetTheme.Form.Layout == currentTheme.Form.Layout => GraphThemeTransitionKind.RecolorSync,
+			_ => GraphThemeTransitionKind.ArrangeAsync,
+		};
+		return new GraphThemeTransition( kind );
 	}
 
 	public static bool CanCommitThemeArrangement(
@@ -62,9 +56,7 @@ internal static class GraphViewRules
 		=> arrangedWith != current;
 
 	public static GraphTheme ResolveFinalRenderTheme( GraphTheme arrangedTheme, GraphTheme liveTheme )
-		=> !NeedsLayoutRearrange( arrangedTheme.Form.Layout, liveTheme.Form.Layout )
-			? liveTheme
-			: arrangedTheme;
+		=> !NeedsLayoutRearrange( arrangedTheme.Form.Layout, liveTheme.Form.Layout ) ? liveTheme : arrangedTheme;
 
 	public static FocusNodePlan ComputeFocusPlan(
 		IReadOnlyList<int> entryIds,
@@ -82,10 +74,7 @@ internal static class GraphViewRules
 		}
 
 		bool alreadyFocused = currentRoots.Count == 1 && currentRoots[ 0 ] == targetNodeId;
-		return new FocusNodePlan(
-			SelectEntryIndex: entryIndex,
-			ClearListSelection: entryIndex is null,
-			ShouldReloadRoots: !alreadyFocused );
+		return new FocusNodePlan( entryIndex, ClearListSelection: entryIndex is null, ShouldReloadRoots: !alreadyFocused );
 	}
 
 	public static int ToLimit( double value )
@@ -95,24 +84,19 @@ internal static class GraphViewRules
 	{
 		if( !limits.Any )
 			return "Limits";
-		List<string> parts = new( 3 );
-		if( limits.MaxDepth > 0 )
-			parts.Add( $"depth {limits.MaxDepth}" );
-		if( limits.MaxBreadth > 0 )
-			parts.Add( $"breadth {limits.MaxBreadth}" );
-		if( limits.MaxBranchDepth > 0 )
-			parts.Add( $"branches {limits.MaxBranchDepth}" );
-		return string.Join( " · ", parts );
+		(int Value, string Label)[] fields =
+		[
+			(limits.MaxDepth, "depth"),
+			(limits.MaxBreadth, "breadth"),
+			(limits.MaxBranchDepth, "branches"),
+		];
+		return string.Join( " · ", fields.Where( static f => f.Value > 0 ).Select( static f => $"{f.Label} {f.Value}" ) );
 	}
 
 	public static string FormatPathFocusText( IReadOnlyList<int> pathTargets, Func<int, string?> resolveName )
-	{
-		if( pathTargets.Count == 0 )
-			return string.Empty;
-		if( pathTargets.Count == 1 && resolveName( pathTargets[ 0 ] ) is { Length: > 0 } name )
-			return $"Paths to {name}";
-		return $"Paths to {pathTargets.Count} files";
-	}
+		=> pathTargets.Count == 0 ? string.Empty
+			: pathTargets.Count == 1 && resolveName( pathTargets[ 0 ] ) is { Length: > 0 } name ? $"Paths to {name}"
+			: $"Paths to {pathTargets.Count} files";
 
 	public static string FormatStatusText(
 		DependencyGraph graph,
@@ -146,43 +130,47 @@ internal static class GraphViewRules
 		GraphDirection hiddenInDirection,
 		Func<int, string?> resolveName )
 	{
+		string emptyText = currentDirection == hiddenInDirection ? "not shown in this view" : "nothing";
 		if( ids is null || ids.Count == 0 )
-			return currentDirection == hiddenInDirection ? "not shown in this view" : "nothing";
+			return emptyText;
 
-		HashSet<int> seen = [];
-		List<string> names = new( ids.Count );
-		for( int i = 0; i < ids.Count; i++ )
-		{
-			int id = ids[ i ];
-			if( seen.Add( id ) && resolveName( id ) is { Length: > 0 } found )
-				names.Add( found );
-		}
+		List<string> names =
+		[
+			.. ids.Distinct()
+				.Select( resolveName )
+				.OfType<string>()
+				.Where( static n => n.Length > 0 )
+				.OrderBy( static n => n, StringComparer.OrdinalIgnoreCase )
+		];
 		if( names.Count == 0 )
-			return currentDirection == hiddenInDirection ? "not shown in this view" : "nothing";
-		names.Sort( StringComparer.OrdinalIgnoreCase );
+			return emptyText;
+
 		string list = string.Join( ", ", names.Take( 4 ) ) + ( names.Count > 4 ? $", +{names.Count - 4} more" : "" );
 		return names.Count == 1 ? list : $"{names.Count} files: {list}";
 	}
 
-	public static (Dictionary<int, GraphNode> NodesById, Dictionary<int, List<int>> ChildrenByParent, Dictionary<int, List<int>> ParentsByChild) IndexGraph( DependencyGraph graph )
+	public static (
+		Dictionary<int, GraphNode> NodesById,
+		Dictionary<int, List<int>> ChildrenByParent,
+		Dictionary<int, List<int>> ParentsByChild) IndexGraph( DependencyGraph graph )
 	{
 		Dictionary<int, GraphNode> nodesById = new( graph.Nodes.Count );
-		for( int i = 0; i < graph.Nodes.Count; i++ )
-			nodesById[ graph.Nodes[ i ].Id ] = graph.Nodes[ i ];
-
+		foreach( GraphNode node in graph.Nodes )
+			nodesById[ node.Id ] = node;
 		Dictionary<int, List<int>> childrenByParent = [];
 		Dictionary<int, List<int>> parentsByChild = [];
-		for( int i = 0; i < graph.Edges.Count; i++ )
+		foreach( GraphEdge edge in graph.Edges )
 		{
-			GraphEdge edge = graph.Edges[ i ];
-			if( !childrenByParent.TryGetValue( edge.Parent, out List<int>? children ) )
-				childrenByParent[ edge.Parent ] = children = [];
-			children.Add( edge.Child );
-
-			if( !parentsByChild.TryGetValue( edge.Child, out List<int>? parents ) )
-				parentsByChild[ edge.Child ] = parents = [];
-			parents.Add( edge.Parent );
+			AddEdge( childrenByParent, edge.Parent, edge.Child );
+			AddEdge( parentsByChild, edge.Child, edge.Parent );
 		}
 		return (nodesById, childrenByParent, parentsByChild);
+
+		static void AddEdge( Dictionary<int, List<int>> map, int key, int value )
+		{
+			if( !map.TryGetValue( key, out List<int>? list ) )
+				map[ key ] = list = [];
+			list.Add( value );
+		}
 	}
 }

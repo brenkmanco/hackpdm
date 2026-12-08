@@ -7,10 +7,6 @@
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	Background="{ThemeResource BackgroundBrush}"
 	mc:Ignorable="d">
-	<!--
-		Settings → About & Updates tab, on the shared Material styles (same layout as the Status tab): a section
-		title, the app's identity on a tinted card, then outlined cards for updates and diagnostics.
-	-->
 	<ScrollViewer>
 		<StackPanel
 			MaxWidth="820"
@@ -18,9 +14,7 @@
 			HorizontalAlignment="Left"
 			Spacing="16">
 			<StackPanel Spacing="4">
-				<TextBlock
-					Style="{StaticResource TitleLarge}"
-					Text="About &amp; Updates" />
+				<TextBlock Style="{StaticResource TitleLarge}" Text="About &amp; Updates" />
 				<TextBlock
 					Foreground="{ThemeResource OnSurfaceVariantBrush}"
 					Style="{StaticResource BodyMedium}"
@@ -62,7 +56,9 @@
 								Style="{StaticResource HackCaptionStyle}"
 								Text="{x:Bind ViewModel.RuntimeText}" />
 						</StackPanel>
-						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="License: GNU GPL-3.0  •  Repository: github.com/moonxbears/wyrmpdm" />
+						<TextBlock
+							Style="{StaticResource HackCaptionStyle}"
+							Text="License: GNU GPL-3.0  •  Repository: github.com/moonxbears/wyrmpdm" />
 					</StackPanel>
 				</Grid>
 			</Border>

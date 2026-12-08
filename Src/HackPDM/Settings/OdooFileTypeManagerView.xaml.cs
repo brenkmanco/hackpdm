@@ -6,11 +6,11 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 
+using Windows.System;
+
 namespace HackPDM.Settings;
 
-/// <summary>
-/// Displays the Odoo server's registered <c>hp.type</c> extensions/categories and <c>hp.entry.name.filter</c> ignore rules.
-/// </summary>
+/// <summary>Displays the Odoo server's registered <c>hp.type</c> extensions/categories and <c>hp.entry.name.filter</c> ignore rules.</summary>
 public sealed partial class OdooFileTypeManagerView : Page
 {
 	private WeakReference<Window>? _windowRef;
@@ -21,8 +21,11 @@ public sealed partial class OdooFileTypeManagerView : Page
 	{
 		InitializeComponent();
 		KeyDown += OnPageKeyDown;
-		Loaded += OnLoaded;
-		Unloaded += OnUnloaded;
+		SettingsViewModelBase.BindLifecycle(
+			this,
+			ViewModel,
+			onLoaded: () => _ = ViewModel.LoadFromCacheAsync(),
+			onUnloaded: Cleanup );
 	}
 
 	public void StoreWindowInstance( Window? window )
@@ -33,20 +36,15 @@ public sealed partial class OdooFileTypeManagerView : Page
 			window.Closed += OnHostWindowClosed;
 	}
 
-	private void OnLoaded( object sender, RoutedEventArgs e )
+	private void OnHostWindowClosed( object sender, WindowEventArgs args )
 	{
-		ViewModel.Attach();
-		_ = ViewModel.LoadFromCacheAsync();
+		ViewModel.Detach();
+		Cleanup();
 	}
-
-	private void OnUnloaded( object sender, RoutedEventArgs e ) => Cleanup();
-
-	private void OnHostWindowClosed( object sender, WindowEventArgs args ) => Cleanup();
 
 	private void Cleanup()
 	{
 		DetachWindowClosed();
-		ViewModel.Detach();
 		ViewModel.CancelPendingOperations();
 	}
 
@@ -61,11 +59,10 @@ public sealed partial class OdooFileTypeManagerView : Page
 
 	private void OnPageKeyDown( object sender, KeyRoutedEventArgs e )
 	{
-		if( e.Key == Windows.System.VirtualKey.Escape )
-		{
-			e.Handled = true;
-			CloseHostWindow();
-		}
+		if( e.Key != VirtualKey.Escape )
+			return;
+		e.Handled = true;
+		CloseHostWindow();
 	}
 
 	private void CloseHostWindow()

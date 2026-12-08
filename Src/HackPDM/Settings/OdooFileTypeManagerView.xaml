@@ -9,18 +9,38 @@
 	xmlns:tv="using:WinUI.TableView"
 	Background="{ThemeResource BackgroundBrush}"
 	mc:Ignorable="d">
-	<!--
-		File Types & Filters window (File Manager → Tools), on the shared Material styles: a page header, a filter
-		row (outlined text field + Refresh), the two lists as tabs in an outlined pane, and a footer with the counts
-		and Close.
-	-->
+	<Page.Resources>
+		<Style x:Key="ReadOnlyTableStyle" TargetType="tv:TableView">
+			<Setter Property="AutoGenerateColumns" Value="False" />
+			<Setter Property="BorderThickness" Value="0" />
+			<Setter Property="IsReadOnly" Value="True" />
+		</Style>
+		<DataTemplate x:Key="TypeExtensionCell" x:DataType="rep:FileTypeRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Extension}" />
+		</DataTemplate>
+		<DataTemplate x:Key="TypeCategoryCell" x:DataType="rep:FileTypeRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Category}" />
+		</DataTemplate>
+		<DataTemplate x:Key="TypeRegexCell" x:DataType="rep:FileTypeRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind RegEx}" />
+		</DataTemplate>
+		<DataTemplate x:Key="TypeDescriptionCell" x:DataType="rep:FileTypeRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Description}" />
+		</DataTemplate>
+		<DataTemplate x:Key="FilterProtoCell" x:DataType="rep:FileTypeEntryFilterRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Proto}" />
+		</DataTemplate>
+		<DataTemplate x:Key="FilterRegexCell" x:DataType="rep:FileTypeEntryFilterRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind RegEx}" />
+		</DataTemplate>
+		<DataTemplate x:Key="FilterDescriptionCell" x:DataType="rep:FileTypeEntryFilterRow">
+			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Description}" />
+		</DataTemplate>
+	</Page.Resources>
 
 	<Grid Padding="24,20,24,16" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="16">
-
 		<StackPanel Spacing="4">
-			<TextBlock
-				Style="{StaticResource HeadlineSmall}"
-				Text="File Types &amp; Filters" />
+			<TextBlock Style="{StaticResource HeadlineSmall}" Text="File Types &amp; Filters" />
 			<TextBlock
 				Foreground="{ThemeResource OnSurfaceVariantBrush}"
 				Style="{StaticResource BodyMedium}"
@@ -32,9 +52,7 @@
 				TextWrapping="Wrap" />
 		</StackPanel>
 
-		<Grid
-			Grid.Row="1"
-			ColumnSpacing="12">
+		<Grid Grid.Row="1" ColumnSpacing="12">
 			<Grid.ColumnDefinitions>
 				<ColumnDefinition Width="*" MaxWidth="480" />
 				<ColumnDefinition Width="*" />
@@ -78,40 +96,28 @@
 					<TabViewItem.IconSource>
 						<FontIconSource Glyph="&#xE8A5;" />
 					</TabViewItem.IconSource>
-					<tv:TableView
-						AutoGenerateColumns="False"
-						BorderThickness="0"
-						IsReadOnly="True"
-						ItemsSource="{x:Bind ViewModel.FilteredTypes, Mode=OneWay}">
+					<tv:TableView ItemsSource="{x:Bind ViewModel.FilteredTypes, Mode=OneWay}" Style="{StaticResource ReadOnlyTableStyle}">
 						<tv:TableView.Columns>
-							<tv:TableViewTemplateColumn Width="115" Header="Extension" SortMemberPath="Extension">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:FileTypeRow">
-										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Extension}" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
-							<tv:TableViewTemplateColumn Width="170" Header="Category" SortMemberPath="Category">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:FileTypeRow">
-										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Category}" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
-							<tv:TableViewTemplateColumn Width="220" Header="Regex" SortMemberPath="RegEx">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:FileTypeRow">
-										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind RegEx}" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
-							<tv:TableViewTemplateColumn Width="*" Header="Description" SortMemberPath="Description">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:FileTypeRow">
-										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Description}" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
+							<tv:TableViewTemplateColumn
+								Width="115"
+								CellTemplate="{StaticResource TypeExtensionCell}"
+								Header="Extension"
+								SortMemberPath="Extension" />
+							<tv:TableViewTemplateColumn
+								Width="170"
+								CellTemplate="{StaticResource TypeCategoryCell}"
+								Header="Category"
+								SortMemberPath="Category" />
+							<tv:TableViewTemplateColumn
+								Width="220"
+								CellTemplate="{StaticResource TypeRegexCell}"
+								Header="Regex"
+								SortMemberPath="RegEx" />
+							<tv:TableViewTemplateColumn
+								Width="*"
+								CellTemplate="{StaticResource TypeDescriptionCell}"
+								Header="Description"
+								SortMemberPath="Description" />
 						</tv:TableView.Columns>
 					</tv:TableView>
 				</TabViewItem>
@@ -121,32 +127,24 @@
 						<FontIconSource Glyph="&#xE71C;" />
 					</TabViewItem.IconSource>
 					<tv:TableView
-						AutoGenerateColumns="False"
-						BorderThickness="0"
-						IsReadOnly="True"
-						ItemsSource="{x:Bind ViewModel.FilteredEntryFilters, Mode=OneWay}">
+						ItemsSource="{x:Bind ViewModel.FilteredEntryFilters, Mode=OneWay}"
+						Style="{StaticResource ReadOnlyTableStyle}">
 						<tv:TableView.Columns>
-							<tv:TableViewTemplateColumn Width="160" Header="Pattern" SortMemberPath="Proto">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
-										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Proto}" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
-							<tv:TableViewTemplateColumn Width="240" Header="Regular Expression" SortMemberPath="RegEx">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
-										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind RegEx}" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
-							<tv:TableViewTemplateColumn Width="*" Header="Description" SortMemberPath="Description">
-								<tv:TableViewTemplateColumn.CellTemplate>
-									<DataTemplate x:DataType="rep:FileTypeEntryFilterRow">
-										<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Description}" />
-									</DataTemplate>
-								</tv:TableViewTemplateColumn.CellTemplate>
-							</tv:TableViewTemplateColumn>
+							<tv:TableViewTemplateColumn
+								Width="160"
+								CellTemplate="{StaticResource FilterProtoCell}"
+								Header="Pattern"
+								SortMemberPath="Proto" />
+							<tv:TableViewTemplateColumn
+								Width="240"
+								CellTemplate="{StaticResource FilterRegexCell}"
+								Header="Regular Expression"
+								SortMemberPath="RegEx" />
+							<tv:TableViewTemplateColumn
+								Width="*"
+								CellTemplate="{StaticResource FilterDescriptionCell}"
+								Header="Description"
+								SortMemberPath="Description" />
 						</tv:TableView.Columns>
 					</tv:TableView>
 				</TabViewItem>

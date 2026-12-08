@@ -19,26 +19,35 @@ namespace HackPDM.Automation;
 
 internal static partial class UiInspector
 {
+	internal static AutomationException NotFound( string message ) => new( AutomationErrorCodes.NotFound, message );
+	internal static AutomationException InvalidArg( string message ) => new( AutomationErrorCodes.InvalidArguments, message );
+	internal static AutomationException BusyError( string message ) => new( AutomationErrorCodes.Busy, message );
+	internal static AutomationException UiUnavailable( string message ) => new( AutomationErrorCodes.UiUnavailable, message );
+
 	private static AutomationPeer? GetPeer( FrameworkElement fe )
 		=> SafeGet( () => FrameworkElementAutomationPeer.FromElement( fe ) ?? FrameworkElementAutomationPeer.CreatePeerForElement( fe ) );
 
-	/// <summary>Performs <paramref name="action"/> on <paramref name="fe"/>. Returns a short description of what changed.</summary>
+	private static TPattern? GetPattern<TPattern>( FrameworkElement fe, PatternInterface kind ) where TPattern : class
+		=> GetPeer( fe )?.GetPattern( kind ) as TPattern;
+
+	/// <summary>Performs <paramref name="action"/> on <paramref name="fe"/> and returns the updated element snapshot.</summary>
 	public static async Task<JsonObject> PerformAsync( FrameworkElement fe, string action, JsonElement value )
 	{
 		if( fe is Control { IsEnabled: false } )
-			throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"element {IdOf( fe )} ({fe.GetType().Name}) is disabled" );
+			throw InvalidArg( $"element {IdOf( fe )} ({fe.GetType().Name}) is disabled" );
 
 		string? note = action.ToLowerInvariant() switch
 		{
 			"invoke" or "click" => Invoke( fe ),
 			"toggle" => Toggle( fe, value ),
-			"set_text" => SetText( fe, value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? "" : value.GetRawText() ),
+			"set_text" => SetText( fe, AsString( value ) ),
 			"set_value" => SetValue( fe, value ),
 			"select" => Select( fe, value ),
 			"expand" or "collapse" => Expand( fe, action.Equals( "expand", StringComparison.OrdinalIgnoreCase ) ),
 			"focus" => fe is Control control && control.Focus( FocusState.Programmatic ) ? "focused" : "could not focus",
 			"scroll_into_view" => BringIntoView( fe ),
-			_ => throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"unknown action '{action}'; supported: invoke, toggle, set_text, set_value, select, expand, collapse, focus, scroll_into_view" ),
+			_ => throw InvalidArg(
+				$"unknown action '{action}'; supported: invoke, toggle, set_text, set_value, select, expand, collapse, focus, scroll_into_view" ),
 		};
 		await Task.Yield();
 		return new JsonObject { [ "action" ] = action, [ "note" ] = note, [ "element" ] = Describe( fe ) };
@@ -70,9 +79,7 @@ internal static partial class UiInspector
 		}
 		if( fe is ButtonBase button )
 		{
-			// ButtonBase.OnClick raises Click and executes Command, the same as a user click
-			MethodInfo? onClick = typeof( ButtonBase ).GetMethod( "OnClick", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public );
-			if( onClick is not null )
+			if( typeof( ButtonBase ).GetMethod( "OnClick", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public ) is { } onClick )
 			{
 				onClick.Invoke( button, null );
 				return "clicked";
@@ -93,7 +100,7 @@ internal static partial class UiInspector
 			si.IsSelected = true;
 			return "selected item";
 		}
-		throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"{fe.GetType().Name} cannot be invoked" );
+		throw InvalidArg( $"{fe.GetType().Name} cannot be invoked" );
 	}
 
 	private static string Toggle( FrameworkElement fe, JsonElement value )
@@ -103,47 +110,42 @@ internal static partial class UiInspector
 			JsonValueKind.True => true,
 			JsonValueKind.False => false,
 			JsonValueKind.Undefined or JsonValueKind.Null => null,
-			_ => throw new AutomationException( AutomationErrorCodes.InvalidArguments, "'value' must be a boolean or omitted" ),
+			_ => throw InvalidArg( "'value' must be a boolean or omitted" ),
 		};
 
-		switch( fe )
+		IToggleProvider? toggler = GetPattern<IToggleProvider>( fe, PatternInterface.Toggle );
+		if( fe is ToggleSwitch ts )
 		{
-			case ToggleSwitch ts:
-			{
-				if( wanted is null || ts.IsOn != wanted )
-				{
-					if( GetPeer( ts )?.GetPattern( PatternInterface.Toggle ) is IToggleProvider tsToggler )
-						tsToggler.Toggle();
-					else
-						ts.IsOn = wanted ?? !ts.IsOn;
-				}
-				return $"isOn={ts.IsOn}";
-			}
-			case ToggleButton tb:
-			{
-				IToggleProvider? toggler = GetPeer( tb )?.GetPattern( PatternInterface.Toggle ) as IToggleProvider;
-				if( wanted is null )
-				{
-					if( toggler is not null )
-						toggler.Toggle();
-					else
-						tb.IsChecked = !( tb.IsChecked ?? false );
-				}
-				else if( tb.IsChecked != wanted )
-				{
-					if( toggler is not null )
-					{
-						for( int i = 0; i < 2 && tb.IsChecked != wanted; i++ )
-							toggler.Toggle();
-					}
-					if( tb.IsChecked != wanted )
-						tb.IsChecked = wanted;
-				}
-				return $"checked={tb.IsChecked}";
-			}
-			default:
-				throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"{fe.GetType().Name} cannot be toggled" );
+			ApplyToggle( toggler, wanted, () => ts.IsOn, v => ts.IsOn = v, maxPeerToggles: 1 );
+			return $"isOn={ts.IsOn}";
 		}
+		if( fe is ToggleButton tb )
+		{
+			ApplyToggle( toggler, wanted, () => tb.IsChecked, v => tb.IsChecked = v, maxPeerToggles: 2 );
+			return $"checked={tb.IsChecked}";
+		}
+		throw InvalidArg( $"{fe.GetType().Name} cannot be toggled" );
+	}
+
+	private static void ApplyToggle(
+		IToggleProvider? toggler,
+		bool? wanted,
+		Func<bool?> readState,
+		Action<bool> writeState,
+		int maxPeerToggles )
+	{
+		if( wanted is null )
+		{
+			if( toggler is not null )
+				toggler.Toggle();
+			else
+				writeState( !( readState() ?? false ) );
+			return;
+		}
+		for( int i = 0; toggler is not null && i < maxPeerToggles && readState() != wanted; i++ )
+			toggler.Toggle();
+		if( readState() != wanted )
+			writeState( wanted.Value );
 	}
 
 	private static string SetText( FrameworkElement fe, string text )
@@ -162,7 +164,7 @@ internal static partial class UiInspector
 				asb.Text = text;
 				return $"text set ({text.Length} chars)";
 			default:
-				throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"{fe.GetType().Name} does not take text" );
+				throw InvalidArg( $"{fe.GetType().Name} does not take text" );
 		}
 	}
 
@@ -170,11 +172,13 @@ internal static partial class UiInspector
 	{
 		double number = value.ValueKind == JsonValueKind.Number && value.TryGetDouble( out double direct )
 			? direct
-			: value.ValueKind == JsonValueKind.String && double.TryParse( value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed )
+			: value.ValueKind == JsonValueKind.String
+				&& double.TryParse( value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed )
 				? parsed
-				: throw new AutomationException( AutomationErrorCodes.InvalidArguments, "'value' must be a number" );
+				: throw InvalidArg( "'value' must be a number" );
 		if( !double.IsFinite( number ) )
-			throw new AutomationException( AutomationErrorCodes.InvalidArguments, "'value' must be a finite number" );
+			throw InvalidArg( "'value' must be a finite number" );
+
 		switch( fe )
 		{
 			case NumberBox nb:
@@ -184,74 +188,72 @@ internal static partial class UiInspector
 				rb.Value = number;
 				return $"value={rb.Value}";
 			default:
-				throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"{fe.GetType().Name} does not take a numeric value" );
+				throw InvalidArg( $"{fe.GetType().Name} does not take a numeric value" );
 		}
 	}
 
-	/// <summary>Selects by index (number), item text (string) or several (array, list views only).</summary>
 	private static string Select( FrameworkElement fe, JsonElement value )
 	{
 		if( fe is TreeView tree )
 		{
 			if( value.ValueKind != JsonValueKind.String )
-				throw new AutomationException( AutomationErrorCodes.InvalidArguments, "tree selection 'value' must be a string" );
+				throw InvalidArg( "tree selection 'value' must be a string" );
 			string wanted = value.GetString() ?? "";
-			TreeViewNode? node = FindTreeNode( tree.RootNodes, wanted );
-			if( node is null )
-				throw new AutomationException( AutomationErrorCodes.NotFound, $"no tree node '{wanted}'" );
-			tree.SelectedNode = node;
+			tree.SelectedNode = FindTreeNode( tree.RootNodes, wanted ) ?? throw NotFound( $"no tree node '{wanted}'" );
 			return $"selected tree node '{wanted}'";
 		}
 		if( fe is not Selector selector )
-			throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"{fe.GetType().Name} has no items to select" );
+			throw InvalidArg( $"{fe.GetType().Name} has no items to select" );
 
 		IList<object> items = selector.Items;
-		int IndexOf( JsonElement v )
-		{
-			if( v.ValueKind == JsonValueKind.Number )
-			{
-				if( !v.TryGetInt32( out int idx ) )
-					throw new AutomationException( AutomationErrorCodes.InvalidArguments, "'value' index must be a 32-bit integer" );
-				if( idx < 0 || idx >= items.Count )
-					throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"index {idx} is out of range (0..{items.Count - 1})" );
-				return idx;
-			}
-			if( v.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null )
-				throw new AutomationException( AutomationErrorCodes.InvalidArguments, "'value' must be an item index or string" );
-			string text = v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.GetRawText();
-			for( int i = 0; i < items.Count; i++ )
-			{
-				if( string.Equals( ItemText( items[ i ] ), text, StringComparison.OrdinalIgnoreCase ) )
-					return i;
-			}
-			for( int i = 0; i < items.Count; i++ )
-			{
-				if( ItemText( items[ i ] ).Contains( text, StringComparison.OrdinalIgnoreCase ) )
-					return i;
-			}
-			throw new AutomationException( AutomationErrorCodes.NotFound, $"no item matching '{text}' (items: {string.Join( ", ", items.Cast<object>().Take( 30 ).Select( ItemText ) )})" );
-		}
-
 		if( value.ValueKind == JsonValueKind.Array )
 		{
 			if( fe is not ListViewBase lv )
-				throw new AutomationException( AutomationErrorCodes.InvalidArguments, "multiple selection needs a list view" );
+				throw InvalidArg( "multiple selection needs a list view" );
 			int count = value.GetArrayLength();
 			if( lv.SelectionMode == ListViewSelectionMode.None && count > 0 )
-				throw new AutomationException( AutomationErrorCodes.InvalidArguments, "list view has SelectionMode None" );
+				throw InvalidArg( "list view has SelectionMode None" );
 			if( lv.SelectionMode == ListViewSelectionMode.Single && count > 1 )
-				throw new AutomationException( AutomationErrorCodes.InvalidArguments, "cannot select multiple items when SelectionMode is Single" );
-			List<object> resolved = new( count );
-			foreach( JsonElement v in value.EnumerateArray() )
-				resolved.Add( items[ IndexOf( v ) ] );
+				throw InvalidArg( "cannot select multiple items when SelectionMode is Single" );
+
+			List<object> resolved = [ .. value.EnumerateArray().Select( v => items[ ResolveSelectionIndex( items, v ) ] ) ];
 			lv.SelectedItems.Clear();
 			foreach( object item in resolved )
 				lv.SelectedItems.Add( item );
 			return $"selected {lv.SelectedItems.Count} items";
 		}
-		int index = IndexOf( value );
+
+		int index = ResolveSelectionIndex( items, value );
 		selector.SelectedIndex = index;
 		return $"selected index {index} ('{ItemText( items[ index ] )}')";
+	}
+
+	private static int ResolveSelectionIndex( IList<object> items, JsonElement v )
+	{
+		if( v.ValueKind == JsonValueKind.Number )
+		{
+			if( !v.TryGetInt32( out int idx ) )
+				throw InvalidArg( "'value' index must be a 32-bit integer" );
+			if( idx < 0 || idx >= items.Count )
+				throw InvalidArg( $"index {idx} is out of range (0..{items.Count - 1})" );
+			return idx;
+		}
+		if( v.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null )
+			throw InvalidArg( "'value' must be an item index or string" );
+
+		string text = AsString( v );
+		int partial = -1;
+		for( int i = 0; i < items.Count; i++ )
+		{
+			string label = ItemText( items[ i ] );
+			if( string.Equals( label, text, StringComparison.OrdinalIgnoreCase ) )
+				return i;
+			if( partial < 0 && label.Contains( text, StringComparison.OrdinalIgnoreCase ) )
+				partial = i;
+		}
+		return partial >= 0
+			? partial
+			: throw NotFound( $"no item matching '{text}' (items: {string.Join( ", ", items.Take( 30 ).Select( ItemText ) )})" );
 	}
 
 	private static TreeViewNode? FindTreeNode( IList<TreeViewNode> nodes, string text )
@@ -279,17 +281,20 @@ internal static partial class UiInspector
 			case TreeViewItem tvi:
 				tvi.IsExpanded = expand;
 				return $"expanded={expand}";
-			default:
-				AutomationPeer? peer = GetPeer( fe );
-				if( peer?.GetPattern( PatternInterface.ExpandCollapse ) is IExpandCollapseProvider ecp )
-				{
-					if( expand )
-						ecp.Expand();
-					else
-						ecp.Collapse();
-					return $"expanded={expand}";
-				}
-				throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"{fe.GetType().Name} cannot be expanded or collapsed" );
 		}
+		if( GetPattern<IExpandCollapseProvider>( fe, PatternInterface.ExpandCollapse ) is { } ecp )
+		{
+			if( expand )
+				ecp.Expand();
+			else
+				ecp.Collapse();
+			return $"expanded={expand}";
+		}
+		throw InvalidArg( $"{fe.GetType().Name} cannot be expanded or collapsed" );
 	}
+
+	private static string AsString( JsonElement value )
+		=> value.ValueKind == JsonValueKind.String ? value.GetString() ?? ""
+			: value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? ""
+			: value.GetRawText();
 }

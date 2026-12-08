@@ -8,10 +8,7 @@ using HackPDM.Core.Services;
 
 namespace HackPDM.Search;
 
-/// <summary>
-/// Pure WinUI-free query building, property filter validation (<c>S4-05</c>), and status formatting (<c>S4-02</c>)
-/// rules for <see cref="SearchOdooViewModel"/>.
-/// </summary>
+/// <summary>Pure WinUI-free query building, property filter validation, and status formatting rules for <see cref="SearchOdooViewModel"/>.</summary>
 internal static class SearchRules
 {
 	public static bool TryParseMaxResults( string? raw, out int maxResults )
@@ -27,32 +24,17 @@ internal static class SearchRules
 			return (false, "Select both a Property and a Comparer before adding a filter.");
 
 		string propName = !string.IsNullOrWhiteSpace( property.Name ) ? property.Name : $"#{property.ID}";
-		switch( propType )
+		string trimmed = rawValue?.Trim() ?? string.Empty;
+		return propType switch
 		{
-			case "number":
-				if( !double.TryParse( rawValue?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double num )
-					|| !double.IsFinite( num ) )
-				{
-					return (false, $"Property '{propName}' requires a valid number.");
-				}
-				return (true, null);
-
-			case "yesno":
-				if( !TryParseYesNo( rawValue ) )
-					return (false, $"Property '{propName}' requires true/false (or yes/no, 1/0).");
-				return (true, null);
-
-			case "date":
-				if( string.IsNullOrWhiteSpace( rawValue )
-					|| !DateTime.TryParse( rawValue.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out _ ) )
-				{
-					return (false, $"Property '{propName}' requires a valid date.");
-				}
-				return (true, null);
-
-			default:
-				return (true, null);
-		}
+			"number" when !double.TryParse( trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double num ) || !double.IsFinite( num )
+				=> (false, $"Property '{propName}' requires a valid number."),
+			"yesno" when !TryParseYesNo( trimmed )
+				=> (false, $"Property '{propName}' requires true/false (or yes/no, 1/0)."),
+			"date" when trimmed.Length == 0 || !DateTime.TryParse( trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out _ )
+				=> (false, $"Property '{propName}' requires a valid date."),
+			_ => (true, null),
+		};
 	}
 
 	public static EntrySearchQuery BuildQuery(
@@ -76,13 +58,11 @@ internal static class SearchRules
 	{
 		if( !result.Ok )
 			return $"Search failed: {result.Error ?? "unknown error"}";
-
-		int count = result.Value?.Count ?? 0;
-		return count switch
+		return ( result.Value?.Count ?? 0 ) switch
 		{
 			0 => "No matching files found.",
 			1 => "1 file found",
-			_ => $"{count} files found",
+			int count => $"{count} files found",
 		};
 	}
 
@@ -91,23 +71,9 @@ internal static class SearchRules
 		string currentAccountKey,
 		object? previousLookups,
 		object currentLookups )
-	{
-		bool accountChanged = previousAccountKey is not null
-			&& !string.Equals( previousAccountKey, currentAccountKey, StringComparison.OrdinalIgnoreCase );
-		bool lookupsChanged = !ReferenceEquals( previousLookups, currentLookups );
-		return accountChanged || lookupsChanged;
-	}
+		=> !ReferenceEquals( previousLookups, currentLookups )
+			|| ( previousAccountKey is not null && !string.Equals( previousAccountKey, currentAccountKey, StringComparison.OrdinalIgnoreCase ) );
 
-	private static bool TryParseYesNo( string? raw )
-	{
-		if( raw is null )
-			return false;
-		string trimmed = raw.Trim();
-		return trimmed.Equals( "true", StringComparison.OrdinalIgnoreCase )
-			|| trimmed.Equals( "yes", StringComparison.OrdinalIgnoreCase )
-			|| trimmed.Equals( "1", StringComparison.Ordinal )
-			|| trimmed.Equals( "false", StringComparison.OrdinalIgnoreCase )
-			|| trimmed.Equals( "no", StringComparison.OrdinalIgnoreCase )
-			|| trimmed.Equals( "0", StringComparison.Ordinal );
-	}
+	private static bool TryParseYesNo( string trimmed )
+		=> trimmed.ToLowerInvariant() is "true" or "yes" or "1" or "false" or "no" or "0";
 }
