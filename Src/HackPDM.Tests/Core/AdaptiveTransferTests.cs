@@ -4,11 +4,25 @@ public sealed class AdaptiveTransferTests
 {
 	private const long KiB = 1024;
 	private const long MiB = 1024 * 1024;
-
 	private static HpVersion Version( int id, long size ) => new() { id = id, name = $"file_{id}.sldprt", file_size = (int)size };
-
 	private static TransferThrottle Throttle( int maxBatch = 50, Func<long>? ramBytes = null )
 		=> new( maxBatchCount: maxBatch, effectiveRamBatchBytes: ramBytes ?? ( static () => 16 * MiB ) );
+
+	private static void FeedSamples( TransferThrottle c, int count, long bytes, int files, TimeSpan elapsed )
+	{
+		for( int i = 0; i < count; i++ )
+			c.RecordRpcSample( bytes, files, elapsed );
+	}
+
+	private static List<HpVersion> DequeueExpected(
+		InterleavedDownloadQueue queue, TransferThrottle c, bool expectLarge, bool subsetMatch, params int[] expectedIds )
+	{
+		Assert.True( queue.TryDequeue( c, out List<HpVersion> batch, out bool isLarge ) );
+		Assert.Equal( expectLarge, isLarge );
+		int[] ids = [ .. batch.Select( v => v.id!.Value ) ];
+		Assert.Equal( expectedIds, subsetMatch ? ids.Intersect( expectedIds ).Order() : ids );
+		return batch;
+	}
 
 	[Fact]
 	public void Controller_StartsAtAtMost50FilesAnd5MiB()
@@ -23,9 +37,7 @@ public sealed class AdaptiveTransferTests
 	public void Controller_ScalesUpOnFastRpcs_AndCapsChunksAtServerLimit()
 	{
 		TransferThrottle controller = Throttle();
-		for( int i = 0; i < 4; i++ )
-			controller.RecordRpcSample( 5 * MiB, fileCount: 3, TimeSpan.FromMilliseconds( 250 ) );
-
+		FeedSamples( controller, 4, 5 * MiB, 3, TimeSpan.FromMilliseconds( 250 ) );
 		Assert.Equal( 16 * MiB, controller.CurrentBatchBytes );
 		Assert.Equal( TransferThrottle.MaxServerChunkBytes, controller.GetChunkBytes() );
 		Assert.Equal( 100 * 1024, controller.GetChunkBytes( explicitChunkLimit: 100 * 1024 ) );
@@ -35,9 +47,7 @@ public sealed class AdaptiveTransferTests
 	public void Controller_ScalesDownBothBatchesAndChunksOnSlowRpcs()
 	{
 		TransferThrottle controller = Throttle();
-		for( int i = 0; i < 4; i++ )
-			controller.RecordRpcSample( 5 * MiB, fileCount: 2, TimeSpan.FromSeconds( 10 ) );
-
+		FeedSamples( controller, 4, 5 * MiB, 2, TimeSpan.FromSeconds( 10 ) );
 		Assert.InRange( controller.CurrentBatchBytes, 800 * KiB, 1400 * KiB );
 		Assert.Equal( controller.CurrentBatchBytes, controller.GetChunkBytes() );
 	}
@@ -60,8 +70,7 @@ public sealed class AdaptiveTransferTests
 	{
 		long simulatedRamCap = 16 * MiB;
 		TransferThrottle controller = Throttle( ramBytes: () => simulatedRamCap );
-		for( int i = 0; i < 4; i++ )
-			controller.RecordRpcSample( 5 * MiB, fileCount: 2, TimeSpan.FromMilliseconds( 200 ) );
+		FeedSamples( controller, 4, 5 * MiB, 2, TimeSpan.FromMilliseconds( 200 ) );
 		Assert.Equal( 16 * MiB, controller.CurrentBatchBytes );
 
 		simulatedRamCap = 2 * MiB;
@@ -81,21 +90,10 @@ public sealed class AdaptiveTransferTests
 		TransferThrottle controller = Throttle();
 		InterleavedDownloadQueue queue = new( versions );
 
-		Assert.True( queue.TryDequeue( controller, out var b1, out bool large1 ) );
-		Assert.True( large1 );
-		Assert.Equal( [ 1 ], b1.Select( v => v.id!.Value ) );
-
-		Assert.True( queue.TryDequeue( controller, out var b2, out bool large2 ) );
-		Assert.False( large2 );
-		Assert.Equal( [ 3, 4 ], b2.Select( v => v.id!.Value ) );
-
-		Assert.True( queue.TryDequeue( controller, out var b3, out bool large3 ) );
-		Assert.False( large3 );
-		Assert.Equal( [ 6, 7, 8 ], b3.Select( v => v.id!.Value ).Intersect( [ 6, 7, 8 ] ).Order() );
-
-		Assert.True( queue.TryDequeue( controller, out var b4, out bool large4 ) );
-		Assert.True( large4 );
-		Assert.Equal( [ 2 ], b4.Select( v => v.id!.Value ) );
+		List<HpVersion> b1 = DequeueExpected( queue, controller, expectLarge: true, subsetMatch: false, 1 );
+		List<HpVersion> b2 = DequeueExpected( queue, controller, expectLarge: false, subsetMatch: false, 3, 4 );
+		List<HpVersion> b3 = DequeueExpected( queue, controller, expectLarge: false, subsetMatch: true, 6, 7, 8 );
+		List<HpVersion> b4 = DequeueExpected( queue, controller, expectLarge: true, subsetMatch: false, 2 );
 
 		HashSet<int> dispatched = [ .. b1.Concat( b2 ).Concat( b3 ).Concat( b4 ).Select( v => v.id!.Value ) ];
 		while( queue.TryDequeue( controller, out var extra, out _ ) )
@@ -108,7 +106,6 @@ public sealed class AdaptiveTransferTests
 	{
 		long clockMs = 0;
 		TransferRateTracker tracker = new( () => clockMs, 1000 );
-
 		clockMs = 15_000;
 		Assert.Equal( 0, tracker.CurrentMbps );
 

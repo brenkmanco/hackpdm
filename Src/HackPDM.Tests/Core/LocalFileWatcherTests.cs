@@ -15,27 +15,33 @@ public class LocalFileWatcherTests
 		public ConcurrentQueue<LocalFileChange> Seen { get; } = new();
 		public int Overflows => Volatile.Read( ref _overflows );
 
-		public WatcherHarness( string prefix = "watch", bool createRoot = false )
+		public WatcherHarness( string prefix = "watch", bool autoWatch = true )
 		{
-			Root = new TempDir( prefix, create: createRoot );
+			Root = new TempDir( prefix, create: false );
 			Watcher.Changed += batch =>
 			{
 				foreach( LocalFileChange change in batch )
 					Seen.Enqueue( change );
 			};
 			Watcher.Overflowed += () => Interlocked.Increment( ref _overflows );
+			if( autoWatch )
+				Watcher.Watch( Root.Path );
+		}
+
+		public async Task WriteAndWaitAsync( string path, string text, LocalChangeKind kind = LocalChangeKind.Created )
+		{
+			await File.WriteAllTextAsync( path, text );
+			await WaitForAsync( path, kind );
 		}
 
 		public async Task WaitForAsync( string path, LocalChangeKind kind )
 		{
-			for( int i = 0; i < 50; i++ )
+			bool found = await AsyncHelper.WaitUntil( () => Seen.Any( c => c.FullPath == path && c.Kind == kind ), 100, 5000 );
+			if( !found )
 			{
-				if( Seen.Any( c => c.FullPath == path && c.Kind == kind ) )
-					return;
-				await Task.Delay( 100 );
+				string saw = string.Join( ", ", Seen.Select( c => $"{c.Kind} {Path.GetFileName( c.FullPath )}" ) );
+				Assert.Fail( $"no {kind} for {path}; saw: {saw}" );
 			}
-			string saw = string.Join( ", ", Seen.Select( c => $"{c.Kind} {Path.GetFileName( c.FullPath )}" ) );
-			Assert.Fail( $"no {kind} for {path}; saw: {saw}" );
 		}
 
 		public void Dispose()
@@ -53,7 +59,8 @@ public class LocalFileWatcherTests
 	[InlineData( LocalChangeKind.Deleted, LocalChangeKind.Created, LocalChangeKind.Updated )]
 	[InlineData( LocalChangeKind.Updated, LocalChangeKind.Deleted, LocalChangeKind.Deleted )]
 	[InlineData( LocalChangeKind.Updated, LocalChangeKind.Updated, LocalChangeKind.Updated )]
-	public void Merge_TurnsSeveralEventsIntoTheChangeTheyAddUpTo( LocalChangeKind? earlier, LocalChangeKind later, LocalChangeKind? expected )
+	public void Merge_TurnsSeveralEventsIntoTheChangeTheyAddUpTo(
+		LocalChangeKind? earlier, LocalChangeKind later, LocalChangeKind? expected )
 		=> Assert.Equal( expected, LocalChangeBatcher.Merge( earlier, later ) );
 
 	[Fact]
@@ -82,14 +89,12 @@ public class LocalFileWatcherTests
 	[Fact]
 	public async Task Watcher_ReportsCreatedUpdatedAndDeletedFiles_InSubfolders()
 	{
-		using WatcherHarness h = new();
+		using WatcherHarness h = new( autoWatch: false );
 		string sub = h.Root.SubDir( "Projects", "Parts" );
 		h.Watcher.Watch( h.Root.Path );
 		string file = Path.Combine( sub, "bracket.txt" );
 
-		await File.WriteAllTextAsync( file, "v1" );
-		await h.WaitForAsync( file, LocalChangeKind.Created );
-
+		await h.WriteAndWaitAsync( file, "v1" );
 		await Task.Delay( 100 );
 		await File.AppendAllTextAsync( file, " v2" );
 		await h.WaitForAsync( file, LocalChangeKind.Updated );
@@ -106,26 +111,17 @@ public class LocalFileWatcherTests
 	public async Task Watcher_CreatesAMissingFolder_AndReportsFilesWrittenRightAfterTheirFolderIsMade()
 	{
 		using WatcherHarness h = new();
-		h.Watcher.Watch( h.Root.Path );
 		Assert.True( Directory.Exists( h.Root.Path ) );
-
-		string file = Path.Combine( h.Root.SubDir( "Projects", "Parts" ), "bracket.txt" );
-		await File.WriteAllTextAsync( file, "v1" );
-		await h.WaitForAsync( file, LocalChangeKind.Created );
+		await h.WriteAndWaitAsync( Path.Combine( h.Root.SubDir( "Projects", "Parts" ), "bracket.txt" ), "v1" );
 	}
 
 	[Fact]
 	public async Task Watcher_ReportsCreatedRenamedAndDeletedFolders_AndFilesInsideRenamedFolder()
 	{
 		using WatcherHarness h = new( "watch-dir" );
-		h.Watcher.Watch( h.Root.Path );
-
 		string originalDir = h.Root.SubDir( "NewFolder" );
 		await h.WaitForAsync( originalDir, LocalChangeKind.Created );
-
-		string fileBefore = Path.Combine( originalDir, "part.txt" );
-		await File.WriteAllTextAsync( fileBefore, "data" );
-		await h.WaitForAsync( fileBefore, LocalChangeKind.Created );
+		await h.WriteAndWaitAsync( Path.Combine( originalDir, "part.txt" ), "data" );
 
 		string renamedDir = h.Root.Combine( "RenamedFolder" );
 		Directory.Move( originalDir, renamedDir );
@@ -141,7 +137,6 @@ public class LocalFileWatcherTests
 	public async Task Watcher_Suspend_PausesOsEventsDuringBulkWrites_AndResumesCleanly()
 	{
 		using WatcherHarness h = new( "watch-suspend" );
-		h.Watcher.Watch( h.Root.Path );
 		using( h.Watcher.Suspend() )
 		{
 			for( int d = 0; d < 10; d++ )
@@ -152,32 +147,22 @@ public class LocalFileWatcherTests
 			}
 			await Task.Delay( 700 );
 		}
-
 		Assert.Empty( h.Seen );
 		Assert.Equal( 0, h.Overflows );
-
-		string after = h.Root.Combine( "after-resume.txt" );
-		await File.WriteAllTextAsync( after, "live" );
-		await h.WaitForAsync( after, LocalChangeKind.Created );
+		await h.WriteAndWaitAsync( h.Root.Combine( "after-resume.txt" ), "live" );
 	}
 
 	[Fact]
 	public async Task Watcher_LargeDeleteBurst_CoalescesIntoBoundedOverflowsAndRecovers()
 	{
 		using WatcherHarness h = new( "watch-burst" );
-		h.Watcher.Watch( h.Root.Path );
-
 		for( int i = 0; i < 5_000; i++ )
 			h.Watcher.SimulateChangeForTest( h.Root.Combine( "Bulk", $"f_{i:D5}.sldprt" ), LocalChangeKind.Deleted );
-
 		Assert.Equal( 1, h.Overflows );
 		Assert.Empty( h.Seen );
 
 		await Task.Delay( 1200 );
 		Assert.Equal( 2, h.Overflows );
-
-		string after = h.Root.Combine( "after-burst.txt" );
-		await File.WriteAllTextAsync( after, "ok" );
-		await h.WaitForAsync( after, LocalChangeKind.Created );
+		await h.WriteAndWaitAsync( h.Root.Combine( "after-burst.txt" ), "ok" );
 	}
 }

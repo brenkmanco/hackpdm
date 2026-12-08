@@ -1,4 +1,3 @@
-using HackPDM.Core.Theming;
 using HackPDM.Themes;
 
 namespace HackPDM.Tests.Client;
@@ -10,12 +9,7 @@ public sealed class M3_1ThemeLogicTests
 	{
 		AppPalette palette = ThemePresets.Palette( PaletteName.Dark );
 		Dictionary<string, string> overrides = new()
-		{
-			[ MaterialRoles.Primary ] = "#FF112233",
-			[ "NotARole" ] = "#FF445566",
-			[ MaterialRoles.Surface ] = "not-a-color",
-		};
-
+			{ [ MaterialRoles.Primary ] = "#FF112233", [ "NotARole" ] = "#FF445566", [ MaterialRoles.Surface ] = "not-a-color" };
 		IReadOnlyDictionary<string, uint> scheme = ThemeRules.EffectiveScheme( palette, overrides );
 
 		Assert.Equal( 0xFF112233u, scheme[ MaterialRoles.Primary ] );
@@ -104,11 +98,8 @@ public sealed class M3_1ThemeLogicTests
 	{
 		ThemeSettings original = new()
 		{
-			Mode = AppThemeMode.Dark,
-			Palette = PaletteName.NavyBlue,
-			Form = FormName.Modern,
-			ShowTreeBranchLines = false,
-			Dark = new Dictionary<string, string> { [ MaterialRoles.Primary ] = "#FFF2B134" },
+			Mode = AppThemeMode.Dark, Palette = PaletteName.NavyBlue, Form = FormName.Modern, ShowTreeBranchLines = false,
+			Dark = new() { [ MaterialRoles.Primary ] = "#FFF2B134" },
 		};
 
 		ThemeSettings clone = ThemeRules.CloneSettings( original );

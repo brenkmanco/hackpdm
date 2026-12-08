@@ -1,5 +1,3 @@
-using System.Text;
-
 using HackPDM.Tests.Core;
 
 using Xunit.Abstractions;
@@ -12,20 +10,16 @@ namespace HackPDM.Tests.Integration;
 /// Needs the gitignored KitBot samples (skipped when absent).
 /// </summary>
 [Collection( OdooCollection.Name )]
-public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveVaultTests, IAsyncLifetime
+public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveVaultTests( "sw-life", "SW" ), IAsyncLifetime
 {
 	private const string Assembly = SwSamples.ScrewAndNutsAssembly;
 	private static readonly string[] Parts = SwSamples.ScrewAndNutsParts;
 	private static string[] AllFiles => [ Assembly, .. Parts ];
 
-	private readonly TempDir _temp = new( "sw-life" );
-	private readonly string _folder = NewFolder( "SW" );
-	private readonly QueryEntryList _list = new();
-	private readonly StringBuilder _steps = new();
 	private int _me;
 
 	private string Vault => _temp.Combine( "pwa" );
-	private string Folder => VaultPath( Vault, _folder );
+	private string Folder => LocalPath( Vault );
 	private string OriginalsOutside => _temp.Combine( "originals" );
 	private string DownloadsOutside => _temp.Combine( "downloads" );
 
@@ -46,29 +40,24 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		{
 			List<int> leftovers = [];
 			foreach( string name in AllFiles )
-				if( await EntryIdAsync( _folder, name, includeDeleted: true ) is int id )
+				if( await EntryIdAsync( name, includeDeleted: true ) is int id )
 					leftovers.Add( id );
 			if( leftovers.Count > 0 )
 				await _service.PermanentDeleteAsync( leftovers );
 		}
-		RestoreDefaults();
-		_temp.Dispose();
+		RestoreAndDispose();
 	}
 
-	private void Step( string text ) => _steps.AppendLine( $"\n== {text}" );
-	private void Note( string text ) => _steps.AppendLine( $"   {text}" );
 	private Task ExpectAsync( IEnumerable<string> names, FileStatus expected )
-		=> AssertEntryStatusesAsync( _list, _folder, subFolder: null, names, expected, _steps );
+		=> AssertEntryStatusesAsync( subFolder: null, names, expected );
 	private Task ExpectAsync( string name, FileStatus expected ) => ExpectAsync( [ name ], expected );
 
 	private async Task<int> CommitAssemblyAsync()
 	{
 		int? dirId = await DirectoryIdAsync( _folder );
-		var loaded = await _list.LoadAsync(
-			dirId, $@"root\{_folder}", includeDeleted: true, filterUnknownTypes: false, CancellationToken.None );
-		var rows = loaded.Rows;
-		EntryRow row = rows.Single( r => r.Name == Assembly );
-		HashSet<HackFile> files = await _service.CollectCommitFilesAsync( [ row ] );
+		var rows = ( await _list.LoadAsync(
+			dirId, $@"root\{_folder}", includeDeleted: true, filterUnknownTypes: false, CancellationToken.None ) ).Rows;
+		HashSet<HackFile> files = await _service.CollectCommitFilesAsync( [ rows.Single( r => r.Name == Assembly ) ] );
 		Note( $"commit picked up {files.Count} file(s): {string.Join( ", ", files.Select( f => Short( f.Name ?? "" ) ) )}" );
 
 		var existingCommits = ( await OdooRpc.SearchAsync( "hp.pdm.commit", OdooDomain.Where( "id", ">", 0 ) ) ).Unwrap();
@@ -78,7 +67,8 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 
 		var commits = ( await OdooRpc.SearchAsync( "hp.pdm.commit", OdooDomain.Where( "id", ">", before ) ) ).Unwrap();
 		Assert.Single( commits );
-		OdooRow commit = ( await OdooRpc.ReadAsync( "hp.pdm.commit", commits, [ "committed", "errored", "message_exception", "staged_ids" ] ) ).Unwrap()[ 0 ];
+		OdooRow commit = ( await OdooRpc.ReadAsync(
+			"hp.pdm.commit", commits, [ "committed", "errored", "message_exception", "staged_ids" ] ) ).Unwrap()[ 0 ];
 		Assert.True( commit[ "committed" ] is true, $"commit not done: {commit[ "message_exception" ]}" );
 		Assert.True( commit[ "errored" ] is false );
 		var staged = ( await OdooRpc.ReadAsync(
@@ -105,12 +95,6 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		return ( Show( entry, entryFields ), Show( version, versionFields ) );
 	}
 
-	private static void ChangeAssembly( string path )
-	{
-		using FileStream stream = new( path, FileMode.Append );
-		stream.Write( new byte[ 512 ] );
-	}
-
 	[OdooFact]
 	public async Task Assembly_WithParts_GoesThroughTheWholeLifeCycle()
 	{
@@ -118,35 +102,30 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 			return;
 		string asm = Path.Combine( Folder, Assembly );
 
-		// 1. local only
 		Step( "1. local-only assembly and parts in the working folder" );
-		foreach( string name in AllFiles )
-			File.Copy( SwSamples.KitBot( name ), Path.Combine( Folder, name ) );
+		CopyKitBot( Folder, AllFiles );
 		var references = new SwFileReader().GetDependencies( asm ) ?? [];
 		Note( $"the assembly references {references.Count} part(s): {string.Join( ", ", references.Select( r => Short( r[ 0 ] ) ) )}" );
 		Assert.Equal( Parts.Order(), references.Select( r => r[ 0 ] ).Order() );
 		foreach( string name in AllFiles )
-			Assert.Null( await EntryIdAsync( _folder, name, includeDeleted: true ) );
+			Assert.Null( await EntryIdAsync( name, includeDeleted: true ) );
 		await ExpectAsync( AllFiles, FileStatus.Lo );
 
-		// 2. commit
 		Step( "2. commit the local-only assembly" );
 		await CommitAssemblyAsync();
 		Assert.Contains( _reporter.Lines, l => l.Contains( "Queued commit for " + Assembly ) );
-		OdooRow entry = await RequireEntryAsync( _folder, Assembly );
-		int asmId = Convert.ToInt32( entry[ "id" ] );
-		int v1 = Id( entry[ "latest_version_id" ] );
+		OdooRow entry = await RequireEntryAsync( Assembly );
+		int asmId = RowId( entry );
+		int v1 = LatestVersionId( entry );
 		OdooRow v1Row = await VersionAsync( v1, "child_ids", "parent_ids" );
 		Assert.Equal( Sha1( asm ), v1Row[ "checksum" ] );
 		Assert.Equal( Parts.Length, v1Row.RefIds( "child_ids" ).Count );
 		await ExpectAsync( AllFiles, FileStatus.Ok );
 
-		// 3. local copies gone
 		Step( "3. move the local files outside the working folder" );
 		MoveAll( Folder, OriginalsOutside, AllFiles );
 		await ExpectAsync( AllFiles, FileStatus.Ro );
 
-		// 4. get latest
 		Step( "4. get latest of the assembly (downloads its parts too)" );
 		_reporter.Logs.Clear();
 		await _service.GetLatestAsync( [ asmId ] );
@@ -159,29 +138,25 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		}
 		await ExpectAsync( AllFiles, FileStatus.Ok );
 
-		// 5. local change
 		Step( "5. change the downloaded assembly" );
 		Assert.True( new FileInfo( asm ).IsReadOnly, "a downloaded file that is not checked out should be read-only" );
 		new FileInfo( asm ).IsReadOnly = false;
-		ChangeAssembly( asm );
+		AppendPadding( asm );
 		Assert.Equal( Parts.Length, new SwFileReader().GetDependencies( asm )?.Count );
 		await ExpectAsync( Assembly, FileStatus.Lm );
 		await ExpectAsync( Parts, FileStatus.Ok );
 
-		// 6. originals back in place
 		Step( "6. downloaded files out, originals into the working folder" );
 		MoveAll( Folder, DownloadsOutside, AllFiles );
 		MoveAll( OriginalsOutside, Folder, AllFiles );
 		await ExpectAsync( AllFiles, FileStatus.Ok );
 
-		// 7. back, minus the changed assembly
 		Step( "7. originals out again; downloaded parts back, changed assembly outside" );
 		MoveAll( Folder, OriginalsOutside, AllFiles );
 		MoveAll( DownloadsOutside, Folder, Parts );
 		await ExpectAsync( Assembly, FileStatus.Ro );
 		await ExpectAsync( Parts, FileStatus.Ok );
 
-		// 8. checkout
 		Step( "8. check out the remote-only assembly" );
 		_reporter.Logs.Clear();
 		await _service.CheckoutLatestAsync( [ asmId ], includeDependencies: true );
@@ -192,23 +167,20 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 
 		var (beforeEntry, beforeVer) = await CheckoutFieldsAsync( asmId, v1 );
 		int nodeId = OdooDefaults.Instance.MyNode!.id!.Value;
-		Assert.Contains( $"checkout_user={_me}", beforeEntry );
-		Assert.Contains( $"checkout_node={nodeId}", beforeEntry );
-		Assert.Contains( "is_checked_out=True", beforeEntry );
+		Assert.All( new[] { $"checkout_user={_me}", $"checkout_node={nodeId}", "is_checked_out=True" },
+			s => Assert.Contains( s, beforeEntry ) );
 		Assert.DoesNotContain( "checkout_date=-", beforeEntry );
-		Assert.Contains( $"checkout_user={_me}", beforeVer );
-		Assert.Contains( "is_checkout_version=True", beforeVer );
-		Assert.Contains( $"node_id={nodeId}", beforeVer );
+		Assert.All( new[] { $"checkout_user={_me}", "is_checkout_version=True", $"node_id={nodeId}" },
+			s => Assert.Contains( s, beforeVer ) );
 
-		// 9. commit the change
 		Step( "9. replace the assembly with the changed one and commit it" );
 		File.Delete( asm );
 		File.Copy( Path.Combine( DownloadsOutside, Assembly ), asm );
 		string changed = Sha1( asm );
 		_reporter.Logs.Clear();
 		await CommitAssemblyAsync();
-		entry = await RequireEntryAsync( _folder, Assembly );
-		int v2 = Id( entry[ "latest_version_id" ] );
+		entry = await RequireEntryAsync( Assembly );
+		int v2 = LatestVersionId( entry );
 		Assert.NotEqual( v1, v2 );
 		OdooRow v2Row = await VersionAsync( v2, "child_ids" );
 		Assert.Equal( changed, v2Row[ "checksum" ] );
@@ -216,9 +188,7 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		Assert.Equal( Parts.Length, v2Row.RefIds( "child_ids" ).Count );
 
 		var (afterEntry, afterV1) = await CheckoutFieldsAsync( asmId, v1 );
-		Assert.Contains( "checkout_user=-", afterEntry );
-		Assert.Contains( "checkout_date=-", afterEntry );
-		Assert.Contains( "is_checked_out=-", afterEntry );
+		Assert.All( new[] { "checkout_user=-", "checkout_date=-", "is_checked_out=-" }, s => Assert.Contains( s, afterEntry ) );
 		Assert.Contains( "checkout_user=-", afterV1 );
 		await ExpectAsync( Assembly, FileStatus.Ok );
 		Assert.Contains( _reporter.Lines, l => l.Contains( "unchanged file(s): checked in without a new version" ) );
@@ -234,21 +204,19 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		File.Move( Path.Combine( DownloadsOutside, "changed-" + Assembly ), asm );
 		await ExpectAsync( Assembly, FileStatus.Ok );
 
-		// 11. logical delete
 		Step( "11. logically delete the assembly" );
 		_reporter.Logs.Clear();
 		await _service.LogicalDeleteAsync( [ asmId ] );
 		AssertNoErrors();
-		entry = await RequireEntryAsync( _folder, Assembly, includeDeleted: true );
+		entry = await RequireEntryAsync( Assembly, includeDeleted: true );
 		Assert.True( entry[ "deleted" ] is true );
 		await ExpectAsync( Assembly, FileStatus.Dt );
 		await ExpectAsync( Parts, FileStatus.Ok );
 
-		// 12. permanent delete
 		Step( "12. permanently delete the assembly" );
 		_reporter.Logs.Clear();
 		Assert.True( await _service.PermanentDeleteAsync( [ asmId ] ), _reporter.Dump() );
-		Assert.Null( await EntryAsync( _folder, Assembly, includeDeleted: true ) );
+		Assert.Null( await EntryAsync( Assembly, includeDeleted: true ) );
 		Assert.Empty( ( await OdooRpc.SearchAsync( "hp.version", OdooDomain.Where( "id", "in", new[] { v1, v2 } ) ) ).Unwrap() );
 		Assert.True( File.Exists( asm ), "the local file must stay" );
 		await ExpectAsync( Assembly, FileStatus.Lo );

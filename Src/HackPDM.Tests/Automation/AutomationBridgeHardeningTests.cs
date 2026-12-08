@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 using HackPDM.Core.Automation;
 
 namespace HackPDM.Tests.Automation;
@@ -42,32 +40,16 @@ public class AutomationBridgeHardeningTests
 		{
 			int reqId = 1000 + i;
 			int cancelId = 2000 + i;
-			await session.Client.SendRequestAsync( reqId, "commands.invoke", new JsonObject
-			{
-				[ "name" ] = "test.fast",
-				[ "arguments" ] = new JsonObject { [ "ms" ] = ( i % 3 ) * 2 },
-			} );
-			await session.Client.SendRequestAsync( cancelId, "$/cancelRequest", new JsonObject { [ "id" ] = reqId } );
+			await session.Client.SendInvokeAsync( reqId, "test.fast", new JsonObject { [ "ms" ] = ( i % 3 ) * 2 } );
+			await session.Client.SendCancelAsync( reqId, cancelId );
 
-			bool sawInvoke = false, sawCancel = false;
-			while( !( sawInvoke && sawCancel ) )
-			{
-				JsonObject msg = await session.Client.ReadAsync();
-				int msgId = msg[ "id" ]!.GetValue<int>();
-				Assert.Null( msg[ "error" ] );
-				if( msgId == reqId )
-				{
-					JsonObject res = msg[ "result" ]!.AsObject();
-					if( !res[ "ok" ]!.GetValue<bool>() )
-						Assert.Equal( AutomationErrorCodes.Cancelled, res[ "error" ]![ "code" ]!.GetValue<string>() );
-					sawInvoke = true;
-				}
-				else if( msgId == cancelId )
-				{
-					Assert.NotNull( msg[ "result" ]![ "cancelled" ] );
-					sawCancel = true;
-				}
-			}
+			var replies = await session.Client.ReadRepliesAsync( reqId, cancelId );
+			JsonObject invokeMsg = replies[ reqId ];
+			Assert.Null( invokeMsg[ "error" ] );
+			if( !invokeMsg[ "result" ]![ "ok" ]!.GetValue<bool>() )
+				AutomationTestKit.AssertInvokeError( invokeMsg, AutomationErrorCodes.Cancelled );
+			Assert.Null( replies[ cancelId ][ "error" ] );
+			Assert.NotNull( replies[ cancelId ][ "result" ]![ "cancelled" ] );
 		}
 	}
 
@@ -78,32 +60,30 @@ public class AutomationBridgeHardeningTests
 		await using AutomationBridgeServer server = new( CreateRegistry(), options );
 		server.Start();
 
-		string[] badHandshakes =
-		[
+		foreach( string payload in new[]
+		{
 			"""{"jsonrpc":"2.0","id":1,"method":"initialize","params":[1,2,3]}""",
 			"""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"token":123}}""",
-		];
-		foreach( string payload in badHandshakes )
+		} )
 		{
 			await using AutomationPipeClient client = await AutomationPipeClient.ConnectAsync( options.PipeName );
-			Assert.Equal( -32602, ( await client.SendRawAndReadAsync( payload ) )[ "error" ]![ "code" ]!.GetValue<int>() );
+			AutomationTestKit.AssertRpcError( await client.SendRawAndReadAsync( payload ), -32602 );
 		}
 
 		await using AutomationPipeClient authed = await AutomationPipeClient.ConnectAsync( options.PipeName );
 		Assert.NotNull( ( await authed.InitializeAsync( options.Token ) )[ "result" ] );
 
-		string[] badRequests =
-		[
+		foreach( string payload in new[]
+		{
 			"""{"jsonrpc":"2.0","id":2,"method":"commands.list","params":[1]}""",
 			"""{"jsonrpc":"2.0","id":3,"method":"commands.list","params":{"category":99}}""",
 			"""{"jsonrpc":"2.0","id":4,"method":"events.subscribe","params":{"kindPrefix":99}}""",
 			"""{"jsonrpc":"2.0","id":5,"method":"commands.invoke","params":{"name":123}}""",
 			"""{"jsonrpc":"2.0","id":6,"method":"commands.invoke","params":{"name":"test.fast","timeoutMs":"abc"}}""",
-		];
-		foreach( string payload in badRequests )
-			Assert.Equal( -32602, ( await authed.SendRawAndReadAsync( payload ) )[ "error" ]![ "code" ]!.GetValue<int>() );
+		} )
+			AutomationTestKit.AssertRpcError( await authed.SendRawAndReadAsync( payload ), -32602 );
 
-		Assert.True( ( await authed.RequestAsync( "ping" ) )[ "result" ]![ "pong" ]!.GetValue<bool>() );
+		await AutomationTestKit.AssertPongAsync( authed );
 	}
 
 	[Fact]
@@ -131,20 +111,20 @@ public class AutomationBridgeHardeningTests
 			Assert.Equal( "burst.item", firstEvt[ "params" ]![ "kind" ]!.GetValue<string>() );
 		}
 
-		await server.DisposeAsync().AsTask().WaitAsync( TimeSpan.FromSeconds( 5 ) );
+		await server.DisposeAsync().Wait5s();
 	}
 
 	[Fact]
 	public async Task DisposeAsync_DeletesDiscoveryFileImmediately_BeforeSlowInFlightFinishes()
 	{
-		TaskCompletionSource entered = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		TaskCompletionSource release = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		TaskCompletionSource entered = TestKit.Tcs();
+		TaskCompletionSource release = TestKit.Tcs();
 		AutomationRegistry registry = CreateRegistry();
 		registry.Register( "test.unstoppable", "Unstoppable", "Ignores token until released", null, AutomationHints.ReadOnly,
 			async ( _, _, _ ) =>
 			{
 				entered.TrySetResult();
-				await release.Task.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+				await release.Task.Wait5s();
 				return new { done = true };
 			} );
 
@@ -154,15 +134,15 @@ public class AutomationBridgeHardeningTests
 				registry, "hardening", "slow-dispose", useTempDiscoveryDir: true );
 			Assert.True( File.Exists( session.Server.DiscoveryFile ) );
 
-			await session.Client.SendRequestAsync( 701, "commands.invoke", new JsonObject { [ "name" ] = "test.unstoppable" } );
-			await entered.Task.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+			await session.Client.SendInvokeAsync( 701, "test.unstoppable" );
+			await entered.Task.Wait5s();
 
 			Task disposeTask = session.Server.DisposeAsync().AsTask();
 			Assert.False( File.Exists( session.Server.DiscoveryFile ) );
 			Assert.False( disposeTask.IsCompleted );
 
 			release.TrySetResult();
-			await disposeTask.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+			await disposeTask.Wait5s();
 			Assert.False( File.Exists( session.Server.DiscoveryFile ) );
 		}
 		finally
@@ -174,7 +154,7 @@ public class AutomationBridgeHardeningTests
 	[Fact]
 	public async Task CancelRequest_NearTimeout_ReportsCancelledNotTimeout()
 	{
-		TaskCompletionSource entered = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		TaskCompletionSource entered = TestKit.Tcs();
 		AutomationRegistry registry = CreateRegistry();
 		registry.Register(
 			"test.waitable_tracked", "Waitable Tracked", "Signals entry and waits for token", null, AutomationHints.ReadOnly,
@@ -189,31 +169,15 @@ public class AutomationBridgeHardeningTests
 			registry, "hardening", "cancel-near-timeout", useTempDiscoveryDir: true );
 
 		const int timeoutMs = 400;
-		await session.Client.SendRequestAsync( 801, "commands.invoke", new JsonObject
-		{
-			[ "name" ] = "test.waitable_tracked",
-			[ "timeoutMs" ] = timeoutMs,
-		} );
-		await entered.Task.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+		await session.Client.SendInvokeAsync( 801, "test.waitable_tracked", timeoutMs: timeoutMs );
+		await entered.Task.Wait5s();
 
 		await Task.Delay( timeoutMs - 40 );
-		await session.Client.SendRequestAsync( 802, "$/cancelRequest", new JsonObject { [ "id" ] = 801 } );
+		await session.Client.SendCancelAsync( 801, cancelId: 802 );
 
-		JsonObject? invokeReply = null, cancelReply = null;
-		while( invokeReply is null || cancelReply is null )
-		{
-			JsonObject msg = await session.Client.ReadAsync();
-			int msgId = msg[ "id" ]!.GetValue<int>();
-			if( msgId == 801 )
-				invokeReply = msg;
-			else if( msgId == 802 )
-				cancelReply = msg;
-		}
-
-		Assert.True( cancelReply[ "result" ]![ "cancelled" ]!.GetValue<bool>() );
-		JsonObject invokeRes = invokeReply[ "result" ]!.AsObject();
-		Assert.False( invokeRes[ "ok" ]!.GetValue<bool>() );
-		Assert.Equal( AutomationErrorCodes.Cancelled, invokeRes[ "error" ]![ "code" ]!.GetValue<string>() );
+		var replies = await session.Client.ReadRepliesAsync( 801, 802 );
+		Assert.True( replies[ 802 ][ "result" ]![ "cancelled" ]!.GetValue<bool>() );
+		AutomationTestKit.AssertInvokeError( replies[ 801 ], AutomationErrorCodes.Cancelled );
 	}
 
 	[Theory]
@@ -224,12 +188,7 @@ public class AutomationBridgeHardeningTests
 		await using BridgeSession session = await AutomationPipeClient.StartSessionAsync(
 			CreateRegistry(), "hardening", "bad-timeout", useTempDiscoveryDir: true );
 
-		JsonObject reply = await session.Client.RequestAsync( "commands.invoke", new JsonObject
-		{
-			[ "name" ] = "test.fast",
-			[ "timeoutMs" ] = badTimeout,
-		} );
-		Assert.Equal( -32602, reply[ "error" ]![ "code" ]!.GetValue<int>() );
-		Assert.True( ( await session.Client.RequestAsync( "ping" ) )[ "result" ]![ "pong" ]!.GetValue<bool>() );
+		AutomationTestKit.AssertRpcError( await session.Client.InvokeAsync( "test.fast", timeoutMs: badTimeout ), -32602 );
+		await AutomationTestKit.AssertPongAsync( session.Client );
 	}
 }

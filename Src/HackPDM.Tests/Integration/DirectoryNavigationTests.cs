@@ -1,4 +1,3 @@
-
 namespace HackPDM.Tests.Integration;
 
 /// <summary>
@@ -13,7 +12,6 @@ namespace HackPDM.Tests.Integration;
 public class DirectoryNavigationTests
 {
 	private static readonly string[] SeededEntries = [ "bracket.txt", "plate.txt", "readme.txt" ];
-
 	public DirectoryNavigationTests() => OdooTestServer.ConfigureClient();
 
 	private static async Task<HpDirectory> RootAsync()
@@ -46,8 +44,10 @@ public class DirectoryNavigationTests
 		return entries.Value!;
 	}
 
-	private static async Task<int> PartsDirectoryIdAsync()
-		=> Child( Child( await TreeAsync(), "Projects" ), "Parts" ).Id;
+	private static async Task<int> PartsDirectoryIdAsync() => Child( Child( await TreeAsync(), "Projects" ), "Parts" ).Id;
+
+	private static async Task<int> LatestVersionIdAsync( string entryName )
+		=> ( await EntriesAsync( await PartsDirectoryIdAsync() ) ).Single( e => e.Name == entryName ).LatestVersionId ?? 0;
 
 	[OdooFact]
 	public async Task RootDirectory_LoadsAsRecord()
@@ -61,21 +61,16 @@ public class DirectoryNavigationTests
 	public async Task DirectoryTree_ContainsSeededHierarchy()
 	{
 		var tree = await TreeAsync();
-
 		Assert.Equal( "root", tree.Name );
 		Assert.Equal( 1, tree.Id );
 		Child( tree, "Library" );
-		var parts = Child( Child( tree, "Projects" ), "Parts" );
-		Assert.Empty( parts.Directories );
+		Assert.Empty( Child( Child( tree, "Projects" ), "Parts" ).Directories );
 	}
 
 	[OdooFact]
 	public async Task DirectoryEntries_ListSeededFiles()
 	{
-		int parts = await PartsDirectoryIdAsync();
-
-		var entries = await EntriesAsync( parts );
-
+		var entries = await EntriesAsync( await PartsDirectoryIdAsync() );
 		Assert.Equal( SeededEntries, entries.Select( e => e.Name ).Order().ToArray() );
 		foreach( RemoteEntryDto entry in entries )
 		{
@@ -88,35 +83,23 @@ public class DirectoryNavigationTests
 
 	[OdooFact]
 	public async Task DirectoryEntries_EmptyDirectory_ReturnsNoEntries()
-	{
-		int library = Child( await TreeAsync(), "Library" ).Id;
-		Assert.Empty( await EntriesAsync( library ) );
-	}
-
-	private static async Task<int> LatestVersionIdAsync( string entryName )
-	{
-		var entries = await EntriesAsync( await PartsDirectoryIdAsync() );
-		return entries.Single( e => e.Name == entryName ).LatestVersionId ?? 0;
-	}
+		=> Assert.Empty( await EntriesAsync( Child( await TreeAsync(), "Library" ).Id ) );
 
 	[OdooFact]
 	public async Task DownloadContents_DecodesBase64FileContents()
 	{
-		int latest = await LatestVersionIdAsync( "bracket.txt" );
-		var version = ( await HpVersion.GetRecordByIdAsync( latest, excludedFields: [ "file_contents", "preview_image" ] ) )!;
-
-		byte[]? contents = await version.DownloadContentsAsync();
-
+		var version = ( await HpVersion.GetRecordByIdAsync(
+			await LatestVersionIdAsync( "bracket.txt" ), excludedFields: [ "file_contents", "preview_image" ] ) )!;
 		// JSON-RPC returns base64 text; the old `as byte[]` cast always produced null
+		byte[]? contents = await version.DownloadContentsAsync();
 		Assert.NotNull( contents );
-		Assert.Equal( "hackpdm smoke test file bracket.txt\n", System.Text.Encoding.UTF8.GetString( contents! ) );
+		Assert.Equal( "hackpdm smoke test file bracket.txt\n", Encoding.UTF8.GetString( contents! ) );
 	}
 
 	[OdooFact]
 	public async Task EntryVersions_AreReadable()
 	{
 		int latest = await LatestVersionIdAsync( "bracket.txt" );
-
 		var version = await HpVersion.GetRecordByIdAsync( latest );
 		Assert.True( version is not null, $"hp.version {latest} not readable" );
 		Assert.Equal( "bracket.txt", version!.name );

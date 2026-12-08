@@ -9,28 +9,25 @@ public sealed class M3_2OdooFileTypeLogicTests
 	{
 		OdooLookupCache cache = new()
 		{
-			HpCategories =
-			[
-				new HpCategory { id = 10, name = "CAD Assembly" },
-				new HpCategory { id = 20, name = "CAD Part" },
-			],
+			HpCategories = [ new() { id = 10, name = "CAD Assembly" }, new() { id = 20, name = "CAD Part" } ],
 			HpTypes =
 			[
-				new HpType { file_ext = "SLDPRT", cat_id = 20, type_regex = @"\.sldprt$", description = "SolidWorks Part" },
-				new HpType { file_ext = ".sldasm", cat_id = new Many2One { id = 10, name = "Fallback" }, type_regex = @"\.sldasm$", description = "Assembly" },
+				new() { file_ext = "SLDPRT", cat_id = 20, type_regex = @"\.sldprt$", description = "SolidWorks Part" },
+				new()
+				{
+					file_ext = ".sldasm", cat_id = new Many2One { id = 10, name = "Fallback" },
+					type_regex = @"\.sldasm$", description = "Assembly",
+				},
 			],
 			HpEntryNameFilters =
 			[
-				new HpEntryNameFilter { id = 2, name_proto = "~$*", name_regex = @"^~\$", description = "Office lock file" },
-				new HpEntryNameFilter { id = 1, name_proto = "*.tmp", name_regex = @"\.tmp$", description = "Temp file" },
+				new() { id = 2, name_proto = "~$*", name_regex = @"^~\$", description = "Office lock file" },
+				new() { id = 1, name_proto = "*.tmp", name_regex = @"\.tmp$", description = "Temp file" },
 			],
-			HpSettings = [],
-			RestrictTypes = true,
-			RestrictProperties = false,
+			HpSettings = [], RestrictTypes = true, RestrictProperties = false,
 		};
 
 		var (types, filters, policy) = OdooFileTypeRules.BuildRows( cache );
-
 		Assert.Equal( [ ( ".sldasm", "CAD Assembly" ), ( ".sldprt", "CAD Part" ) ], types.Select( t => ( t.Extension, t.Category ) ) );
 		Assert.Equal( [ "*.tmp", "~$*" ], filters.Select( f => f.Proto ) );
 		Assert.Equal( "Unknown extensions: Restricted to registered types · Custom properties: Unrestricted", policy );
@@ -53,12 +50,12 @@ public sealed class M3_2OdooFileTypeLogicTests
 	{
 		OdooLookupCache completeEmpty = new() { HpSettings = [], HpTypes = [], HpCategories = [], HpEntryNameFilters = [] };
 		Assert.True( OdooFileTypeRules.IsCompleteLookupCache( completeEmpty ) );
-		Assert.False( OdooFileTypeRules.IsCompleteLookupCache( null ) );
-		Assert.False( OdooFileTypeRules.IsCompleteLookupCache( OdooLookupCache.Empty ) );
-		Assert.False( OdooFileTypeRules.IsCompleteLookupCache( completeEmpty with { HpSettings = null } ) );
-		Assert.False( OdooFileTypeRules.IsCompleteLookupCache( completeEmpty with { HpTypes = null } ) );
-		Assert.False( OdooFileTypeRules.IsCompleteLookupCache( completeEmpty with { HpCategories = null } ) );
-		Assert.False( OdooFileTypeRules.IsCompleteLookupCache( completeEmpty with { HpEntryNameFilters = null } ) );
+		Assert.All( new OdooLookupCache?[]
+		{
+			null, OdooLookupCache.Empty, completeEmpty with { HpSettings = null },
+			completeEmpty with { HpTypes = null }, completeEmpty with { HpCategories = null },
+			completeEmpty with { HpEntryNameFilters = null },
+		}, c => Assert.False( OdooFileTypeRules.IsCompleteLookupCache( c ) ) );
 	}
 
 	[Fact]
@@ -66,14 +63,8 @@ public sealed class M3_2OdooFileTypeLogicTests
 	{
 		OdooDefaults defaults = new()
 		{
-			Settings = new InMemorySettingsProvider(),
-			OdooAddress = "pdm.example.com",
-			OdooPort = "443",
-			OdooUseHttps = true,
-			OdooDb = "odoopdm",
-			OdooUser = "alice",
-			OdooId = 42,
-			Lookups = OdooLookupCache.Empty,
+			Settings = new InMemorySettingsProvider(), OdooAddress = "pdm.example.com", OdooPort = "443",
+			OdooUseHttps = true, OdooDb = "odoopdm", OdooUser = "alice", OdooId = 42, Lookups = OdooLookupCache.Empty,
 		};
 		LoginSession session = new();
 		session.LoggedInAs( "https://pdm.example.com|odoopdm|alice|C:\\vault" );

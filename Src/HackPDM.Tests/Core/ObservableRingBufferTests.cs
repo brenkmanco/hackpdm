@@ -25,9 +25,9 @@ public sealed class ObservableRingBufferTests
 		List<(NotifyCollectionChangedAction Action, int Index, int CountDuringEvent, string? Item)> events = [];
 		buffer.CollectionChanged += ( _, e ) =>
 		{
-			int idx = e.Action == NotifyCollectionChangedAction.Remove ? e.OldStartingIndex : e.NewStartingIndex;
-			string? item = ( e.Action == NotifyCollectionChangedAction.Remove ? e.OldItems?[ 0 ] : e.NewItems?[ 0 ] ) as string;
-			events.Add( ( e.Action, idx, buffer.Count, item ) );
+			bool isRemove = e.Action == NotifyCollectionChangedAction.Remove;
+			events.Add( ( e.Action, isRemove ? e.OldStartingIndex : e.NewStartingIndex,
+				buffer.Count, ( isRemove ? e.OldItems?[ 0 ] : e.NewItems?[ 0 ] ) as string ) );
 		};
 
 		foreach( string item in new[] { "first", "second", "third" } )
@@ -45,32 +45,22 @@ public sealed class ObservableRingBufferTests
 	public void NewestFirst_AddRange_SmallAndLargeBatchesKeepNewestAtZero()
 	{
 		ObservableRingBuffer<int> buffer = new( 6, newestFirst: true );
-		int resetCount = 0;
-		buffer.CollectionChanged += ( _, e ) =>
-		{
-			if( e.Action == NotifyCollectionChangedAction.Reset )
-				resetCount++;
-		};
+		Func<int> resetCount = TestKit.TrackResets( buffer );
 
 		buffer.AddRange( [ 1, 2, 3, 4, 5 ] );
 		Assert.Equal( [ 5, 4, 3, 2, 1 ], buffer );
-		Assert.Equal( 0, resetCount );
+		Assert.Equal( 0, resetCount() );
 
 		ObservableRingBuffer<int> larger = new( 14, newestFirst: true );
-		int largerResets = 0;
-		larger.CollectionChanged += ( _, e ) =>
-		{
-			if( e.Action == NotifyCollectionChangedAction.Reset )
-				largerResets++;
-		};
+		Func<int> largerResets = TestKit.TrackResets( larger );
 		larger.AddRange( [ 1, 2, 3 ] );
 		larger.AddRange( [ 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 ] );
 		Assert.Equal<int>( [ 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2 ], larger );
-		Assert.Equal( 1, largerResets );
+		Assert.Equal( 1, largerResets() );
 
 		buffer.AddRange( [ 10, 11, 12, 13, 14, 15, 16 ] );
 		Assert.Equal( [ 16, 15, 14, 13, 12, 11 ], buffer );
-		Assert.Equal( 1, resetCount );
+		Assert.Equal( 1, resetCount() );
 	}
 
 	[Theory]

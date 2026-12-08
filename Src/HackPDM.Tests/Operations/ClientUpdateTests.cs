@@ -4,6 +4,7 @@ namespace HackPDM.Tests.Operations;
 
 public class ClientUpdateTests : IDisposable
 {
+	private static readonly string DummySha = new( 'a', 64 );
 	private readonly TempDir _dir = new( "update-test" );
 	public void Dispose() => _dir.Dispose();
 
@@ -51,9 +52,10 @@ public class ClientUpdateTests : IDisposable
 	[InlineData( "1.1.0.0", "2.0.0 - 1.0.0", false )]
 	public void CheckVersion_SupportsExactAndWorkableRanges( string current, string? requirement, bool expectedAllowed )
 	{
-		VersionCheckResult result = ClientUpdate.CheckVersion( Version.Parse( current ), requirement );
+		Version v = Version.Parse( current );
+		VersionCheckResult result = ClientUpdate.CheckVersion( v, requirement );
 		Assert.Equal( expectedAllowed, result.IsAllowed );
-		Assert.Equal( !expectedAllowed, ClientUpdate.IsVersionMismatch( Version.Parse( current ), requirement ) );
+		Assert.Equal( !expectedAllowed, ClientUpdate.IsVersionMismatch( v, requirement ) );
 		if( !expectedAllowed )
 			Assert.False( string.IsNullOrWhiteSpace( result.Reason ) );
 	}
@@ -71,6 +73,15 @@ public class ClientUpdateTests : IDisposable
 		return ( _dir.WriteBytes( $"published/{name}", bytes ), Convert.ToHexStringLower( SHA256.HashData( bytes ) ) );
 	}
 
+	private async Task AssertDownloadFailsEmptyAsync( string source, string expectedError )
+	{
+		string target = _dir.Combine( "out" );
+		var got = await ClientUpdate.DownloadInstallerAsync( source, DummySha, target );
+		Assert.False( got.Ok );
+		Assert.Contains( expectedError, got.Error );
+		Assert.Empty( Directory.EnumerateFileSystemEntries( target ) );
+	}
+
 	[Fact]
 	public async Task Download_FromAPathOrFileUri_ChecksTheHash()
 	{
@@ -86,15 +97,8 @@ public class ClientUpdateTests : IDisposable
 	}
 
 	[Fact]
-	public async Task Download_WithTheWrongHash_LeavesNothing()
-	{
-		var (published, _) = Installer();
-		string target = _dir.Combine( "out" );
-		var got = await ClientUpdate.DownloadInstallerAsync( published, new string( 'a', 64 ), target );
-		Assert.False( got.Ok );
-		Assert.Contains( "does not match", got.Error );
-		Assert.Empty( Directory.EnumerateFileSystemEntries( target ) );
-	}
+	public Task Download_WithTheWrongHash_LeavesNothing()
+		=> AssertDownloadFailsEmptyAsync( Installer().Path, "does not match" );
 
 	[Theory]
 	[InlineData( null, "x" )]
@@ -107,14 +111,8 @@ public class ClientUpdateTests : IDisposable
 		=> Assert.False( ( await ClientUpdate.DownloadInstallerAsync( source, sha256, _dir.Combine( "out" ) ) ).Ok );
 
 	[Fact]
-	public async Task Download_OfAMissingFile_FailsCleanly()
-	{
-		string target = _dir.Combine( "out" );
-		var got = await ClientUpdate.DownloadInstallerAsync( _dir.Combine( "nope.exe" ), new string( 'a', 64 ), target );
-		Assert.False( got.Ok );
-		Assert.Contains( "could not download", got.Error );
-		Assert.Empty( Directory.EnumerateFileSystemEntries( target ) );
-	}
+	public Task Download_OfAMissingFile_FailsCleanly()
+		=> AssertDownloadFailsEmptyAsync( _dir.Combine( "nope.exe" ), "could not download" );
 
 	[Theory]
 	[InlineData( "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  HackPDM-1.2.0-win-x64-setup.exe\n", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" )]

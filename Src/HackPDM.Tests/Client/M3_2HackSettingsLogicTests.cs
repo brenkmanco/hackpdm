@@ -5,8 +5,13 @@ namespace HackPDM.Tests.Client;
 public sealed class M3_2HackSettingsLogicTests : IDisposable
 {
 	private readonly TempDir _temp = new( "m32-hacksettings" );
-
 	public void Dispose() => _temp.Dispose();
+
+	private static IReadOnlyList<string> ValidateErrors( string pwa, string temp )
+	{
+		var (_, _, errors) = HackSettingsRules.ValidateFolders( pwa, temp );
+		return errors;
+	}
 
 	[Fact]
 	public void ValidateFolders_RejectsEqualNestedParentAndTrailingSlashOverlaps()
@@ -14,36 +19,22 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 		string vault = _temp.Combine( "vault" );
 		string[] overlappingTemps =
 		[
-			vault,
-			vault + Path.DirectorySeparatorChar,
-			Path.Combine( vault, "temp" ),
-			_temp.Path,
-			_temp.Combine( "other", "..", "vault", "sub" ),
-			Path.GetPathRoot( _temp.Path )!,
+			vault, vault + Path.DirectorySeparatorChar, Path.Combine( vault, "temp" ),
+			_temp.Path, _temp.Combine( "other", "..", "vault", "sub" ), Path.GetPathRoot( _temp.Path )!,
 		];
-
 		foreach( string temp in overlappingTemps )
-		{
-			var (_, _, errors) = HackSettingsRules.ValidateFolders( vault, temp );
-			Assert.Contains( HackSettingsRules.OverlapErrorMessage, errors );
-		}
+			Assert.Contains( HackSettingsRules.OverlapErrorMessage, ValidateErrors( vault, temp ) );
 	}
 
 	[Fact]
 	public void ValidateFolders_AllowsSiblingPrefixDirectories()
-	{
-		var (_, _, errors) = HackSettingsRules.ValidateFolders( _temp.Combine( "vault" ), _temp.Combine( "vault2" ) );
-		Assert.Empty( errors );
-	}
+		=> Assert.Empty( ValidateErrors( _temp.Combine( "vault" ), _temp.Combine( "vault2" ) ) );
 
 	[Fact]
 	public void ValidateFolders_RejectsRelativeOrEmptyPaths()
 	{
-		var (_, _, relErrors) = HackSettingsRules.ValidateFolders( "relative/vault", _temp.Combine( "temp" ) );
-		Assert.Contains( "invalid pwa directory path", relErrors );
-
-		var (_, _, emptyErrors) = HackSettingsRules.ValidateFolders( _temp.Combine( "vault" ), "   " );
-		Assert.Contains( "invalid temporary directory path", emptyErrors );
+		Assert.Contains( "invalid pwa directory path", ValidateErrors( "relative/vault", _temp.Combine( "temp" ) ) );
+		Assert.Contains( "invalid temporary directory path", ValidateErrors( _temp.Combine( "vault" ), "   " ) );
 	}
 
 	[Fact]
@@ -62,7 +53,6 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 		string linkTemp = _temp.Combine( "link_temp" );
 		if( !SymlinkVaultScope.TryLinkDirectory( linkTemp, realVault ) )
 			return;
-
 		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkTemp ) );
 		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, Path.Combine( linkTemp, "sub" ) ) );
 	}
@@ -75,7 +65,6 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 		string realVault = Path.Combine( realParent, "vault" );
 		string linkParent = Path.Combine( caseRoot, "link_parent" );
 		Directory.CreateDirectory( realVault );
-
 		if( !SymlinkVaultScope.TryLinkDirectory( linkParent, realParent ) )
 			return;
 

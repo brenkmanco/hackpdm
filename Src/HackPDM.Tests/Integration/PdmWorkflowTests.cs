@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 
 using HackPDM.Tests.Core;
@@ -9,10 +10,9 @@ namespace HackPDM.Tests.Integration;
 /// against a live Odoo server and a temporary working folder.
 /// </summary>
 [Collection( OdooCollection.Name )]
-public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
+public class PdmWorkflowTests() : LiveVaultTests( "vault-wf", "WF" ), IAsyncLifetime
 {
-	private readonly TempDir _temp = new( "vault-wf" );
-	private readonly string _folder = NewFolder( "WF" );
+	private static readonly string[] SwAssemblyFiles = [ "new.SLDASM", "new.SLDPRT", "old.SLDASM", "tmp engine 2.SLDPRT" ];
 	private int _me;
 
 	private string Vault => _temp.Combine( "v1" );
@@ -30,28 +30,40 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 
 	public Task DisposeAsync()
 	{
-		RestoreDefaults();
-		_temp.Dispose();
+		RestoreAndDispose();
 		return Task.CompletedTask;
 	}
 
-	private static readonly string[] SwAssemblyFiles =
-		[ "new.SLDASM", "new.SLDPRT", "old.SLDASM", "tmp engine 2.SLDPRT" ];
-
-	private string LocalPath( string vault, params string[] relative ) => VaultPath( vault, _folder, relative );
-	private string WriteFile( string relative, string contents ) => WriteVaultFile( Vault, _folder, relative, contents );
+	private string WriteFile( string relative, string contents ) => WriteVaultFile( Vault, relative, contents );
 	private Task CommitAsync( params string[] paths ) => _service.CommitAsync( paths.Select( Hack ) );
-	private Task<OdooRow?> EntryAsync( string relative, bool includeDeleted = false )
-		=> EntryAsync( _folder, relative, includeDeleted );
-	private Task<OdooRow> RequireEntryAsync( string relative, bool includeDeleted = false )
-		=> RequireEntryAsync( _folder, relative, includeDeleted );
-	private async Task<int> EntryIdAsync( string relative ) => Convert.ToInt32( ( await RequireEntryAsync( relative ) )[ "id" ] );
 
-	private async Task<(string Path, int EntryId)> CommitNewFileAsync( string relative, string contents )
+	private async Task<(string Path, OdooRow Entry, int EntryId)> CommitNewFileAsync( string relative, string contents )
 	{
 		string path = WriteFile( relative, contents );
 		await CommitAsync( path );
-		return ( path, await EntryIdAsync( relative ) );
+		OdooRow entry = await RequireEntryAsync( relative );
+		return ( path, entry, RowId( entry ) );
+	}
+
+	private async Task GetLatestInOtherVaultAsync( params int[] ids )
+	{
+		UseVault( OtherVault );
+		await _service.GetLatestAsync( ids );
+		AssertNoErrors();
+	}
+
+	private async Task<string> DownloadHistoricalInOtherVaultAsync( int versionId, string fileName, bool clearReadOnly = false )
+	{
+		var plan = await _service.PlanVersionDownloadAsync( versionId );
+		Assert.NotNull( plan );
+		Assert.False( plan.IsLatest );
+		UseVault( OtherVault );
+		string target = LocalPath( OtherVault, fileName );
+		if( clearReadOnly )
+			File.SetAttributes( target, FileAttributes.Normal );
+		Assert.Empty( await _service.DownloadVersionsAsync( plan.VersionIds ) );
+		Assert.True( File.Exists( target ), $"versions [{string.Join( ",", plan.VersionIds.Cast<object>() )}]" );
+		return target;
 	}
 
 	[OdooFact]
@@ -59,16 +71,15 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	{
 		string a = WriteFile( "Sub/a.txt", "alpha\n" );
 		string b = WriteFile( "Sub/Deeper/b.txt", "bravo bravo\n" );
-
 		await CommitAsync( a, b );
 		AssertNoErrors();
 
-		var entryA = await RequireEntryAsync( "Sub/a.txt" );
-		var entryB = await RequireEntryAsync( "Sub/Deeper/b.txt" );
+		OdooRow entryA = await RequireEntryAsync( "Sub/a.txt" );
+		OdooRow entryB = await RequireEntryAsync( "Sub/Deeper/b.txt" );
 		Assert.Equal( $"root / {_folder} / Sub", entryA[ "directory_complete_name" ] );
 		Assert.Equal( $"root / {_folder} / Sub / Deeper", entryB[ "directory_complete_name" ] );
 
-		var versionA = await VersionAsync( Id( entryA[ "latest_version_id" ] ) );
+		OdooRow versionA = await VersionAsync( LatestVersionId( entryA ) );
 		Assert.Equal( Sha1( a ), versionA[ "checksum" ] );
 		Assert.Equal( 6L, Convert.ToInt64( versionA[ "file_size" ] ) );
 		Assert.Single( entryA.RefIds( "version_ids" ) );
@@ -78,16 +89,11 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	[OdooFact]
 	public async Task GetLatest_IntoAnotherWorkingFolder_ReproducesTheFiles()
 	{
-		string a = WriteFile( "Sub/a.txt", "alpha\n" );
-		string b = WriteFile( "Sub/Deeper/b.txt", "bravo bravo\n" );
-		await CommitAsync( a, b );
+		await CommitAsync( WriteFile( "Sub/a.txt", "alpha\n" ), WriteFile( "Sub/Deeper/b.txt", "bravo bravo\n" ) );
 		AssertNoErrors();
-		List<int> ids = [ await EntryIdAsync( "Sub/a.txt" ), await EntryIdAsync( "Sub/Deeper/b.txt" ) ];
+		int[] ids = [ await RequireEntryIdAsync( "Sub/a.txt" ), await RequireEntryIdAsync( "Sub/Deeper/b.txt" ) ];
 
-		UseVault( OtherVault );
-		await _service.GetLatestAsync( ids );
-
-		AssertNoErrors();
+		await GetLatestInOtherVaultAsync( ids );
 		Assert.Equal( "alpha\n", File.ReadAllText( LocalPath( OtherVault, "Sub", "a.txt" ) ) );
 		Assert.Equal( "bravo bravo\n", File.ReadAllText( LocalPath( OtherVault, "Sub", "Deeper", "b.txt" ) ) );
 		Assert.Contains( _reporter.Notices, n => n.Message.Contains( "Completed! 2 downloaded" ) );
@@ -99,58 +105,42 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	[OdooFact]
 	public async Task LargeFiles_GoInPieces_ThroughCommitGetLatestNewVersionAndHistory()
 	{
-		long inline = ContentTransfer.InlineLimitBytes;
-		int chunk = ContentTransfer.ChunkBytes;
-		ContentTransfer.InlineLimitBytes = 64 * 1024;
-		ContentTransfer.ChunkBytes = 100 * 1024;
-		try
-		{
-			byte[] first = RandomNumberGenerator.GetBytes( 350 * 1024 + 7 );
-			string a = WriteFile( "big.txt", "" );
-			File.WriteAllBytes( a, first );
-			await CommitAsync( a );
-			AssertNoErrors();
+		using IDisposable _ = TestKit.TransferLimits( inlineBytes: 64 * 1024, chunkBytes: 100 * 1024 );
 
-			var entry = await RequireEntryAsync( "big.txt" );
-			int entryId = Convert.ToInt32( entry[ "id" ] );
-			int firstVersion = Id( entry[ "latest_version_id" ] );
-			var stored = await VersionAsync( firstVersion );
-			Assert.Equal( Sha1( a ), stored[ "checksum" ] );
-			Assert.Equal( (long)first.Length, Convert.ToInt64( stored[ "file_size" ] ) );
-			Assert.NotEmpty( ( await OdooRpc.SearchAsync( "hp.upload",
-				OdooDomain.Where( "size", first.Length ).And( "state", "used" ).And( "checksum", Sha1( a ) ) ) ).Unwrap() );
+		byte[] first = RandomNumberGenerator.GetBytes( 350 * 1024 + 7 );
+		string a = WriteFile( "big.txt", "" );
+		File.WriteAllBytes( a, first );
+		await CommitAsync( a );
+		AssertNoErrors();
 
-			UseVault( OtherVault );
-			await _service.GetLatestAsync( [ entryId ] );
-			AssertNoErrors();
-			Assert.Equal( first, File.ReadAllBytes( LocalPath( OtherVault, "big.txt" ) ) );
-			Assert.DoesNotContain(
-				Directory.EnumerateFiles( Path.GetTempPath(), "hackpdm-*.part" ),
-				f => File.GetLastWriteTimeUtc( f ) > DateTime.UtcNow.AddMinutes( -5 ) );
+		OdooRow entry = await RequireEntryAsync( "big.txt" );
+		int entryId = RowId( entry );
+		int firstVersion = LatestVersionId( entry );
+		OdooRow stored = await VersionAsync( firstVersion );
+		Assert.Equal( Sha1( a ), stored[ "checksum" ] );
+		Assert.Equal( (long)first.Length, Convert.ToInt64( stored[ "file_size" ] ) );
+		Assert.NotEmpty( ( await OdooRpc.SearchAsync( "hp.upload",
+			OdooDomain.Where( "size", first.Length ).And( "state", "used" ).And( "checksum", Sha1( a ) ) ) ).Unwrap() );
 
-			UseVault( Vault );
-			await _service.CheckoutAsync( [ entryId ] );
-			byte[] second = RandomNumberGenerator.GetBytes( 200 * 1024 );
-			File.SetAttributes( a, FileAttributes.Normal );
-			File.WriteAllBytes( a, second );
-			await CommitAsync( a );
-			AssertNoErrors();
-			entry = await RequireEntryAsync( "big.txt" );
-			Assert.Equal( 2, entry.RefIds( "version_ids" ).Count );
-			Assert.Equal( Sha1( a ), ( await VersionAsync( Id( entry[ "latest_version_id" ] ) ) )[ "checksum" ] );
+		await GetLatestInOtherVaultAsync( entryId );
+		Assert.Equal( first, File.ReadAllBytes( LocalPath( OtherVault, "big.txt" ) ) );
+		Assert.DoesNotContain(
+			Directory.EnumerateFiles( Path.GetTempPath(), "hackpdm-*.part" ),
+			f => File.GetLastWriteTimeUtc( f ) > DateTime.UtcNow.AddMinutes( -5 ) );
 
-			var plan = await _service.PlanVersionDownloadAsync( firstVersion );
-			Assert.NotNull( plan );
-			UseVault( OtherVault );
-			File.SetAttributes( LocalPath( OtherVault, "big.txt" ), FileAttributes.Normal );
-			Assert.Empty( await _service.DownloadVersionsAsync( plan.VersionIds ) );
-			Assert.Equal( first, File.ReadAllBytes( LocalPath( OtherVault, "big.txt" ) ) );
-		}
-		finally
-		{
-			ContentTransfer.InlineLimitBytes = inline;
-			ContentTransfer.ChunkBytes = chunk;
-		}
+		UseVault( Vault );
+		await _service.CheckoutAsync( [ entryId ] );
+		byte[] second = RandomNumberGenerator.GetBytes( 200 * 1024 );
+		File.SetAttributes( a, FileAttributes.Normal );
+		File.WriteAllBytes( a, second );
+		await CommitAsync( a );
+		AssertNoErrors();
+		entry = await RequireEntryAsync( "big.txt" );
+		Assert.Equal( 2, entry.RefIds( "version_ids" ).Count );
+		Assert.Equal( Sha1( a ), ( await VersionAsync( LatestVersionId( entry ) ) )[ "checksum" ] );
+
+		string historical = await DownloadHistoricalInOtherVaultAsync( firstVersion, "big.txt", clearReadOnly: true );
+		Assert.Equal( first, File.ReadAllBytes( historical ) );
 	}
 
 	[BigFileFact]
@@ -169,20 +159,18 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 		}
 		string expected = Checksums.OfFile( a )!;
 
-		var clock = System.Diagnostics.Stopwatch.StartNew();
+		Stopwatch clock = Stopwatch.StartNew();
 		await CommitAsync( a );
 		TimeSpan commitTime = clock.Elapsed;
 		AssertNoErrors();
-		var entry = await RequireEntryAsync( "huge.txt" );
-		var stored = await VersionAsync( Id( entry[ "latest_version_id" ] ) );
+		OdooRow entry = await RequireEntryAsync( "huge.txt" );
+		OdooRow stored = await VersionAsync( LatestVersionId( entry ) );
 		Assert.Equal( expected, stored[ "checksum" ] );
 		Assert.Equal( size, Convert.ToInt64( stored[ "file_size" ] ) );
 
-		UseVault( OtherVault );
 		clock.Restart();
-		await _service.GetLatestAsync( [ Convert.ToInt32( entry[ "id" ] ) ] );
+		await GetLatestInOtherVaultAsync( RowId( entry ) );
 		TimeSpan downloadTime = clock.Elapsed;
-		AssertNoErrors();
 		Assert.Equal( expected, Checksums.OfFile( LocalPath( OtherVault, "huge.txt" ) ) );
 		Console.WriteLine( $"[big file] {size / 1024 / 1024} MB: commit {commitTime.TotalSeconds:F1}s, get latest {downloadTime.TotalSeconds:F1}s" );
 	}
@@ -190,67 +178,59 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	[OdooFact]
 	public async Task LargeUpload_ContinuesFromWhatTheServerHas_AndRefusesADamagedFile()
 	{
-		int chunk = ContentTransfer.ChunkBytes;
-		ContentTransfer.ChunkBytes = 1000;
-		try
-		{
-			byte[] data = RandomNumberGenerator.GetBytes( 3500 );
-			using MemoryStream stream = new( data );
-			Result<int> uploaded = await ContentTransfer.UploadAsync( stream );
-			Assert.True( uploaded.Ok, uploaded.Error );
-			var row = ( await OdooRpc.ReadAsync( "hp.upload", [ uploaded.Value ], [ "state", "received", "size" ] ) ).Unwrap()[ 0 ];
-			Assert.Equal( "done", row[ "state" ] );
-			Assert.Equal( 3500, row.Int( "received" ) );
+		using IDisposable _ = TestKit.TransferLimits( chunkBytes: 1000 );
 
-			string sha1 = TestKit.Sha1Hex( data );
-			var begun = ( await OdooRpc.ExecuteAsync<OdooRow>( "hp.upload", "upload_begin", [ data.Length, sha1 ] ) ).Unwrap();
-			int id = begun.Int( "id" ) ?? 0;
-			Assert.Equal( 0, ( await OdooRpc.ExecuteAsync<int>(
-				"hp.upload", "upload_chunk", [ id, 1000, Convert.ToBase64String( data, 1000, 1000 ) ] ) ).Unwrap() );
-			Assert.Equal( 1000, ( await OdooRpc.ExecuteAsync<int>(
-				"hp.upload", "upload_chunk", [ id, 0, Convert.ToBase64String( data, 0, 1000 ) ] ) ).Unwrap() );
-			Assert.Equal( 3500, ( await OdooRpc.ExecuteAsync<int>(
-				"hp.upload", "upload_chunk", [ id, 1000, Convert.ToBase64String( new byte[ 2500 ] ) ] ) ).Unwrap() );
-			Assert.False( ( await OdooRpc.ExecuteAsync<bool>( "hp.upload", "upload_finish", [ id ] ) ).Unwrap() );
-		}
-		finally
-		{
-			ContentTransfer.ChunkBytes = chunk;
-		}
+		byte[] data = RandomNumberGenerator.GetBytes( 3500 );
+		using MemoryStream stream = new( data );
+		Result<int> uploaded = await ContentTransfer.UploadAsync( stream );
+		Assert.True( uploaded.Ok, uploaded.Error );
+		OdooRow row = ( await OdooRpc.ReadAsync(
+			"hp.upload", [ uploaded.Value ], [ "state", "received", "size" ] ) ).Unwrap()[ 0 ];
+		Assert.Equal( "done", row[ "state" ] );
+		Assert.Equal( 3500, row.Int( "received" ) );
+
+		var begun = ( await OdooRpc.ExecuteAsync<OdooRow>(
+			"hp.upload", "upload_begin", [ data.Length, TestKit.Sha1Hex( data ) ] ) ).Unwrap();
+		int id = begun.Int( "id" ) ?? 0;
+		async Task<int> SendChunkAsync( int offset, byte[] src, int start, int len )
+			=> ( await OdooRpc.ExecuteAsync<int>(
+				"hp.upload", "upload_chunk", [ id, offset, Convert.ToBase64String( src, start, len ) ] ) ).Unwrap();
+
+		Assert.Equal( 0, await SendChunkAsync( 1000, data, 1000, 1000 ) );
+		Assert.Equal( 1000, await SendChunkAsync( 0, data, 0, 1000 ) );
+		Assert.Equal( 3500, await SendChunkAsync( 1000, new byte[ 2500 ], 0, 2500 ) );
+		Assert.False( ( await OdooRpc.ExecuteAsync<bool>( "hp.upload", "upload_finish", [ id ] ) ).Unwrap() );
 	}
 
 	[OdooFact]
 	public async Task Checkout_ThenUndoCheckout_SetsAndClearsTheOwner()
 	{
-		var (_, entryId) = await CommitNewFileAsync( "a.txt", "alpha\n" );
+		var (_, _, entryId) = await CommitNewFileAsync( "a.txt", "alpha\n" );
 
 		await _service.CheckoutAsync( [ entryId ] );
-		var checkedOut = await RequireEntryAsync( "a.txt" );
+		OdooRow checkedOut = await RequireEntryAsync( "a.txt" );
 		Assert.True( true.Equals( checkedOut[ "is_checked_out" ] ), _reporter.Dump() );
-		Assert.Equal( _me, Id( checkedOut[ "checkout_user" ] ) );
+		Assert.Equal( _me, CheckoutUserId( checkedOut ) );
 		Assert.Equal( OdooDefaults.Instance.MyNode!.id, Id( checkedOut[ "checkout_node" ] ) );
 
 		await _service.UnCheckoutAsync( [ entryId ] );
-		var released = await RequireEntryAsync( "a.txt" );
+		OdooRow released = await RequireEntryAsync( "a.txt" );
 		Assert.Equal( false, released[ "is_checked_out" ] );
-		Assert.Equal( 0, Id( released[ "checkout_user" ] ) );
+		Assert.Equal( 0, CheckoutUserId( released ) );
 		AssertNoErrors();
 	}
 
 	[OdooFact]
 	public async Task Commit_ChangedFile_WhenCheckedOut_AddsAVersion_OtherwiseIsRefused()
 	{
-		string a = WriteFile( "a.txt", "version one\n" );
-		await CommitAsync( a );
+		var (a, entry, entryId) = await CommitNewFileAsync( "a.txt", "version one\n" );
 		Assert.True( new FileInfo( a ).IsReadOnly );
-		var entry = await RequireEntryAsync( "a.txt" );
-		int entryId = Convert.ToInt32( entry[ "id" ] );
-		int firstVersion = Id( entry[ "latest_version_id" ] );
+		int firstVersion = LatestVersionId( entry );
 
 		WriteFile( "a.txt", "version two, not checked out\n" );
 		await CommitAsync( a );
 		Assert.True( _reporter.Errors.Any( e => e.Contains( "not checked out" ) ), _reporter.Dump() );
-		Assert.Single( ( await RequireEntryAsync( "a.txt" ) ).RefIds( "version_ids" ) );
+		Assert.Equal( 1, await VersionCountAsync( "a.txt" ) );
 
 		await _service.CheckoutAsync( [ entryId ] );
 		File.WriteAllText( a, "version two\n" );
@@ -260,36 +240,26 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 
 		entry = await RequireEntryAsync( "a.txt" );
 		Assert.Equal( 2, entry.RefIds( "version_ids" ).Count );
-		int latest = Id( entry[ "latest_version_id" ] );
+		int latest = LatestVersionId( entry );
 		Assert.NotEqual( firstVersion, latest );
 		Assert.Equal( Sha1( a ), ( await VersionAsync( latest ) )[ "checksum" ] );
 
-		var plan = await _service.PlanVersionDownloadAsync( firstVersion );
-		Assert.NotNull( plan );
-		Assert.False( plan.IsLatest );
-		UseVault( OtherVault );
-		Assert.Empty( await _service.DownloadVersionsAsync( plan.VersionIds ) );
-		string historical = LocalPath( OtherVault, "a.txt" );
-		Assert.True( File.Exists( historical ), $"versions [{string.Join( ",", plan.VersionIds.Cast<object>() )}]" );
-		Assert.Equal( "version one\n", File.ReadAllText( historical ) );
+		Assert.Equal( "version one\n", File.ReadAllText( await DownloadHistoricalInOtherVaultAsync( firstVersion, "a.txt" ) ) );
 	}
 
 	[OdooFact]
 	public async Task Commit_UnchangedFile_DoesNotAddAVersion()
 	{
-		var (a, entryId) = await CommitNewFileAsync( "a.txt", "same\n" );
+		var (a, _, entryId) = await CommitNewFileAsync( "a.txt", "same\n" );
 		await _service.CheckoutAsync( [ entryId ] );
 		await CommitAsync( a );
-		Assert.Single( ( await RequireEntryAsync( "a.txt" ) ).RefIds( "version_ids" ) );
+		Assert.Equal( 1, await VersionCountAsync( "a.txt" ) );
 	}
 
 	[OdooFact]
 	public async Task LogicalDelete_ThenRestore()
 	{
-		string a = WriteFile( "a.txt", "alpha\n" );
-		await CommitAsync( a );
-		var entry = await RequireEntryAsync( "a.txt" );
-		int entryId = Convert.ToInt32( entry[ "id" ] );
+		var (_, entry, entryId) = await CommitNewFileAsync( "a.txt", "alpha\n" );
 		int dirId = Id( entry[ "dir_id" ] );
 
 		await _service.LogicalDeleteAsync( [ entryId ] );
@@ -304,10 +274,7 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	[OdooFact]
 	public async Task PermanentDelete_RemovesEntryAndVersions()
 	{
-		string a = WriteFile( "a.txt", "alpha\n" );
-		await CommitAsync( a );
-		var entry = await RequireEntryAsync( "a.txt" );
-		int entryId = Convert.ToInt32( entry[ "id" ] );
+		var (a, entry, entryId) = await CommitNewFileAsync( "a.txt", "alpha\n" );
 		IReadOnlyList<int> versionIds = entry.RefIds( "version_ids" );
 
 		Assert.True( await _service.PermanentDeleteAsync( [ entryId ] ), _reporter.Dump() );
@@ -333,10 +300,9 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	[OdooFact]
 	public async Task Commit_SolidWorksAssembly_PullsInItsReferences_AndLinksTheExactFiles()
 	{
-		string decoy = WriteFile( "Decoy/new.SLDPRT", "not the part the assembly uses\n" );
-		await CommitAsync( decoy );
+		var (_, decoyEntry, _) = await CommitNewFileAsync( "Decoy/new.SLDPRT", "not the part the assembly uses\n" );
 		AssertNoErrors();
-		int decoyVersion = Id( ( await RequireEntryAsync( "Decoy/new.SLDPRT" ) )[ "latest_version_id" ] );
+		int decoyVersion = LatestVersionId( decoyEntry );
 
 		string dir = CopySolidWorksSamples( withBasePart: true );
 		HashSet<HackFile> files = await _service.CollectCommitFilesAsync( [ LocalRow( Path.Combine( dir, "new.SLDASM" ) ) ] );
@@ -347,12 +313,12 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 		AssertNoErrors();
 
 		async Task<OdooRow> Latest( string name, params string[] fields )
-			=> await VersionAsync( Id( ( await RequireEntryAsync( $"Sw/{name}" ) )[ "latest_version_id" ] ), [ "child_ids", "parent_ids", .. fields ] );
-		var asm = await Latest( "new.SLDASM", "preview_image" );
-		var oldAsm = await Latest( "old.SLDASM" );
-		var part = await Latest( "new.SLDPRT", "version_property_ids" );
-		var basePart = await Latest( "tmp engine 2.SLDPRT", "version_property_ids" );
-		static int RowId( OdooRow v ) => Convert.ToInt32( v[ "id" ] );
+			=> await VersionAsync(
+				LatestVersionId( await RequireEntryAsync( $"Sw/{name}" ) ), [ "child_ids", "parent_ids", .. fields ] );
+		OdooRow asm = await Latest( "new.SLDASM", "preview_image" );
+		OdooRow oldAsm = await Latest( "old.SLDASM" );
+		OdooRow part = await Latest( "new.SLDPRT", "version_property_ids" );
+		OdooRow basePart = await Latest( "tmp engine 2.SLDPRT", "version_property_ids" );
 
 		Assert.Equal( new HashSet<int> { RowId( part ), RowId( oldAsm ) }, IdSet( asm[ "child_ids" ] ) );
 		Assert.Equal( new HashSet<int> { RowId( part ) }, IdSet( oldAsm[ "child_ids" ] ) );
@@ -361,10 +327,8 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 		Assert.Empty( IdSet( ( await VersionAsync( decoyVersion, "parent_ids" ) )[ "parent_ids" ] ) );
 
 		Assert.False( asm[ "preview_image" ] is null or false, "assembly preview missing" );
-		var props = ( await OdooRpc.ReadAsync(
-			"hp.version.property",
-			basePart.RefIds( "version_property_ids" ),
-			[ "prop_name", "sw_config_name", "text_value" ] ) ).Unwrap();
+		var props = ( await OdooRpc.ReadAsync( "hp.version.property",
+			basePart.RefIds( "version_property_ids" ), [ "prop_name", "sw_config_name", "text_value" ] ) ).Unwrap();
 		Assert.Contains( props, p => p.Text( "prop_name" ) == "PartNum" && p.Text( "text_value" ) == "X000545" );
 	}
 
@@ -372,9 +336,7 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	public async Task Commit_SolidWorksAssembly_WithAMissingReference_IsRefused()
 	{
 		string dir = CopySolidWorksSamples( withBasePart: false );
-		HashSet<HackFile> files = await _service.CollectCommitFilesAsync( [ LocalRow( Path.Combine( dir, "new.SLDASM" ) ) ] );
-
-		Assert.Empty( files );
+		Assert.Empty( await _service.CollectCommitFilesAsync( [ LocalRow( Path.Combine( dir, "new.SLDASM" ) ) ] ) );
 		Assert.Contains( _reporter.Errors, e => e.Contains( "MissingFile" ) && e.Contains( "tmp engine 2.SLDPRT" ) );
 		Assert.Contains( _reporter.Errors, e => e.Contains( "Commit Terminated" ) );
 	}
@@ -404,18 +366,16 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 		string dir = CopySolidWorksSamples( withBasePart: true );
 		await _service.CommitAsync( await _service.CollectCommitFilesAsync( [ LocalRow( Path.Combine( dir, "new.SLDASM" ) ) ] ) );
 		AssertNoErrors();
-		int asmEntry = await EntryIdAsync( "Sw/new.SLDASM" );
+		int asmEntry = await RequireEntryIdAsync( "Sw/new.SLDASM" );
 
-		UseVault( OtherVault );
-		await _service.GetLatestAsync( [ asmEntry ] );
-		AssertNoErrors();
+		await GetLatestInOtherVaultAsync( asmEntry );
 		Assert.All( SwAssemblyFiles, name => Assert.Equal(
 			File.ReadAllBytes( Path.Combine( dir, name ) ), File.ReadAllBytes( LocalPath( OtherVault, "Sw", name ) ) ) );
 
 		await _service.CheckoutAsync( [ asmEntry ], includeDependencies: true );
 		AssertNoErrors();
 		foreach( string name in SwAssemblyFiles )
-			Assert.Equal( _me, Id( ( await RequireEntryAsync( $"Sw/{name}" ) )[ "checkout_user" ] ) );
+			Assert.Equal( _me, CheckoutUserId( await RequireEntryAsync( $"Sw/{name}" ) ) );
 
 		await _service.UnCheckoutAsync( [ asmEntry ], includeDependencies: true );
 		foreach( string name in SwAssemblyFiles )
@@ -425,8 +385,7 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	[OdooFact]
 	public async Task Checkout_LocalCopyIsWritableOnlyWhileCheckedOut()
 	{
-		var (a, entryId) = await CommitNewFileAsync( "a.txt", "alpha\n" );
-
+		var (a, _, entryId) = await CommitNewFileAsync( "a.txt", "alpha\n" );
 		await _service.CheckoutAsync( [ entryId ] );
 		Assert.False( new FileInfo( a ).IsReadOnly );
 		await _service.UnCheckoutAsync( [ entryId ] );
@@ -438,11 +397,7 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	[OdooFact]
 	public async Task FileCheckedOutBySomeoneElse_CannotBeTakenReleasedOrCommitted()
 	{
-		string a = WriteFile( "a.txt", "alpha\n" );
-		await CommitAsync( a );
-		var entry = await RequireEntryAsync( "a.txt" );
-		int entryId = Convert.ToInt32( entry[ "id" ] );
-
+		var (a, entry, entryId) = await CommitNewFileAsync( "a.txt", "alpha\n" );
 		var (_, other) = await CreateUserAsync( $"other-{Guid.NewGuid():N}"[ ..16 ] );
 		var held = await OdooRpc.WriteAsync( "hp.entry", [ entryId ], new Dictionary<string, object?>
 		{
@@ -451,17 +406,18 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 		Assert.True( held.Value, held.Error );
 
 		await _service.CheckoutAsync( [ entryId ] );
-		Assert.Equal( other, Id( ( await RequireEntryAsync( "a.txt" ) )[ "checkout_user" ] ) );
+		Assert.Equal( other, CheckoutUserId( await RequireEntryAsync( "a.txt" ) ) );
 
 		await _service.UnCheckoutAsync( [ entryId ] );
-		Assert.Equal( other, Id( ( await RequireEntryAsync( "a.txt" ) )[ "checkout_user" ] ) );
+		Assert.Equal( other, CheckoutUserId( await RequireEntryAsync( "a.txt" ) ) );
 
 		WriteFile( "a.txt", "my change\n" );
 		await CommitAsync( a );
 		Assert.Contains( _reporter.Errors, e => e.Contains( "not checked out to current user" ) );
-		Assert.Single( ( await RequireEntryAsync( "a.txt" ) ).RefIds( "version_ids" ) );
+		Assert.Equal( 1, await VersionCountAsync( "a.txt" ) );
 
-		var refused = await OdooRpc.ExecuteAsync<bool>( "hp.version", "checkout_entry", [ Id( entry[ "latest_version_id" ] ), OdooDefaults.Instance.MyNode!.id! ] );
+		var refused = await OdooRpc.ExecuteAsync<bool>(
+			"hp.version", "checkout_entry", [ LatestVersionId( entry ), OdooDefaults.Instance.MyNode!.id! ] );
 		Assert.False( refused.Ok );
 		Assert.Contains( "already checked out", refused.Error );
 	}

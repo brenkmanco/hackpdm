@@ -1,9 +1,8 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.IO.Hashing;
-using System.Text;
 
-using HackPDM.Tests.Characterization;
+using static HackPDM.Tests.Core.SwStreamStoreChunkTests;
 
 namespace HackPDM.Tests.Core;
 
@@ -11,7 +10,12 @@ namespace HackPDM.Tests.Core;
 internal static class SwSamples
 {
 	public const string KitBotFolder = "KitBot FRC 2026_SW2026";
-	public const string ScrewAndNutsAssembly = "am-1002 and am-1042 10-32 x 0500 and Nylock Nut Assembly_Square Configuration (19) _1__1.SLDASM";
+	public const string ShaftAssembly =
+		"am-4722 am-4722_pin am-4722_mag ToughBox S AM14U Length Hex Output Shaft_Inboard Pin  _1__1.SLDASM";
+	public static readonly string[] ShaftParts =
+		[ "250x1000_dowel_1.SLDPRT", "am-4722 ToughBox S AM14U Length Hex Output Shaft_1.SLDPRT" ];
+	public const string ScrewAndNutsAssembly =
+		"am-1002 and am-1042 10-32 x 0500 and Nylock Nut Assembly_Square Configuration (19) _1__1.SLDASM";
 	public static readonly string[] ScrewAndNutsParts =
 	[
 		"10-32x0500_shcs_HX-SHCS 0.19-32x1.375x1-C-15_1.SLDPRT",
@@ -19,19 +23,14 @@ internal static class SwSamples
 		"10-32 Nylock Nut 1_90631A411-16_1.SLDPRT",
 	];
 
-	private static readonly byte[] MinimalPng =
-	[
-		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE,
-		0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0,
-		0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-	];
-
 	public static string? Root { get; } = Find();
 	public static string Old( string name )
 		=> Path.Combine( Root ?? throw new DirectoryNotFoundException( "support_files not found" ), name );
 	public static string KitBot( string name ) => Path.Combine( Root!, KitBotFolder, name );
 	public static bool HasKitBot => Root is not null && Directory.Exists( Path.Combine( Root, KitBotFolder ) );
+
+	public static Dictionary<string, Tuple<string, string, string, object>> FileProps( SwFileReader reader, string path )
+		=> reader.GetProperties( path )!.Where( p => p.Item1 == "" ).ToDictionary( p => p.Item2, p => p );
 
 	private static string? Find()
 	{
@@ -47,81 +46,64 @@ internal static class SwSamples
 		return null;
 	}
 
+	private static string CustomPropsXml( params (string Name, string Value, string? Eval)[] props )
+		=> "<Properties><propertySection name=\"UserDefinedProperties\">"
+			+ string.Concat( props.Select( p =>
+				$"<property name=\"{p.Name}\"><lpstr>{p.Value}</lpstr>"
+				+ ( p.Eval is null ? "" : $"<FPVals><lpstr>{p.Eval}</lpstr></FPVals>" )
+				+ "</property>" ) )
+			+ "</propertySection></Properties>";
+
 	private static void EnsureKitBot( string dir )
 	{
 		if( Directory.Exists( dir ) && Directory.GetFiles( dir, "*.SLD*" ).Length >= 9 )
 			return;
 		Directory.CreateDirectory( dir );
 
-		string[] parts =
-		[
-			.. ScrewAndNutsParts,
-			"250x1000_dowel_1.SLDPRT",
-			"am-4722 ToughBox S AM14U Length Hex Output Shaft_1.SLDPRT",
-			"KB-26014_ Battery Access Panel_1.SLDPRT",
-		];
-		foreach( string p in parts )
+		foreach( string p in (string[])[ .. ScrewAndNutsParts, .. ShaftParts, "KB-26014_ Battery Access Panel_1.SLDPRT" ] )
 			WriteModernSwFile( dir, p );
 
 		WriteModernSwFile( dir, ScrewAndNutsAssembly, refs: ScrewAndNutsParts );
-		WriteModernSwFile(
-			dir,
-			"am-4722 am-4722_pin am-4722_mag ToughBox S AM14U Length Hex Output Shaft_Inboard Pin  _1__1.SLDASM",
-			refs: [ "250x1000_dowel_1.SLDPRT", "am-4722 ToughBox S AM14U Length Hex Output Shaft_1.SLDPRT" ] );
+		WriteModernSwFile( dir, ShaftAssembly, refs: ShaftParts );
 		WriteModernSwFile( dir, "Kitbot2026withBumpers(2).SLDASM", refs: [ "KB-26014_ Battery Access Panel_1.SLDPRT" ] );
 
-		const string topCustomXml =
-			"<Properties><propertySection name=\"UserDefinedProperties\">" +
-			"<property name=\"Description\"><lpstr>Top KitBot Assembly</lpstr></property>" +
-			"<property name=\"Nomenclature\"><lpstr>KitBot</lpstr></property>" +
-			"<property name=\"Part Number\"><lpstr>$PRPSHEET:\"SW-File Name\"</lpstr><FPVals><lpstr>Kitbot 2026</lpstr></FPVals></property>" +
-			"<property name=\"Source\"><lpstr>REV/AndyMark</lpstr></property>" +
-			"</propertySection></Properties>";
-
-		WriteModernSwFile(
-			dir,
-			"0_Kitbot2026withBumpers.SLDASM",
-			refs: [ "Kitbot2026withBumpers(2).SLDASM" ],
-			selfSavedName: "Kitbot2026withBumpers.SLDASM",
+		string topXml = CustomPropsXml(
+			( "Description", "Top KitBot Assembly", null ),
+			( "Nomenclature", "KitBot", null ),
+			( "Part Number", "$PRPSHEET:\"SW-File Name\"", "Kitbot 2026" ),
+			( "Source", "REV/AndyMark", null ) );
+		WriteModernSwFile( dir, "0_Kitbot2026withBumpers.SLDASM",
+			refs: [ "Kitbot2026withBumpers(2).SLDASM" ], selfSavedName: "Kitbot2026withBumpers.SLDASM",
 			treeAllFiles: [ "0_Kitbot2026withBumpers.SLDASM", "Kitbot2026withBumpers(2).SLDASM", "KB-26014_ Battery Access Panel_1.SLDPRT" ],
-			customXml: topCustomXml );
+			customXml: topXml );
 	}
 
 	private static void WriteModernSwFile(
-		string dir,
-		string fileName,
-		string[]? refs = null,
-		string? selfSavedName = null,
-		string[]? treeAllFiles = null,
-		string? customXml = null )
+		string dir, string fileName, string[]? refs = null, string? selfSavedName = null,
+		string[]? treeAllFiles = null, string? customXml = null )
 	{
-		string defaultCustom = $"<Properties><propertySection name=\"UserDefinedProperties\">"
-			+ $"<property name=\"Description\"><lpstr>{fileName}</lpstr></property>"
-			+ "<property name=\"Part Number\"><lpstr>SW-PN</lpstr><FPVals><lpstr>Kitbot 2026</lpstr></FPVals></property>"
-			+ "</propertySection></Properties>";
-
 		const string infoXml =
 			"<ISolidWorksInformation><property name=\"SW-Configuration Name\"><lpstr>Default</lpstr></property></ISolidWorksInformation>";
+		string defaultCustom = CustomPropsXml( ( "Description", fileName, null ), ( "Part Number", "SW-PN", "Kitbot 2026" ) );
 		List<byte[]> chunks =
 		[
-			SwStreamStoreChunkTests.Chunk( "PreviewPNG", MinimalPng ),
-			SwStreamStoreChunkTests.Chunk( "docProps/ISolidWorksInformation.xml", Encoding.UTF8.GetBytes( infoXml ) ),
-			SwStreamStoreChunkTests.Chunk( "docProps/custom.xml", Encoding.UTF8.GetBytes( customXml ?? defaultCustom ) ),
+			Chunk( "PreviewPNG", TestKit.MinimalPng ),
+			Chunk( "docProps/ISolidWorksInformation.xml", infoXml ),
+			Chunk( "docProps/custom.xml", customXml ?? defaultCustom ),
 		];
 
 		if( refs is { Length: > 0 } )
 		{
 			string[] allPaths = [ $@"C:\KitBot\{selfSavedName ?? fileName}", .. refs.Select( r => $@"C:\KitBot\{r}" ) ];
-			byte[] contentMgrBytes = Encoding.Unicode.GetBytes( string.Join( "\0", allPaths ) + "\0" );
-			chunks.Add( SwStreamStoreChunkTests.Chunk( "SwDocContentMgr/SwDocContentMgrInfo", contentMgrBytes ) );
+			chunks.Add( Chunk(
+				"SwDocContentMgr/SwDocContentMgrInfo", Encoding.Unicode.GetBytes( string.Join( "\0", allPaths ) + "\0" ) ) );
 			string[] treeItems = treeAllFiles ?? [ fileName, .. refs ];
 			string treeXml = "<COMPINSTANCETREE>"
-				+ string.Join( "", treeItems.Select( f => $"<swFile swPath=\"C:\\KitBot\\{f}\" />" ) )
+				+ string.Concat( treeItems.Select( f => $"<swFile swPath=\"C:\\KitBot\\{f}\" />" ) )
 				+ "</COMPINSTANCETREE>";
-			chunks.Add( SwStreamStoreChunkTests.Chunk( "swXmlContents/COMPINSTANCETREE", Encoding.UTF8.GetBytes( treeXml ) ) );
+			chunks.Add( Chunk( "swXmlContents/COMPINSTANCETREE", treeXml ) );
 		}
-
-		File.WriteAllBytes( Path.Combine( dir, fileName ), SwStreamStoreChunkTests.Container( [ .. chunks ] ) );
+		File.WriteAllBytes( Path.Combine( dir, fileName ), Container( [ .. chunks ] ) );
 	}
 }
 
@@ -159,10 +141,7 @@ public class SwFileReaderOleTests
 	[Fact]
 	public void FileProperties_AreReadFromTheSummaryPropertySet()
 	{
-		var file = _reader.GetProperties( SwSamples.Old( "old.SLDPRT" ) )!
-			.Where( p => p.Item1 == "" )
-			.ToDictionary( p => p.Item2, p => p );
-
+		var file = SwSamples.FileProps( _reader, SwSamples.Old( "old.SLDPRT" ) );
 		Assert.Equal( "text", file[ "PartNum" ].Item3 );
 		Assert.Equal( "X000545", file[ "PartNum" ].Item4 );
 		Assert.Equal( "Engine, Cummins 6cyl - QSB6.7-C FR91637", file[ "Description" ].Item4 );
@@ -181,8 +160,8 @@ public class SwFileReaderOleTests
 	public void References_ComeFromHeader2_WithoutTheDocumentItself()
 	{
 		Assert.Equal( [ [ "new.SLDPRT", @"C:\temp\new.SLDPRT" ] ], _reader.GetDependencies( SwSamples.Old( "old.SLDASM" ) )! );
-		var newAsmDeps = _reader.GetDependencies( SwSamples.Old( "new.SLDASM" ) )!.Select( d => d[ 0 ] ).Order();
-		Assert.Equal( [ "new.SLDPRT", "old.SLDASM" ], newAsmDeps );
+		Assert.Equal( [ "new.SLDPRT", "old.SLDASM" ],
+			_reader.GetDependencies( SwSamples.Old( "new.SLDASM" ) )!.Select( d => d[ 0 ] ).Order() );
 	}
 
 	[Fact]
@@ -204,7 +183,7 @@ public class SwFileReaderOleTests
 /// <summary>SolidWorks 2015+ files (chunk container), from the SolidWorks 2026 KitBot samples.</summary>
 public class SwFileReaderModernTests
 {
-	private const string Shaft = "am-4722 am-4722_pin am-4722_mag ToughBox S AM14U Length Hex Output Shaft_Inboard Pin  _1__1.SLDASM";
+	private const string Shaft = SwSamples.ShaftAssembly;
 	private const string TopAssembly = "0_Kitbot2026withBumpers.SLDASM";
 	private readonly SwFileReader _reader = new();
 
@@ -216,8 +195,7 @@ public class SwFileReaderModernTests
 	public void References_AreTheDirectComponents_WithoutTheDocumentItself()
 	{
 		var deps = _reader.GetDependencies( SwSamples.KitBot( Shaft ) )!;
-		string[] expected = [ "250x1000_dowel_1.SLDPRT", "am-4722 ToughBox S AM14U Length Hex Output Shaft_1.SLDPRT" ];
-		Assert.Equal( expected, deps.Select( d => d[ 0 ] ).Order() );
+		Assert.Equal( SwSamples.ShaftParts, deps.Select( d => d[ 0 ] ).Order() );
 		Assert.All( deps, d => Assert.EndsWith( @"\" + d[ 0 ], d[ 1 ] ) );
 	}
 
@@ -233,10 +211,7 @@ public class SwFileReaderModernTests
 	[KitBotFact]
 	public void FileProperties_UseTheEvaluatedValues()
 	{
-		var file = _reader.GetProperties( SwSamples.KitBot( TopAssembly ) )!
-			.Where( p => p.Item1 == "" )
-			.ToDictionary( p => p.Item2, p => p );
-
+		var file = SwSamples.FileProps( _reader, SwSamples.KitBot( TopAssembly ) );
 		Assert.Equal( [ "Description", "Nomenclature", "Part Number", "Source" ], file.Keys.Order() );
 		Assert.Equal( "text", file[ "Part Number" ].Item3 );
 		Assert.Equal( "Kitbot 2026", file[ "Part Number" ].Item4 );
@@ -267,6 +242,16 @@ public class SwFileReaderModernTests
 /// <summary>The 2015+ chunk container, built by hand.</summary>
 public class SwStreamStoreChunkTests
 {
+	internal static void U16( Span<byte> buf, int offset, ushort v )
+		=> BinaryPrimitives.WriteUInt16LittleEndian( buf[ offset.. ], v );
+	internal static void U32s( Span<byte> buf, params (int Offset, uint Value)[] pairs )
+	{
+		foreach( var (offset, value) in pairs )
+			BinaryPrimitives.WriteUInt32LittleEndian( buf[ offset.. ], value );
+	}
+
+	internal static byte[] Chunk( string name, string utf8Content ) => Chunk( name, Encoding.UTF8.GetBytes( utf8Content ) );
+
 	internal static byte[] Chunk( string name, byte[] content, bool corrupt = false )
 	{
 		using MemoryStream deflated = new();
@@ -277,11 +262,8 @@ public class SwStreamStoreChunkTests
 		byte[] encodedName = [ .. Encoding.ASCII.GetBytes( name ).Select( b => (byte)( ( b >> 4 ) | ( b << 4 ) ) ) ];
 		byte[] chunk = new byte[ 26 + encodedName.Length + payload.Length ];
 		new byte[] { 0x14, 0x00, 0x06, 0x00, 0x08, 0x00 }.CopyTo( chunk, 0 );
-		BinaryPrimitives.WriteUInt32LittleEndian( chunk.AsSpan( 6 ), 0x7F667FDF );
-		BinaryPrimitives.WriteUInt32LittleEndian( chunk.AsSpan( 10 ), Crc32.HashToUInt32( content ) ^ ( corrupt ? 1u : 0u ) );
-		BinaryPrimitives.WriteUInt32LittleEndian( chunk.AsSpan( 14 ), (uint)payload.Length );
-		BinaryPrimitives.WriteUInt32LittleEndian( chunk.AsSpan( 18 ), (uint)content.Length );
-		BinaryPrimitives.WriteUInt32LittleEndian( chunk.AsSpan( 22 ), (uint)encodedName.Length );
+		U32s( chunk, ( 6, 0x7F667FDF ), ( 10, Crc32.HashToUInt32( content ) ^ ( corrupt ? 1u : 0u ) ),
+			( 14, (uint)payload.Length ), ( 18, (uint)content.Length ), ( 22, (uint)encodedName.Length ) );
 		encodedName.CopyTo( chunk, 26 );
 		payload.CopyTo( chunk, 26 + encodedName.Length );
 		return chunk;
@@ -290,15 +272,16 @@ public class SwStreamStoreChunkTests
 	internal static byte[] Container( params byte[][] chunks )
 		=> [ 0x12, 0x34, 0x56, 0x78, 0x00, 0x00, 0x00, 0x04, .. chunks.SelectMany( c => c ) ];
 
+	internal static SwStreamStore StoreFrom( params byte[][] chunks ) => SwStreamStore.FromBytes( Container( chunks ) );
+
 	[Fact]
 	public void DamagedCopies_AreSkipped_ForTheIntactOne()
 	{
-		byte[] stale = "stale copy, damaged"u8.ToArray();
 		byte[] good = "<Properties>the real one</Properties>"u8.ToArray();
-		var store = SwStreamStore.FromBytes( Container(
-			Chunk( "docProps/custom.xml", stale, corrupt: true ),
+		var store = StoreFrom(
+			Chunk( "docProps/custom.xml", "stale copy, damaged"u8.ToArray(), corrupt: true ),
 			Chunk( "docProps/custom.xml", good ),
-			Chunk( "PreviewPNG", [ 0x89, 0x50, 0x4E, 0x47 ] ) ) );
+			Chunk( "PreviewPNG", [ 0x89, 0x50, 0x4E, 0x47 ] ) );
 
 		Assert.Equal( SwStreamStore.ContainerFormat.Modern, store.Format );
 		Assert.Equal( good, store.Get( "docProps/custom.xml" ) );
@@ -308,29 +291,22 @@ public class SwStreamStoreChunkTests
 
 	[Fact]
 	public void AStreamWithOnlyDamagedCopies_IsMissing()
-	{
-		byte[] damaged = Container( Chunk( "Header2", [ 1, 2, 3, 4, 5, 6, 7, 8 ], corrupt: true ) );
-		Assert.Null( SwStreamStore.FromBytes( damaged ).Get( "Header2" ) );
-	}
+		=> Assert.Null( StoreFrom( Chunk( "Header2", [ 1, 2, 3, 4, 5, 6, 7, 8 ], corrupt: true ) ).Get( "Header2" ) );
 
 	[Fact]
 	public void UnknownBytes_AreNotAContainer()
-	{
-		var format = SwStreamStore.FromBytes( "not a solidworks file at all"u8.ToArray() ).Format;
-		Assert.Equal( SwStreamStore.ContainerFormat.Unknown, format );
-	}
+		=> Assert.Equal( SwStreamStore.ContainerFormat.Unknown,
+			SwStreamStore.FromBytes( "not a solidworks file at all"u8.ToArray() ).Format );
 }
 
 /// <summary>Saved preview images, read without SolidWorks.</summary>
 public class SwPreviewTests
 {
-	private static readonly byte[] PngSignature = [ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A ];
-
 	private static void AssertHasPngPreview( string path )
 	{
 		byte[]? png = new SwFileReader().GetPreviewPng( path );
 		Assert.NotNull( png );
-		Assert.Equal( PngSignature, png![ ..8 ] );
+		Assert.Equal( TestKit.PngHeader, png![ ..8 ] );
 	}
 
 	[Fact]
@@ -341,8 +317,7 @@ public class SwPreviewTests
 	}
 
 	[KitBotFact]
-	public void ModernFiles_HaveAPngPreview()
-		=> AssertHasPngPreview( SwSamples.KitBot( "0_Kitbot2026withBumpers.SLDASM" ) );
+	public void ModernFiles_HaveAPngPreview() => AssertHasPngPreview( SwSamples.KitBot( "0_Kitbot2026withBumpers.SLDASM" ) );
 
 	[Fact]
 	public void NonSolidWorksOrMissingFiles_HaveNoPreview()
@@ -360,23 +335,14 @@ public class VersionPreviewStagingTests
 	[Fact]
 	public void PreparedVersion_OfASolidWorksFile_IncludesItsPreview()
 	{
-		OdooDefaults defaults = OdooDefaults.Instance;
-		OdooLookupCache lookups = defaults.Lookups;
-		try
-		{
-			defaults.Lookups = lookups with { RestrictTypes = false };
-			HpEntry entry = new() { id = 1, windows_complete_name = @"root\Projects" };
+		using Operations.ScopedOdooEnvironment env = new();
+		OdooDefaults.Instance.Lookups = OdooDefaults.Instance.Lookups with { RestrictTypes = false };
+		HpEntry entry = new() { id = 1, windows_complete_name = @"root\Projects" };
 
-			HpVersion part = OpCommitStaging.PrepareVersion( new HackFile( SwSamples.Old( "old.SLDPRT" ) ), entry, 1 )!;
-			Assert.Equal( new SwFileReader().GetPreviewPng( SwSamples.Old( "old.SLDPRT" ) ), part.preview_image );
-
-			HpVersion other = OpCommitStaging.PrepareVersion( new HackFile( SwSamples.Old( "asm.signature" ) ), entry, 1 )!;
-			Assert.Null( other.preview_image );
-		}
-		finally
-		{
-			defaults.Lookups = lookups;
-		}
+		HpVersion part = OpCommitStaging.PrepareVersion( new HackFile( SwSamples.Old( "old.SLDPRT" ) ), entry, 1 )!;
+		Assert.Equal( new SwFileReader().GetPreviewPng( SwSamples.Old( "old.SLDPRT" ) ), part.preview_image );
+		HackFile sig = new( SwSamples.Old( "asm.signature" ) );
+		Assert.Null( OpCommitStaging.PrepareVersion( sig, entry, 1 )!.preview_image );
 	}
 }
 
@@ -392,14 +358,11 @@ public sealed class SwHardeningTests : IDisposable
 	{
 		byte[] data = new byte[ 512 * sectorCount ];
 		OleSig.CopyTo( data, 0 );
-		BinaryPrimitives.WriteUInt16LittleEndian( data.AsSpan( 0x1E ), 9 );
-		BinaryPrimitives.WriteUInt16LittleEndian( data.AsSpan( 0x20 ), 6 );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x2C ), fatSectors );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x30 ), dirStart );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x38 ), 4096 );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x3C ), 0xFFFFFFFE );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x44 ), difatStart );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x48 ), difatSectors );
+		U16( data, 0x1E, 9 );
+		U16( data, 0x20, 6 );
+		U32s( data,
+			( 0x2C, fatSectors ), ( 0x30, dirStart ), ( 0x38, 4096 ),
+			( 0x3C, 0xFFFFFFFE ), ( 0x44, difatStart ), ( 0x48, difatSectors ) );
 		for( int i = 0; i < 109; i++ )
 			BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x4C + i * 4 ), 0xFFFFFFFF );
 		return data;
@@ -421,7 +384,7 @@ public sealed class SwHardeningTests : IDisposable
 	public void SwStreamStore_CyclicDifat_ThrowsInvalidDataExceptionWithoutOom()
 	{
 		byte[] data = InitOleHeader( sectorCount: 2, fatSectors: 200_000, dirStart: 0, difatStart: 0, difatSectors: 1_000_000 );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 512 + 508 ), 0 );
+		U32s( data, ( 512 + 508, 0 ) );
 		Assert.Throws<InvalidDataException>( () => SwStreamStore.FromBytes( data ) );
 	}
 
@@ -429,22 +392,15 @@ public sealed class SwHardeningTests : IDisposable
 	public void SwStreamStore_OversizedStreamAndMiniSectorOverflow_ReturnNullWithoutThrowing()
 	{
 		byte[] data = InitOleHeader( sectorCount: 4, fatSectors: 1, dirStart: 1, difatStart: 0xFFFFFFFE, difatSectors: 0 );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x4C ), 0 );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 512 ), 0xFFFFFFFD );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 516 ), 0xFFFFFFFE );
-		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 520 ), 0xFFFFFFFE );
+		U32s( data, ( 0x4C, 0 ), ( 512, 0xFFFFFFFD ), ( 516, 0xFFFFFFFE ), ( 520, 0xFFFFFFFE ) );
 
 		static void WriteDirEntry( Span<byte> entry, string name, byte type, uint left, uint right, uint child, uint start, uint size )
 		{
 			byte[] utf16 = Encoding.Unicode.GetBytes( name + "\0" );
 			utf16.CopyTo( entry );
-			BinaryPrimitives.WriteUInt16LittleEndian( entry[ 0x40.. ], (ushort)utf16.Length );
+			U16( entry, 0x40, (ushort)utf16.Length );
 			entry[ 0x42 ] = type;
-			BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x44.. ], left );
-			BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x48.. ], right );
-			BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x4C.. ], child );
-			BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x74.. ], start );
-			BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x78.. ], size );
+			U32s( entry, ( 0x44, left ), ( 0x48, right ), ( 0x4C, child ), ( 0x74, start ), ( 0x78, size ) );
 		}
 
 		WriteDirEntry( data.AsSpan( 1024, 128 ), "Root Entry", 5, 0xFFFFFFFF, 0xFFFFFFFF, 1, 2, 0x80000040 );
@@ -460,9 +416,7 @@ public sealed class SwHardeningTests : IDisposable
 	[Fact]
 	public void SwStreamStore_Open_ReadsFileHeldWithReadWriteShare()
 	{
-		string path = _dir.WriteBytes( "locked.SLDPRT",
-			SwStreamStoreChunkTests.Container( SwStreamStoreChunkTests.Chunk( "docProps/custom.xml", "<Properties />"u8.ToArray() ) ) );
-
+		string path = _dir.WriteBytes( "locked.SLDPRT", Container( Chunk( "docProps/custom.xml", "<Properties />" ) ) );
 		using FileStream cadLock = new( path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete );
 		var store = SwStreamStore.Open( path );
 		Assert.Equal( SwStreamStore.ContainerFormat.Modern, store.Format );
@@ -473,15 +427,12 @@ public sealed class SwHardeningTests : IDisposable
 	public void SwFileReader_PreservesNonLatin1UnicodePaths()
 	{
 		const string unicodeRef = @"C:\Projects\Robot – 2026\Śruba_łódź_部品_деталь.SLDPRT";
-		byte[] contentMgrBytes = Encoding.Unicode.GetBytes( $@"C:\Projects\Top.SLDASM\0{unicodeRef}\0".Replace( @"\0", "\0" ) );
-		var store = SwStreamStore.FromBytes( SwStreamStoreChunkTests.Container(
-			SwStreamStoreChunkTests.Chunk( "SwDocContentMgr/SwDocContentMgrInfo", contentMgrBytes ) ) );
-		Assert.Equal( [ unicodeRef ], SwFileReader.GetReferences( store, "Top.SLDASM" ) );
+		byte[] contentMgrBytes = Encoding.Unicode.GetBytes( $"C:\\Projects\\Top.SLDASM\0{unicodeRef}\0" );
+		SwStreamStore cmStore = StoreFrom( Chunk( "SwDocContentMgr/SwDocContentMgrInfo", contentMgrBytes ) );
+		Assert.Equal( [ unicodeRef ], SwFileReader.GetReferences( cmStore, "Top.SLDASM" ) );
 
 		byte[] header2Bytes = [ 0x01, 0x00, 0x00, 0x00, .. Encoding.Unicode.GetBytes( unicodeRef + "\0" ) ];
-		var oleLike = SwStreamStore.FromBytes( SwStreamStoreChunkTests.Container(
-			SwStreamStoreChunkTests.Chunk( "Header2", header2Bytes ) ) );
-		Assert.Equal( [ unicodeRef ], SwFileReader.GetReferences( oleLike, "Top.SLDASM" ) );
+		Assert.Equal( [ unicodeRef ], SwFileReader.GetReferences( StoreFrom( Chunk( "Header2", header2Bytes ) ), "Top.SLDASM" ) );
 	}
 
 	[Fact]
@@ -489,22 +440,17 @@ public sealed class SwHardeningTests : IDisposable
 	{
 		byte[] payload =
 		[
-			0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,
-			0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-			0x00, 0x00, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF,
-			0x01, 0x00, 0x00, 0x40,
+			0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00,
+			0x00, 0x00, 0x00, 0x00, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x40,
 		];
-		var store = SwStreamStore.FromBytes( SwStreamStoreChunkTests.Container(
-			SwStreamStoreChunkTests.Chunk( "_MO_VERSION_13000/stub", [ 1 ] ),
-			SwStreamStoreChunkTests.Chunk( "Contents/CMgrHdr2", payload ) ) );
-		Assert.Empty( ConfigHeaderReader.ReadNames( store ) );
+		Assert.Empty( ConfigHeaderReader.ReadNames(
+			StoreFrom( Chunk( "_MO_VERSION_13000/stub", [ 1 ] ), Chunk( "Contents/CMgrHdr2", payload ) ) ) );
 	}
 
 	[Fact]
 	public void SwDocMgr_ComArrayHelpers_HandleVariantArraysAndEmptyRefs()
 	{
 		Assert.Empty( SwDocMgr.ExtractDependencies( null, null ) );
-
 		object[] deps = [ @"C:\vault\part1.SLDPRT", @"C:\vault\Virt^asm.SLDPRT", @"D:\lib\bolt.SLDPRT" ];
 		var parsed = SwDocMgr.ExtractDependencies( deps, new object[] { 0, -1, 0 } );
 		Assert.Equal( 2, parsed.Count );

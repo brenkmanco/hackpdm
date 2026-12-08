@@ -12,26 +12,17 @@ public sealed class M3_2LoginUpdaterTests
 		List<BasicStatusMessage> oStatus = [];
 		List<BasicStatusMessage> filtered = [];
 		StatusCounts counts = default;
-
 		BasicStatusMessage? firstEvictedTarget = null;
+		StatusMessage[] cycle = [ StatusMessage.ERROR, StatusMessage.WARNING, StatusMessage.INFO ];
+
 		for( int i = 0; i < 250; i++ )
 		{
-			StatusMessage level = ( i % 3 ) switch
-			{
-				0 => StatusMessage.ERROR,
-				1 => StatusMessage.WARNING,
-				_ => StatusMessage.INFO,
-			};
 			BasicStatusMessage entry = new()
-			{
-				Status = level,
-				Category = ProfileStatusCategory.Login,
-				Message = $"msg-{i}",
-			};
+				{ Status = cycle[ i % 3 ], Category = ProfileStatusCategory.Login, Message = $"msg-{i}" };
 			firstEvictedTarget ??= entry;
-
-			BasicStatusMessage? selected = i == 200 ? firstEvictedTarget : null;
-			ProfileStatusRules.AppendCapped( oStatus, filtered, ref counts, entry, static _ => true, selected, out bool clearSelected );
+			ProfileStatusRules.AppendCapped(
+				oStatus, filtered, ref counts, entry, static _ => true,
+				i == 200 ? firstEvictedTarget : null, out bool clearSelected );
 			if( i == 200 )
 				Assert.True( clearSelected );
 		}
@@ -43,7 +34,6 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.Equal( "msg-249", filtered[ 0 ].Message );
 		Assert.Equal( "msg-50", filtered[ ^1 ].Message );
 		Assert.Equal( ProfileStatusRules.MaxStatusMessages, counts.Error + counts.Warning + counts.Info );
-
 		Assert.Equal( Enumerable.Range( 50, 200 ).Count( idx => idx % 3 == 0 ), counts.Error );
 		Assert.Equal( Enumerable.Range( 50, 200 ).Count( idx => idx % 3 == 1 ), counts.Warning );
 		Assert.Equal( Enumerable.Range( 50, 200 ).Count( idx => idx % 3 == 2 ), counts.Info );
@@ -52,15 +42,11 @@ public sealed class M3_2LoginUpdaterTests
 	[Fact]
 	public void SyncCapped_RetainsLatest200_AndClearsMissingSelectedMessage()
 	{
-		List<BasicStatusMessage> source = Enumerable.Range( 0, 230 )
-			.Select( i => new BasicStatusMessage
-			{
-				Status = i % 2 == 0 ? StatusMessage.ERROR : StatusMessage.INFO,
-				Category = ProfileStatusCategory.Connection,
-				Message = $"sync-{i}",
-			} )
-			.ToList();
-
+		List<BasicStatusMessage> source = [ .. Enumerable.Range( 0, 230 ).Select( i => new BasicStatusMessage
+		{
+			Status = i % 2 == 0 ? StatusMessage.ERROR : StatusMessage.INFO,
+			Category = ProfileStatusCategory.Connection, Message = $"sync-{i}",
+		} ) ];
 		static void ReplaceAll( List<BasicStatusMessage> target, IEnumerable<BasicStatusMessage> items )
 		{
 			target.Clear();
@@ -70,12 +56,8 @@ public sealed class M3_2LoginUpdaterTests
 		List<BasicStatusMessage> oStatus = [];
 		List<BasicStatusMessage> filtered = [];
 		StatusCounts counts = ProfileStatusRules.SyncCapped(
-			source,
-			capped => ReplaceAll( oStatus, capped ),
-			filt => ReplaceAll( filtered, filt ),
-			static m => m.Status == StatusMessage.ERROR,
-			selectedMessage: source[ 0 ],
-			out bool clearSelected );
+			source, capped => ReplaceAll( oStatus, capped ), filt => ReplaceAll( filtered, filt ),
+			static m => m.Status == StatusMessage.ERROR, selectedMessage: source[ 0 ], out bool clearSelected );
 
 		Assert.True( clearSelected );
 		Assert.Equal( 200, oStatus.Count );
@@ -96,23 +78,12 @@ public sealed class M3_2LoginUpdaterTests
 	[InlineData( "1.0.0", ">=1.0.0", "1.1.0", null, ValidSha, false, null, false )]
 	[InlineData( "1.0.0", ">=1.0.0", "1.1.0", "https://example.com/a.exe", "bad-sha", false, null, false )]
 	public void ResolveServerUpdateInfo_ValidatesCompatibilityAndMetadata(
-		string currentVersion,
-		string requirement,
-		string? latestVersion,
-		string? downloadUrl,
-		string rawSha256,
-		bool isMandatory,
-		string? expectedVersion,
-		bool expectReason )
+		string currentVersion, string requirement, string? latestVersion, string? downloadUrl,
+		string rawSha256, bool isMandatory, string? expectedVersion, bool expectReason )
 	{
 		UpdateInfo? info = UpdateRules.ResolveServerUpdateInfo(
-			Version.Parse( currentVersion ),
-			requirement,
-			latestVersion,
-			downloadUrl,
-			rawSha256,
-			isMandatory,
-			out string? reason );
+			Version.Parse( currentVersion ), requirement, latestVersion,
+			downloadUrl, rawSha256, isMandatory, out string? reason );
 
 		if( expectedVersion is not null )
 		{

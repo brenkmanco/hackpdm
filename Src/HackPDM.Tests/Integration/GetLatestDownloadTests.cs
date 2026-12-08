@@ -24,15 +24,8 @@ public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 	private static readonly string[] LatestExcluded =
 		[ "preview_image", "entry_id", "node_id", "file_modify_stamp", "attachment_id", "file_contents" ];
 
-	private readonly TempDir _pwa = new( "getlatest" );
-
-	public GetLatestDownloadTests() => UseTestServer( _pwa.Path );
-
-	public void Dispose()
-	{
-		RestoreDefaults();
-		_pwa.Dispose();
-	}
+	public GetLatestDownloadTests() : base( "getlatest" ) => UseTestServer( _temp.Path );
+	public void Dispose() => RestoreAndDispose();
 
 	private static async Task<HpVersion[]> SeededLatestVersionsAsync()
 	{
@@ -49,41 +42,32 @@ public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 	{
 		List<string> log = [];
 		OpDownload.DownloadSummary summary = new();
-		Action<StatusMessage, string> sink = ( s, m ) =>
-		{
-			lock( log )
-				log.Add( $"{s}: {m}" );
-		};
-		if( maxBatchCount is int cap )
-		{
-			await OpDownload.DownloadAdaptiveAsync(
-				versions, CancellationToken.None, summary,
-				maxBatchCount: cap, maxConcurrency: maxConcurrency, log: sink );
-		}
-		else
-		{
-			await OpDownload.DownloadAdaptiveAsync(
-				versions, CancellationToken.None, summary,
-				maxConcurrency: maxConcurrency, log: sink );
-		}
+		await OpDownload.DownloadAdaptiveAsync(
+			versions, CancellationToken.None, summary,
+			maxBatchCount: maxBatchCount ?? TransferThrottle.MaxAdaptiveBatchCount,
+			maxConcurrency: maxConcurrency,
+			log: ( s, m ) =>
+			{
+				lock( log )
+					log.Add( $"{s}: {m}" );
+			} );
 		return ( summary, log );
 	}
 
 	private HashSet<string> WrittenContents()
-		=> Directory.EnumerateFiles( _pwa.Path, "*", SearchOption.AllDirectories ).Select( File.ReadAllText ).ToHashSet();
+		=> Directory.EnumerateFiles( _temp.Path, "*", SearchOption.AllDirectories ).Select( File.ReadAllText ).ToHashSet();
 
 	[OdooFact]
 	public async Task GetLatest_DownloadsEveryFile()
 	{
 		var (summary, _) = await DownloadAsync( await SeededLatestVersionsAsync(), maxConcurrency: 2, maxBatchCount: 1 );
-
 		Assert.True( summary.Failed.IsEmpty, string.Join( "; ", summary.Failed ) );
 		Assert.Equal( Seeded.Length, summary.Downloaded );
 		HashSet<string> written = WrittenContents();
 		Assert.All( Seeded, name => Assert.Contains( $"hackpdm smoke test file {name}\n", written ) );
 		Assert.All( Seeded, name =>
 		{
-			string expected = _pwa.Combine( "Projects", "Parts", name );
+			string expected = _temp.Combine( "Projects", "Parts", name );
 			Assert.True( File.Exists( expected ), $"{expected} missing" );
 			Assert.Equal( $"hackpdm smoke test file {name}\n", File.ReadAllText( expected ) );
 		} );
@@ -93,17 +77,9 @@ public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 	public async Task GetLatest_FileThatCannotBeDownloaded_IsReportedNotSkipped()
 	{
 		HpVersion[] versions = await SeededLatestVersionsAsync();
-		HpVersion ghost = new()
-		{
-			id = 987_654_321,
-			name = "ghost.txt",
-			checksum = new string( '0', 40 ),
-			file_size = 10,
-			windows_complete_name = @"root\Projects\Parts\ghost.txt",
-		};
-
+		HpVersion ghost = TestKit.HpVer(
+			987_654_321, "ghost.txt", checksum: new string( '0', 40 ), size: 10, wcn: @"root\Projects\Parts\ghost.txt" );
 		var (summary, log) = await DownloadAsync( [ .. versions, ghost ], maxConcurrency: 1 );
-
 		Assert.Equal( Seeded.Length, summary.Downloaded );
 		Assert.Contains( "ghost.txt", Assert.Single( summary.Failed ) );
 		Assert.Contains( log, l => l.StartsWith( $"{StatusMessage.ERROR}" ) && l.Contains( "ghost.txt" ) );

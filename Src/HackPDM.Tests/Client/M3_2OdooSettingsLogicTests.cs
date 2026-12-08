@@ -14,14 +14,8 @@ public sealed class M3_2OdooSettingsLogicTests
 	[InlineData( "pdm.example.com/odoo", "8443", true, true, "8443", null, "https://pdm.example.com:8443/odoo", null )]
 	[InlineData( "https://[::1]:8443/odoo", "", true, true, null, null, "https://[::1]:8443/odoo", null )]
 	public void ValidateAndNormalizeEndpoint_AcceptsAndNormalizesValidInputs(
-		string address,
-		string port,
-		bool useHttps,
-		bool expectedUseHttps,
-		string? expectedPort,
-		string? expectedNormalized,
-		string? expectedUrl,
-		bool? expectedPlainHttpConfirm )
+		string address, string port, bool useHttps, bool expectedUseHttps,
+		string? expectedPort, string? expectedNormalized, string? expectedUrl, bool? expectedPlainHttpConfirm )
 	{
 		EndpointValidationResult result = OdooSettingsRules.ValidateAndNormalizeEndpoint( address, port, useHttps );
 		Assert.True( result.IsValid );
@@ -33,10 +27,8 @@ public sealed class M3_2OdooSettingsLogicTests
 		if( expectedUrl is not null )
 			Assert.Equal( expectedUrl, result.BuiltUrl );
 		if( expectedPlainHttpConfirm.HasValue )
-		{
-			bool needsConfirm = OdooSettingsRules.RequiresPlainHttpConfirmation( result.BuiltUrl, result.EffectiveUseHttps );
-			Assert.Equal( expectedPlainHttpConfirm.Value, needsConfirm );
-		}
+			Assert.Equal( expectedPlainHttpConfirm.Value,
+				OdooSettingsRules.RequiresPlainHttpConfirmation( result.BuiltUrl, result.EffectiveUseHttps ) );
 	}
 
 	[Theory]
@@ -68,17 +60,9 @@ public sealed class M3_2OdooSettingsLogicTests
 	[InlineData( "   ", "old-pass", true, false, true, "alice", "old-pass", nameof( CredentialPersistenceAction.Delete ), "", null, false )]
 	[InlineData( "alice", "", false, true, true, "alice", "old-pass", nameof( CredentialPersistenceAction.Delete ), null, null, false )]
 	public void ResolveCredentials_PreservesExistingWhenLoadFailed_SavesWhenNonEmpty_AndDeletesWhenCleared(
-		string uiUser,
-		string uiPass,
-		bool userDirty,
-		bool passDirty,
-		bool loadSucceeded,
-		string? existingUser,
-		string? existingPass,
-		string expectedAction,
-		string? expectedUser,
-		string? expectedPass,
-		bool expectError )
+		string uiUser, string uiPass, bool userDirty, bool passDirty, bool loadSucceeded,
+		string? existingUser, string? existingPass, string expectedAction,
+		string? expectedUser, string? expectedPass, bool expectError )
 	{
 		CredentialSavePlan plan = OdooSettingsRules.ResolveCredentials(
 			uiUser, uiPass, userDirty, passDirty, loadSucceeded, existingUser, existingPass );
@@ -101,13 +85,8 @@ public sealed class M3_2OdooSettingsLogicTests
 	[InlineData( "https://pdm.example.com", "https://pdm.example.com", "odoopdm", "odoopdm", "alice", "bob", "secret", "secret", true, true )]
 	[InlineData( "https://pdm.example.com", "https://pdm.example.com", "odoopdm", "odoopdm", "alice", "", "secret", "", false, false )]
 	public void HasConnectionChanged_DetectsUrlDbUserAndPasswordDiffs_AndSkipsCredDiffWhenDisabled(
-		string urlA, string urlB,
-		string dbA, string dbB,
-		string userA, string userB,
-		string passA, string passB,
-		bool compareCredentials,
-		bool expectedChanged )
-		=> Assert.Equal(
-			expectedChanged,
+		string urlA, string urlB, string dbA, string dbB, string userA, string userB,
+		string passA, string passB, bool compareCredentials, bool expectedChanged )
+		=> Assert.Equal( expectedChanged,
 			OdooSettingsRules.HasConnectionChanged( urlA, urlB, dbA, dbB, userA, userB, passA, passB, compareCredentials ) );
 }

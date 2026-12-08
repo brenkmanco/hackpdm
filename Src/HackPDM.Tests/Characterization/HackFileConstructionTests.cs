@@ -2,14 +2,15 @@ namespace HackPDM.Tests.Characterization;
 
 /// <summary>Pins what each <see cref="HackFile"/> construction path populates.</summary>
 [Collection( SharedStateCollection.Name )]
-public class HackFileConstructionTests
+public sealed class HackFileConstructionTests : IDisposable
 {
 	private const string HelloSha1 = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d";
+	private readonly PwaScope _pwa = new( create: true );
+	public void Dispose() => _pwa.Dispose();
 
-	private static string CreateFile( PwaScope pwa, string content = "hello" )
+	private string CreateFile( string content = "hello" )
 	{
-		string dir = Path.Combine( pwa.Absolute, "Projects", "Parts" );
-		Directory.CreateDirectory( dir );
+		string dir = Directory.CreateDirectory( Path.Combine( _pwa.Absolute, "Projects", "Parts" ) ).FullName;
 		string path = Path.Combine( dir, "bracket.txt" );
 		File.WriteAllText( path, content );
 		return path;
@@ -18,8 +19,7 @@ public class HackFileConstructionTests
 	[Fact]
 	public void FromExistingPath_FillsFileInfoChecksumAndRelativePath()
 	{
-		using PwaScope pwa = new( create: true );
-		string path = CreateFile( pwa );
+		string path = CreateFile();
 		HackFile hack = new( path );
 
 		Assert.Equal( "bracket.txt", hack.Name );
@@ -35,8 +35,7 @@ public class HackFileConstructionTests
 	[Fact]
 	public void FromMissingPath_BuildsWithoutSizeOrChecksum()
 	{
-		using PwaScope pwa = new( create: true );
-		string path = Path.Combine( pwa.Absolute, "missing.txt" );
+		string path = Path.Combine( _pwa.Absolute, "missing.txt" );
 		HackFile hack = new( path );
 
 		Assert.Equal( "missing.txt", hack.Name );
@@ -50,8 +49,7 @@ public class HackFileConstructionTests
 	[Fact]
 	public void Equality_IsThePath_AndMatchesTheHash()
 	{
-		using PwaScope pwa = new( create: true );
-		string path = CreateFile( pwa );
+		string path = CreateFile();
 		HackFile hashed = new( path );
 		HackFile unhashed = HackFile.GetFromPath( path, computeChecksum: false )!;
 
@@ -67,9 +65,8 @@ public class HackFileConstructionTests
 	[Fact]
 	public void GetFromPath_MissingFile_WithoutFileInfo_Works()
 	{
-		using PwaScope pwa = new( create: true );
-		HackFile hack = HackFile.GetFromPath( Path.Combine( pwa.Absolute, "Projects", "missing.txt" ), initWithFileInfo: false )!;
-
+		string missing = Path.Combine( _pwa.Absolute, "Projects", "missing.txt" );
+		HackFile hack = HackFile.GetFromPath( missing, initWithFileInfo: false )!;
 		Assert.Equal( "missing.txt", hack.Name );
 		Assert.Equal( Path.Combine( "root", "Projects" ), hack.RelativePath );
 	}
@@ -77,9 +74,7 @@ public class HackFileConstructionTests
 	[Fact]
 	public void GetFromPath_WithoutFileInfo_DoesNotHashButSetsRelativePath()
 	{
-		using PwaScope pwa = new( create: true );
-		HackFile? hack = HackFile.GetFromPath( CreateFile( pwa ), initWithFileInfo: false );
-
+		HackFile? hack = HackFile.GetFromPath( CreateFile(), initWithFileInfo: false );
 		Assert.NotNull( hack );
 		Assert.Equal( "bracket.txt", hack.Name );
 		Assert.Null( hack.Info );
@@ -90,9 +85,7 @@ public class HackFileConstructionTests
 	[Fact]
 	public void FromFileInfo_WithoutChecksum_HashesOnDemand()
 	{
-		using PwaScope pwa = new( create: true );
-		HackFile hack = new( new FileInfo( CreateFile( pwa ) ), computeChecksum: false );
-
+		HackFile hack = new( new FileInfo( CreateFile() ), computeChecksum: false );
 		Assert.Null( hack.Checksum );
 		Assert.Equal( Path.Combine( "Projects", "Parts", "bracket.txt" ), hack.RelativePath );
 		Assert.Equal( HelloSha1, hack.GetChecksum()?.ToLowerInvariant() );
@@ -110,8 +103,7 @@ public class HackFileConstructionTests
 	[Fact]
 	public void FromFields_UsesBasePathAsDirectoryName()
 	{
-		HackFile hack = new(
-			"bracket.txt", fullPath: null, typeExt: ".txt",
+		HackFile hack = new( "bracket.txt", fullPath: null, typeExt: ".txt",
 			basePath: "dir", relativePath: "rel", hpVersionId: 10, hpEntryId: 42 );
 
 		Assert.Equal( "bracket.txt", hack.Name );

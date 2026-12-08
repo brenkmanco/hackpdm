@@ -1,5 +1,3 @@
-using HackPDM.Core.Graph;
-using HackPDM.Core.Theming;
 using HackPDM.Graph;
 
 namespace HackPDM.Tests.Client;
