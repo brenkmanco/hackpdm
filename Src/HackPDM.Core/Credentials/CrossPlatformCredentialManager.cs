@@ -138,23 +138,26 @@ public static unsafe partial class CrossPlatformCredentialManager
 	{
 		if( string.IsNullOrEmpty( target ) || username is null || password is null )
 			return;
-		string filePath = customFilePath ?? FallbackFile;
-		lock( FallbackGate )
+		UpdateFallback( customFilePath, createIfMissing: true, dict =>
 		{
-			Dictionary<string, CredentialEntry> dict = TryLoadFile( filePath ) ?? [];
-			dict[ target ] = new CredentialEntry( username, password );
-			SaveFile( filePath, dict );
-		}
+			dict[ target ] = new( username, password );
+			return true;
+		} );
 	}
 
 	internal static void RemoveFallback( string target, string? customFilePath = null )
 	{
-		if( string.IsNullOrEmpty( target ) )
-			return;
+		if( !string.IsNullOrEmpty( target ) )
+			UpdateFallback( customFilePath, createIfMissing: false, dict => dict.Remove( target ) );
+	}
+
+	private static void UpdateFallback( string? customFilePath, bool createIfMissing, Func<Dictionary<string, CredentialEntry>, bool> update )
+	{
 		string filePath = customFilePath ?? FallbackFile;
 		lock( FallbackGate )
 		{
-			if( TryLoadFile( filePath ) is not { } dict || !dict.Remove( target ) )
+			Dictionary<string, CredentialEntry>? dict = TryLoadFile( filePath ) ?? ( createIfMissing ? [] : null );
+			if( dict is null || !update( dict ) )
 				return;
 			if( dict.Count == 0 )
 				AtomicFileStore.TryDelete( filePath );
@@ -284,13 +287,7 @@ public static unsafe partial class CrossPlatformCredentialManager
 
 	[LibraryImport( "advapi32.dll", StringMarshalling = StringMarshalling.Utf16 )]
 	private static partial uint SetNamedSecurityInfoW(
-		string pObjectName,
-		uint objectType,
-		uint securityInfo,
-		IntPtr psidOwner,
-		IntPtr psidGroup,
-		IntPtr pDacl,
-		IntPtr pSacl );
+		string pObjectName, uint objectType, uint securityInfo, IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl );
 }
 
 /// <summary>
@@ -303,50 +300,38 @@ internal sealed class WindowsCredentialStore : ICredentialStore
 	public string Name => "Windows Credential Manager";
 
 	public StoredCredential? Read( string target )
-	{
-		if( string.IsNullOrEmpty( target ) )
-			return null;
-		try
-		{
-			return CredentialManager.ReadCredential( target, CredentialType.Generic ) is { } c ? new( c.UserName, c.Password ) : null;
-		}
-		catch( Exception e )
-		{
-			CredentialLog.Warn( Name, "read", e.Message );
-			return null;
-		}
-	}
+		=> string.IsNullOrEmpty( target )
+			? null
+			: TryRun( "read", default( StoredCredential? ), () =>
+				CredentialManager.ReadCredential( target, CredentialType.Generic ) is { } c ? new( c.UserName, c.Password ) : null );
 
 	public bool Write( string target, string userName, string password )
-	{
-		if( string.IsNullOrEmpty( target ) || userName is null || password is null )
-			return false;
-		try
-		{
-			CredentialManager.WriteCredential( target, userName, password, CredentialPersistence.LocalMachine );
-			return true;
-		}
-		catch( Exception e )
-		{
-			CredentialLog.Warn( Name, "write", e.Message );
-			return false;
-		}
-	}
+		=> !string.IsNullOrEmpty( target ) && userName is not null && password is not null
+			&& TryRun( "write", false, () =>
+			{
+				CredentialManager.WriteCredential( target, userName, password, CredentialPersistence.LocalMachine );
+				return true;
+			} );
 
 	public bool Delete( string target )
+		=> !string.IsNullOrEmpty( target )
+			&& TryRun( "delete", false, () =>
+			{
+				if( CredentialManager.ReadCredential( target, CredentialType.Generic ) is not null )
+					CredentialManager.DeleteCredential( target, CredentialType.Generic );
+				return true;
+			} );
+
+	private T TryRun<T>( string action, T fallback, Func<T> work )
 	{
-		if( string.IsNullOrEmpty( target ) )
-			return false;
 		try
 		{
-			if( CredentialManager.ReadCredential( target, CredentialType.Generic ) is not null )
-				CredentialManager.DeleteCredential( target, CredentialType.Generic );
-			return true;
+			return work();
 		}
 		catch( Exception e )
 		{
-			CredentialLog.Warn( Name, "delete", e.Message );
-			return false;
+			CredentialLog.Warn( Name, action, e.Message );
+			return fallback;
 		}
 	}
 }

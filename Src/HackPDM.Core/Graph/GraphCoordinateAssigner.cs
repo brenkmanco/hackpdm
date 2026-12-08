@@ -4,37 +4,35 @@ namespace HackPDM.Core.Graph;
 internal static class GraphCoordinateAssigner
 {
 	public static double[] AssignYCoordinates(
+		ComponentGraph g,
 		List<int>[] columns,
-		int vertCount,
-		List<double> vertHeight,
-		List<bool> isDummy,
-		List<List<int>> rightAdj,
-		List<List<int>> leftAdj,
 		GraphDirection direction,
-		int rootLocalCol,
 		LayoutOptions o )
 	{
+		int vertCount = g.VertCount;
 		int[] pos = new int[ vertCount ];
 		GraphCrossingMinimizer.SyncPositions( columns, pos );
 
 		// Sort adjacency lists by neighbor column position ascending (required for BK median selection)
+		Comparison<int> byPos = ( a, b ) => pos[ a ].CompareTo( pos[ b ] );
 		for( int v = 0; v < vertCount; v++ )
 		{
-			if( leftAdj[ v ].Count > 1 ) leftAdj[ v ].Sort( ( a, b ) => pos[ a ].CompareTo( pos[ b ] ) );
-			if( rightAdj[ v ].Count > 1 ) rightAdj[ v ].Sort( ( a, b ) => pos[ a ].CompareTo( pos[ b ] ) );
+			if( g.LeftAdj[ v ].Count > 1 )
+				g.LeftAdj[ v ].Sort( byPos );
+			if( g.RightAdj[ v ].Count > 1 )
+				g.RightAdj[ v ].Sort( byPos );
 		}
 
-		double Gap( int u, int v ) => (isDummy[ u ], isDummy[ v ]) switch
+		double Gap( int u, int v ) => (g.IsDummy[ u ], g.IsDummy[ v ]) switch
 		{
 			(false, false ) => o.RowGap,
 			(true, true ) => Math.Max( 12.0, o.RowGap * 0.5 ),
 			_ => Math.Max( 16.0, o.RowGap * 0.65 ),
 		};
-
-		double Sep( int u, int v ) => vertHeight[ u ] / 2.0 + Gap( u, v ) + vertHeight[ v ] / 2.0;
+		double Sep( int u, int v ) => ( g.VertHeight[ u ] + g.VertHeight[ v ] ) * 0.5 + Gap( u, v );
 
 		// Mark Type-1 conflicts (non-inner segment crossing a dummy-to-dummy inner segment)
-		HashSet<(int Left, int Right)> type1Conflicts = MarkType1Conflicts( columns, isDummy, rightAdj, pos );
+		HashSet<(int Left, int Right)> type1Conflicts = MarkType1Conflicts( g, columns, pos );
 
 		// Compute and normalize the 4 Brandes-Köpf directional layouts
 		double[][] layouts = new double[ 4 ][];
@@ -44,23 +42,13 @@ internal static class GraphCoordinateAssigner
 		{
 			bool leftToRight = ( k & 1 ) == 0;
 			bool topToBottom = k < 2;
-			double[] yk = ComputeBkLayout( columns, vertCount, leftAdj, rightAdj, pos, type1Conflicts, Sep, leftToRight, topToBottom );
-			double minT = double.PositiveInfinity;
-			double maxB = double.NegativeInfinity;
-			for( int v = 0; v < vertCount; v++ )
-			{
-				double half = vertHeight[ v ] / 2.0;
-				if( yk[ v ] - half < minT )
-					minT = yk[ v ] - half;
-				if( yk[ v ] + half > maxB )
-					maxB = yk[ v ] + half;
-			}
+			int[] root = AlignBlocks( g, columns, pos, type1Conflicts, leftToRight, topToBottom );
+			double[] yk = CompactBlocks( g, columns, root, Sep, topToBottom );
+			(double minT, double maxB) = g.VerticalBounds( yk );
 			for( int v = 0; v < vertCount; v++ )
 				yk[ v ] -= minT;
-			double h = maxB - minT;
-			heights[ k ] = h;
-			if( h < minHeight )
-				minHeight = h;
+			heights[ k ] = maxB - minT;
+			minHeight = Math.Min( minHeight, heights[ k ] );
 			layouts[ k ] = yk;
 		}
 
@@ -77,20 +65,26 @@ internal static class GraphCoordinateAssigner
 		double[] y = new double[ vertCount ];
 		double[] y0 = layouts[ 0 ], y1 = layouts[ 1 ], y2 = layouts[ 2 ], y3 = layouts[ 3 ];
 		for( int v = 0; v < vertCount; v++ )
-		{
-			// 4-element sorting network (5 comparisons) for zero-allocation median
-			double a = y0[ v ], b = y1[ v ], c = y2[ v ], d = y3[ v ];
-			if( a > b ) ( a, b ) = ( b, a );
-			if( c > d ) ( c, d ) = ( d, c );
-			if( a > c ) ( a, c ) = ( c, a );
-			if( b > d ) ( b, d ) = ( d, b );
-			y[ v ] = ( b + c ) / 2.0;
-		}
+			y[ v ] = AverageMedian4( y0[ v ], y1[ v ], y2[ v ], y3[ v ] );
 
 		// 1-pass safe hub centering (fixes median bias on asymmetric 3+ child/parent fan-outs while preserving all separations)
-		CenterHubsSafely( columns, y, isDummy, leftAdj, rightAdj, direction, rootLocalCol, Sep );
-
+		CenterHubsSafely( g, columns, y, direction, Sep );
 		return y;
+	}
+
+	private static double AverageMedian4( double a, double b, double c, double d )
+	{
+		OrderPair( ref a, ref b );
+		OrderPair( ref c, ref d );
+		OrderPair( ref a, ref c );
+		OrderPair( ref b, ref d );
+		return ( b + c ) * 0.5;
+	}
+
+	private static void OrderPair( ref double lo, ref double hi )
+	{
+		if( lo > hi )
+			( lo, hi ) = ( hi, lo );
 	}
 
 	/// <summary>
@@ -98,13 +92,10 @@ internal static class GraphCoordinateAssigner
 	/// strictly clamped inside neighbor separation bounds so zero overlaps are guaranteed.
 	/// </summary>
 	private static void CenterHubsSafely(
+		ComponentGraph g,
 		List<int>[] columns,
 		double[] y,
-		List<bool> isDummy,
-		List<List<int>> leftAdj,
-		List<List<int>> rightAdj,
 		GraphDirection direction,
-		int rootLocalCol,
 		Func<int, int, double> sep )
 	{
 		if( columns.Length <= 1 )
@@ -116,14 +107,14 @@ internal static class GraphCoordinateAssigner
 			for( int i = 0; i < col.Count; i++ )
 			{
 				int v = col[ i ];
-				if( isDummy[ v ] )
+				if( g.IsDummy[ v ] )
 					continue;
 
-				double? rightMid = useRight && rightAdj[ v ].Count > 0 ? ExtremalMidpoint( rightAdj[ v ], y ) : null;
-				double? leftMid = useLeft && leftAdj[ v ].Count > 0 ? ExtremalMidpoint( leftAdj[ v ], y ) : null;
+				double? rightMid = useRight && g.RightAdj[ v ].Count > 0 ? ExtremalMidpoint( g.RightAdj[ v ], y ) : null;
+				double? leftMid = useLeft && g.LeftAdj[ v ].Count > 0 ? ExtremalMidpoint( g.LeftAdj[ v ], y ) : null;
 				if( ( rightMid ?? leftMid ) is not { } fallback )
 					continue;
-				double target = rightMid is { } rm && leftMid is { } lm ? ( rm + lm ) / 2.0 : fallback;
+				double target = rightMid is { } rm && leftMid is { } lm ? ( rm + lm ) * 0.5 : fallback;
 
 				double lo = i > 0 ? y[ col[ i - 1 ] ] + sep( col[ i - 1 ], v ) : double.NegativeInfinity;
 				double hi = i + 1 < col.Count ? y[ col[ i + 1 ] ] - sep( v, col[ i + 1 ] ) : double.PositiveInfinity;
@@ -137,7 +128,7 @@ internal static class GraphCoordinateAssigner
 		{
 			GraphDirection.Parents => columns.Length - 1,
 			GraphDirection.Children => 0,
-			_ => Math.Clamp( rootLocalCol, 0, columns.Length - 1 ),
+			_ => Math.Clamp( g.RootLocalCol, 0, columns.Length - 1 ),
 		};
 		for( int c = columns.Length - 2; c > mid; c-- )
 			CenterColumn( c, useRight: true, useLeft: false );
@@ -146,11 +137,7 @@ internal static class GraphCoordinateAssigner
 		CenterColumn( mid, useRight: mid + 1 < columns.Length, useLeft: mid > 0 );
 	}
 
-	private static HashSet<(int Left, int Right)> MarkType1Conflicts(
-		List<int>[] columns,
-		List<bool> isDummy,
-		List<List<int>> rightAdj,
-		int[] pos )
+	private static HashSet<(int Left, int Right)> MarkType1Conflicts( ComponentGraph g, List<int>[] columns, int[] pos )
 	{
 		HashSet<(int Left, int Right)> conflicts = [];
 		for( int c = 1; c + 1 < columns.Length - 1; c++ )
@@ -169,17 +156,15 @@ internal static class GraphCoordinateAssigner
 			for( int i = 0; i < n; i++ )
 			{
 				int u = col[ i ];
-				if( !isDummy[ u ] )
+				if( !g.IsDummy[ u ] )
 					continue;
-				List<int> adj = rightAdj[ u ];
-				for( int j = 0; j < adj.Count; j++ )
+				foreach( int v in g.RightAdj[ u ] )
 				{
-					int v = adj[ j ];
-					if( !isDummy[ v ] )
+					if( !g.IsDummy[ v ] )
 						continue;
 					int rv = pos[ v ];
-					if( rv < minRvAt[ i ] ) minRvAt[ i ] = rv;
-					if( rv > maxRvAt[ i ] ) maxRvAt[ i ] = rv;
+					minRvAt[ i ] = Math.Min( minRvAt[ i ], rv );
+					maxRvAt[ i ] = Math.Max( maxRvAt[ i ], rv );
 					hasInner = true;
 				}
 			}
@@ -188,34 +173,27 @@ internal static class GraphCoordinateAssigner
 
 			// Prefix max of inner rv for lu < pa; suffix min of inner rv for lu > pa -> O(1) conflict test per edge
 			int[] prefixMaxRv = new int[ n ];
+			int[] suffixMinRv = new int[ n ];
 			int runningMax = -1;
+			int runningMin = int.MaxValue;
 			for( int i = 0; i < n; i++ )
 			{
 				prefixMaxRv[ i ] = runningMax;
-				if( maxRvAt[ i ] > runningMax )
-					runningMax = maxRvAt[ i ];
-			}
-
-			int[] suffixMinRv = new int[ n ];
-			int runningMin = int.MaxValue;
-			for( int i = n - 1; i >= 0; i-- )
-			{
-				suffixMinRv[ i ] = runningMin;
-				if( minRvAt[ i ] < runningMin )
-					runningMin = minRvAt[ i ];
+				runningMax = Math.Max( runningMax, maxRvAt[ i ] );
+				int j = n - 1 - i;
+				suffixMinRv[ j ] = runningMin;
+				runningMin = Math.Min( runningMin, minRvAt[ j ] );
 			}
 
 			for( int i = 0; i < n; i++ )
 			{
 				int a = col[ i ];
-				List<int> adj = rightAdj[ a ];
-				bool aDummy = isDummy[ a ];
+				bool aDummy = g.IsDummy[ a ];
 				int pMax = prefixMaxRv[ i ];
 				int sMin = suffixMinRv[ i ];
-				for( int j = 0; j < adj.Count; j++ )
+				foreach( int b in g.RightAdj[ a ] )
 				{
-					int b = adj[ j ];
-					if( aDummy && isDummy[ b ] )
+					if( aDummy && g.IsDummy[ b ] )
 						continue;
 					int pb = pos[ b ];
 					if( pb > sMin || pb < pMax )
@@ -226,17 +204,15 @@ internal static class GraphCoordinateAssigner
 		return conflicts;
 	}
 
-	private static double[] ComputeBkLayout(
+	private static int[] AlignBlocks(
+		ComponentGraph g,
 		List<int>[] columns,
-		int vertCount,
-		List<List<int>> leftAdj,
-		List<List<int>> rightAdj,
 		int[] pos,
 		HashSet<(int Left, int Right)> type1Conflicts,
-		Func<int, int, double> sep,
 		bool leftToRight,
 		bool topToBottom )
 	{
+		int vertCount = g.VertCount;
 		int[] root = new int[ vertCount ];
 		int[] align = new int[ vertCount ];
 		for( int v = 0; v < vertCount; v++ )
@@ -245,10 +221,10 @@ internal static class GraphCoordinateAssigner
 			align[ v ] = v;
 		}
 
-		// Step A: Vertical alignment (forming horizontal chains / blocks)
 		int colStart = leftToRight ? 1 : columns.Length - 2;
 		int colEnd = leftToRight ? columns.Length : -1;
 		int colStep = leftToRight ? 1 : -1;
+		List<List<int>> refAdj = leftToRight ? g.LeftAdj : g.RightAdj;
 
 		for( int c = colStart; c != colEnd; c += colStep )
 		{
@@ -261,11 +237,9 @@ internal static class GraphCoordinateAssigner
 			for( int i = iStart; i != iEnd; i += iStep )
 			{
 				int v = col[ i ];
-				if( align[ v ] != v )
-					continue;
-				List<int> neighbors = leftToRight ? leftAdj[ v ] : rightAdj[ v ];
+				List<int> neighbors = refAdj[ v ];
 				int d = neighbors.Count;
-				if( d == 0 )
+				if( align[ v ] != v || d == 0 )
 					continue;
 
 				int step = topToBottom ? 1 : -1;
@@ -285,22 +259,23 @@ internal static class GraphCoordinateAssigner
 				}
 			}
 		}
+		return root;
+	}
 
-		// Step B: 2-Pass DAG block compaction using dense arrays indexed by block root (0..vertCount-1)
-		// A block is named by its root, the one vertex that is its own root
-		List<int> blocks = [];
-		for( int v = 0; v < vertCount; v++ )
-		{
-			if( root[ v ] == v )
-				blocks.Add( v );
-		}
+	private static double[] CompactBlocks(
+		ComponentGraph g,
+		List<int>[] columns,
+		int[] root,
+		Func<int, int, double> sep,
+		bool topToBottom )
+	{
+		int vertCount = g.VertCount;
+		List<int> blocks = [ .. Enumerable.Range( 0, vertCount ).Where( v => root[ v ] == v ) ];
 
 		List<(int To, double Weight)>?[] blockEdges = new List<(int To, double Weight)>?[ vertCount ];
 		int[] inDeg = new int[ vertCount ];
-
-		for( int c = 0; c < columns.Length; c++ )
+		foreach( List<int> col in columns )
 		{
-			List<int> col = columns[ c ];
 			for( int i = 0; i + 1 < col.Count; i++ )
 			{
 				int a = col[ i ];
@@ -309,65 +284,35 @@ internal static class GraphCoordinateAssigner
 				int bb = root[ b ];
 				if( ba == bb )
 					continue;
-				double s = sep( a, b );
-				int from = topToBottom ? ba : bb;
-				int to = topToBottom ? bb : ba;
-
-				// one edge per block pair, keeping the largest separation
-				List<(int To, double Weight)> outs = blockEdges[ from ] ??= [];
-				int existing = 0;
-				while( existing < outs.Count && outs[ existing ].To != to )
-					existing++;
-				if( existing == outs.Count )
-				{
-					outs.Add( ( to, s ) );
-					inDeg[ to ]++;
-				}
-				else if( s > outs[ existing ].Weight )
-				{
-					outs[ existing ] = ( to, s );
-				}
+				AddMaxWeightEdge( blockEdges, inDeg, topToBottom ? ba : bb, topToBottom ? bb : ba, sep( a, b ) );
 			}
 		}
 
-		// Solve longest-path on the block DAG in the requested vertical direction, then tighten hanging roots/sinks
+		// Longest-path on the block DAG in the requested vertical direction, then tighten hanging roots/sinks
 		List<int> topo = TopoSortDense( blocks, blockEdges, inDeg, vertCount );
 		double[] blockY = new double[ vertCount ];
-
-		for( int i = 0; i < topo.Count; i++ )
+		foreach( int a in topo )
 		{
-			int a = topo[ i ];
-			List<(int To, double Weight)>? outs = blockEdges[ a ];
-			if( outs is null )
+			if( blockEdges[ a ] is not { } outs )
 				continue;
 			double ya = blockY[ a ];
-			for( int j = 0; j < outs.Count; j++ )
-			{
-				(int b, double w) = outs[ j ];
-				if( ya + w > blockY[ b ] )
-					blockY[ b ] = ya + w;
-			}
+			foreach( (int b, double w) in outs )
+				blockY[ b ] = Math.Max( blockY[ b ], ya + w );
 		}
 		for( int i = topo.Count - 1; i >= 0; i-- )
 		{
 			int a = topo[ i ];
-			List<(int To, double Weight)>? outs = blockEdges[ a ];
-			if( outs is null || outs.Count == 0 )
+			if( blockEdges[ a ] is not { Count: > 0 } outs )
 				continue;
 			double limit = double.PositiveInfinity;
-			for( int j = 0; j < outs.Count; j++ )
-			{
-				(int b, double w) = outs[ j ];
-				if( blockY[ b ] - w < limit )
-					limit = blockY[ b ] - w;
-			}
-			if( limit > blockY[ a ] )
-				blockY[ a ] = limit;
+			foreach( (int b, double w) in outs )
+				limit = Math.Min( limit, blockY[ b ] - w );
+			blockY[ a ] = Math.Max( blockY[ a ], limit );
 		}
 		if( !topToBottom )
 		{
-			for( int i = 0; i < blocks.Count; i++ )
-				blockY[ blocks[ i ] ] = -blockY[ blocks[ i ] ];
+			foreach( int b in blocks )
+				blockY[ b ] = -blockY[ b ];
 		}
 
 		double[] y = new double[ vertCount ];
@@ -376,32 +321,39 @@ internal static class GraphCoordinateAssigner
 		return y;
 	}
 
+	private static void AddMaxWeightEdge(
+		List<(int To, double Weight)>?[] blockEdges, int[] inDeg, int from, int to, double weight )
+	{
+		List<(int To, double Weight)> outs = blockEdges[ from ] ??= [];
+		for( int i = 0; i < outs.Count; i++ )
+		{
+			if( outs[ i ].To != to )
+				continue;
+			if( weight > outs[ i ].Weight )
+				outs[ i ] = (to, weight);
+			return;
+		}
+		outs.Add( (to, weight) );
+		inDeg[ to ]++;
+	}
+
 	private static List<int> TopoSortDense(
 		List<int> sortedBlocks,
 		List<(int To, double Weight)>?[] adj,
 		int[] inDeg,
 		int vertCount )
 	{
-		Queue<int> q = new();
-		for( int i = 0; i < sortedBlocks.Count; i++ )
-		{
-			int u = sortedBlocks[ i ];
-			if( inDeg[ u ] == 0 )
-				q.Enqueue( u );
-		}
-
+		Queue<int> q = new( sortedBlocks.Where( u => inDeg[ u ] == 0 ) );
 		List<int> order = new( sortedBlocks.Count );
 		bool[] placed = new bool[ vertCount ];
 		while( q.TryDequeue( out int u ) )
 		{
 			order.Add( u );
 			placed[ u ] = true;
-			List<(int To, double Weight)>? outs = adj[ u ];
-			if( outs is null )
+			if( adj[ u ] is not { } outs )
 				continue;
-			for( int j = 0; j < outs.Count; j++ )
+			foreach( (int v, _) in outs )
 			{
-				int v = outs[ j ].To;
 				if( --inDeg[ v ] == 0 )
 					q.Enqueue( v );
 			}
@@ -409,14 +361,7 @@ internal static class GraphCoordinateAssigner
 
 		// Safety fallback if any cycle ever appeared
 		if( order.Count < sortedBlocks.Count )
-		{
-			for( int i = 0; i < sortedBlocks.Count; i++ )
-			{
-				int u = sortedBlocks[ i ];
-				if( !placed[ u ] )
-					order.Add( u );
-			}
-		}
+			order.AddRange( sortedBlocks.Where( u => !placed[ u ] ) );
 		return order;
 	}
 
@@ -426,9 +371,9 @@ internal static class GraphCoordinateAssigner
 		double maxY = double.NegativeInfinity;
 		foreach( int n in neighbors )
 		{
-			if( y[ n ] < minY ) minY = y[ n ];
-			if( y[ n ] > maxY ) maxY = y[ n ];
+			minY = Math.Min( minY, y[ n ] );
+			maxY = Math.Max( maxY, y[ n ] );
 		}
-		return ( minY + maxY ) / 2.0;
+		return ( minY + maxY ) * 0.5;
 	}
 }

@@ -50,20 +50,10 @@ public static class OdooValues
 		};
 
 	private static Dictionary<string, object?> FromJsonObject( JsonElement element )
-	{
-		Dictionary<string, object?> dict = [];
-		foreach( JsonProperty p in element.EnumerateObject() )
-			dict[ p.Name ] = FromJson( p.Value );
-		return dict;
-	}
+		=> element.EnumerateObject().ToDictionary( static p => p.Name, static p => FromJson( p.Value ) );
 
 	private static List<object?> FromJsonArray( JsonElement element )
-	{
-		List<object?> list = new( element.GetArrayLength() );
-		foreach( JsonElement item in element.EnumerateArray() )
-			list.Add( FromJson( item ) );
-		return list;
-	}
+		=> [ .. element.EnumerateArray().Select( FromJson ) ];
 
 	public static object? ToRpc( object? value )
 		=> value switch
@@ -120,15 +110,12 @@ public static class OdooValues
 		};
 
 	public static Many2One? ReadMany2One( object? value )
-	{
-		if( value is null or false )
-			return null;
-		if( value is IList { Count: >= 2 } pair )
-			return new Many2One { id = AsInt( pair[ 0 ] ) ?? 0, name = pair[ 1 ] as string ?? "" };
-		if( AsInt( value ) is int scalarId )
-			return new Many2One { id = scalarId, name = "" };
-		return new Many2One { id = 0, name = "" };
-	}
+		=> value switch
+		{
+			null or false => null,
+			IList { Count: >= 2 } pair => new Many2One { id = AsInt( pair[ 0 ] ) ?? 0, name = pair[ 1 ] as string ?? "" },
+			_ => new Many2One { id = AsInt( value ) ?? 0, name = "" },
+		};
 
 	public static One2Many? ReadOne2Many( object? value )
 		=> value is null or false ? null : new One2Many( Ids( value ) );

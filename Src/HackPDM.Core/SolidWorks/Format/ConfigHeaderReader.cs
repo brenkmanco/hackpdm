@@ -16,6 +16,7 @@ public static class ConfigHeaderReader
 	private const int VerField4 = 1341, VerParent = 2037, VerField7 = 2136, VerAltName = 2610,
 		VerField10 = 3928, VerField11 = 11142, VerField12 = 12155, VerField13 = 12216;
 	private const string VersionPrefix = "_MO_VERSION_";
+	private static readonly int[] TrailingU32Versions = [ VerField10, VerField11, VerField12, VerField13 ];
 
 	/// <summary>Reads configuration names from "Contents/CMgrHdr2" (or "Contents/CMgrHdr").</summary>
 	/// <param name="store">The document's streams.</param>
@@ -82,14 +83,11 @@ public static class ConfigHeaderReader
 				r.CString();
 				r.CString();
 			}
-			if( version >= VerField10 )
-				r.U32();
-			if( version >= VerField11 )
-				r.U32();
-			if( version >= VerField12 )
-				r.U32();
-			if( version >= VerField13 )
-				r.U32();
+			foreach( int minVer in TrailingU32Versions )
+			{
+				if( version >= minVer )
+					r.U32();
+			}
 			if( name.Length > 0 )
 				names.TryAdd( id, name );
 		}

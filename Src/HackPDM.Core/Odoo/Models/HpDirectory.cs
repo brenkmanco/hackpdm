@@ -63,30 +63,19 @@ public sealed class HpDirectory : HpRecord<HpDirectory>, IOdooModel<HpDirectory>
 		if( !IsRecord || id is not int directoryId )
 			return Result<SubdirectoryDto>.Fail( "not a directory read from the server" );
 		Result<OdooRow> tree = await OdooRpc.ExecuteAsync<OdooRow>(
-			ModelName,
-			"get_children_directories_by_id",
-			[ directoryId, withEntries ],
-			OdooRpc.LongTimeout,
-			token ).ConfigureAwait( false );
-		return tree.Map( row => SubdirectoryDto.FromRow( row ?? [] ) );
+			ModelName, "get_children_directories_by_id", [ directoryId, withEntries ], OdooRpc.LongTimeout, token ).ConfigureAwait( false );
+		return tree.Map( static row => SubdirectoryDto.FromRow( row ?? [] ) );
 	}
 
 	public static async Task<Result<IReadOnlyList<RemoteEntryDto>>> GetEntriesAsync( int directoryId, bool showInActive = false, CancellationToken token = default )
 	{
 		Result<OdooRow> entries = await OdooRpc.ExecuteAsync<OdooRow>(
-			ModelName,
-			"get_entries",
-			[ new object?[] { directoryId, showInActive } ],
-			OdooRpc.LongTimeout,
-			token ).ConfigureAwait( false );
+			ModelName, "get_entries", [ new object?[] { directoryId, showInActive } ], OdooRpc.LongTimeout, token ).ConfigureAwait( false );
 		return entries.Map( RemoteEntryDto.ListFrom );
 	}
 
 	public static Task<Result<IReadOnlyList<int>>> GetDirectoryEntryIDsAsync(
-		int directoryId,
-		bool withSubEntries = false,
-		bool withDeleted = false,
-		CancellationToken token = default )
+		int directoryId, bool withSubEntries = false, bool withDeleted = false, CancellationToken token = default )
 		=> directoryId != 0
 			? OdooRpc.ExecuteAsync<IReadOnlyList<int>>( ModelName, "get_all_entry_ids", [ directoryId, withDeleted, withSubEntries ], 60_000, token )
 			: Task.FromResult( Result<IReadOnlyList<int>>.Fail( "no directory" ) );

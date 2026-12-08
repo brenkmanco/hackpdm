@@ -230,27 +230,17 @@ public sealed class AutomationArgs
 	public IReadOnlyList<string> StringList( string name, bool required = false )
 		=> ReadList( name, required, JsonValueKind.String, "an array of strings", static e => e.ValueKind == JsonValueKind.String ? (true, e.GetString()!) : (false, "") );
 
-	private IReadOnlyList<T> ReadList<T>( string name, bool required, JsonValueKind singleKind, string expected, Func<JsonElement, (bool Ok, T Value)> tryRead )
+	private IReadOnlyList<T> ReadList<T>(
+		string name, bool required, JsonValueKind singleKind, string expected, Func<JsonElement, (bool Ok, T Value)> tryRead )
 	{
 		if( !TryGet( name, out JsonElement v ) )
 			return required ? throw Missing( name ) : [];
+		T ParseItem( JsonElement el ) => tryRead( el ) is (true, var item) ? item : throw Invalid( name, expected );
 		if( v.ValueKind == singleKind )
-		{
-			(bool ok, T single) = tryRead( v );
-			if( !ok )
-				throw Invalid( name, expected );
-			return [ single ];
-		}
+			return [ ParseItem( v ) ];
 		if( v.ValueKind != JsonValueKind.Array )
 			throw Invalid( name, expected );
-		List<T> items = new( v.GetArrayLength() );
-		foreach( JsonElement item in v.EnumerateArray() )
-		{
-			(bool ok, T parsed) = tryRead( item );
-			if( !ok )
-				throw Invalid( name, expected );
-			items.Add( parsed );
-		}
+		List<T> items = [ .. v.EnumerateArray().Select( ParseItem ) ];
 		if( required && items.Count == 0 )
 			throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"'{name}' must not be empty" );
 		return items;

@@ -49,18 +49,16 @@ public sealed record AutomationOptions
 	public static AutomationOptions FromEnvironment( ISettingsProvider? settings = null )
 	{
 		bool Flag( string variable, string? settingKey )
-		{
-			if( Environment.GetEnvironmentVariable( variable ) is { Length: > 0 } v )
-				return v is "1" || v.Equals( "true", StringComparison.OrdinalIgnoreCase ) || v.Equals( "yes", StringComparison.OrdinalIgnoreCase );
-			return settingKey is not null && settings is not null && settings.Get( settingKey, false );
-		}
+			=> Environment.GetEnvironmentVariable( variable ) is { Length: > 0 } v
+				? v is "1"
+					|| v.Equals( "true", StringComparison.OrdinalIgnoreCase )
+					|| v.Equals( "yes", StringComparison.OrdinalIgnoreCase )
+				: settingKey is not null && settings?.Get( settingKey, false ) == true;
 
-		HashSet<string> denied = new( StringComparer.OrdinalIgnoreCase );
-		if( Environment.GetEnvironmentVariable( DenyVariable ) is { Length: > 0 } deny )
-		{
-			foreach( string item in deny.Split( [ ',', ';' ], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) )
-				denied.Add( item );
-		}
+		string[] deniedItems = Environment.GetEnvironmentVariable( DenyVariable ) is { Length: > 0 } deny
+			? deny.Split( [ ',', ';' ], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries )
+			: [];
+		HashSet<string> denied = new( deniedItems, StringComparer.OrdinalIgnoreCase );
 
 		return new AutomationOptions
 		{

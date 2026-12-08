@@ -10,36 +10,25 @@ public static partial class CoreAutomationCommands
 		const AutomationHints Op = AutomationHints.OpenWorld | AutomationHints.RequiresLogin;
 
 		void RegisterEntryOp(
-			string name,
-			string title,
-			string description,
-			string verb,
-			string lockName,
-			AutomationHints hints,
+			string name, string title, string description, string verb, string lockName, AutomationHints hints,
 			Action<SchemaBuilder>? extraSchema,
 			Func<IPdmWorkflowService, AutomationArgs, IReadOnlyList<int>, CancellationToken, Task> op )
-		{
-			r.Register(
-				name,
-				title,
-				description,
+			=> r.Register( name, title, description,
 				s =>
 				{
-					AddEntryIdsArg( s, $"hp.entry ids to {verb}" )
+					s.EntryIds( $"hp.entry ids to {verb}" )
 						.Integer( "directory_id", $"Instead of entry_ids: {verb} every entry in this hp.directory" )
-						.Boolean( "recursive", "With directory_id: include subfolders", @default: true );
-					AddDialogsArg( s );
+						.Boolean( "recursive", "With directory_id: include subfolders", @default: true )
+						.Dialogs();
 					extraSchema?.Invoke( s );
 				},
 				hints,
 				async ( a, ctx, token ) =>
 				{
-					IPdmWorkflowService wf = services.Workflow();
-					wf.OperationLock.ThrowIfLockedByOther( lockName );
+					IPdmWorkflowService wf = LockWorkflow( services, lockName );
 					IReadOnlyList<int> ids = await ResolveEntryIdsAsync( a, services, includeDeleted: false, token ).ConfigureAwait( false );
 					return await RunOperationAsync( a, ctx, services, () => op( wf, a, ids, token ), new { entryCount = ids.Count }, token, lockName ).ConfigureAwait( false );
 				} );
-		}
 
 		RegisterEntryOp( "pdm.get_latest", "Get latest",
 			"Downloads the latest committed version of the given entries (and the files they depend on) into the vault. "
@@ -61,31 +50,28 @@ public static partial class CoreAutomationCommands
 			"release", "Undo Checkout", Op,
 			static s => s.Boolean( "include_dependencies", "Also release referenced dependency entries", @default: false )
 				.Boolean( "revert_local_changes", "Overwrite uncommitted local changes with the server version", @default: false ),
-			static ( wf, a, ids, token ) => wf.UnCheckoutAsync( ids, a.Bool( "include_dependencies", false ), a.Bool( "revert_local_changes", false ), token ) );
+			static ( wf, a, ids, token ) => wf.UnCheckoutAsync(
+				ids, a.Bool( "include_dependencies", false ), a.Bool( "revert_local_changes", false ), token ) );
 
-		r.Register(
-			"pdm.commit",
-			"Commit (check in)",
+		r.Register( "pdm.commit", "Commit (check in)",
 			"Commits local files to the server as new versions. 'paths' are absolute local paths inside the vault; a folder commits every changed file in it. "
 				+ "SolidWorks dependencies are scanned and included. Use pdm.commit_preview first to see what would be committed.",
-			s => AddDialogsArg( s.StringArray( "paths", "Absolute local file or folder paths inside the vault", required: true, minItems: 1 ) ),
-			Op,
+			s => s.VaultPaths().Dialogs(), Op,
 			async ( a, ctx, token ) =>
 			{
-				IPdmWorkflowService wf = services.Workflow();
-				wf.OperationLock.ThrowIfLockedByOther( "Commit" );
+				IPdmWorkflowService wf = LockWorkflow( services, "Commit" );
 				List<HackFile> files = await CollectCommitFilesAsync( a, services, token ).ConfigureAwait( false );
 				if( files.Count == 0 )
 					return new { committed = false, reason = "nothing to commit (no new or changed files at those paths)" };
-				return await RunOperationAsync( a, ctx, services, () => wf.CommitAsync( files, token ), new { fileCount = files.Count, files = files.Select( f => f.FullPath ).ToList() }, token, "Commit" ).ConfigureAwait( false );
+				return await RunOperationAsync(
+					a, ctx, services, () => wf.CommitAsync( files, token ),
+					new { fileCount = files.Count, files = files.Select( f => f.FullPath ).ToList() },
+					token, "Commit" ).ConfigureAwait( false );
 			} );
 
-		r.Register(
-			"pdm.commit_preview",
-			"Preview a commit",
+		r.Register( "pdm.commit_preview", "Preview a commit",
 			"Lists the files pdm.commit would send for 'paths' (including scanned dependencies) without committing anything.",
-			s => s.StringArray( "paths", "Absolute local file or folder paths inside the vault", required: true, minItems: 1 ),
-			AutomationHints.ReadOnly | AutomationHints.OpenWorld | AutomationHints.RequiresLogin,
+			s => s.VaultPaths(), OdooRead & ~AutomationHints.Idempotent,
 			async ( a, _, token ) =>
 			{
 				List<HackFile> files = await CollectCommitFilesAsync( a, services, token ).ConfigureAwait( false );
@@ -97,21 +83,18 @@ public static partial class CoreAutomationCommands
 			"delete", "Delete", Op | AutomationHints.Destructive, null,
 			static ( wf, _, ids, token ) => wf.LogicalDeleteAsync( ids, token ) );
 
-		r.Register(
-			"pdm.restore",
-			"Restore deleted entries",
+		r.Register( "pdm.restore", "Restore deleted entries",
 			"Restores logically deleted entries in a directory (optionally including subfolders).",
-			s => AddDialogsArg( s.Integer( "directory_id", "hp.directory id", required: true ).Boolean( "recursive", "Include subfolders", @default: false ), withEnum: false ),
+			s => s.Integer( "directory_id", "hp.directory id", required: true )
+				.Boolean( "recursive", "Include subfolders", @default: false )
+				.Dialogs( withEnum: false ),
 			Op,
 			( a, ctx, token ) => RunLockedAsync( a, ctx, services, "Restore",
 				wf => wf.RestoreDeletedInDirectoryAsync( a.RequiredInt( "directory_id" ), a.Bool( "recursive", false ), token ), null, token ) );
 
-		r.Register(
-			"pdm.permanent_delete",
-			"Delete permanently",
+		r.Register( "pdm.permanent_delete", "Delete permanently",
 			"Permanently removes the given entries and all their versions from the server. Irreversible; PDM administrators only (see pdm.is_admin).",
-			s => AddDialogsArg( AddEntryIdsArg( s, "hp.entry ids", required: true ), withEnum: false ),
-			Op | AutomationHints.Destructive,
+			s => s.EntryIds( "hp.entry ids", required: true ).Dialogs( withEnum: false ), Op | AutomationHints.Destructive,
 			async ( a, ctx, token ) =>
 			{
 				IReadOnlyList<int> ids = a.IntList( "entry_ids", required: true );
@@ -120,35 +103,27 @@ public static partial class CoreAutomationCommands
 				return new { deleted, outcome };
 			} );
 
-		r.Register(
-			"pdm.is_admin",
-			"Is PDM admin",
+		r.Register( "pdm.is_admin", "Is PDM admin",
 			"Whether the signed-in user is a HackPDM administrator (allowed to delete permanently, manage file types, …).",
-			null,
-			OdooRead,
+			null, OdooRead,
 			async ( _, _, token ) =>
 			{
 				token.ThrowIfCancellationRequested();
 				return new { isAdmin = await services.Workflow().IsCurrentUserPdmAdminAsync( token ).ConfigureAwait( false ) };
 			} );
 
-		r.Register(
-			"pdm.plan_version_download",
-			"Plan a version download",
+		r.Register( "pdm.plan_version_download", "Plan a version download",
 			"For a version id: the version record, whether it is the latest, and every version id (with dependencies) a download would fetch.",
-			s => s.Integer( "version_id", "hp.version id", required: true ),
-			OdooRead,
+			s => s.Integer( "version_id", "hp.version id", required: true ), OdooRead,
 			( a, _, token ) =>
 			{
 				token.ThrowIfCancellationRequested();
 				return services.Workflow().PlanVersionDownloadAsync( a.RequiredInt( "version_id" ), token );
 			} );
 
-		r.Register(
-			"pdm.download_versions",
-			"Download specific versions",
+		r.Register( "pdm.download_versions", "Download specific versions",
 			"Downloads the given hp.version ids into the vault (overwriting the local copies). Returns the versions actually downloaded.",
-			s => AddDialogsArg( s.IntegerArray( "version_ids", "hp.version ids", required: true, minItems: 1 ) ),
+			s => s.IntegerArray( "version_ids", "hp.version ids", required: true, minItems: 1 ).Dialogs(),
 			Op | AutomationHints.Destructive,
 			async ( a, ctx, token ) =>
 			{
@@ -158,20 +133,13 @@ public static partial class CoreAutomationCommands
 				return new { downloaded = done, outcome };
 			} );
 
-		r.Register(
-			"pdm.resumable_download",
-			"Interrupted download",
+		r.Register( "pdm.resumable_download", "Interrupted download",
 			"The saved state of an interrupted Get Latest that can be resumed, or null.",
-			null,
-			Read,
-			( _, _ ) => services.Workflow().GetResumableDownload() );
+			null, Read, ( _, _ ) => services.Workflow().GetResumableDownload() );
 
-		r.Register(
-			"pdm.resume_download",
-			"Resume interrupted download",
+		r.Register( "pdm.resume_download", "Resume interrupted download",
 			"Resumes the interrupted Get Latest saved in pdm.resumable_download.",
-			s => AddDialogsArg( s, withEnum: false ),
-			Op,
+			s => s.Dialogs( withEnum: false ), Op,
 			async ( a, ctx, token ) =>
 			{
 				(bool resumed, object outcome) = await RunLockedAsync( a, ctx, services, "Resume Download",
@@ -179,27 +147,18 @@ public static partial class CoreAutomationCommands
 				return new { resumed, outcome };
 			} );
 
-		r.Register(
-			"pdm.clear_resumable_download",
-			"Forget interrupted download",
+		r.Register( "pdm.clear_resumable_download", "Forget interrupted download",
 			"Discards the saved interrupted-download state.",
-			null,
-			AutomationHints.Idempotent,
+			null, AutomationHints.Idempotent,
 			( _, _ ) =>
 			{
-				IPdmWorkflowService wf = services.Workflow();
-				wf.OperationLock.ThrowIfLockedByOther( "Clear Saved Download" );
-				wf.ClearResumableDownload();
+				LockWorkflow( services, "Clear Saved Download" ).ClearResumableDownload();
 				return new { cleared = true };
 			} );
 
-		r.Register(
-			"pdm.has_active_commit",
-			"Commit in progress?",
+		r.Register( "pdm.has_active_commit", "Commit in progress?",
 			"Whether a commit is running or paused right now.",
-			null,
-			Read,
-			( _, _ ) => new { active = services.Workflow().HasActiveCommit } );
+			null, Read, ( _, _ ) => new { active = services.Workflow().HasActiveCommit } );
 	}
 
 	private static async Task<IReadOnlyList<int>> ResolveEntryIdsAsync( AutomationArgs a, CoreAutomationServices services, bool includeDeleted, CancellationToken token )

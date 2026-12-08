@@ -11,7 +11,7 @@ public static class OdooEndpoint
 	public static string BuildUrl( string? address, string? port, bool useHttps )
 	{
 		address = address?.Trim().TrimEnd( '/' ) ?? "";
-		if( address.Length == 0 || HasWhitespace( address ) )
+		if( address.Length == 0 || address.Any( char.IsWhiteSpace ) )
 			return "";
 
 		string? trimmedPort = string.IsNullOrWhiteSpace( port ) ? null : port.Trim();
@@ -23,37 +23,25 @@ public static class OdooEndpoint
 			if( HasAtInAuthority( address ) || address.IndexOfAny( [ '?', '#' ] ) >= 0 )
 				return "";
 			string schemeAuthority = ExtractAuthorityAfterScheme( address );
-			if( schemeAuthority.Length == 0 || !HasValidAuthorityPort( schemeAuthority ) )
-				return "";
-			return address;
+			return TryParseAuthorityPort( schemeAuthority, out _ ) ? address : "";
 		}
 
 		int slash = address.IndexOf( '/' );
 		string authority = slash >= 0 ? address[ ..slash ] : address;
 		string path = slash >= 0 ? address[ slash.. ] : "";
-		if( authority.Length == 0
-			|| authority.IndexOfAny( [ '@', '?', '#' ] ) >= 0
+		if( authority.IndexOfAny( [ '@', '?', '#' ] ) >= 0
 			|| path.IndexOfAny( [ '?', '#' ] ) >= 0
-			|| !HasValidAuthorityPort( authority ) )
+			|| !TryParseAuthorityPort( authority, out bool hasPort ) )
 			return "";
 
 		string scheme = useHttps ? Uri.UriSchemeHttps : Uri.UriSchemeHttp;
-		string hostAndPort = trimmedPort is not null && !HasExplicitPort( authority )
-			? $"{authority}:{trimmedPort}"
-			: authority;
+		string hostAndPort = trimmedPort is not null && !hasPort ? $"{authority}:{trimmedPort}" : authority;
 		return $"{scheme}://{hostAndPort}{path}";
 	}
 
-	private static bool HasExplicitPort( string authority )
+	private static bool TryParseAuthorityPort( string authority, out bool hasPort )
 	{
-		int closeBracket = authority.LastIndexOf( ']' );
-		if( closeBracket >= 0 )
-			return closeBracket + 1 < authority.Length && authority[ closeBracket + 1 ] == ':';
-		return authority.IndexOf( ':' ) >= 0;
-	}
-
-	private static bool HasValidAuthorityPort( string authority )
-	{
+		hasPort = false;
 		if( authority.Length == 0 )
 			return false;
 		if( authority[ 0 ] == '[' )
@@ -63,40 +51,22 @@ public static class OdooEndpoint
 				return false;
 			if( closeBracket + 1 == authority.Length )
 				return true;
-			if( authority[ closeBracket + 1 ] != ':' )
-				return false;
-			return IsValidPort( authority[ ( closeBracket + 2 ).. ] );
+			hasPort = authority[ closeBracket + 1 ] == ':';
+			return hasPort && IsValidPort( authority[ ( closeBracket + 2 ).. ] );
 		}
 
 		int firstColon = authority.IndexOf( ':' );
 		if( firstColon < 0 )
 			return true;
-		if( firstColon == 0 || authority.LastIndexOf( ':' ) != firstColon )
-			return false;
-		return IsValidPort( authority[ ( firstColon + 1 ).. ] );
+		hasPort = true;
+		return firstColon > 0 && authority.LastIndexOf( ':' ) == firstColon && IsValidPort( authority[ ( firstColon + 1 ).. ] );
 	}
 
 	internal static bool IsValidPort( string port )
-	{
-		if( port.Length == 0 )
-			return false;
-		for( int i = 0; i < port.Length; i++ )
-		{
-			if( !char.IsAsciiDigit( port[ i ] ) )
-				return false;
-		}
-		return ushort.TryParse( port, NumberStyles.None, CultureInfo.InvariantCulture, out ushort parsed ) && parsed > 0;
-	}
-
-	private static bool HasWhitespace( string value )
-	{
-		for( int i = 0; i < value.Length; i++ )
-		{
-			if( char.IsWhiteSpace( value[ i ] ) )
-				return true;
-		}
-		return false;
-	}
+		=> port.Length > 0
+			&& port.All( char.IsAsciiDigit )
+			&& ushort.TryParse( port, NumberStyles.None, CultureInfo.InvariantCulture, out ushort parsed )
+			&& parsed > 0;
 
 	private static string ExtractAuthorityAfterScheme( string url )
 	{
@@ -108,11 +78,7 @@ public static class OdooEndpoint
 		return authorityEnd >= 0 ? afterScheme[ ..authorityEnd ] : afterScheme;
 	}
 
-	internal static bool HasAtInAuthority( string url )
-	{
-		string authority = ExtractAuthorityAfterScheme( url );
-		return authority.Contains( '@' );
-	}
+	internal static bool HasAtInAuthority( string url ) => ExtractAuthorityAfterScheme( url ).Contains( '@' );
 
 	internal static string? ValidateSafeUri( string? url, out Uri? uri )
 	{

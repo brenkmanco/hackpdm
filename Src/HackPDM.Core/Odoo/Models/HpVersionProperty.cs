@@ -30,16 +30,18 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 
 	public PropertyType GetValueType()
 	{
-		if( prop_id?.id is int propId
-			&& OdooDefaults.Instance?.IdToProp.TryGetValue( propId, out HpProperty? prop ) is true )
+		if( prop_id?.id is int propId && OdooDefaults.Instance?.IdToProp.TryGetValue( propId, out HpProperty? prop ) is true )
 		{
-			switch( prop.prop_type )
+			PropertyType? declared = prop.prop_type switch
 			{
-				case "text": return PropertyType.Text;
-				case "number": return PropertyType.Number;
-				case "yesno": return PropertyType.Yesno;
-				case "date": return PropertyType.Date;
-			}
+				"text" => PropertyType.Text,
+				"number" => PropertyType.Number,
+				"yesno" => PropertyType.Yesno,
+				"date" => PropertyType.Date,
+				_ => null,
+			};
+			if( declared is { } matched )
+				return matched;
 		}
 
 		if( !string.IsNullOrEmpty( text_value ) && text_value != "False" )
@@ -50,9 +52,9 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 			return PropertyType.Number;
 		if( yesno_value is true )
 			return PropertyType.Yesno;
-		if( number_value is not null && yesno_value is null && text_value is null && date_value is null )
+		if( number_value is not null && yesno_value is null && text_value is null )
 			return PropertyType.Number;
-		if( yesno_value is not null && number_value is null && text_value is null && date_value is null )
+		if( yesno_value is not null && number_value is null && text_value is null )
 			return PropertyType.Yesno;
 		return PropertyType.None;
 	}

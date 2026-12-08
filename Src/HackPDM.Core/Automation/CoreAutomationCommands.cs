@@ -53,6 +53,7 @@ public static partial class CoreAutomationCommands
 	private const string DialogsArgDescription =
 		"How dialogs raised by the operation are handled: 'auto_ok' (default; OK-only notices are answered, questions are shown and must be answered with dialogs.respond), "
 		+ "'auto_accept' (answer Yes/OK to everything), 'auto_decline' (answer No/Cancel to everything), 'show' (show all; answer each with dialogs.respond).";
+	internal static readonly string[] DialogModeNames = [ "auto_ok", "auto_accept", "auto_decline", "show" ];
 
 	public static void Register( AutomationRegistry registry, CoreAutomationServices services )
 	{
@@ -168,46 +169,57 @@ public static partial class CoreAutomationCommands
 			fullName = e.FullName,
 		};
 
-	private static SchemaBuilder AddDialogsArg( SchemaBuilder s, bool withEnum = true )
-		=> s.String( "dialogs", DialogsArgDescription, @default: "auto_ok", @enum: withEnum ? (string[])[ "auto_ok", "auto_accept", "auto_decline", "show" ] : null );
-
-	private static SchemaBuilder AddEntryIdsArg( SchemaBuilder s, string description, bool required = false )
-		=> s.IntegerArray( "entry_ids", description, required: required, minItems: 1 );
-
-	private static SchemaBuilder AddPathArg( SchemaBuilder s, string description, bool required = false )
-		=> s.String( "path", description, required: required );
-
-	private static SchemaBuilder AddLimitArg( SchemaBuilder s, int @default, string description, int? max = null )
-		=> s.Integer( "limit", description, @default: @default, minimum: 1, maximum: max );
-
-	private static SchemaBuilder AddModelArg( SchemaBuilder s, string description = "Technical model name" )
-		=> s.String( "model", description, required: true );
-
-	private static SchemaBuilder AddContextArg( SchemaBuilder s, string description = "Odoo context" )
-		=> s.Object( "context", description );
-
-	private static SchemaBuilder AddDomainArg( SchemaBuilder s, string description = "Odoo domain; default []" )
-		=> s.Array( "domain", description );
-
-	private static SchemaBuilder AddIdsArg( SchemaBuilder s )
-		=> s.IntegerArray( "ids", "Record ids", required: true, minItems: 1 );
-
-	private static async Task<object?> RunLockedAsync( AutomationArgs a, AutomationContext ctx, CoreAutomationServices services, string operationName, Func<IPdmWorkflowService, Task> operation, object? subject, CancellationToken token )
+	private static IPdmWorkflowService LockWorkflow( CoreAutomationServices services, string operationName )
 	{
 		IPdmWorkflowService wf = services.Workflow();
 		wf.OperationLock.ThrowIfLockedByOther( operationName );
+		return wf;
+	}
+
+	private static async Task<object?> RunLockedAsync(
+		AutomationArgs a, AutomationContext ctx, CoreAutomationServices services,
+		string operationName, Func<IPdmWorkflowService, Task> operation, object? subject, CancellationToken token )
+	{
+		IPdmWorkflowService wf = LockWorkflow( services, operationName );
 		return await RunOperationAsync( a, ctx, services, () => operation( wf ), subject, token, operationName ).ConfigureAwait( false );
 	}
 
-	private static async Task<(T Result, object Outcome)> RunLockedAsync<T>( AutomationArgs a, AutomationContext ctx, CoreAutomationServices services, string operationName, Func<IPdmWorkflowService, Task<T>> operation, object? subject, CancellationToken token )
+	private static async Task<(T Result, object Outcome)> RunLockedAsync<T>(
+		AutomationArgs a, AutomationContext ctx, CoreAutomationServices services,
+		string operationName, Func<IPdmWorkflowService, Task<T>> operation, object? subject, CancellationToken token )
 	{
-		IPdmWorkflowService wf = services.Workflow();
-		wf.OperationLock.ThrowIfLockedByOther( operationName );
+		IPdmWorkflowService wf = LockWorkflow( services, operationName );
 		T result = default!;
-		object outcome = await RunOperationAsync( a, ctx, services, async () => result = await operation( wf ).ConfigureAwait( false ), subject, token, operationName ).ConfigureAwait( false );
+		object outcome = await RunOperationAsync(
+			a, ctx, services, async () => result = await operation( wf ).ConfigureAwait( false ),
+			subject, token, operationName ).ConfigureAwait( false );
 		return ( result, outcome );
 	}
 
 	private static T Unwrap<T>( Result<T> result )
 		=> result.Ok ? result.Value! : throw new AutomationException( AutomationErrorCodes.ServerError, result.Error );
+
+	internal static SchemaBuilder Dialogs( this SchemaBuilder s, bool withEnum = true )
+		=> s.String( "dialogs", DialogsArgDescription, @default: "auto_ok", @enum: withEnum ? DialogModeNames : null );
+	internal static SchemaBuilder EntryIds( this SchemaBuilder s, string description, bool required = false )
+		=> s.IntegerArray( "entry_ids", description, required: required, minItems: 1 );
+	internal static SchemaBuilder VaultPath( this SchemaBuilder s, string description, bool required = false )
+		=> s.String( "path", description, required: required );
+	internal static SchemaBuilder VaultPaths( this SchemaBuilder s )
+		=> s.StringArray( "paths", "Absolute local file or folder paths inside the vault", required: true, minItems: 1 );
+	internal static SchemaBuilder Limit( this SchemaBuilder s, int @default, string description, int? max = null )
+		=> s.Integer( "limit", description, @default: @default, minimum: 1, maximum: max );
+	internal static SchemaBuilder Model( this SchemaBuilder s, string description = "Technical model name" )
+		=> s.String( "model", description, required: true );
+	internal static SchemaBuilder OdooContext( this SchemaBuilder s, string description = "Odoo context" )
+		=> s.Object( "context", description );
+	internal static SchemaBuilder Domain( this SchemaBuilder s, string description = "Odoo domain; default []" )
+		=> s.Array( "domain", description );
+	internal static SchemaBuilder Ids( this SchemaBuilder s )
+		=> s.IntegerArray( "ids", "Record ids", required: true, minItems: 1 );
+	internal static SchemaBuilder SearchPaging(
+		this SchemaBuilder s, int defaultLimit, string limitDesc, string orderDesc, int? maxLimit = null )
+		=> s.Limit( defaultLimit, limitDesc, maxLimit )
+			.Integer( "offset", "Records to skip", @default: 0, minimum: 0 )
+			.String( "order", orderDesc );
 }

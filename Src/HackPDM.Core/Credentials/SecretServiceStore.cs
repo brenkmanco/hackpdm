@@ -30,8 +30,6 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 
 	public StoredCredential? Read( string target )
 	{
-		if( string.IsNullOrEmpty( target ) )
-			return null;
 		string? secret = null;
 		bool ok = Call( "read", target, ( schema, attributes, error ) =>
 		{
@@ -57,9 +55,8 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 			IntPtr value = Marshal.StringToCoTaskMemUTF8( secret );
 			try
 			{
-				if( label == IntPtr.Zero || value == IntPtr.Zero )
-					return false;
-				return secret_password_storev_sync( schema, attributes, IntPtr.Zero, label, value, IntPtr.Zero, error ) != 0;
+				return label != IntPtr.Zero && value != IntPtr.Zero
+					&& secret_password_storev_sync( schema, attributes, IntPtr.Zero, label, value, IntPtr.Zero, error ) != 0;
 			}
 			finally
 			{
@@ -70,15 +67,11 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 	}
 
 	public bool Delete( string target )
-	{
-		if( string.IsNullOrEmpty( target ) )
-			return false;
-		return Call( "delete", target, ( schema, attributes, error ) =>
+		=> Call( "delete", target, static ( schema, attributes, error ) =>
 		{
 			_ = secret_password_clearv_sync( schema, attributes, IntPtr.Zero, error ); // false when there was nothing to clear
 			return true;
 		} );
-	}
 
 	private delegate bool SecretCall( IntPtr schema, IntPtr attributes, IntPtr* error );
 
@@ -103,16 +96,7 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 				_ = g_hash_table_insert( attributes, key, value );
 				bool done = action( _schema, attributes, &error );
 				if( error != IntPtr.Zero )
-				{
-					string? message = Marshal.PtrToStringUTF8( Marshal.ReadIntPtr( error, 8 ) ); // GError { GQuark domain; gint code; gchar *message; }
-					g_error_free( error );
-					// only remember unavailability when the session bus / Secret Service daemon itself is missing;
-					// transient failures (locked keyring, cancelled prompt, timeouts) can succeed on retry
-					if( IsServiceUnavailableError( message ) )
-						_unavailable = true;
-					CredentialLog.Warn( Name, what, message ?? "unknown error" );
-					return false;
-				}
+					return HandleError( what, error );
 				return done;
 			}
 			catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException )
@@ -131,23 +115,27 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 		}
 	}
 
+	private bool HandleError( string what, IntPtr error )
+	{
+		string? message = Marshal.PtrToStringUTF8( Marshal.ReadIntPtr( error, 8 ) ); // GError { GQuark domain; gint code; gchar *message; }
+		g_error_free( error );
+		// only remember unavailability when the session bus / Secret Service daemon itself is missing;
+		// transient failures (locked keyring, cancelled prompt, timeouts) can succeed on retry
+		if( IsServiceUnavailableError( message ) )
+			_unavailable = true;
+		CredentialLog.Warn( Name, what, message ?? "unknown error" );
+		return false;
+	}
+
 	// under Gate
 	private static bool EnsureLoaded()
 	{
 		if( _schema != IntPtr.Zero )
 			return true;
-		if( IntPtr.Size != 8 )
-		{
-			_unavailable = true;
-			return false;
-		}
 		try
 		{
-			if( !NativeLibrary.TryLoad( LibSecret, out _ ) || !NativeLibrary.TryLoad( LibGLib, out IntPtr glib ) )
-			{
-				_unavailable = true;
-				return false;
-			}
+			if( IntPtr.Size != 8 || !NativeLibrary.TryLoad( LibSecret, out _ ) || !NativeLibrary.TryLoad( LibGLib, out IntPtr glib ) )
+				return MarkUnavailable();
 			_strHash = NativeLibrary.GetExport( glib, "g_str_hash" );
 			_strEqual = NativeLibrary.GetExport( glib, "g_str_equal" );
 			_schema = BuildSchema();
@@ -155,9 +143,14 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 		}
 		catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException )
 		{
-			_unavailable = true;
-			return false;
+			return MarkUnavailable();
 		}
+	}
+
+	private static bool MarkUnavailable()
+	{
+		_unavailable = true;
+		return false;
 	}
 
 	/// <summary>

@@ -49,28 +49,21 @@ public sealed class Vector4IntJsonConverter : JsonConverter<Vector4<int>>
 	{
 		if( reader.TokenType == JsonTokenType.String )
 		{
-			string? raw = reader.GetString();
-			if( !string.IsNullOrWhiteSpace( raw ) )
+			if( reader.GetString() is { Length: > 0 } raw )
 			{
 				ReadOnlySpan<char> span = raw.AsSpan().Trim( "()[] " );
 				Span<int> coords = stackalloc int[ 4 ];
 				int count = 0;
-				bool complete = false;
-				while( count < 4 )
+				foreach( Range part in span.Split( ',' ) )
 				{
-					int comma = span.IndexOf( ',' );
-					ReadOnlySpan<char> part = ( comma >= 0 ? span[ ..comma ] : span ).Trim();
-					if( !int.TryParse( part, NumberStyles.Integer, CultureInfo.InvariantCulture, out coords[ count ] ) )
-						break;
-					count++;
-					if( comma < 0 )
+					ReadOnlySpan<char> partSpan = span[ part ].Trim();
+					if( count >= 4 || !int.TryParse( partSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out coords[ count++ ] ) )
 					{
-						complete = count == 4;
+						count = 0;
 						break;
 					}
-					span = span[ ( comma + 1 ).. ];
 				}
-				if( complete )
+				if( count == 4 )
 					return new( coords[ 0 ], coords[ 1 ], coords[ 2 ], coords[ 3 ] );
 			}
 			return default;
@@ -221,7 +214,7 @@ public sealed class GroupByField
 	public EntrySortDirection SortDirection
 	{
 		get;
-		set => field = Enum.IsDefined( value ) ? value : EntrySortDirection.Ascending;
+		set => field = EnumPresets.ValidOr( value, EntrySortDirection.Ascending );
 	} = EntrySortDirection.Ascending;
 }
 
@@ -294,21 +287,13 @@ public sealed class WindowConfigData
 	public bool HasSavedPosition { get; set; }
 	public bool HasSavedSize { get; set; }
 	public bool IsMaximized { get; set; }
-	public WindowKind WindowKind
-	{
-		get;
-		set => field = Enum.IsDefined( value ) ? value : WindowKind.Overlapped;
-	} = WindowKind.Overlapped;
+	public WindowKind WindowKind { get; set => field = EnumPresets.ValidOr( value, WindowKind.Overlapped ); } = WindowKind.Overlapped;
 }
 
 public sealed class WindowSettingsData
 {
 	[JsonPropertyName( "Windows" )]
-	public Dictionary<string, WindowConfigData> PresetWindowConfig
-	{
-		get;
-		set => field = SanitizePresets( value );
-	} = DefaultPresets();
+	public Dictionary<string, WindowConfigData> PresetWindowConfig { get; set => field = SanitizePresets( value ); } = DefaultPresets();
 
 	private static Dictionary<string, WindowConfigData> SanitizePresets( Dictionary<string, WindowConfigData>? value )
 	{
@@ -316,23 +301,10 @@ public sealed class WindowSettingsData
 		if( value is null )
 			return defaults;
 
-		List<string>? nullKeys = null;
-		foreach( var kv in value )
-		{
-			if( kv.Value is null )
-				( nullKeys ??= [] ).Add( kv.Key );
-		}
-		if( nullKeys is not null )
-		{
-			foreach( string key in nullKeys )
-				value.Remove( key );
-		}
-
+		foreach( string key in value.Where( static kv => kv.Value is null ).Select( static kv => kv.Key ).ToArray() )
+			value.Remove( key );
 		foreach( var (key, def) in defaults )
-		{
-			if( !value.ContainsKey( key ) )
-				value[ key ] = def;
-		}
+			value.TryAdd( key, def );
 
 		foreach( var (key, cfg) in value )
 		{
@@ -351,31 +323,33 @@ public sealed class WindowSettingsData
 			if( string.IsNullOrWhiteSpace( cfg.Title ) && fallback is not null )
 				cfg.Title = fallback.Title;
 		}
-
 		return value;
 	}
 
+	private static WindowConfigData Preset( string title, int width, int height, bool maximized = false )
+		=> new() { Title = title, PositionAndSize = ( 0, 0, width, height ), IsMaximized = maximized };
+
 	private static Dictionary<string, WindowConfigData> DefaultPresets() => new()
 	{
-		[ WindowPresetKeys.MainWindow ] = new() { Title = "HackPDM", PositionAndSize = ( 0, 0, 1280, 820 ) },
-		[ WindowPresetKeys.ProfileManager ] = new() { Title = "Profile Manager", PositionAndSize = ( 0, 0, 1000, 600 ) },
-		[ WindowPresetKeys.OdooSettings ] = new() { Title = "Odoo Settings", PositionAndSize = ( 0, 0, 660, 560 ) },
-		[ WindowPresetKeys.OdooSettingsView ] = new() { Title = "Odoo Settings", PositionAndSize = ( 0, 0, 660, 560 ) },
-		[ WindowPresetKeys.HackSettings ] = new() { Title = "Hack Settings", PositionAndSize = ( 0, 0, 620, 340 ) },
-		[ WindowPresetKeys.HackSettingsView ] = new() { Title = "Hack Settings", PositionAndSize = ( 0, 0, 620, 340 ) },
-		[ WindowPresetKeys.ConfigSettings ] = new() { Title = "Configuration Settings", PositionAndSize = ( 0, 0, 1000, 900 ) },
-		[ WindowPresetKeys.HackFileManager ] = new() { Title = "Hack File Manager", PositionAndSize = ( 0, 0, 1480, 880 ), IsMaximized = true },
-		[ WindowPresetKeys.DependencyGraph ] = new() { Title = "Dependency Graph", PositionAndSize = ( 0, 0, 1480, 880 ), IsMaximized = true },
-		[ WindowPresetKeys.NotLoggedIn ] = new() { Title = "Not Logged In", PositionAndSize = ( 0, 0, 900, 560 ) },
-		[ WindowPresetKeys.MessageBox ] = new() { Title = "Info", PositionAndSize = ( 0, 0, 520, 280 ) },
-		[ WindowPresetKeys.StatusDialogView ] = new() { Title = "Status", PositionAndSize = ( 0, 0, 1180, 700 ) },
-		[ WindowPresetKeys.StatusDialogViewMinimal ] = new() { Title = "Status", PositionAndSize = ( 0, 0, 920, 170 ) },
-		[ WindowPresetKeys.SearchOdooView ] = new() { Title = "Search Files", PositionAndSize = ( 0, 0, 1160, 760 ) },
-		[ WindowPresetKeys.SearchOdooViewMinimal ] = new() { Title = "Search Files", PositionAndSize = ( 0, 0, 980, 320 ) },
-		[ WindowPresetKeys.OdooFileTypeManagerView ] = new() { Title = "File Types & Filters", PositionAndSize = ( 0, 0, 960, 660 ) },
-		[ WindowPresetKeys.ApplicationSettingsView ] = new() { Title = "Settings", PositionAndSize = ( 0, 0, 1280, 820 ) },
-		[ WindowPresetKeys.AppSettings ] = new() { Title = "Settings", PositionAndSize = ( 0, 0, 1280, 820 ) },
-		[ WindowPresetKeys.PipWindow ] = new() { Title = "Preview", PositionAndSize = ( 0, 0, 420, 320 ) },
+		[ WindowPresetKeys.MainWindow ] = Preset( "HackPDM", 1280, 820 ),
+		[ WindowPresetKeys.ProfileManager ] = Preset( "Profile Manager", 1000, 600 ),
+		[ WindowPresetKeys.OdooSettings ] = Preset( "Odoo Settings", 660, 560 ),
+		[ WindowPresetKeys.OdooSettingsView ] = Preset( "Odoo Settings", 660, 560 ),
+		[ WindowPresetKeys.HackSettings ] = Preset( "Hack Settings", 620, 340 ),
+		[ WindowPresetKeys.HackSettingsView ] = Preset( "Hack Settings", 620, 340 ),
+		[ WindowPresetKeys.ConfigSettings ] = Preset( "Configuration Settings", 1000, 900 ),
+		[ WindowPresetKeys.HackFileManager ] = Preset( "Hack File Manager", 1480, 880, maximized: true ),
+		[ WindowPresetKeys.DependencyGraph ] = Preset( "Dependency Graph", 1480, 880, maximized: true ),
+		[ WindowPresetKeys.NotLoggedIn ] = Preset( "Not Logged In", 900, 560 ),
+		[ WindowPresetKeys.MessageBox ] = Preset( "Info", 520, 280 ),
+		[ WindowPresetKeys.StatusDialogView ] = Preset( "Status", 1180, 700 ),
+		[ WindowPresetKeys.StatusDialogViewMinimal ] = Preset( "Status", 920, 170 ),
+		[ WindowPresetKeys.SearchOdooView ] = Preset( "Search Files", 1160, 760 ),
+		[ WindowPresetKeys.SearchOdooViewMinimal ] = Preset( "Search Files", 980, 320 ),
+		[ WindowPresetKeys.OdooFileTypeManagerView ] = Preset( "File Types & Filters", 960, 660 ),
+		[ WindowPresetKeys.ApplicationSettingsView ] = Preset( "Settings", 1280, 820 ),
+		[ WindowPresetKeys.AppSettings ] = Preset( "Settings", 1280, 820 ),
+		[ WindowPresetKeys.PipWindow ] = Preset( "Preview", 420, 320 ),
 	};
 }
 
@@ -383,18 +357,14 @@ public sealed class WindowSettingsData
 public sealed class WorkspaceLayoutSettings
 {
 	public bool ShowFoldersPane { get; set; } = true;
-	public FolderDockSide FoldersDock
-	{
-		get;
-		set => field = Enum.IsDefined( value ) ? value : FolderDockSide.Left;
-	} = FolderDockSide.Left;
+	public FolderDockSide FoldersDock { get; set => field = EnumPresets.ValidOr( value, FolderDockSide.Left ); } = FolderDockSide.Left;
 	public double FoldersPaneWidth { get; set; } = 278;
 
 	public bool ShowDetailsPane { get; set; } = true;
 	public DetailsDockPosition DetailsDock
 	{
 		get;
-		set => field = Enum.IsDefined( value ) ? value : DetailsDockPosition.Bottom;
+		set => field = EnumPresets.ValidOr( value, DetailsDockPosition.Bottom );
 	} = DetailsDockPosition.Bottom;
 	public double DetailsPaneHeight { get; set; } = 250;
 	public double DetailsRightWidth { get; set; } = 460;
@@ -403,7 +373,7 @@ public sealed class WorkspaceLayoutSettings
 	public PreviewDockPlacement PreviewPlacement
 	{
 		get;
-		set => field = Enum.IsDefined( value ) ? value : PreviewDockPlacement.AfterDetails;
+		set => field = EnumPresets.ValidOr( value, PreviewDockPlacement.AfterDetails );
 	} = PreviewDockPlacement.AfterDetails;
 	public double PreviewPaneSize { get; set; } = 264;
 
@@ -416,25 +386,16 @@ public sealed class WorkspaceLayoutSettings
 	public int GraphMaxBreadth { get; set => field = Math.Clamp( value, 0, 999 ); }
 	public int GraphMaxBranchDepth { get; set => field = Math.Clamp( value, 0, 99 ); }
 
-	public FolderDockSide SearchDock
-	{
-		get;
-		set => field = Enum.IsDefined( value ) ? value : FolderDockSide.Right;
-	} = FolderDockSide.Right;
+	public FolderDockSide SearchDock { get; set => field = EnumPresets.ValidOr( value, FolderDockSide.Right ); } = FolderDockSide.Right;
 	public double SearchDrawerWidth { get; set; } = 460;
 	public double StatusDrawerHeight { get; set; } = 280;
-	public double StatusTopSplitRatio
-	{
-		get;
-		set => field = double.IsFinite( value ) ? Math.Clamp( value, 0.2, 0.8 ) : 0.6;
-	} = 0.6;
-	public double StatusLeftSplitRatio
-	{
-		get;
-		set => field = double.IsFinite( value ) ? Math.Clamp( value, 0.2, 0.8 ) : 0.5;
-	} = 0.5;
+	public double StatusTopSplitRatio { get; set => field = ClampSplitRatio( value, 0.6 ); } = 0.6;
+	public double StatusLeftSplitRatio { get; set => field = ClampSplitRatio( value, 0.5 ); } = 0.5;
 	public bool SearchMinimalMode { get; set; }
 	public bool StatusMinimalMode { get; set; }
+
+	private static double ClampSplitRatio( double value, double fallback )
+		=> double.IsFinite( value ) ? Math.Clamp( value, 0.2, 0.8 ) : fallback;
 
 	public void ApplyPreset( WorkspaceLayoutPreset preset )
 	{
@@ -479,11 +440,7 @@ public sealed class AccessibilitySettings
 	/// <summary>Taller rows in the folder tree, entry lists and tables (<see cref="ComfortableRowExtra"/> more each).</summary>
 	public bool ComfortableRowSpacing { get; set; }
 
-	public TextSize TextSize
-	{
-		get;
-		set => field = Enum.IsDefined( value ) ? value : TextSize.Medium;
-	} = TextSize.Medium;
+	public TextSize TextSize { get; set => field = EnumPresets.ValidOr( value, TextSize.Medium ); } = TextSize.Medium;
 
 	/// <summary>Pixels a row grows by with <see cref="ComfortableRowSpacing"/> on.</summary>
 	public const double ComfortableRowExtra = 8;

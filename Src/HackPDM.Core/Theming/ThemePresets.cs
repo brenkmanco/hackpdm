@@ -110,11 +110,11 @@ public static class ThemePresets
 
 	/// <summary>The palette named <paramref name="name"/>.</summary>
 	public static AppPalette Palette( PaletteName name )
-		=> EnumPresets.Find( Palettes, Enum.IsDefined( name ) ? name : PaletteName.Dark, "palette" );
+		=> EnumPresets.FindOrDefault( Palettes, name, PaletteName.Dark, "palette" );
 
 	/// <summary>The form named <paramref name="name"/>.</summary>
 	public static AppForm Form( FormName name )
-		=> EnumPresets.Find( Forms, Enum.IsDefined( name ) ? name : FormName.Default, "form" );
+		=> EnumPresets.FindOrDefault( Forms, name, FormName.Default, "form" );
 
 	/// <summary>The panel border color for a palette and form.</summary>
 	public static uint PanelStroke( AppPalette palette, AppForm form ) => form.AccentPanels ? palette.FancyPanelStroke : palette.PanelStroke;

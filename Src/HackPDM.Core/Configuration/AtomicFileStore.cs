@@ -13,32 +13,19 @@ public static class AtomicFileStore
 	}
 
 	public static void WriteAtomic(
-		string path,
-		string contents,
-		Encoding? encoding = null,
-		bool flushToDisk = false,
-		UnixFileMode? unixMode = null,
-		Action<string>? prepareTempFile = null )
-		=> WriteAtomic(
-			path,
-			( encoding ?? Encoding.UTF8 ).GetBytes( contents ).AsSpan(),
-			flushToDisk,
-			unixMode,
-			prepareTempFile );
+		string path, string contents, Encoding? encoding = null, bool flushToDisk = false,
+		UnixFileMode? unixMode = null, Action<string>? prepareTempFile = null )
+		=> WriteAtomic( path, ( encoding ?? Encoding.UTF8 ).GetBytes( contents ).AsSpan(), flushToDisk, unixMode, prepareTempFile );
 
 	public static void WriteAtomic(
-		string path,
-		ReadOnlySpan<byte> bytes,
-		bool flushToDisk = false,
-		UnixFileMode? unixMode = null,
-		Action<string>? prepareTempFile = null )
+		string path, ReadOnlySpan<byte> bytes, bool flushToDisk = false,
+		UnixFileMode? unixMode = null, Action<string>? prepareTempFile = null )
 	{
 		EnsureDirectory( path );
 		string tempPath = CreateTempPath( path );
 		try
 		{
-			FileStreamOptions options = CreateTempOptions( unixMode, asyncIo: false );
-			using( FileStream stream = new( tempPath, options ) )
+			using( FileStream stream = new( tempPath, CreateTempOptions( unixMode, asyncIo: false ) ) )
 			{
 				stream.Write( bytes );
 				stream.Flush( flushToDisk );
@@ -53,18 +40,13 @@ public static class AtomicFileStore
 	}
 
 	public static async Task WriteAtomicAsync(
-		string path,
-		byte[] bytes,
-		bool flushToDisk = false,
-		UnixFileMode? unixMode = null,
-		CancellationToken token = default )
+		string path, byte[] bytes, bool flushToDisk = false, UnixFileMode? unixMode = null, CancellationToken token = default )
 	{
 		EnsureDirectory( path );
 		string tempPath = CreateTempPath( path );
 		try
 		{
-			FileStreamOptions options = CreateTempOptions( unixMode, asyncIo: true );
-			FileStream stream = new( tempPath, options );
+			FileStream stream = new( tempPath, CreateTempOptions( unixMode, asyncIo: true ) );
 			await using( stream.ConfigureAwait( false ) )
 			{
 				await stream.WriteAsync( bytes, token ).ConfigureAwait( false );
@@ -125,16 +107,14 @@ public static class AtomicFileStore
 		try
 		{
 			string? dir = Path.GetDirectoryName( filePath );
-			string fileName = Path.GetFileName( filePath );
-			if( string.IsNullOrEmpty( dir ) || !Directory.Exists( dir ) )
-				return false;
-			foreach( string _ in Directory.EnumerateFiles( dir, $"{fileName}.{suffix}-*" ) )
-				return true;
+			return !string.IsNullOrEmpty( dir )
+				&& Directory.Exists( dir )
+				&& Directory.EnumerateFiles( dir, $"{Path.GetFileName( filePath )}.{suffix}-*" ).Any();
 		}
 		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
 		{
+			return false;
 		}
-		return false;
 	}
 
 	private static string CreateTempPath( string filePath )
