@@ -12,19 +12,11 @@
 	Background="{ThemeResource BackgroundBrush}"
 	mc:Ignorable="d">
 	<Page.Resources>
-		<Style x:Key="StatusCardBorderStyle" BasedOn="{StaticResource HackPaneOutlinedStyle}" TargetType="Border">
-			<Setter Property="BorderThickness" Value="{StaticResource HackPanelBorderThickness}" />
-			<Setter Property="CornerRadius" Value="{StaticResource HackPanelCornerRadius}" />
-		</Style>
 		<Style x:Key="StatusCardTitleStyle" BasedOn="{StaticResource HackPaneTitleStyle}" TargetType="TextBlock">
 			<Setter Property="Margin" Value="16,12,16,4" />
 		</Style>
-		<Style x:Key="StatusLogTableStyle" BasedOn="{StaticResource CompactTableViewStyle}" TargetType="tv:TableView">
+		<Style x:Key="StatusLogTableStyle" BasedOn="{StaticResource HackReadOnlyTableStyle}" TargetType="tv:TableView">
 			<Setter Property="Margin" Value="8,0,8,8" />
-			<Setter Property="AutoGenerateColumns" Value="False" />
-			<Setter Property="BorderThickness" Value="0" />
-			<Setter Property="IsReadOnly" Value="True" />
-			<Setter Property="RowDetailsVisibilityMode" Value="Collapsed" />
 		</Style>
 		<Style x:Key="StatusCategoryPillStyle" TargetType="Border">
 			<Setter Property="Padding" Value="10,6,12,6" />
@@ -37,24 +29,6 @@
 			<Setter Property="FontSize" Value="14" />
 			<Setter Property="Foreground" Value="{ThemeResource OnSurfaceVariantBrush}" />
 		</Style>
-		<Style x:Key="StatusCenteredCaptionStyle" BasedOn="{StaticResource HackCaptionStyle}" TargetType="TextBlock">
-			<Setter Property="VerticalAlignment" Value="Center" />
-		</Style>
-		<DataTemplate x:Key="StatusTimestampCellTemplate" x:DataType="rep:BasicStatusMessage">
-			<TextBlock
-				Style="{StaticResource EntryCellTextBlockStyle}"
-				Text="{x:Bind TimestampText}"
-				ToolTipService.ToolTip="{x:Bind Timestamp}" />
-		</DataTemplate>
-		<DataTemplate x:Key="StatusActionCellTemplate" x:DataType="rep:BasicStatusMessage">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Status}" />
-		</DataTemplate>
-		<DataTemplate x:Key="StatusMessageCellTemplate" x:DataType="rep:BasicStatusMessage">
-			<TextBlock
-				Style="{StaticResource EntryCellTextBlockStyle}"
-				Text="{x:Bind Message}"
-				ToolTipService.ToolTip="{x:Bind Message}" />
-		</DataTemplate>
 		<DataTemplate x:Key="HoverPopupItemTemplate" x:DataType="rep:BasicStatusMessage">
 			<Border
 				Margin="0,0,0,4"
@@ -124,7 +98,7 @@
 			</Border>
 
 			<!--  Main Operations Log Card  -->
-			<Border Grid.Row="1" Style="{StaticResource StatusCardBorderStyle}">
+			<Border Grid.Row="1" Style="{StaticResource HackPaneOutlinedStyle}">
 				<Grid RowDefinitions="Auto,*">
 					<TextBlock Grid.Row="0" Style="{StaticResource StatusCardTitleStyle}" Text="Operations" />
 					<tv:TableView
@@ -150,7 +124,7 @@
 					<ColumnDefinition x:Name="ErrorLogCol" Width="*" />
 				</Grid.ColumnDefinitions>
 
-				<Border Grid.Column="0" Style="{StaticResource StatusCardBorderStyle}">
+				<Border Grid.Column="0" Style="{StaticResource HackPaneOutlinedStyle}">
 					<Grid RowDefinitions="Auto,*">
 						<TextBlock Grid.Row="0" Style="{StaticResource StatusCardTitleStyle}" Text="Info" />
 						<tv:TableView
@@ -168,7 +142,7 @@
 					DragDelta="StatusVerticalSplitter_DragDelta"
 					Orientation="Vertical" />
 
-				<Border Grid.Column="2" Style="{StaticResource StatusCardBorderStyle}">
+				<Border Grid.Column="2" Style="{StaticResource HackPaneOutlinedStyle}">
 					<Grid RowDefinitions="Auto,*">
 						<TextBlock Grid.Row="0" Style="{StaticResource StatusCardTitleStyle}" Text="Warnings &amp; Errors" />
 						<tv:TableView
@@ -303,7 +277,7 @@
 								Text="{x:Bind ViewModel.ProcessingSummaryText, Mode=OneWay}" />
 							<TextBlock
 								MaxWidth="200"
-								Style="{StaticResource StatusCenteredCaptionStyle}"
+								Style="{StaticResource HackCaptionCenteredStyle}"
 								Text="{x:Bind ViewModel.LatestProcessingMessage, Mode=OneWay}"
 								TextTrimming="CharacterEllipsis" />
 						</StackPanel>
@@ -361,10 +335,10 @@
 					Orientation="Horizontal"
 					Spacing="8">
 					<TextBlock
-						Style="{StaticResource StatusCenteredCaptionStyle}"
+						Style="{StaticResource HackCaptionCenteredStyle}"
 						Text="{x:Bind ViewModel.CompactProgressText, Mode=OneWay}" />
 					<TextBlock
-						Style="{StaticResource StatusCenteredCaptionStyle}"
+						Style="{StaticResource HackCaptionCenteredStyle}"
 						Text="{x:Bind ViewModel.EtaText, Mode=OneWay}"
 						Visibility="{x:Bind ViewModel.HasEta, Mode=OneWay}" />
 					<ProgressBar

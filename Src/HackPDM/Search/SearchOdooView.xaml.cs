@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -10,27 +9,27 @@ using HackPDM.Infrastructure;
 using HackPDM.Storage;
 using HackPDM.Windowing;
 
-using CommunityToolkit.Mvvm.Input;
-
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 
 using Windows.System;
-using WinUI.TableView;
-
-using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
 
 namespace HackPDM.Search;
 
 /// <summary>View for <see cref="SearchOdooViewModel"/>: supports both full search and compact bar + quick-jump combolist.</summary>
 public sealed partial class SearchOdooView : Page, IDockablePanel
 {
-	public static readonly DependencyProperty IsMinimalModeProperty = RegisterBoolDp( nameof( IsMinimalMode ) );
-	public static readonly DependencyProperty IsFullModeProperty = RegisterBoolDp( nameof( IsFullMode ), defaultValue: true );
-	public static readonly DependencyProperty IsQueryLoadedProperty = RegisterBoolDp( nameof( IsQueryLoaded ) );
-	public static readonly DependencyProperty IsRulesLoadedProperty = RegisterBoolDp( nameof( IsRulesLoaded ) );
-	public static readonly DependencyProperty IsResultsLoadedProperty = RegisterBoolDp( nameof( IsResultsLoaded ) );
+	public static readonly DependencyProperty IsMinimalModeProperty =
+		PageHelpers.RegisterBoolDp<SearchOdooView>( nameof( IsMinimalMode ) );
+	public static readonly DependencyProperty IsFullModeProperty =
+		PageHelpers.RegisterBoolDp<SearchOdooView>( nameof( IsFullMode ), true );
+	public static readonly DependencyProperty IsQueryLoadedProperty =
+		PageHelpers.RegisterBoolDp<SearchOdooView>( nameof( IsQueryLoaded ) );
+	public static readonly DependencyProperty IsRulesLoadedProperty =
+		PageHelpers.RegisterBoolDp<SearchOdooView>( nameof( IsRulesLoaded ) );
+	public static readonly DependencyProperty IsResultsLoadedProperty =
+		PageHelpers.RegisterBoolDp<SearchOdooView>( nameof( IsResultsLoaded ) );
 
 	private static readonly GridLength Star = new( 1, GridUnitType.Star );
 
@@ -135,27 +134,15 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private void EnsureFullSearchWired()
 	{
-		if( WireTableSelection<SearchRow>( OdooSearchResults, ref _wiredResultsTable, rows => ViewModel.SelectedResults = rows ) )
-			ResetResponsiveCache();
-		WireTableSelection<SearchPropertiesRow>( OdooSearchPropList, ref _wiredPropsTable, rows => ViewModel.SelectedActiveProperties = rows );
-	}
-
-	private static bool WireTableSelection<TRow>(
-		EntryTableView? table,
-		ref EntryTableView? wiredSlot,
-		Action<IReadOnlyList<TRow>> applySelection )
-		where TRow : class
-	{
-		if( table is null || ReferenceEquals( wiredSlot, table ) )
-			return false;
-		wiredSlot = table;
-		table.SelectionChanged += ( _, _ ) =>
+		if( EntryTableView.WireSelection<SearchRow>(
+			OdooSearchResults, ref _wiredResultsTable, rows => ViewModel.SelectedResults = rows ) )
 		{
-			if( !table.IsUpdatingSelection )
-				applySelection( table.SelectedItems.ExtractSelected<TRow>() );
-		};
-		table.SelectionBatchCompleted += ( _, _ ) => applySelection( table.SelectedItems.ExtractSelected<TRow>() );
-		return true;
+			EntryTableView.OnRowDoubleTapped(
+				OdooSearchResults!, () => _ = LocateRowSafeAsync( OdooSearchResults!.SelectedItem as SearchRow ) );
+			ResetResponsiveCache();
+		}
+		EntryTableView.WireSelection<SearchPropertiesRow>(
+			OdooSearchPropList, ref _wiredPropsTable, rows => ViewModel.SelectedActiveProperties = rows );
 	}
 
 	private void ResetResponsiveCache()
@@ -194,40 +181,28 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		MiniCloseBtn?.Visibility = ( _parentWindow is not null ).ToVisibility();
 	}
 
-	private async void OnLoaded( object sender, RoutedEventArgs e )
+	private void OnLoaded( object sender, RoutedEventArgs e )
 	{
 		ViewModel.SearchCompleted -= OnSearchCompleted;
 		ViewModel.SearchCompleted += OnSearchCompleted;
-		CancellationToken token = CtsHelper.Replace( ref _loadCts ).Token;
-		try
-		{
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( token.IsCancellationRequested || !IsLoaded )
-				return;
-
-			if( IsFullMode )
+		_ = PageHelpers.RunPhasedLoadAsync(
+			this, CtsHelper.Replace( ref _loadCts ).Token, "Search", "Deferred search lookup load",
+			async token =>
 			{
-				DependencyProperty[] loadProps = [ IsQueryLoadedProperty, IsRulesLoadedProperty, IsResultsLoadedProperty ];
-				foreach( DependencyProperty prop in loadProps )
+				if( IsFullMode )
 				{
-					SetValue( prop, true );
-					if( prop != IsQueryLoadedProperty )
-						EnsureFullSearchWired();
-					await Task.Delay( 16, token );
-					await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-					if( token.IsCancellationRequested || !IsLoaded )
-						return;
+					DependencyProperty[] loadProps = [ IsQueryLoadedProperty, IsRulesLoadedProperty, IsResultsLoadedProperty ];
+					foreach( DependencyProperty prop in loadProps )
+					{
+						SetValue( prop, true );
+						if( prop != IsQueryLoadedProperty )
+							EnsureFullSearchWired();
+						if( !await PageHelpers.WaitPhaseAsync( this, 16, token ) )
+							return;
+					}
 				}
-			}
-			ViewModel.LoadLookups();
-		}
-		catch( OperationCanceledException )
-		{
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "Search", $"Deferred search lookup load failed: {ex.Message}", ex );
-		}
+				ViewModel.LoadLookups();
+			} );
 	}
 
 	private void OnUnloaded( object sender, RoutedEventArgs e )
@@ -242,16 +217,11 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	{
 		if( !_isMinimal || MiniResultsCombo is null || MiniLocateBtn is null )
 			return;
-		_suppressComboNavigate = true;
-		try
+		UiGuards.RunSuppressed( ref _suppressComboNavigate, () =>
 		{
 			MiniResultsCombo.SelectedIndex = -1;
 			MiniLocateBtn.IsEnabled = false;
-		}
-		finally
-		{
-			_suppressComboNavigate = false;
-		}
+		} );
 
 		if( count > 0 && IsLoaded )
 			MiniResultsCombo.IsDropDownOpen = true;
@@ -281,10 +251,9 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 				OdooSearchPropList.Height = compact ? 84 : 110;
 			btnSearch.MinWidth = compact ? 110 : 200;
 
-			SetGridLayout(
-				QueryLayoutGrid,
-				compact ? [ Star ] : [ Star, GridLength.Auto, new GridLength( 1.15, GridUnitType.Star ) ],
-				rowCount: compact ? 3 : 1 );
+			QueryLayoutGrid.SetGridTracks(
+				compact ? [ GridLength.Auto, GridLength.Auto, GridLength.Auto ] : [ GridLength.Auto ],
+				compact ? [ Star ] : [ Star, GridLength.Auto, new GridLength( 1.15, GridUnitType.Star ) ] );
 			FilenameSection.SetGrid( 0, 0 );
 			QueryDivider.Width = compact ? double.NaN : 1;
 			QueryDivider.Height = compact ? 1 : double.NaN;
@@ -310,26 +279,14 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		if( PropertyRuleGrid is null || PropertyCombo is null || ComparerCombo is null || PropertyValueBox is null || AddRuleButton is null )
 			return;
 
-		SetGridLayout(
-			PropertyRuleGrid,
-			twoRows ? [ new GridLength( 116 ), Star, GridLength.Auto ] : [ Star, new GridLength( 124 ), Star, GridLength.Auto ],
-			rowCount: twoRows ? 2 : 1 );
-		PropertyCombo.SetGrid( 0, 0 );
-		Grid.SetColumnSpan( PropertyCombo, twoRows ? 3 : 1 );
+		PropertyRuleGrid.SetGridTracks(
+			twoRows ? [ GridLength.Auto, GridLength.Auto ] : [ GridLength.Auto ],
+			twoRows ? [ new GridLength( 116 ), Star, GridLength.Auto ] : [ Star, new GridLength( 124 ), Star, GridLength.Auto ] );
+		PropertyCombo.SetGrid( 0, 0, columnspan: twoRows ? 3 : 1 );
 		ComparerCombo.SetGrid( twoRows ? 1 : 0, twoRows ? 0 : 1 );
 		PropertyValueBox.SetGrid( twoRows ? 1 : 0, twoRows ? 1 : 2 );
 		AddRuleButton.SetGrid( twoRows ? 1 : 0, twoRows ? 2 : 3 );
 		AddRuleButton.MinWidth = twoRows ? 0 : 84;
-	}
-
-	private static void SetGridLayout( Grid grid, GridLength[] columns, int rowCount )
-	{
-		grid.ColumnDefinitions.Clear();
-		grid.RowDefinitions.Clear();
-		foreach( GridLength width in columns )
-			grid.ColumnDefinitions.Add( new ColumnDefinition { Width = width } );
-		for( int i = 0; i < rowCount; i++ )
-			grid.RowDefinitions.Add( new RowDefinition { Height = GridLength.Auto } );
 	}
 
 	// ------------------------------------------------------------------ UI events
@@ -369,12 +326,6 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			AppComposition.Dialogs.CloseSearchWindow();
 	}
 
-	private async void OdooSearchResults_DoubleTapped( object sender, DoubleTappedRoutedEventArgs e )
-	{
-		if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( OdooSearchResults ) is not null )
-			await LocateRowSafeAsync( OdooSearchResults.SelectedItem as SearchRow );
-	}
-
 	private async void LocateSelected_Click( object sender, RoutedEventArgs e )
 		=> await LocateRowSafeAsync( OdooSearchResults.SelectedItem as SearchRow );
 
@@ -403,26 +354,8 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	}
 
 	private async void FileNameTextbox_KeyDown( object sender, KeyRoutedEventArgs e )
-		=> await ExecuteOnEnterAsync( e, ViewModel.SearchCommand, "Search command" );
+		=> await PageHelpers.ExecuteOnEnterAsync( e, ViewModel.SearchCommand, "Search", "Search command" );
 
 	private async void OdooSearchPropValue_KeyDown( object sender, KeyRoutedEventArgs e )
-		=> await ExecuteOnEnterAsync( e, ViewModel.AddPropertyCommand, "Add property filter" );
-
-	private static async Task ExecuteOnEnterAsync( KeyRoutedEventArgs e, IAsyncRelayCommand command, string actionName )
-	{
-		if( e.Key != VirtualKey.Enter || !command.CanExecute( null ) )
-			return;
-		e.Handled = true;
-		try
-		{
-			await command.ExecuteAsync( null );
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "Search", $"{actionName} failed: {ex.Message}", ex );
-		}
-	}
-
-	private static DependencyProperty RegisterBoolDp( string name, bool defaultValue = false )
-		=> DependencyProperty.Register( name, typeof( bool ), typeof( SearchOdooView ), new PropertyMetadata( defaultValue ) );
+		=> await PageHelpers.ExecuteOnEnterAsync( e, ViewModel.AddPropertyCommand, "Search", "Add property filter" );
 }

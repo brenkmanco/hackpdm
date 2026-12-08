@@ -23,10 +23,7 @@
 			</StackPanel>
 
 			<!--  Identity  -->
-			<Border
-				Padding="20"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneTintedStyle}">
+			<Border Padding="20" Style="{StaticResource HackPaneTintedStyle}">
 				<Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
 					<Border
 						Width="56"
@@ -64,10 +61,7 @@
 			</Border>
 
 			<!--  Updates  -->
-			<Border
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackSettingsCardStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="12">
 					<StackPanel Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Software Updates" />
@@ -99,10 +93,7 @@
 			</Border>
 
 			<!--  Diagnostics  -->
-			<Border
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackSettingsCardStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="12">
 					<StackPanel Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Diagnostics &amp; Logs" />

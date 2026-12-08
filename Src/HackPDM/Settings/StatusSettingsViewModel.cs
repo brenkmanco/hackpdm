@@ -17,7 +17,7 @@ namespace HackPDM.Settings;
 
 /// <summary>Configures status log retention, auto-close behavior, download persistence, and log clearing.</summary>
 [Microsoft.UI.Xaml.Data.Bindable]
-public sealed partial class StatusSettingsViewModel : SettingsViewModelBase
+public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBase
 {
 	private const int MinHistoryLength = 10;
 	private const int MaxHistoryLength = 1_000_000;

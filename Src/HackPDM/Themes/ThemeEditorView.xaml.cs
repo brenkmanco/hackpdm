@@ -1,12 +1,10 @@
 using System;
 using System.Threading;
-using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Theming;
 using HackPDM.Infrastructure;
 
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -30,7 +28,6 @@ public sealed partial class ThemeEditorView : Page
 
 	private bool _syncingPicker;
 	private bool _dialogOpen;
-	private bool _unloaded;
 	private CancellationTokenSource? _loadCts;
 
 	public ThemeEditorView()
@@ -40,94 +37,72 @@ public sealed partial class ThemeEditorView : Page
 		Unloaded += OnUnloaded;
 	}
 
-	private async void OnLoaded( object sender, RoutedEventArgs e )
+	private void OnLoaded( object sender, RoutedEventArgs e )
 	{
-		_unloaded = false;
 		ViewModel.SelectedColorValueChanged -= ShowInPicker;
 		ViewModel.SelectedColorValueChanged += ShowInPicker;
 
-		CancellationToken token = CtsHelper.Replace( ref _loadCts ).Token;
-		try
-		{
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( !IsActive( token ) )
-				return;
-
-			ViewModel.IsColorListLoaded = true;
-			for( int i = ViewModel.DisplayedColors.Count; i < ViewModel.Colors.Count; )
+		_ = PageHelpers.RunPhasedLoadAsync(
+			this, CtsHelper.Replace( ref _loadCts ).Token, "ThemeEditor", "Phased theme preview load",
+			async token =>
 			{
-				if( !await WaitPhaseAsync( PhaseDelayMs, token ) )
-					return;
-				int batchEnd = Math.Min( i + 3, ViewModel.Colors.Count );
-				for( ; i < batchEnd; i++ )
-					ViewModel.DisplayedColors.Add( ViewModel.Colors[ i ] );
-				if( ColorList is not null && ViewModel.SelectedColor is { } sel
-					&& ViewModel.DisplayedColors.Contains( sel )
-					&& !ReferenceEquals( ColorList.SelectedItem, sel ) )
-					ColorList.SelectedItem = sel;
-			}
+				ViewModel.IsColorListLoaded = true;
+				for( int i = ViewModel.DisplayedColors.Count; i < ViewModel.Colors.Count; )
+				{
+					if( !await PageHelpers.WaitPhaseAsync( this, PhaseDelayMs, token ) )
+						return;
+					int batchEnd = Math.Min( i + 3, ViewModel.Colors.Count );
+					for( ; i < batchEnd; i++ )
+						ViewModel.DisplayedColors.Add( ViewModel.Colors[ i ] );
+					if( ColorList is not null && ViewModel.SelectedColor is { } sel
+						&& ViewModel.DisplayedColors.Contains( sel )
+						&& !ReferenceEquals( ColorList.SelectedItem, sel ) )
+						ColorList.SelectedItem = sel;
+				}
 
-			(int DelayMs, Action Step)[] phases =
-			[
-				(PhaseDelayMs, () =>
-				{
-					ViewModel.IsPickerLoaded = true;
-					ShowInPicker( ArgbColor.TryParse( ViewModel.SelectedColor?.Hex, out ArgbColor c ) ? c : null );
-				}),
-				(PhaseDelayMs, () => ViewModel.IsPreviewTopLoaded = true),
-				(PhaseDelayMs, () => ViewModel.IsPreviewButtonsLoaded = true),
-				(PhaseDelayMs, () => ViewModel.IsPreviewMiddleLoaded = true),
-				(PhaseDelayMs, () => ViewModel.IsPreviewInputs2Loaded = true),
-				(PhaseDelayMs, () =>
-				{
-					ViewModel.IsPreviewNavLoaded = true;
-					if( SampleBreadcrumb is not null )
-						SampleBreadcrumb.ItemsSource = new[] { "root", "projects", "widget", "parts" };
-				}),
-				(PhaseDelayMs, () =>
-				{
-					ViewModel.IsPreviewListsLoaded = true;
-					if( SampleList is { ItemsSource: null } )
+				(int DelayMs, Action Step)[] phases =
+				[
+					(PhaseDelayMs, () =>
 					{
-						SampleList.ItemsSource = new[] { "List item", "Selected list item", "Another item" };
-						SampleList.SelectedIndex = 1;
-					}
-				}),
-				(PhaseDelayMs, () => ViewModel.IsPreviewTreeLoaded = true),
-				(0, FillTreeSample),
-				(PhaseDelayMs, () => ViewModel.IsPreviewTableLoaded = true),
-				(0, FillTableSample),
-				(PhaseDelayMs, () => ViewModel.IsPreviewStatusLoaded = true),
-			];
-			foreach( var (delayMs, step) in phases )
-			{
-				if( !await WaitPhaseAsync( delayMs, token ) )
-					return;
-				step();
-			}
-		}
-		catch( OperationCanceledException )
-		{
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "ThemeEditor", $"Phased theme preview load failed: {ex.Message}", ex );
-		}
-	}
-
-	private bool IsActive( CancellationToken token ) => !_unloaded && IsLoaded && !token.IsCancellationRequested;
-
-	private async Task<bool> WaitPhaseAsync( int delayMs, CancellationToken token )
-	{
-		if( delayMs > 0 )
-			await Task.Delay( delayMs, token );
-		await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-		return IsActive( token );
+						ViewModel.IsPickerLoaded = true;
+						ShowInPicker( ArgbColor.TryParse( ViewModel.SelectedColor?.Hex, out ArgbColor c ) ? c : null );
+					}),
+					(PhaseDelayMs, () => ViewModel.IsPreviewTopLoaded = true),
+					(PhaseDelayMs, () => ViewModel.IsPreviewButtonsLoaded = true),
+					(PhaseDelayMs, () => ViewModel.IsPreviewMiddleLoaded = true),
+					(PhaseDelayMs, () => ViewModel.IsPreviewInputs2Loaded = true),
+					(PhaseDelayMs, () =>
+					{
+						ViewModel.IsPreviewNavLoaded = true;
+						if( SampleBreadcrumb is not null )
+							SampleBreadcrumb.ItemsSource = new[] { "root", "projects", "widget", "parts" };
+					}),
+					(PhaseDelayMs, () =>
+					{
+						ViewModel.IsPreviewListsLoaded = true;
+						if( SampleList is { ItemsSource: null } )
+						{
+							SampleList.ItemsSource = new[] { "List item", "Selected list item", "Another item" };
+							SampleList.SelectedIndex = 1;
+						}
+					}),
+					(PhaseDelayMs, () => ViewModel.IsPreviewTreeLoaded = true),
+					(0, FillTreeSample),
+					(PhaseDelayMs, () => ViewModel.IsPreviewTableLoaded = true),
+					(0, FillTableSample),
+					(PhaseDelayMs, () => ViewModel.IsPreviewStatusLoaded = true),
+				];
+				foreach( var (delayMs, step) in phases )
+				{
+					if( !await PageHelpers.WaitPhaseAsync( this, delayMs, token ) )
+						return;
+					step();
+				}
+			} );
 	}
 
 	private void OnUnloaded( object sender, RoutedEventArgs e )
 	{
-		_unloaded = true;
 		CtsHelper.CancelAndDispose( ref _loadCts );
 		ViewModel.SelectedColorValueChanged -= ShowInPicker;
 	}
@@ -142,16 +117,11 @@ public sealed partial class ThemeEditorView : Page
 	{
 		if( Picker is null )
 			return;
-		_syncingPicker = true;
-		try
+		UiGuards.RunSuppressed( ref _syncingPicker, () =>
 		{
 			if( color is { } c )
 				Picker.Color = c.ToUiColor();
-		}
-		finally
-		{
-			_syncingPicker = false;
-		}
+		} );
 	}
 
 	private void Picker_ColorChanged( ColorPicker sender, ColorChangedEventArgs args )

@@ -1,12 +1,7 @@
-using System;
-
-using HackPDM.Core.Configuration;
 using HackPDM.Infrastructure;
 
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-
-using Windows.System;
 
 namespace HackPDM.Settings;
 
@@ -24,7 +19,7 @@ public sealed partial class OdooSettingsView : Page
 	public OdooSettingsView()
 	{
 		InitializeComponent();
-		SettingsViewModelBase.BindLifecycle(
+		OperationLockedViewModelBase.BindLifecycle(
 			this,
 			ViewModel,
 			onLoaded: () => _ = ViewModel.LoadCredentialsAsync(),
@@ -32,17 +27,5 @@ public sealed partial class OdooSettingsView : Page
 	}
 
 	private async void TxtOdooPass_KeyDown( object sender, KeyRoutedEventArgs e )
-	{
-		if( e.Key != VirtualKey.Enter || !ViewModel.SubmitCommand.CanExecute( null ) )
-			return;
-		e.Handled = true;
-		try
-		{
-			await ViewModel.SubmitCommand.ExecuteAsync( null );
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "OdooSettings", $"Submitting Odoo settings failed: {ex.Message}", ex );
-		}
-	}
+		=> await PageHelpers.ExecuteOnEnterAsync( e, ViewModel.SubmitCommand, "OdooSettings", "Submitting Odoo settings" );
 }

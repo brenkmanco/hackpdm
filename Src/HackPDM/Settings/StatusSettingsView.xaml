@@ -30,10 +30,7 @@
 			</StackPanel>
 
 			<!--  Log retention  -->
-			<Border
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackSettingsCardStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<Grid ColumnDefinitions="*,220" ColumnSpacing="16">
 					<StackPanel VerticalAlignment="Center" Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Log History Limit" />
@@ -52,10 +49,7 @@
 			</Border>
 
 			<!--  Completion behavior  -->
-			<Border
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackSettingsCardStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="8">
 					<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Window Automation" />
 					<CheckBox
@@ -68,10 +62,7 @@
 			</Border>
 
 			<!--  Download persistence and resume  -->
-			<Border
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackSettingsCardStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="12">
 					<StackPanel Spacing="8">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Download Persistence &amp; Resume" />
@@ -106,10 +97,7 @@
 			</Border>
 
 			<!--  Maintenance and save  -->
-			<Border
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackSettingsCardStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
 					<StackPanel VerticalAlignment="Center" Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Maintenance" />

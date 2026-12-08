@@ -1,12 +1,12 @@
 using System;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Infrastructure;
 using HackPDM.Themes;
 
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -23,7 +23,6 @@ public sealed partial class ApplicationSettingsView : Page
 
 	private readonly (string Key, TabViewItem Tab, Type Page)[] _sections;
 	private CancellationTokenSource? _loadCts;
-	private bool _unloaded;
 	private bool _initialSectionReady;
 
 	public ApplicationSettingsView()
@@ -40,34 +39,21 @@ public sealed partial class ApplicationSettingsView : Page
 		Unloaded += OnUnloaded;
 	}
 
-	private async void OnLoaded( object sender, RoutedEventArgs e )
+	private void OnLoaded( object sender, RoutedEventArgs e )
 	{
 		Loaded -= OnLoaded;
-		_unloaded = false;
-		CancellationToken token = CtsHelper.Replace( ref _loadCts ).Token;
-		try
-		{
-			await UiDispatcher.YieldAsync( DispatcherQueuePriority.Low, token );
-			if( _unloaded || token.IsCancellationRequested )
-				return;
-			_initialSectionReady = true;
-			SettingsSections.SelectedItem ??= ThemeSection;
-			ShowSection( SettingsSections.SelectedItem as TabViewItem );
-		}
-		catch( OperationCanceledException )
-		{
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "Settings", $"Loading initial settings section failed: {ex.Message}", ex );
-		}
+		_ = PageHelpers.RunPhasedLoadAsync(
+			this, CtsHelper.Replace( ref _loadCts ).Token, "Settings", "Loading initial settings section",
+			_ =>
+			{
+				_initialSectionReady = true;
+				SettingsSections.SelectedItem ??= ThemeSection;
+				ShowSection( SettingsSections.SelectedItem as TabViewItem );
+				return Task.CompletedTask;
+			} );
 	}
 
-	private void OnUnloaded( object sender, RoutedEventArgs e )
-	{
-		_unloaded = true;
-		CtsHelper.CancelAndDispose( ref _loadCts );
-	}
+	private void OnUnloaded( object sender, RoutedEventArgs e ) => CtsHelper.CancelAndDispose( ref _loadCts );
 
 	private void SettingsSections_SelectionChanged( object sender, SelectionChangedEventArgs args )
 	{

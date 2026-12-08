@@ -290,8 +290,17 @@ public sealed class ThemeService
 		AppForm f = ThemePresets.Form( form );
 		resources[ "ControlCornerRadius" ] = new CornerRadius( f.ControlCornerRadius );
 		resources[ "OverlayCornerRadius" ] = new CornerRadius( f.OverlayCornerRadius );
-		resources[ PanelCornerKey ] = new CornerRadius( f.PanelCornerRadius );
-		resources[ PanelThicknessKey ] = new Thickness( f.PanelBorderThickness );
+		CornerRadius panelCorner = new( f.PanelCornerRadius );
+		Thickness panelThickness = new( f.PanelBorderThickness );
+		resources[ PanelCornerKey ] = panelCorner;
+		resources[ PanelThicknessKey ] = panelThickness;
+		foreach( string key in (string[])[ "Default", "Light", "Dark" ] )
+		{
+			if( TryGetThemeDict( resources, key ) is not { } td )
+				continue;
+			td[ PanelCornerKey ] = panelCorner;
+			td[ PanelThicknessKey ] = panelThickness;
+		}
 		RecolorIn( resources, PanelStrokeKey, ThemePresets.PanelStroke( resolved, f ) );
 		if( !deferCompactRemoval && !f.CompactDensity && FindCompactDictionary( resources ) is { } compact )
 			resources.MergedDictionaries.Remove( compact );

@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -66,8 +67,8 @@ internal static class EntryListRules
 
 	public static List<EntryRow> SortRows( IEnumerable<EntryRow> rows, Func<EntryRow, IComparable?> keySelector, bool descending )
 		=> descending
-			? [ .. rows.OrderByDescending( keySelector, EntryComparableComparer.Instance ) ]
-			: [ .. rows.OrderBy( keySelector, EntryComparableComparer.Instance ) ];
+			? [ .. rows.OrderByDescending( keySelector, SafeComparableComparer.Instance ) ]
+			: [ .. rows.OrderBy( keySelector, SafeComparableComparer.Instance ) ];
 
 	public static EntryLabelsSnapshot FormatLabels(
 		EntryListResult result,
@@ -114,15 +115,25 @@ internal static class EntryListRules
 		return [ .. entries.Where( e => e.Name is { } name && nameSet.Contains( name ) ) ];
 	}
 
-	private sealed class EntryComparableComparer : IComparer<IComparable?>
-	{
-		public static readonly EntryComparableComparer Instance = new();
+}
 
-		public int Compare( IComparable? x, IComparable? y )
-			=> ReferenceEquals( x, y ) ? 0
-				: x is null ? -1
-				: y is null ? 1
-				: x.GetType() == y.GetType() ? x.CompareTo( y )
-				: string.CompareOrdinal( x.ToString(), y.ToString() );
+/// <summary>Null-safe, heterogeneous-type-safe comparer shared by sorting and grouping.</summary>
+internal sealed class SafeComparableComparer : IComparer, IComparer<IComparable?>
+{
+	public static readonly SafeComparableComparer Instance = new();
+
+	public int Compare( object? x, object? y )
+	{
+		if( ReferenceEquals( x, y ) )
+			return 0;
+		if( x is null )
+			return -1;
+		if( y is null )
+			return 1;
+		return x.GetType() == y.GetType() && x is IComparable cx
+			? cx.CompareTo( y )
+			: string.CompareOrdinal( x.ToString(), y.ToString() );
 	}
+
+	public int Compare( IComparable? x, IComparable? y ) => Compare( (object?)x, (object?)y );
 }

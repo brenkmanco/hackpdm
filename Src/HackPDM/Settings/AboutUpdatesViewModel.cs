@@ -20,7 +20,7 @@ namespace HackPDM.Settings;
 
 /// <summary>View model for <see cref="AboutUpdatesView"/>: version metadata, update checks/install, and diagnostics links.</summary>
 [Bindable]
-public sealed partial class AboutUpdatesViewModel : SettingsViewModelBase
+public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 {
 	private const string DefaultStatus = "Click Check for Updates to query your Odoo server and GitHub Releases.";
 

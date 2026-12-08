@@ -22,7 +22,7 @@ using Microsoft.UI.Xaml.Data;
 namespace HackPDM.Search;
 
 [Bindable]
-public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposable
+public sealed partial class SearchOdooViewModel : OperationViewModel
 {
 	private const string DefaultMaxResults = "100";
 	private const string LogCategory = "Search";
@@ -37,7 +37,6 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 	private readonly IEntryFileService _files;
 	private readonly Func<IReadOnlyList<string>, string?, Task> _locate;
 	private readonly Func<Func<Task>, Task<bool>>? _runTracked;
-	private readonly OperationLockGate _lockGate;
 
 	private bool _disposed;
 	private OdooLookupCache? _loadedLookups;
@@ -52,16 +51,14 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 		IDialogService dialogs,
 		IOperationReporter reporter,
 		Func<IReadOnlyList<string>, string?, Task> locate,
-		Func<Func<Task>, Task<bool>>? runTracked = null ) : base( dialogs, reporter )
+		Func<Func<Task>, Task<bool>>? runTracked = null )
+		: base( dialogs, reporter, workflow.OperationLock )
 	{
 		_search = search;
 		_workflow = workflow;
 		_files = files;
 		_locate = locate;
 		_runTracked = runTracked;
-		_lockGate = new OperationLockGate( workflow.OperationLock, OnOperationLockStateChanged );
-		_lockGate.Attach();
-		IsOperationLocked = _lockGate.IsLocked;
 	}
 
 	public event Action<int>? SearchCompleted;
@@ -84,15 +81,6 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 	[ObservableProperty] public partial string PropertyValue { get; set; } = string.Empty;
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( IsNotOperationLocked ) )]
-	[NotifyCanExecuteChangedFor(
-		nameof( CheckoutCommand ),
-		nameof( UndoCheckoutCommand ),
-		nameof( CheckoutAndOpenCommand ),
-		nameof( OpenCommand ) )]
-	public partial bool IsOperationLocked { get; private set; }
-
-	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( IsLocalOnlyEnabled ) )]
 	public partial bool CheckedOutMe { get; set; }
 
@@ -104,7 +92,6 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 	[NotifyPropertyChangedFor( nameof( AreRemoteFiltersEnabled ) )]
 	public partial bool LocalOnly { get; set; }
 
-	public bool IsNotOperationLocked => !IsOperationLocked;
 	public bool AreRemoteFiltersEnabled => !LocalOnly;
 	public bool IsLocalOnlyEnabled => !CheckedOutMe && !DeletedRemotely;
 	public string QuickResultsPlaceholder => SearchResultsList.Count == 0
@@ -119,10 +106,14 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 		DeletedRemotely = false;
 	}
 
-	private void OnOperationLockStateChanged()
+	protected override void OnOperationLockChanged()
 	{
-		if( !_disposed )
-			IsOperationLocked = _lockGate.IsLocked;
+		if( _disposed )
+			return;
+		CheckoutCommand.NotifyCanExecuteChanged();
+		UndoCheckoutCommand.NotifyCanExecuteChanged();
+		CheckoutAndOpenCommand.NotifyCanExecuteChanged();
+		OpenCommand.NotifyCanExecuteChanged();
 	}
 
 	public void LoadLookups()
@@ -166,14 +157,13 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 		CtsHelper.CancelAndDispose( ref _actionCts );
 	}
 
-	public void Dispose()
+	public override void Dispose()
 	{
 		if( _disposed )
 			return;
 		_disposed = true;
-		_lockGate.Dispose();
 		CancelPendingOperations();
-		GC.SuppressFinalize( this );
+		base.Dispose();
 	}
 
 	// ------------------------------------------------------------------ search & property filters
@@ -369,7 +359,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 		bool warnIfEmpty,
 		Func<SearchRow[], Task<ActionAlert>> work )
 	{
-		if( !await _lockGate.EnsureNotLockedAsync( Dialogs, opName ) )
+		if( !await EnsureNotLockedAsync( opName ) )
 			return;
 		SearchRow[] selected = [ .. SelectedResults ];
 		if( selected.Length == 0 )

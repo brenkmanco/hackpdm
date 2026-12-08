@@ -14,13 +14,8 @@
 		<Style x:Key="SearchCellTextStyle" BasedOn="{StaticResource CompactCellTextBlockStyle}" TargetType="TextBlock">
 			<Setter Property="Padding" Value="6,0" />
 		</Style>
-		<Style x:Key="SearchTableStyle" TargetType="controls:EntryTableView">
-			<Setter Property="AutoGenerateColumns" Value="False" />
-			<Setter Property="BorderThickness" Value="0" />
-			<Setter Property="IsReadOnly" Value="True" />
+		<Style x:Key="SearchTableStyle" BasedOn="{StaticResource HackReadOnlyEntryTableStyle}" TargetType="controls:EntryTableView">
 			<Setter Property="SelectionMode" Value="Extended" />
-			<Setter Property="SelectionUnit" Value="Row" />
-			<Setter Property="ShowDragRectangle" Value="False" />
 		</Style>
 		<DataTemplate x:Key="OperatorItemTemplate" x:DataType="rep:OperatorsRow">
 			<TextBlock Text="{x:Bind OpRepr}" />
@@ -58,7 +53,6 @@
 				x:Load="{x:Bind IsQueryLoaded, Mode=OneWay}"
 				Grid.Row="0"
 				Padding="16"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
 				Loaded="QueryBuilderCard_Loaded"
 				Style="{StaticResource HackPaneTintedStyle}">
 				<Grid x:Name="QueryLayoutGrid" ColumnDefinitions="*,Auto,1.15*" ColumnSpacing="20" RowSpacing="10">
@@ -190,8 +184,6 @@
 				x:Load="{x:Bind IsRulesLoaded, Mode=OneWay}"
 				Grid.Row="1"
 				Padding="8,0,8,8"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
 				Style="{StaticResource HackPaneOutlinedStyle}">
 				<controls:EntryTableView
 					x:Name="OdooSearchPropList"
@@ -226,12 +218,9 @@
 				x:Load="{x:Bind IsResultsLoaded, Mode=OneWay}"
 				Grid.Row="2"
 				Padding="8,0,8,8"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
 				Style="{StaticResource HackPaneOutlinedStyle}">
 				<controls:EntryTableView
 					x:Name="OdooSearchResults"
-					DoubleTapped="OdooSearchResults_DoubleTapped"
 					ItemsSource="{x:Bind ViewModel.SearchResultsList, Mode=OneWay}"
 					Loaded="FullSearchTable_Loaded"
 					Style="{StaticResource SearchTableStyle}">

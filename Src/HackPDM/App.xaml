@@ -17,6 +17,7 @@
 				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableViewColumnHeader.xaml" />
 				<ResourceDictionary Source="ms-appx:///Styles/HackControls.xaml" />
 				<ResourceDictionary>
+					<infra:ValueTextConverter x:Key="ValueFormatter" />
 					<infra:FileSizeConverter x:Key="FileSizeFormatter" />
 					<infra:LocalDateTimeConverter x:Key="LocalDateFormatter" />
 					<infra:OperatorConverter x:Key="OperationConverter" />
@@ -33,6 +34,8 @@
 			<!--  Default, Dark, and Light dictionaries are recolored individually by ThemeService for live preview.  -->
 			<ResourceDictionary.ThemeDictionaries>
 				<ResourceDictionary x:Key="Default">
+					<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
+					<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
 					<Color x:Key="HackSurfaceContainerColor">#1E1F25</Color>
 					<Color x:Key="HackSurfaceContainerLowColor">#1A1B21</Color>
 					<Color x:Key="HackSurfaceContainerHighColor">#282A2F</Color>
@@ -46,6 +49,8 @@
 					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPressed" Color="#3360CDFF" />
 				</ResourceDictionary>
 				<ResourceDictionary x:Key="Dark">
+					<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
+					<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
 					<Color x:Key="HackSurfaceContainerColor">#1E1F25</Color>
 					<Color x:Key="HackSurfaceContainerLowColor">#1A1B21</Color>
 					<Color x:Key="HackSurfaceContainerHighColor">#282A2F</Color>
@@ -59,6 +64,8 @@
 					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPressed" Color="#3360CDFF" />
 				</ResourceDictionary>
 				<ResourceDictionary x:Key="Light">
+					<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
+					<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
 					<Color x:Key="HackSurfaceContainerColor">#EEEDF4</Color>
 					<Color x:Key="HackSurfaceContainerLowColor">#F4F3FA</Color>
 					<Color x:Key="HackSurfaceContainerHighColor">#E8E7EF</Color>
@@ -78,24 +85,6 @@
 			<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
 			<FontFamily x:Key="ContentControlThemeFontFamily">ms-appx:///Uno.Fonts.Roboto/Fonts/Roboto-Regular.ttf#Roboto</FontFamily>
 
-			<Style
-				x:Key="CompactTableViewColumnHeaderStyle"
-				BasedOn="{StaticResource DefaultTableViewColumnHeaderStyle}"
-				TargetType="tv:TableViewColumnHeader">
-				<Setter Property="FontSize" Value="12" />
-				<Setter Property="FontWeight" Value="Medium" />
-				<Setter Property="Padding" Value="8,0" />
-			</Style>
-			<Style x:Key="CompactTableViewStyle" BasedOn="{StaticResource DefaultTableViewStyle}" TargetType="tv:TableView">
-				<Setter Property="FontSize" Value="14" />
-				<Setter Property="HeaderRowMinHeight" Value="32" />
-				<Setter Property="HeaderRowHeight" Value="36" />
-				<Setter Property="ctrl:RowSizing.BaseHeight" Value="36" />
-				<Setter Property="ctrl:RowSizing.BaseFontSize" Value="14" />
-				<Setter Property="GridLinesVisibility" Value="None" />
-				<Setter Property="HeaderGridLinesVisibility" Value="None" />
-				<Setter Property="ColumnHeaderStyle" Value="{StaticResource CompactTableViewColumnHeaderStyle}" />
-			</Style>
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="tv:TableView" />
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="ctrl:EntryTableView" />
 

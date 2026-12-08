@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -44,10 +43,25 @@ public sealed partial class HackFileManagerView : Page
 	/// <summary>Folders from the root to the selected one, shown in the breadcrumb bar.</summary>
 	public RangeObservableCollection<TreeData> BreadcrumbPath { get; } = [];
 
-	// TreeView items are built as nodes (DirectoryTreeBuilder); this source stays empty.
-	private readonly ObservableCollection<TreeData> _treeItems = [];
+	private static readonly TableColumnSpec[] LocalChangesCols =
+	[
+		new( "File Name", "EntryNameCellTemplate", 130 ),
+		new( "Status", "ChangesStatusCellTemplate" ),
+		new( "Size", "ChangesSizeCellTemplate", 78 ),
+		new( "Local Date", "EntryLocalDateCellTemplate", 152 ),
+	];
+
+	private static readonly TableColumnSpec[] RemoteChangesCols =
+	[
+		new( "File Name", "EntryNameCellTemplate", 130 ),
+		new( "Status", "ChangesStatusCellTemplate" ),
+		new( "Size", "ChangesSizeCellTemplate", 78 ),
+		new( "Remote Date", "EntryRemoteDateCellTemplate", 152 ),
+	];
+
 	private readonly CancellationTokenSource _leaveCts = new();
 	private readonly IPreviewImageLoader _previewLoader = new PreviewImageLoader();
+	private readonly HashSet<string> _wiredDetailTables = new( StringComparer.Ordinal );
 
 	private CancellationTokenSource? _previewDecodeCts;
 	private PipWindow? _pipWindow;
@@ -57,13 +71,15 @@ public sealed partial class HackFileManagerView : Page
 	private bool _restorePending = true;
 	private int _copyFeedbackVersion;
 	private bool _changesTabWired;
-	private bool _parentsTableWired;
-	private bool _childrenTableWired;
 	private bool _modelEventsWired;
+
+	private TreeView OdooDirectoryTree => FoldersPaneCard.Tree;
 
 	public HackFileManagerView()
 	{
 		InitializeComponent();
+		FoldersPaneCard.Tree.Name = "OdooDirectoryTree";
+		FoldersPaneCard.BreadcrumbTarget = BreadcrumbPath;
 		WireLayoutControls();
 		Loaded += OnLoaded;
 		Unloaded += OnUnloaded;
@@ -109,21 +125,16 @@ public sealed partial class HackFileManagerView : Page
 		KeyDown -= HackFileManagerView_KeyDown;
 		ListTabs.SelectionChanged -= ListTabs_SelectionChanged;
 		if( VersionTabs is not null )
-			VersionTabs.SelectionChanged -= VersionTabs_SelectionChanged;
+		{
+			VersionTabs.TabSelectionChanged -= OnDetailTabSelectionChanged;
+			VersionTabs.TableRealized -= OnDetailTableRealized;
+		}
 
 		DisposeTree();
 		DisposeEntryList();
 		CtsHelper.CancelAndDispose( ref _previewDecodeCts );
 		ReturnPreviewToPage();
-
-		try
-		{
-			_leaveCts.Cancel();
-		}
-		finally
-		{
-			_leaveCts.Dispose();
-		}
+		CtsHelper.CancelAndDispose( _leaveCts );
 
 		SetModelEvents( attach: false );
 		ViewModel.Dispose();
@@ -134,7 +145,6 @@ public sealed partial class HackFileManagerView : Page
 		if( _loaded || _left )
 			return;
 		_loaded = true;
-		OdooDirectoryTree.ItemsSource = _treeItems;
 
 		Action[] startupStages =
 		[
@@ -159,18 +169,12 @@ public sealed partial class HackFileManagerView : Page
 			WireEvents,
 		];
 
-		foreach( Action stage in startupStages )
-		{
-			await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-			if( _left )
-				return;
-			stage();
-		}
+		if( !await PageHelpers.RunPhasedLoadAsync( _leaveCts.Token, () => _left, startupStages ) )
+			return;
 
-		BranchLinesToggleButton.IsChecked = AppComposition.Theme.ShowTreeBranchLines;
+		FoldersPaneCard.SyncThemeBranchLines();
 		if( HackApp.Window?.AppWindow.Presenter is OverlappedPresenter presenter )
 			Anchor.IsChecked = presenter.IsAlwaysOnTop;
-		TreeBranchGuides.RefreshTree( OdooDirectoryTree, showLines: AppComposition.Theme.ShowTreeBranchLines );
 
 		ViewModel.IsTreeLoading = true;
 		var pendingLocate = ViewModel.Activate();
@@ -179,25 +183,19 @@ public sealed partial class HackFileManagerView : Page
 
 	private void InitializeHistoryAndDetailTabs()
 	{
-		ViewModel.IsHistoryTabLoaded = true;
-		EnsureFound( OdooHistory, nameof( OdooHistory ) );
 		AttachColumns();
 
-		// Restore detail tab BEFORE attaching VersionTabs.SelectionChanged.
+		// Restore detail tab BEFORE attaching TabSelectionChanged.
 		if( VersionTabs is not { } versionTabs )
 			return;
-		if( versionTabs.TabItems.OfType<TabViewItem>().FirstOrDefault( t => t.Name == ViewModel.SelectedDetailTab ) is { } keptTab )
+		if( !versionTabs.SelectTabByName( ViewModel.SelectedDetailTab ) )
 		{
-			EnsureDetailTabLoaded( keptTab );
-			versionTabs.SelectedItem = keptTab;
+			versionTabs.EnsureTabLoaded( versionTabs.SelectedTabName ?? PdmConstants.HistoryTab );
+			ViewModel.SelectedDetailTab = versionTabs.SelectedTabName;
 		}
-		else
-		{
-			TabViewItem? initialTab = versionTabs.SelectedItem as TabViewItem;
-			ViewModel.SelectedDetailTab = initialTab?.Name;
-			EnsureDetailTabLoaded( initialTab );
-		}
-		versionTabs.SelectionChanged += VersionTabs_SelectionChanged;
+		versionTabs.TabSelectionChanged += OnDetailTabSelectionChanged;
+		versionTabs.TableRealized += OnDetailTableRealized;
+		WireRealizedDetailTables();
 	}
 
 	private void EnsureFound( object? element, string xamlName )
@@ -254,16 +252,17 @@ public sealed partial class HackFileManagerView : Page
 		SetModelEvents( attach: true );
 
 		OdooDirectoryTree.SelectionChanged += HandleTreeSelectionChanged;
-		OdooDirectoryTree.Expanding += ( _, e ) => OnTreeNodeExpansionChanged( e.Node, true );
-		OdooDirectoryTree.Collapsed += ( _, e ) => OnTreeNodeExpansionChanged( e.Node, false );
 		OdooDirectoryTree.RightTapped += ( _, e ) => HandleTreeRightTapped( e );
 		OdooDirectoryTree.LostFocus += ( _, _ ) => HandleTreeLostFocus();
+		FoldersPaneCard.NodeExpansionChanged += OnTreeNodeExpansionChanged;
+		FoldersPaneCard.AllExpandedChanged += RecordExpandedState;
+		FoldersPaneCard.ItemLoaded += OnTreeViewItemLoaded;
 		OdooDirectoryBreadcrumb.ItemClicked += OdooDirectoryBreadcrumb_ItemClicked;
 
 		OdooEntryList.SelectionChanged += ( _, _ ) => HandleFlatSelectionChanged();
 		OdooEntryList.SelectionBatchCompleted += ( _, _ ) => SyncEntryListSelection();
 		OdooEntryList.Sorting += ( _, e ) => HandleEntrySorting( e );
-		OnRowDoubleTapped( OdooEntryList, OpenSelectedEntries );
+		EntryTableView.OnRowDoubleTapped( OdooEntryList, OpenSelectedEntries );
 		OdooEntryList.ContainerContentChanging += EntryTable_ContainerContentChanging;
 		ListTabs.SelectionChanged += ListTabs_SelectionChanged;
 		EnsureChangesTabWired();
@@ -273,9 +272,7 @@ public sealed partial class HackFileManagerView : Page
 		GroupedEntryList.DoubleTapped += ( _, e ) => HandleGroupedDoubleTapped( e );
 		GroupedEntryList.RightTapped += ( _, e ) => HandleGroupedRightTapped( e );
 
-		WireTableSelection( OdooHistory, SyncHistorySelection );
-		OnRowDoubleTapped( OdooHistory, () => ExecuteIfAllowed( ViewModel.DownloadHistoryWithDependenciesCommand ) );
-		EnsureDetailTablesWired();
+		WireRealizedDetailTables();
 		KeyDown += HackFileManagerView_KeyDown;
 
 		// Keep fallback DoubleTapped on submenu headers while explicit MenuFlyoutItems handle single-click & keyboard.
@@ -338,23 +335,6 @@ public sealed partial class HackFileManagerView : Page
 			ExecuteIfAllowed( ViewModel.OpenSelectedCommand );
 	}
 
-	private static void OnRowDoubleTapped( TableView table, Action action )
-		=> table.DoubleTapped += ( _, e ) =>
-		{
-			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( table ) is not null )
-				action();
-		};
-
-	private static void WireTableSelection( EntryTableView table, Action sync )
-	{
-		table.SelectionChanged += ( _, _ ) =>
-		{
-			if( !table.IsUpdatingSelection )
-				sync();
-		};
-		table.SelectionBatchCompleted += ( _, _ ) => sync();
-	}
-
 	private void ListTabs_SelectionChanged( object sender, SelectionChangedEventArgs e )
 	{
 		bool isChanges = ReferenceEquals( ListTabs.SelectedItem, ChangesTab );
@@ -375,67 +355,53 @@ public sealed partial class HackFileManagerView : Page
 		if( HackChangesList is { } localTable && OdooChangesList is { } remoteTable )
 		{
 			_changesTabWired = true;
+			TableColumns.Populate( localTable, Resources, LocalChangesCols );
+			TableColumns.Populate( remoteTable, Resources, RemoteChangesCols );
 			localTable.ContainerContentChanging += EntryTable_ContainerContentChanging;
 			remoteTable.ContainerContentChanging += EntryTable_ContainerContentChanging;
-			OnRowDoubleTapped( localTable, () => FocusEntryFromChanges( localTable.SelectedItem as EntryRow ) );
-			OnRowDoubleTapped( remoteTable, () => FocusEntryFromChanges( remoteTable.SelectedItem as EntryRow ) );
+			EntryTableView.OnRowDoubleTapped( localTable, () => FocusEntryFromChanges( localTable.SelectedItem as EntryRow ) );
+			EntryTableView.OnRowDoubleTapped( remoteTable, () => FocusEntryFromChanges( remoteTable.SelectedItem as EntryRow ) );
 		}
 	}
 
-	private void EnsureDetailTabLoaded( TabViewItem? tab )
+	private void WireRealizedDetailTables()
 	{
-		switch( tab?.Name )
+		if( VersionTabs is not { } tabs )
+			return;
+		if( tabs.HistoryTable is { } history )
+			OnDetailTableRealized( PdmConstants.HistoryTab, history );
+		if( tabs.ParentsTable is { } parents )
+			OnDetailTableRealized( PdmConstants.ParentTab, parents );
+		if( tabs.ChildrenTable is { } children )
+			OnDetailTableRealized( PdmConstants.ChildTab, children );
+	}
+
+	private void OnDetailTableRealized( string tabName, EntryTableView table )
+	{
+		if( !_wiredDetailTables.Add( tabName ) )
+			return;
+		switch( tabName )
 		{
-			case nameof( HistoryTab ):
-				ViewModel.IsHistoryTabLoaded = true;
-				EnsureFound( OdooHistory, nameof( OdooHistory ) );
+			case PdmConstants.HistoryTab:
+				table.WireSelection( SyncHistorySelection );
+				EntryTableView.OnRowDoubleTapped(
+					table, () => ExecuteIfAllowed( ViewModel.DownloadHistoryWithDependenciesCommand ) );
 				break;
-			case nameof( ParentTab ):
-				ViewModel.IsParentTabLoaded = true;
-				EnsureFound( OdooParents, nameof( OdooParents ) );
+			case PdmConstants.ParentTab:
+				WireRelatedDetailTable<ParentRow>( table, "parent", static r => (r.Version, r.BasePath, r.Name) );
 				break;
-			case nameof( ChildTab ):
-				ViewModel.IsChildTabLoaded = true;
-				EnsureFound( OdooChildren, nameof( OdooChildren ) );
-				break;
-			case nameof( PropertiesTab ):
-				ViewModel.IsPropertiesTabLoaded = true;
-				EnsureFound( OdooPropertiesTable, nameof( OdooPropertiesTable ) );
-				break;
-			case nameof( InfoTab ):
-				ViewModel.IsInfoTabLoaded = true;
-				EnsureFound( OdooInfoTable, nameof( OdooInfoTable ) );
+			case PdmConstants.ChildTab:
+				WireRelatedDetailTable<ChildrenRow>( table, "child", static r => (r.Version, r.BasePath, r.Name) );
 				break;
 		}
-	}
-
-	private void EnsureDetailTablesWired()
-	{
-		WireRelatedDetailTable<ParentRow>(
-			ref _parentsTableWired, ViewModel.IsParentTabLoaded, () => OdooParents, nameof( OdooParents ),
-			"parent", static r => (r.Version, r.BasePath, r.Name) );
-		WireRelatedDetailTable<ChildrenRow>(
-			ref _childrenTableWired, ViewModel.IsChildTabLoaded, () => OdooChildren, nameof( OdooChildren ),
-			"child", static r => (r.Version, r.BasePath, r.Name) );
 	}
 
 	private void WireRelatedDetailTable<TRow>(
-		ref bool wired,
-		bool isLoaded,
-		Func<EntryTableView?> getTable,
-		string name,
+		EntryTableView table,
 		string kind,
 		Func<TRow, (int Version, string? BasePath, string? Name)> extract ) where TRow : class
 	{
-		if( wired )
-			return;
-		if( getTable() is null && isLoaded )
-			_ = FindName( name );
-		if( getTable() is not { } table )
-			return;
-		wired = true;
-
-		WireTableSelection( table, () =>
+		table.WireSelection( () =>
 		{
 			if( ViewModel.IsClearingDetails )
 				return;
@@ -452,7 +418,7 @@ public sealed partial class HackFileManagerView : Page
 				: null;
 			_ = ViewModel.PreviewVersionAsync( version, localPath );
 		} );
-		OnRowDoubleTapped( table, async () =>
+		EntryTableView.OnRowDoubleTapped( table, async () =>
 		{
 			try
 			{
@@ -469,21 +435,18 @@ public sealed partial class HackFileManagerView : Page
 		} );
 	}
 
-	private void VersionTabs_SelectionChanged( object sender, SelectionChangedEventArgs e )
+	private void OnDetailTabSelectionChanged( string? tabName, bool hasAdded )
 	{
-		TabViewItem? selectedTab = VersionTabs.SelectedItem as TabViewItem;
-		ViewModel.SelectedDetailTab = selectedTab?.Name;
-		EnsureDetailTabLoaded( selectedTab );
-		EnsureDetailTablesWired();
-		if( e.AddedItems.Count > 0 && ViewModel.SelectedEntries is [ { } single ] )
+		ViewModel.SelectedDetailTab = tabName;
+		if( hasAdded && ViewModel.SelectedEntries is [ { } single ] )
 			_ = ViewModel.LoadSelectedDetailTabAsync( single );
 	}
 
 	private void SyncHistorySelection()
 	{
-		if( ViewModel.IsClearingDetails || OdooHistory is null )
+		if( ViewModel.IsClearingDetails || VersionTabs?.HistoryTable is not { } history )
 			return;
-		HistoryRow? row = OdooHistory.SelectedItem as HistoryRow;
+		HistoryRow? row = history.SelectedItem as HistoryRow;
 		if( row is null && ViewModel.SelectedHistory is null )
 			return;
 		ViewModel.SelectedHistory = row;
@@ -682,18 +645,17 @@ public sealed partial class HackFileManagerView : Page
 		get
 		{
 			EnsureInspectorLoaded();
-			return HistoryTab!;
+			return VersionTabs!.HistoryTabItem;
 		}
 	}
 
 	internal TabViewItem? LowerTabIndex
 	{
-		get => VersionTabs?.SelectedItem as TabViewItem;
+		get => VersionTabs?.SelectedTabItem;
 		set
 		{
 			EnsureInspectorLoaded();
-			if( VersionTabs is not null )
-				VersionTabs.SelectedItem = value;
+			VersionTabs?.SelectTab( value );
 		}
 	}
 

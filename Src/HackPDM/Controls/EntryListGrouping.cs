@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 
 using HackPDM.Core.Services;
+using HackPDM.FileManager;
 using HackPDM.Infrastructure;
 
 using CommunityToolkit.Mvvm.ComponentModel;

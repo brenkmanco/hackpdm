@@ -537,7 +537,7 @@ public sealed partial class HomeView : Page
 		_searchColumn = null;
 		if( !IsSearchDrawerOpen )
 		{
-			SetGridTracks( MainAndSearchGrid, [ star ], [ star ] );
+			MainAndSearchGrid.SetGridTracks( [ star ], [ star ] );
 			NavFrame.SetGrid( 0, 0 );
 			SearchSplitter.Visibility = Visibility.Collapsed;
 			return;
@@ -549,7 +549,7 @@ public sealed partial class HomeView : Page
 		if( minimal )
 		{
 			DockedSearchDrawer.BorderThickness = new Thickness( 0, 0, 0, 1 );
-			SetGridTracks( MainAndSearchGrid, [ GridLength.Auto, star ], [ star ] );
+			MainAndSearchGrid.SetGridTracks( [ GridLength.Auto, star ], [ star ] );
 			DockedSearchDrawer.SetGrid( 0, 0 );
 			NavFrame.SetGrid( 1, 0 );
 			if( HackApp.Window is { } minWin )
@@ -561,7 +561,8 @@ public sealed partial class HomeView : Page
 		double w = Math.Clamp(
 			UIStorage.WorkspaceLayout.SearchDrawerWidth, MinSearchDrawerWidth, MaxSearchDrawerWidth );
 		DockedSearchDrawer.BorderThickness = onLeft ? new Thickness( 0, 0, 1, 0 ) : new Thickness( 1, 0, 0, 0 );
-		SetGridTracks( MainAndSearchGrid, [ star ],
+		MainAndSearchGrid.SetGridTracks(
+			[ star ],
 			onLeft ? [ new GridLength( w ), GridLength.Auto, star ] : [ star, GridLength.Auto, new GridLength( w ) ] );
 		_searchColumn = MainAndSearchGrid.ColumnDefinitions[ onLeft ? 0 : 2 ];
 		DockedSearchDrawer.SetGrid( 0, onLeft ? 0 : 2 );
@@ -577,16 +578,6 @@ public sealed partial class HomeView : Page
 		header.Visibility = fullVis;
 		splitter.Visibility = fullVis;
 		miniActions.Visibility = minimal.ToVisibility();
-	}
-
-	private static void SetGridTracks( Grid grid, ReadOnlySpan<GridLength> rows, ReadOnlySpan<GridLength> cols )
-	{
-		grid.RowDefinitions.Clear();
-		grid.ColumnDefinitions.Clear();
-		foreach( GridLength h in rows )
-			grid.RowDefinitions.Add( new RowDefinition { Height = h } );
-		foreach( GridLength w in cols )
-			grid.ColumnDefinitions.Add( new ColumnDefinition { Width = w } );
 	}
 
 	private void SearchSplitter_DragDelta( double delta )

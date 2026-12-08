@@ -19,7 +19,7 @@ using Microsoft.UI.Xaml.Data;
 namespace HackPDM.Settings;
 
 [Bindable]
-public sealed partial class OdooSettingsViewModel : SettingsViewModelBase
+public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 {
 	private const string LogCategory = "OdooSettings";
 
@@ -94,18 +94,13 @@ public sealed partial class OdooSettingsViewModel : SettingsViewModelBase
 				return;
 
 			_credentialsLoadSucceeded = true;
-			_loadingCredentials = true;
-			try
+			UiGuards.RunSuppressed( ref _loadingCredentials, () =>
 			{
 				if( !_userDirty && string.IsNullOrEmpty( OdooUser ) )
 					OdooUser = user;
 				if( !_passDirty && string.IsNullOrEmpty( OdooPass ) )
 					OdooPass = pass;
-			}
-			finally
-			{
-				_loadingCredentials = false;
-			}
+			} );
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{

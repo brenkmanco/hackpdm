@@ -49,7 +49,6 @@ public sealed partial class HackFileManagerView
 	private int _totalTreeFolderCount;
 	private bool _isFilteringTree;
 	private bool _suppressFilterTextChanged;
-	private TreeData? _selectedTreeData;
 	private TreeViewNode? _loadingNode;
 	private string? _loadingTreePath;
 	private int? _loadingDirectoryId;
@@ -208,12 +207,7 @@ public sealed partial class HackFileManagerView
 	private void SelectDirectory( TreeViewNode? node )
 	{
 		LastSelectedNode = node;
-		if( _selectedTreeData is not null && !ReferenceEquals( _selectedTreeData.Node, node ) )
-			_selectedTreeData.IsSelectedInTree = false;
-		_selectedTreeData = node?.LinkedData;
-		if( _selectedTreeData is not null )
-			_selectedTreeData.IsSelectedInTree = true;
-
+		FoldersPaneCard.SyncSelection( node );
 		ViewModel.SelectedDirectory = node?.LinkedData is { } data
 			? new DirectoryRef(
 				data.Name ?? string.Empty,
@@ -221,10 +215,7 @@ public sealed partial class HackFileManagerView
 				data.FullPath ?? data.Name ?? string.Empty,
 				data.Origin == FolderOriginKind.RemoteOnly )
 			: null;
-		node?.UpdateBreadCrumbCollection( BreadcrumbPath );
 		UpdateBreadcrumbBarControls( node );
-		TreeBranchGuides.RefreshTree(
-			OdooDirectoryTree, showLines: AppComposition.Theme.ShowTreeBranchLines, selectedNode: node, updateSelection: true );
 	}
 
 	private void UpdateBreadcrumbBarControls( TreeViewNode? node )
@@ -265,8 +256,6 @@ public sealed partial class HackFileManagerView
 	{
 		if( !_isFilteringTree )
 			ViewModel.SetExpanded( node?.LinkedData.FullPath, expanded );
-		node?.LinkedData.NotifyBranchChanged();
-		TreeBranchGuides.RefreshTree( OdooDirectoryTree, selectedNode: OdooDirectoryTree.SelectedNode, updateSelection: true );
 	}
 
 	private void RecordExpandedState()
@@ -284,22 +273,7 @@ public sealed partial class HackFileManagerView
 			RecordExpandedRecursive( child );
 	}
 
-	private void OnThemeChanged()
-	{
-		bool show = AppComposition.Theme.ShowTreeBranchLines;
-		if( BranchLinesToggleButton.IsChecked != show )
-			BranchLinesToggleButton.IsChecked = show;
-		TreeBranchGuides.RefreshTree( OdooDirectoryTree, showLines: show, selectedNode: LastSelectedNode, updateSelection: true );
-	}
-
-	private void BranchLinesToggle_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SaveShowLines( OdooDirectoryTree, BranchLinesToggleButton.IsChecked == true, LastSelectedNode );
-
-	private void ExpandAllFolders_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SetAllExpanded( OdooDirectoryTree, true, LastSelectedNode, RecordExpandedState );
-
-	private void CollapseAllFolders_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SetAllExpanded( OdooDirectoryTree, false, LastSelectedNode, RecordExpandedState );
+	private void OnThemeChanged() => FoldersPaneCard.SyncThemeBranchLines();
 
 	private void NavigateUp_Click( object sender, RoutedEventArgs e )
 	{
@@ -313,10 +287,8 @@ public sealed partial class HackFileManagerView
 			JumpToTreeNode( node );
 	}
 
-	private void TreeViewItem_Loaded( object sender, RoutedEventArgs e )
+	private void OnTreeViewItemLoaded( TreeViewItem item )
 	{
-		if( sender is not TreeViewItem item )
-			return;
 		RowSizing.SetBaseFontSize( item, Math.Clamp( UIStorage.ColumnsInfo.FontSize, 10, 14 ) );
 		if( item.Content is Panel panel )
 			RemoveFolderBadges( panel );
@@ -487,15 +459,9 @@ public sealed partial class HackFileManagerView
 
 			if( !string.IsNullOrEmpty( FolderFilterBox.Text ) || _isFilteringTree )
 			{
-				_suppressFilterTextChanged = true;
-				try
-				{
-					ClearFilterButton_Click( ClearFilterButton, new RoutedEventArgs() );
-				}
-				finally
-				{
-					_suppressFilterTextChanged = false;
-				}
+				UiGuards.RunSuppressed(
+					ref _suppressFilterTextChanged,
+					() => ClearFilterButton_Click( ClearFilterButton, new RoutedEventArgs() ) );
 				_treeFilterTask = RebuildDisplayedTreeAsync( string.Empty, debounceMs: 0 );
 			}
 

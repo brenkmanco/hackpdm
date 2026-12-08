@@ -6,29 +6,12 @@
 	xmlns:controls="using:HackPDM.Controls"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:rep="using:HackPDM.Core.Services"
-	xmlns:tv="using:WinUI.TableView"
 	Background="{ThemeResource BackgroundBrush}"
 	mc:Ignorable="d">
 	<Page.Resources>
 		<Style x:Key="StatusFilterComboStyle" BasedOn="{StaticResource HackOutlinedComboBoxStyle}" TargetType="ComboBox">
 			<Setter Property="MinWidth" Value="136" />
 		</Style>
-		<DataTemplate x:Key="StatusTimeCell" x:DataType="rep:BasicStatusMessage">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind TimestampText}" />
-		</DataTemplate>
-		<DataTemplate x:Key="StatusLevelCell" x:DataType="rep:BasicStatusMessage">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Status}" />
-		</DataTemplate>
-		<DataTemplate x:Key="StatusAreaCell" x:DataType="rep:BasicStatusMessage">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Category}" />
-		</DataTemplate>
-		<DataTemplate x:Key="StatusMessageCell" x:DataType="rep:BasicStatusMessage">
-			<TextBlock
-				Style="{StaticResource EntryCellTextBlockStyle}"
-				Text="{x:Bind Message}"
-				ToolTipService.ToolTip="{x:Bind Message}" />
-		</DataTemplate>
 	</Page.Resources>
 
 	<Grid Margin="16" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12">
@@ -37,7 +20,6 @@
 		<Border
 			Grid.Row="0"
 			Padding="16,12"
-			CornerRadius="{StaticResource HackPanelCornerRadius}"
 			Style="{StaticResource HackPaneTintedStyle}">
 			<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
 				<StackPanel VerticalAlignment="Center" Spacing="2">
@@ -112,7 +94,6 @@
 			<!--  Sign-in progress  -->
 			<Border
 				Padding="16,12"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
 				Style="{StaticResource HackPaneTintedStyle}"
 				Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}">
 				<StackPanel Spacing="8">
@@ -134,11 +115,7 @@
 		</StackPanel>
 
 		<!--  Status messages pane  -->
-		<Border
-			Grid.Row="2"
-			BorderThickness="{StaticResource HackPanelBorderThickness}"
-			CornerRadius="{StaticResource HackPanelCornerRadius}"
-			Style="{StaticResource HackPaneOutlinedStyle}">
+		<Border Grid.Row="2" Style="{StaticResource HackPaneOutlinedStyle}">
 			<Grid RowDefinitions="Auto,*,Auto">
 				<Grid
 					Grid.Row="0"
@@ -186,38 +163,9 @@
 					<controls:EntryTableView
 						x:Name="ProfileManStatusList"
 						x:Load="{x:Bind IsStatusTableLoaded, Mode=OneWay}"
-						AutoGenerateColumns="False"
-						BorderThickness="0"
-						IsReadOnly="True"
 						ItemsSource="{x:Bind ViewModel.FilteredStatus, Mode=OneWay}"
-						SelectionBatchCompleted="ProfileManStatusList_SelectionBatchCompleted"
-						SelectionChanged="ProfileManStatusList_SelectionChanged"
-						SelectionMode="Single"
-						SelectionUnit="Row"
-						ShowDragRectangle="False">
-						<tv:TableView.Columns>
-							<tv:TableViewTemplateColumn
-								Width="86"
-								CellTemplate="{StaticResource StatusTimeCell}"
-								Header="Time"
-								SortMemberPath="TimestampText" />
-							<tv:TableViewTemplateColumn
-								Width="92"
-								CellTemplate="{StaticResource StatusLevelCell}"
-								Header="Level"
-								SortMemberPath="Status" />
-							<tv:TableViewTemplateColumn
-								Width="118"
-								CellTemplate="{StaticResource StatusAreaCell}"
-								Header="Area"
-								SortMemberPath="Category" />
-							<tv:TableViewTemplateColumn
-								Width="*"
-								CellTemplate="{StaticResource StatusMessageCell}"
-								Header="Message"
-								SortMemberPath="Message" />
-						</tv:TableView.Columns>
-					</controls:EntryTableView>
+						Loaded="ProfileManStatusList_Loaded"
+						Style="{StaticResource HackReadOnlyEntryTableStyle}" />
 					<StackPanel
 						Padding="20"
 						HorizontalAlignment="Center"

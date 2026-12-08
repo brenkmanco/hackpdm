@@ -7,6 +7,7 @@ using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
 
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -16,7 +17,7 @@ using Microsoft.UI.Xaml.Data;
 namespace HackPDM.Settings;
 
 [Bindable]
-public sealed partial class HackSettingsViewModel : SettingsViewModelBase
+public sealed partial class HackSettingsViewModel : OperationLockedViewModelBase
 {
 	private const string LogCategory = "HackSettings";
 

@@ -34,7 +34,7 @@ public sealed partial class PipWindow : Window
 #endif
 		try
 		{
-			WindowHelper.TrackWindow( this, WindowHelper.Presets.PipWindow );
+			WindowStateTracker.TrackWindow( this, WindowHelper.Presets.PipWindow );
 			WindowPreset preset = WindowHelper.Preset( WindowHelper.Presets.PipWindow );
 			WindowHelper.ApplyPreset( this, preset with
 			{
