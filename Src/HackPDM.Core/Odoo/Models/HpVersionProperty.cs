@@ -30,7 +30,8 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 
 	public PropertyType GetValueType()
 	{
-		if( prop_id?.id is int propId && OdooDefaults.Instance?.IdToProp.TryGetValue( propId, out HpProperty? prop ) is true )
+		if( prop_id?.id is int propId
+			&& OdooDefaults.Instance?.Lookups.IdToProp.TryGetValue( propId, out HpProperty? prop ) is true )
 		{
 			PropertyType? declared = prop.prop_type switch
 			{
@@ -67,9 +68,10 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 		int versionId,
 		Many2One? commitId )
 	{
+		OdooLookupCache lookups = OdooDefaults.Instance.Lookups;
 		HpProperty? known = null;
-		bool isKnown = OdooDefaults.Instance.ExtToProp?.TryGetValue( name, out known ) ?? false;
-		if( !isKnown && OdooDefaults.Instance.RestrictProperties is not false )
+		bool isKnown = lookups.ExtToProp?.TryGetValue( name, out known ) ?? false;
+		if( !isKnown && lookups.RestrictProperties is not false )
 			return null;
 
 		HpVersionProperty property = new()

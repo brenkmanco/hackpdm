@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
+using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 
 namespace HackPDM.Core.Configuration;
@@ -88,7 +89,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	public JsonFileSettingsProvider( string filePath )
 	{
 		FilePath = filePath;
-		_canonicalPath = GetCanonicalPath( filePath );
+		_canonicalPath = PwaPaths.TryFullPath( filePath );
 		_syncState = FileSyncStates.GetOrAdd( _canonicalPath, static _ => new FileSyncState() );
 		_syncState.Gate.Wait();
 		try
@@ -332,10 +333,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			if( doc.RootElement.ValueKind != JsonValueKind.Object )
 				throw new JsonException( $"Expected JSON object root, found {doc.RootElement.ValueKind}." );
 
-			Dictionary<string, JsonElement> parsed = new( StringComparer.Ordinal );
-			foreach( JsonProperty prop in doc.RootElement.EnumerateObject() )
-				parsed[ prop.Name ] = prop.Value.Clone();
-			return ( parsed, null, false );
+			return ( OdooTransport.CloneObjectProperties( doc.RootElement ), null, false );
 		}
 		catch( JsonException e )
 		{
@@ -363,18 +361,6 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			writer.WriteEndObject();
 		}
 		return ( _stateVersion, memory.ToArray() );
-	}
-
-	private static string GetCanonicalPath( string filePath )
-	{
-		try
-		{
-			return Path.GetFullPath( filePath );
-		}
-		catch
-		{
-			return filePath;
-		}
 	}
 
 	private static Mutex? TryAcquireCrossProcessMutex( string canonicalPath, out bool owned, out Exception? timeoutError )

@@ -1,4 +1,5 @@
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Queries;
@@ -81,11 +82,8 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 
 		if( remoteIds.Count > 0 )
 		{
-			ParallelOptions options = new()
-			{
-				MaxDegreeOfParallelism = remoteIds.Count == 1 ? 1 : VersionFileService.RpcParallelism,
-				CancellationToken = token,
-			};
+			ParallelOptions options = AsyncHelper.ParallelOptions(
+				remoteIds.Count == 1 ? 1 : OdooRpc.ChunkParallelism, token );
 			await Parallel.ForEachAsync(
 				remoteIds, options, async ( id, ct ) => await OpenLatestRemoteAsync( id, ct ).ConfigureAwait( false ) )
 				.ConfigureAwait( false );
@@ -226,7 +224,7 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 	{
 		using IDisposable? operationLease = operationLock?.AcquireOrThrow( "Move Version" );
 		if( !LocalFileWriter.IsSingleSafeFileName( version.name )
-			|| ( version.windows_complete_name is { Length: > 0 } full && PwaPaths.ToAbsolute( full ) is null )
+			|| VersionFileService.HasUnsafeServerPath( version )
 			|| ( !plan.ToTemp && ResolveWorkingDirectory( version ) is null ) )
 			return;
 
@@ -246,20 +244,16 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 
 		TryIo( $"move '{plan.From.FullName}' to '{destinationDir}'", () =>
 		{
-			if( !LocalFileWriter.IsSingleSafeFileName( plan.From.Name )
-				|| string.IsNullOrWhiteSpace( destinationDir )
+			string target = !string.IsNullOrWhiteSpace( destinationDir ) && LocalFileWriter.IsSingleSafeFileName( plan.From.Name )
+				? Path.Combine( destinationDir, plan.From.Name )
+				: "";
+			if( target.Length == 0
 				|| !IsSafePathInRoot( plan.From.FullName, allowedSourceRoot, allowRoot: false )
-				|| !IsSafePathInRoot( destinationDir, allowedDestRoot, allowRoot: true ) )
+				|| !IsSafePathInRoot( destinationDir, allowedDestRoot, allowRoot: true )
+				|| !IsSafePathInRoot( target, allowedDestRoot, allowRoot: false ) )
 			{
 				HackLogger.Warn( nameof( EntryFileService ),
 					$"Refused moving '{plan.From.FullName}' to unsafe or symlinked destination '{destinationDir}'" );
-				return;
-			}
-			string target = Path.Combine( destinationDir, plan.From.Name );
-			if( !IsSafePathInRoot( target, allowedDestRoot, allowRoot: false ) )
-			{
-				HackLogger.Warn( nameof( EntryFileService ),
-					$"Refused moving '{plan.From.FullName}' outside allowed root '{allowedDestRoot}'" );
 				return;
 			}
 			if( !Directory.Exists( destinationDir ) && !Directory.CreateDirectory( destinationDir ).Exists )

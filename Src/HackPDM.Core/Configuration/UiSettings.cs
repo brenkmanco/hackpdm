@@ -121,11 +121,8 @@ public sealed class ArgbColorJsonConverter : JsonConverter<ArgbColor>
 		if( reader.TokenType == JsonTokenType.String )
 		{
 			string? raw = reader.GetString();
-			if( ArgbColor.TryParse( raw, out ArgbColor parsed ) )
-				return parsed;
-			if( ColorNames.TryParse( raw, out uint argb ) )
-				return ArgbColor.FromPacked( argb );
-			return default;
+			return ArgbColor.TryParse( raw, out ArgbColor parsed ) ? parsed
+				: ColorNames.TryParse( raw, out uint argb ) ? ArgbColor.FromPacked( argb ) : default;
 		}
 
 		if( reader.TokenType == JsonTokenType.StartObject )
@@ -425,20 +422,21 @@ public sealed class WorkspaceLayoutSettings
 	{
 		switch( preset )
 		{
-			case WorkspaceLayoutPreset.Balanced:
-				( ShowFoldersPane, FoldersDock, FoldersPaneWidth ) = ( true, FolderDockSide.Left, 278 );
-				( ShowDetailsPane, DetailsDock, DetailsPaneHeight ) = ( true, DetailsDockPosition.Bottom, 250 );
-				( ShowPreviewPane, PreviewPlacement, PreviewPaneSize ) = ( true, PreviewDockPlacement.AfterDetails, 264 );
+			case WorkspaceLayoutPreset.Balanced or WorkspaceLayoutPreset.RightSidebar:
+				ShowFoldersPane = true;
+				FoldersDock = preset == WorkspaceLayoutPreset.RightSidebar ? FolderDockSide.Right : FolderDockSide.Left;
+				FoldersPaneWidth = 278;
+				ShowDetailsPane = true;
+				DetailsDock = DetailsDockPosition.Bottom;
+				DetailsPaneHeight = 250;
+				ShowPreviewPane = true;
+				PreviewPlacement = PreviewDockPlacement.AfterDetails;
+				PreviewPaneSize = 264;
 				break;
 			case WorkspaceLayoutPreset.RightInspector:
 				( ShowFoldersPane, FoldersDock, FoldersPaneWidth ) = ( true, FolderDockSide.Left, 256 );
 				( ShowDetailsPane, DetailsDock, DetailsRightWidth ) = ( true, DetailsDockPosition.Right, 460 );
 				( ShowPreviewPane, PreviewPlacement, PreviewPaneSize ) = ( true, PreviewDockPlacement.BeforeDetails, 220 );
-				break;
-			case WorkspaceLayoutPreset.RightSidebar:
-				( ShowFoldersPane, FoldersDock, FoldersPaneWidth ) = ( true, FolderDockSide.Right, 278 );
-				( ShowDetailsPane, DetailsDock, DetailsPaneHeight ) = ( true, DetailsDockPosition.Bottom, 250 );
-				( ShowPreviewPane, PreviewPlacement, PreviewPaneSize ) = ( true, PreviewDockPlacement.AfterDetails, 264 );
 				break;
 			case WorkspaceLayoutPreset.FocusEntries:
 				ShowFoldersPane = false;

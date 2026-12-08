@@ -281,7 +281,7 @@ public sealed class PdmWorkflowService(
 	{
 		reporter.Log( StatusMessage.PROCESSING, "checking entries and dependencies" );
 		var (hackFiles, brokenDeps) = await DependencyScanner.CollectEntryFilesAsync(
-			entries as EntryRow[] ?? [ .. entries ], OdooDefaults.Instance.RestrictTypes is true, token )
+			entries as EntryRow[] ?? [ .. entries ], OdooDefaults.Instance.Lookups.RestrictTypes is true, token )
 			.ConfigureAwait( false );
 		if( brokenDeps is { Count: > 0 } )
 		{
@@ -375,7 +375,7 @@ public sealed class PdmWorkflowService(
 		IReadOnlyList<int> versionIds, CancellationToken externalToken = default )
 	{
 		externalToken.ThrowIfCancellationRequested();
-		int[] requestedIds = versionIds is null ? [] : [ .. versionIds.Where( static id => id > 0 ).Distinct() ];
+		int[] requestedIds = DownloadCheckpointTracker.PositiveIds( versionIds );
 		if( !HasItemsOrThrowIfLocked( requestedIds, "Download Versions" ) )
 			return [];
 

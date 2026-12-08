@@ -26,7 +26,6 @@ public static class OpCommit
 		List<SwFileReader.SwProperty>? Properties, string? Error );
 
 	public static string[] DirectorySegments( HackFile hack ) => PwaPaths.DirectorySegments( hack );
-	public static bool IsFilteredName( string? name ) => EntryStatusResolver.IsFilteredName( name );
 
 	public static async Task<HpDirectory?> CreateDirectoriesAsync( HackFile? hack, CancellationToken token = default )
 	{
@@ -66,7 +65,7 @@ public static class OpCommit
 			[ .. localOnly.Select( static f => ( f, false ) ), .. remoteExisting.Select( static f => ( f, true ) ) ];
 		try
 		{
-			HpPDMCommit commit = new() { node_by = OdooDefaults.Instance.MyNode?.id };
+			HpPDMCommit commit = new() { node_by = OdooDefaults.Instance.Lookups.MyNode?.id };
 			await context.RunScopedAsync( () => commit.CreateCommitAsync( context.Token ) ).ConfigureAwait( false );
 
 			context.Reporter.SetTotal( staged.Length );
@@ -112,12 +111,13 @@ public static class OpCommit
 	{
 		List<(HackFile Hack, string FilePath, string ServerName)> allowed = [];
 		OdooDefaults defaults = OdooDefaults.Instance;
-		bool restrictTypes = defaults.RestrictTypes is true;
+		OdooLookupCache lookups = defaults.Lookups;
+		bool restrictTypes = lookups.RestrictTypes is true;
 
 		foreach( HackFile hack in hackFiles )
 		{
 			token.ThrowIfCancellationRequested();
-			if( restrictTypes && ( hack.TypeExt is not { Length: > 0 } ext || !defaults.ExtToType.ContainsKey( ext ) ) )
+			if( restrictTypes && ( hack.TypeExt is not { Length: > 0 } ext || !lookups.ExtToType.ContainsKey( ext ) ) )
 			{
 				log?.Invoke( StatusMessage.SKIP, $"not a file type the vault accepts, not committed: {hack.Name}" );
 				continue;
@@ -135,7 +135,7 @@ public static class OpCommit
 			.Select( static e => e.latest_version_id!.id!.Value )
 			.Distinct() ];
 		Dictionary<int, HpVersion> versionsById = await QueryDependencies.FetchVersionsMapAsync(
-			latestIds, ChecksumOnlyFields, VersionChunkSize, pause, VersionFileService.RpcParallelism,
+			latestIds, ChecksumOnlyFields, VersionChunkSize, pause, OdooRpc.ChunkParallelism,
 			"Could not look up latest version checksums", token ).ConfigureAwait( false );
 
 		List<HackFile> localOnly = [];
@@ -193,16 +193,20 @@ public static class OpCommit
 		Dictionary<string, HpDirectory>? directoryCache, IReadOnlyDictionary<string, HpEntry>? remoteEntryCache,
 		bool clearOnFailure, CancellationToken token, OperationPauseController? pause = null )
 	{
+		async Task<bool> FailStageAsync( string message )
+		{
+			if( clearOnFailure )
+				await commit.ServerClear().ConfigureAwait( false );
+			log?.Invoke( StatusMessage.ERROR, message );
+			return false;
+		}
+
 		if( hack is null )
 			return false;
 		if( hack.FullPath is null || !File.Exists( hack.FullPath ) )
-		{
-			log?.Invoke( StatusMessage.ERROR,
-				$"{hack.Name}: the file is no longer there ({hack.FullPath}); nothing was committed" );
-			if( clearOnFailure )
-				await commit.ServerClear().ConfigureAwait( false );
-			return false;
-		}
+			return await FailStageAsync(
+				$"{hack.Name}: the file is no longer there ({hack.FullPath}); nothing was committed" )
+				.ConfigureAwait( false );
 
 		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 		SwCommitMetadata swMeta = ReadSwCommitMetadata( hack );
@@ -213,20 +217,20 @@ public static class OpCommit
 			var (entry, entryStaged) = await ResolveAndStageEntryAsync(
 				hack, commit, inOdoo, directoryCache, remoteEntryCache, token, pause ).ConfigureAwait( false );
 			if( entry.returnType is EntryReturnType.Failed )
-			{
-				if( clearOnFailure )
-					await commit.ServerClear().ConfigureAwait( false );
-				log?.Invoke( StatusMessage.ERROR, $"Error creating entry {entry.name}. Rolling back records..." );
-				return false;
-			}
+				return await FailStageAsync( $"Error creating entry {entry.name}. Rolling back records..." )
+					.ConfigureAwait( false );
 
 			log?.Invoke( StatusMessage.PROCESSING, $"Staging {hack.Name}..." );
 			string? stageError = null;
 			byte[]? preview = swMeta.HasPreview ? swMeta.Preview : null;
-			HpVersion? prepared = entry.returnType is EntryReturnType.GotExisting
-				? OpCommitStaging.PrepareVersion( hack, entry, commit.id ?? 0, preview, swMeta.HasPreview )
-				: entry.returnType is EntryReturnType.Staged && entryStaged is not null
-					? OpCommitStaging.PrepareVersion( hack, entryStaged, preview, swMeta.HasPreview ) : null;
+			HpVersion? prepared = entry.returnType switch
+			{
+				EntryReturnType.GotExisting =>
+					OpCommitStaging.PrepareVersion( hack, entry, commit.id ?? 0, preview, swMeta.HasPreview ),
+				EntryReturnType.Staged when entryStaged is not null =>
+					OpCommitStaging.PrepareVersion( hack, entryStaged, preview, swMeta.HasPreview ),
+				_ => null,
+			};
 			HpRecordStaged? versionStaged = await OpCommitStaging.StageVersionAsync(
 				prepared, entry.returnType is EntryReturnType.GotExisting,
 				e => stageError = e, onBytesUploaded, token, pause ).ConfigureAwait( false );
@@ -258,13 +262,14 @@ public static class OpCommit
 		}
 		catch( Exception e )
 		{
-			if( clearOnFailure )
-				await commit.ServerClear().ConfigureAwait( false );
 			if( e is OperationCanceledException )
+			{
+				if( clearOnFailure )
+					await commit.ServerClear().ConfigureAwait( false );
 				throw;
+			}
 			HackLogger.Error( "PdmCommit", $"Staging failed for commit {commit.id}: {e.Message}", e );
-			log?.Invoke( StatusMessage.ERROR, e.Message );
-			return false;
+			return await FailStageAsync( e.Message ).ConfigureAwait( false );
 		}
 	}
 
@@ -293,54 +298,44 @@ public static class OpCommit
 			context.Log( status, message );
 		}
 
-		context.Reporter.BeginUploadTransfer();
 		int stageFailed = 0;
+		using DisposeAction _ = context.TrackTransfer( upload: true );
+		using CancellationTokenSource batchCts = CancellationTokenSource.CreateLinkedTokenSource( context.Token );
 		try
 		{
-			using CancellationTokenSource batchCts = CancellationTokenSource.CreateLinkedTokenSource( context.Token );
-			try
+			ParallelOptions parallelOptions = AsyncHelper.ParallelOptions(
+				staged.Length == 1 ? 1 : OdooRpc.ChunkParallelism, batchCts.Token );
+			await Parallel.ForEachAsync( staged, parallelOptions, async ( item, ct ) =>
 			{
-				ParallelOptions parallelOptions = new()
+				await OperationPauseController.WaitIfPausedAsync( context.Pause, ct ).ConfigureAwait( false );
+				bool ok = await CommitRecordInternalAsync(
+					item.File, commit, item.InOdoo, LogWithStageError,
+					() => context.Reporter.Advance( 1 ), bytes => context.Reporter.AddUploadedBytes( bytes ),
+					directoryCache, remoteByServerName, clearOnFailure: false, ct, context.Pause )
+					.ConfigureAwait( false );
+				if( !ok )
 				{
-					MaxDegreeOfParallelism = staged.Length == 1 ? 1 : OdooRpc.ChunkParallelism,
-					CancellationToken = batchCts.Token,
-				};
-				await Parallel.ForEachAsync( staged, parallelOptions, async ( item, ct ) =>
-				{
-					await OperationPauseController.WaitIfPausedAsync( context.Pause, ct ).ConfigureAwait( false );
-					bool ok = await CommitRecordInternalAsync(
-						item.File, commit, item.InOdoo, LogWithStageError,
-						() => context.Reporter.Advance( 1 ), bytes => context.Reporter.AddUploadedBytes( bytes ),
-						directoryCache, remoteByServerName, clearOnFailure: false, ct, context.Pause )
-						.ConfigureAwait( false );
-					if( !ok )
-					{
-						Interlocked.Exchange( ref stageFailed, 1 );
-						batchCts.Cancel();
-					}
-				} ).ConfigureAwait( false );
-			}
-			catch( OperationCanceledException ) when(
-				!context.Token.IsCancellationRequested && Volatile.Read( ref stageFailed ) != 0 )
-			{
-			}
-			catch( OperationCanceledException )
-			{
-				await commit.ServerClear().ConfigureAwait( false );
-				throw;
-			}
-
-			if( Volatile.Read( ref stageFailed ) != 0 )
-			{
-				await commit.ServerClear( context.Token ).ConfigureAwait( false );
-				return $"Commit failed: {Volatile.Read( ref lastStageError ) ?? "staging failed; changes rolled back."}";
-			}
-			return null;
+					Interlocked.Exchange( ref stageFailed, 1 );
+					batchCts.Cancel();
+				}
+			} ).ConfigureAwait( false );
 		}
-		finally
+		catch( OperationCanceledException ) when(
+			!context.Token.IsCancellationRequested && Volatile.Read( ref stageFailed ) != 0 )
 		{
-			context.Reporter.EndUploadTransfer();
 		}
+		catch( OperationCanceledException )
+		{
+			await commit.ServerClear().ConfigureAwait( false );
+			throw;
+		}
+
+		if( Volatile.Read( ref stageFailed ) != 0 )
+		{
+			await commit.ServerClear( context.Token ).ConfigureAwait( false );
+			return $"Commit failed: {Volatile.Read( ref lastStageError ) ?? "staging failed; changes rolled back."}";
+		}
+		return null;
 	}
 
 	private static async Task FinalizeCommittedFilesAsync(
@@ -376,19 +371,15 @@ public static class OpCommit
 	{
 		List<string> distinctNames =
 			[ .. allowed.Select( static a => a.ServerName ).Distinct( StringComparer.OrdinalIgnoreCase ) ];
-		HpEntry[]?[] pages = await OdooRpc.FetchChunksAsync(
-			distinctNames, LookupChunkSize, pause,
-			async ( chunk, ct ) =>
-			{
-				Result<HpEntry[]> batch = await Repository<HpEntry>.SearchReadAsync(
-					QueryDependencies.BuildILikeOrDomain( nameof( HpEntry.windows_complete_name ), chunk ),
-					FieldSelection.Only( EntryLookupFields ), token: ct ).ConfigureAwait( false );
-				return batch.Ok ? batch.Value
-					: throw new OdooException( $"Could not look up existing remote entries: {batch.Error}" );
-			}, token, VersionFileService.RpcParallelism ).ConfigureAwait( false );
+		HpEntry[] foundEntries = await Repository<HpEntry>.SearchReadChunksOrThrowAsync(
+			distinctNames, LookupChunkSize,
+			static chunk => QueryDependencies.BuildILikeOrDomain( nameof( HpEntry.windows_complete_name ), chunk ),
+			FieldSelection.Only( EntryLookupFields ),
+			"Could not look up existing remote entries",
+			pause: pause, parallelism: OdooRpc.ChunkParallelism, token: token ).ConfigureAwait( false );
 
 		Dictionary<string, HpEntry> map = new( StringComparer.OrdinalIgnoreCase );
-		foreach( HpEntry found in OdooRpc.Flatten( pages ) )
+		foreach( HpEntry found in foundEntries )
 		{
 			if( found.id is not null and not 0 && found.windows_complete_name is { Length: > 0 } wcn
 				&& ( !map.TryGetValue( wcn, out HpEntry? existing )
@@ -462,28 +453,14 @@ public static class OpCommit
 
 	private static SwCommitMetadata ReadSwCommitMetadata( HackFile hack )
 	{
-		if( hack.FullPath is null || !SwDocumentTypes.IsSolidWorks( hack.FullPath ) || SolidWorksUtil.DocMgr is not SwFileReader )
+		if( hack.FullPath is null || SolidWorksUtil.DocMgr is not SwFileReader
+			|| SwFileReader.OpenStore( hack.FullPath, noInterrupt: true ) is not { } opened )
 			return default;
-
-		SwStreamStore opened;
 		try
 		{
-			opened = SwStreamStore.Open( hack.FullPath );
-			if( opened.Format == SwStreamStore.ContainerFormat.Unknown )
-				return default;
-		}
-		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or InvalidDataException )
-		{
-			HackLogger.Debug( "PdmCommit", $"Could not pre-open SolidWorks store for '{hack.FullPath}': {ex.Message}", ex );
-			return default;
-		}
-
-		try
-		{
-			List<string[]> deps = [ .. SwFileReader.GetReferences( opened, Path.GetFileName( hack.FullPath ) )
-				.Select( static p => new[] { SwReferenceResolver.FileName( p ), p } ) ];
 			return new SwCommitMetadata(
-				SwFileReader.GetPreviewPng( opened ), HasPreview: true, deps,
+				SwFileReader.GetPreviewPng( opened ), HasPreview: true,
+				SwFileReader.FormatDependencyPairs( opened, hack.FullPath ),
 				SwFileReader.ReadProperties( opened ), Error: null );
 		}
 		catch( Exception ex )

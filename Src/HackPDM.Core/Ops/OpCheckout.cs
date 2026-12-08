@@ -2,6 +2,7 @@ using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Queries;
+using HackPDM.Core.Services;
 
 namespace HackPDM.Core.Ops;
 
@@ -85,11 +86,8 @@ public static class OpCheckout
 		{
 			if( entry.CanCheckOut() )
 				eligible.Add( entry );
-			else if( entry.deleted is true )
-				log?.Invoke( StatusMessage.ERROR, $"Cannot check out {entry.name}: it is deleted" );
-			else if( entry.checkout_user?.id is int holder and not 0 && holder != me )
-				log?.Invoke( StatusMessage.ERROR,
-					$"Cannot check out {entry.name}: it is checked out to {entry.checkout_user.name ?? $"user {holder}"}" );
+			else if( CheckOutBlockedReason( entry, me, includeSelf: false ) is { } reason )
+				log?.Invoke( StatusMessage.ERROR, $"Cannot check out {entry.name}: {reason}" );
 		}
 
 		log?.Invoke( StatusMessage.INFO, $"{eligible.Count} check outs" );
@@ -99,26 +97,19 @@ public static class OpCheckout
 		int processed = 0;
 		long lastProgressTick = 0;
 		long lastLogTick = 0;
-		ParallelOptions opts = new() { MaxDegreeOfParallelism = VersionFileService.RpcParallelism, CancellationToken = token };
+		ParallelOptions opts = AsyncHelper.ParallelOptions( OdooRpc.ChunkParallelism, token );
 		await Parallel.ForEachAsync( eligible, opts, async ( entry, ct ) =>
 		{
 			ct.ThrowIfCancellationRequested();
-			long now = Environment.TickCount64;
-			if( now - Volatile.Read( ref lastLogTick ) >= 100 )
-			{
-				Volatile.Write( ref lastLogTick, now );
+			if( VersionFileService.TryThrottleTick( ref lastLogTick, 100 ) )
 				log?.Invoke( StatusMessage.PROCESSING, $"Checking out {entry.name} ({entry.id})" );
-			}
 			if( !await CheckOutEntryAsync( entry, ct ).ConfigureAwait( false ) )
 				log?.Invoke( StatusMessage.ERROR,
 					$"Could not check out {entry.name}: {entry.LastError ?? "refused by the server"}" );
 			int current = Interlocked.Increment( ref processed );
-			long progNow = Environment.TickCount64;
-			if( current == eligible.Count || current % 16 == 0 || progNow - Volatile.Read( ref lastProgressTick ) >= 80 )
-			{
-				Volatile.Write( ref lastProgressTick, progNow );
+			if( current == eligible.Count || current % 16 == 0
+				|| VersionFileService.TryThrottleTick( ref lastProgressTick, 80 ) )
 				progress?.Invoke( current, eligible.Count );
-			}
 		} ).ConfigureAwait( false );
 		progress?.Invoke( processed, eligible.Count );
 	}
@@ -155,11 +146,8 @@ public static class OpCheckout
 			return false;
 		if( !entry.CanCheckOut() )
 		{
-			entry.LastError = entry.deleted is true
-				? "entry is deleted"
-				: entry.checkout_user?.id is int holder and not 0
-					? $"checked out to {entry.checkout_user.name ?? $"user {holder}"}"
-					: "entry cannot be checked out";
+			entry.LastError = CheckOutBlockedReason( entry, currentUserId: 0, includeSelf: true )
+				?? "entry cannot be checked out";
 			return false;
 		}
 		if( entry.latest_version_id?.id is not int versionId || versionId == 0 )
@@ -167,7 +155,7 @@ public static class OpCheckout
 			entry.LastError = "entry has no committed version to check out";
 			return false;
 		}
-		if( OdooDefaults.Instance.MyNode?.id is not int nodeId || nodeId == 0 )
+		if( OdooDefaults.Instance.Lookups.MyNode?.id is not int nodeId || nodeId == 0 )
 		{
 			entry.LastError = "workstation node (hp.node) is not registered";
 			return false;
@@ -187,6 +175,13 @@ public static class OpCheckout
 		FileOps.SetReadOnly( VersionFileService.ResolveEntryLocalPath( entry ), false );
 		return true;
 	}
+
+	private static string? CheckOutBlockedReason( HpEntry entry, int currentUserId, bool includeSelf )
+		=> entry.deleted is true
+			? ( includeSelf ? "entry is deleted" : "it is deleted" )
+			: entry.checkout_user?.id is int holder and not 0 && ( includeSelf || holder != currentUserId )
+				? $"{( includeSelf ? "" : "it is " )}checked out to {entry.checkout_user.name ?? $"user {holder}"}"
+				: null;
 
 	private static async Task<UnCheckoutSummary> FailWorkflowAsync( string error, string title, OpContext context )
 	{

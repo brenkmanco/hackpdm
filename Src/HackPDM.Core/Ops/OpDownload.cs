@@ -149,43 +149,31 @@ public static class OpDownload
 
 		await QueryDependencies.PopulateEntryCheckoutOwnershipAsync( versions, context.Token ).ConfigureAwait( false );
 		checkpoint?.SetResolvedVersions( versions, versions.Length, skippedDelta: 0 );
-		context.Reporter.BeginDownloadTransfer();
-		try
-		{
-			List<HpVersion> failed = await versions.DownloadAllAsync(
-				context.Token, pause: context.Pause,
-				onVersionCompleted: ( vid, bytes ) => checkpoint?.MarkVersionCompleted( vid, bytes ),
-				onProgress: ( processed, skipped ) => context.Reporter.Advance( processed, skipped ),
-				onBytesDownloaded: bytes => context.Reporter.AddDownloadedBytes( bytes ),
-				log: context.Log ).ConfigureAwait( false );
-			return failed.Ids();
-		}
-		finally
-		{
-			context.Reporter.EndDownloadTransfer();
-		}
+		using DisposeAction _ = context.TrackTransfer( upload: false );
+		List<HpVersion> failed = await versions.DownloadAllAsync(
+			context.Token, pause: context.Pause,
+			onVersionCompleted: ( vid, bytes ) => checkpoint?.MarkVersionCompleted( vid, bytes ),
+			onProgress: ( processed, skipped ) => context.Reporter.Advance( processed, skipped ),
+			onBytesDownloaded: bytes => context.Reporter.AddDownloadedBytes( bytes ),
+			log: context.Log ).ConfigureAwait( false );
+		return failed.Ids();
 	}
+
+	internal static Task<Result<IReadOnlyList<int>>> QueryRecursiveDependenciesAsync(
+		string method, IReadOnlyList<int> ids, CancellationToken token = default )
+		=> OdooRpc.ExecuteAsync<IReadOnlyList<int>>( HpVersion.ModelName, method, [ ids ], DependencyTimeoutMs, token );
 
 	public static Task<Result<IReadOnlyList<int>>> GetAllEntriesAndDependenciesListAsync(
 		IReadOnlyList<int> versionIds, CancellationToken token = default )
-		=> OdooRpc.ExecuteAsync<IReadOnlyList<int>>(
-			HpVersion.ModelName, "get_recursive_dependency_entries", [ versionIds ], DependencyTimeoutMs, token );
+		=> QueryRecursiveDependenciesAsync( "get_recursive_dependency_entries", versionIds, token );
 
 	public static Task<Result<IReadOnlyList<int>>> GetAllEntriesAndDependenciesByEntriesAsync(
 		IReadOnlyList<int> entryIds, CancellationToken token = default )
-		=> OdooRpc.ExecuteAsync<IReadOnlyList<int>>(
-			HpVersion.ModelName, "get_recursive_dependency_entries_by_entries", [ entryIds ], DependencyTimeoutMs, token );
+		=> QueryRecursiveDependenciesAsync( "get_recursive_dependency_entries_by_entries", entryIds, token );
 
 	public static Task<Result<IReadOnlyList<int>>> GetVersionListAsync(
 		IReadOnlyList<int> versionIds, CancellationToken token = default )
-		=> OdooRpc.ExecuteAsync<IReadOnlyList<int>>(
-			HpVersion.ModelName, "get_recursive_dependency_versions", [ versionIds ], DependencyTimeoutMs, token );
-
-	public static long EffectiveBatchBytes( long? requestedMaxBytes = null )
-		=> TransferThrottle.EffectiveBatchBytes( requestedMaxBytes ?? MaxBatchBytes );
-
-	public static int EffectiveConcurrency( int requestedConcurrency )
-		=> TransferThrottle.EffectiveConcurrency( requestedConcurrency );
+		=> QueryRecursiveDependenciesAsync( "get_recursive_dependency_versions", versionIds, token );
 
 	public static int ContentsTimeoutMs( long fileBytes, int attempt = 1 )
 		=> ContentTransfer.TimeoutMs( fileBytes, attempt );
@@ -196,7 +184,7 @@ public static class OpDownload
 	{
 		excludedFields ??= HpVersion.UsualExcludedFields;
 		int fetchedEntries = 0;
-		HpVersion[]?[] pages = await OdooRpc.FetchChunksAsync(
+		HpVersion[] all = await OdooRpc.FetchFlatChunksAsync(
 			entryIDs, MetadataChunkSize, pause,
 			async ( chunk, ct ) =>
 			{
@@ -209,9 +197,6 @@ public static class OpDownload
 						$"Retrieved version metadata for {Interlocked.Add( ref fetchedEntries, chunk.Count )}/{entryIDs.Count} entries..." );
 				return page;
 			}, token ).ConfigureAwait( false );
-		if( pages.Length == 1 )
-			return pages[ 0 ];
-		HpVersion[] all = OdooRpc.Flatten( pages );
 		return all.Length == 0 ? null : all;
 	}
 
@@ -285,7 +270,7 @@ public static class OpDownload
 		checkpoint?.SetResolvedVersions( toDownload, totalCount, summary.Skipped );
 		await context.WaitIfPausedAsync().ConfigureAwait( false );
 
-		int maxBatchCount = Math.Clamp( OdooDefaults.Instance.DownloadBatchSize, 1, TransferThrottle.MaxAdaptiveBatchCount );
+		int maxBatchCount = VersionFileService.ClampedBatchSize();
 		TransferThrottle controller = new( maxBatchCount );
 		if( logStart )
 		{
@@ -294,20 +279,13 @@ public static class OpDownload
 				$"Downloading {toDownload.Count} file(s) ({ByteSize.Format( totalBytes )}, {summary.Skipped} skipped; adaptive ≤{maxBatchCount} files / {ByteSize.Format( controller.CurrentBatchBytes )} targeting {TransferThrottle.TargetRpcSeconds:F0}s/RPC)..." );
 		}
 
-		context.Reporter.BeginDownloadTransfer();
-		try
-		{
-			await DownloadAdaptiveAsync(
-				toDownload, context.Token, summary, maxBatchCount, OdooDefaults.Instance.ConcurrencySize, context.Log,
-				( processed, skipped ) => context.Reporter.Advance( processed, skipped ),
-				bytes => context.Reporter.AddDownloadedBytes( bytes ),
-				controller, context.Pause,
-				( vid, bytes ) => checkpoint?.MarkVersionCompleted( vid, bytes ) ).ConfigureAwait( false );
-		}
-		finally
-		{
-			context.Reporter.EndDownloadTransfer();
-		}
+		using DisposeAction _ = context.TrackTransfer( upload: false );
+		await DownloadAdaptiveAsync(
+			toDownload, context.Token, summary, maxBatchCount, OdooDefaults.Instance.Lookups.ConcurrencySize, context.Log,
+			( processed, skipped ) => context.Reporter.Advance( processed, skipped ),
+			bytes => context.Reporter.AddDownloadedBytes( bytes ),
+			controller, context.Pause,
+			( vid, bytes ) => checkpoint?.MarkVersionCompleted( vid, bytes ) ).ConfigureAwait( false );
 	}
 
 	private static async Task<bool> ReportDownloadAsync(

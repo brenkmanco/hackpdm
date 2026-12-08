@@ -4,6 +4,8 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 
+using HackPDM.Core.Services;
+
 namespace HackPDM.Core.Odoo.Models;
 
 /// <summary>Minimal reference to an Odoo record by id (used by Many2One / x2many fields).</summary>
@@ -101,10 +103,7 @@ public sealed class OdooFieldMap<T>
 	private readonly OdooField<T>[] _fields;
 	private readonly FrozenDictionary<string, Action<T, object?>> _setters;
 
-	public OdooFieldMap( params OdooField<T>[] fields )
-		: this( null, fields )
-	{
-	}
+	public OdooFieldMap( params OdooField<T>[] fields ) : this( null, fields ) { }
 
 	public OdooFieldMap( string[]? allFields, params OdooField<T>[] fields )
 	{
@@ -208,17 +207,14 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 
 		foreach( string field in fields )
 		{
-			if( outbound.TryGetValue( field, out object? value ) )
+			if( !outbound.TryGetValue( field, out object? value ) )
 			{
-				if( includeEmpty || value is not null )
-					values[ field ] = value;
+				if( insertFields is null || Array.IndexOf( insertFields, field ) < 0 )
+					continue;
+				value = HashedValues.GetValueOrDefault( field );
 			}
-			else if( insertFields is not null && Array.IndexOf( insertFields, field ) >= 0 )
-			{
-				object? inserted = HashedValues.GetValueOrDefault( field );
-				if( includeEmpty || inserted is not null )
-					values[ field ] = inserted;
-			}
+			if( includeEmpty || value is not null )
+				values[ field ] = value;
 		}
 
 		if( id is not null and not 0 )
@@ -386,6 +382,22 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 		where TOther : HpRecord<TOther>, IOdooModel<TOther>, new()
 		=> Repository<TOther>.FetchAsync(
 			OdooRpc.ExecuteAsync<JsonElement>( Model, "related_browse", [ ids, relatedField, fields.For<TOther>() ], timeoutMs, token ) );
+
+	internal static Task<T[]> SearchReadChunksOrThrowAsync<TItem>(
+		IReadOnlyList<TItem> items, int chunkSize, Func<IReadOnlyList<TItem>, OdooDomain> buildDomain,
+		FieldSelection fields, string errorPrefix, int timeoutMs = OdooRpc.LongTimeout,
+		OperationPauseController? pause = null, int? parallelism = null,
+		Action<int, string>? onChunkError = null, CancellationToken token = default )
+		=> OdooRpc.FetchFlatChunksAsync( items, chunkSize, pause, async ( chunk, ct ) =>
+		{
+			Result<T[]> batch = await SearchReadAsync( buildDomain( chunk ), fields, timeoutMs: timeoutMs, token: ct )
+				.ConfigureAwait( false );
+			if( batch.Ok && batch.Value is not null )
+				return batch.Value;
+			string reason = batch.Error ?? "no data returned";
+			onChunkError?.Invoke( chunk.Count, reason );
+			throw new OdooException( $"{errorPrefix}: {reason}" );
+		}, token, parallelism );
 
 	internal static async Task<Result<T[]>> FetchAsync( Task<Result<JsonElement>> fetch )
 	{

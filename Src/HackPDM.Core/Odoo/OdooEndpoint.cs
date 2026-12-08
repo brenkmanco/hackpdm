@@ -126,8 +126,8 @@ public static class OdooConnection
 
 	public static async Task<bool> CorrectOdooAddress()
 	{
-		var settings = OdooDefaults.Instance;
-		if( ResolveEndpoint( settings.OdooAddress, settings.OdooPort, settings.OdooUseHttps ) is not { Host: var host } )
+		OdooConnectionSettings conn = OdooDefaults.Instance.Connection;
+		if( ResolveEndpoint( conn.OdooAddress, conn.OdooPort, conn.OdooUseHttps ) is not { Host: var host } )
 			return false;
 		try
 		{
@@ -150,8 +150,8 @@ public static class OdooConnection
 
 	public static async Task<bool> CorrectOdooPort()
 	{
-		var settings = OdooDefaults.Instance;
-		if( ResolveEndpoint( settings.OdooAddress, settings.OdooPort, settings.OdooUseHttps ) is not var (host, port) )
+		OdooConnectionSettings conn = OdooDefaults.Instance.Connection;
+		if( ResolveEndpoint( conn.OdooAddress, conn.OdooPort, conn.OdooUseHttps ) is not var (host, port) )
 			return false;
 		try
 		{

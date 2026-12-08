@@ -152,8 +152,6 @@ public sealed class DirectoryNode( string name, int directoryId = 0 )
 /// <summary>Merges local-only folders into a server directory tree.</summary>
 public static class DirectoryTreeMerger
 {
-	private static readonly char[] Separators = [ '\\', '/' ];
-
 	public static void AddLocalDirectories( DirectoryNode root, IEnumerable<string> localTreePaths )
 	{
 		Dictionary<DirectoryNode, (Dictionary<string, DirectoryNode> Exact, Dictionary<string, DirectoryNode> RemoteCi)>
@@ -161,7 +159,7 @@ public static class DirectoryTreeMerger
 		foreach( string path in localTreePaths )
 		{
 			DirectoryNode node = root;
-			string[] segments = path.Split( Separators, StringSplitOptions.RemoveEmptyEntries );
+			string[] segments = path.Split( PwaPaths.AnySeparator, StringSplitOptions.RemoveEmptyEntries );
 			for( int i = 1; i < segments.Length; i++ )
 			{
 				string segment = segments[ i ];

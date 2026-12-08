@@ -40,7 +40,7 @@ public sealed record AppPalette( PaletteName Name, string Title, bool IsDark, IR
 	public uint PanelStroke => Scheme[ MaterialRoles.OutlineVariant ];
 
 	/// <summary>The panel border in the Fancy style: the accent, softened.</summary>
-	public uint FancyPanelStroke => 0xC0000000 | ( Scheme[ MaterialRoles.Primary ] & 0x00FFFFFF );
+	public uint FancyPanelStroke => MaterialRoles.WithAlpha( Scheme[ MaterialRoles.Primary ], 0xC0 );
 
 	/// <summary>The page background (for contrast checks).</summary>
 	public uint PageBackground => Scheme[ MaterialRoles.Background ];
@@ -145,7 +145,7 @@ public static class ThemePresets
 		Dictionary<string, uint> result = new( scheme, StringComparer.Ordinal );
 		uint text = dark ? 0xFFFFFFFF : 0xFF000000;
 		uint surface = scheme[ MaterialRoles.Surface ] | 0xFF000000;
-		uint Over( byte alpha ) => Blend( (uint)alpha << 24 | ( text & 0x00FFFFFF ), surface );
+		uint Over( byte alpha ) => Blend( MaterialRoles.WithAlpha( text, alpha ), surface );
 		result[ MaterialRoles.OnSurface ] = text;
 		result[ MaterialRoles.OnBackground ] = text;
 		// secondary text (captions, column headers, counts): about 90 % of the text color

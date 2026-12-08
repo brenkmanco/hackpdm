@@ -14,20 +14,6 @@ public static class FileOps
 
 	public static void TryDelete( string? path ) => AtomicFileStore.TryDelete( path );
 
-	public static void WriteAtomic(
-		string path,
-		ReadOnlySpan<byte> bytes,
-		bool flushToDisk = false,
-		UnixFileMode? unixMode = null )
-		=> AtomicFileStore.WriteAtomic( path, bytes, flushToDisk, unixMode );
-
-	public static Task WriteAtomicAsync(
-		string path,
-		byte[] bytes,
-		UnixFileMode? unixMode = null,
-		CancellationToken token = default )
-		=> AtomicFileStore.WriteAtomicAsync( path, bytes, unixMode: unixMode, token: token );
-
 	public static void ClearReadOnlyIfPresent( string path ) => SetReadOnly( path, readOnly: false );
 
 	internal static void SetReadOnly( string? path, bool readOnly )
@@ -85,7 +71,7 @@ public static class LocalFileWriter
 	internal static bool IsSingleSafeFileName( [NotNullWhen( true )] string? name )
 		=> !string.IsNullOrWhiteSpace( name )
 			&& name is not ( "." or ".." )
-			&& name.IndexOfAny( [ '\\', '/' ] ) < 0
+			&& name.IndexOfAny( PwaPaths.AnySeparator ) < 0
 			&& !Path.IsPathRooted( name );
 
 	public static long? Write( HackFile file ) => WriteInRoot( file, PwaPaths.Vault );

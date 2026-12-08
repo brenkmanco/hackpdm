@@ -21,7 +21,6 @@ public interface IQueryEntryDetails
 
 public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null ) : IQueryEntryDetails
 {
-	private static readonly string[] NoBlobs = [ nameof( HpVersion.preview_image ), nameof( HpVersion.file_contents ) ];
 	private static readonly string[] RelationIncludedFields = [ nameof( HpVersion.name ) ];
 	private static readonly string[] RelationInsertFields = [ "directory_complete_name" ];
 
@@ -30,9 +29,9 @@ public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null )
 		if( entry.Id is not int id )
 			return [];
 		HpVersion[] versions = await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
-			[ id ], "version_ids", excludedFields: NoBlobs, insertFields: [ "create_uid" ], token: token )
-			.ConfigureAwait( false ) ?? [];
-		return ShapeHistory( versions, OdooDefaults.Instance.IdToUser );
+			[ id ], "version_ids", excludedFields: HpVersion.UsualExcludedFields, insertFields: [ "create_uid" ],
+			token: token ).ConfigureAwait( false ) ?? [];
+		return ShapeHistory( versions, OdooDefaults.Instance.Lookups.IdToUser );
 	}
 
 	public async Task<List<ParentRow>> GetParentsAsync( EntryRow entry, CancellationToken token = default )
@@ -76,9 +75,11 @@ public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null )
 			return [];
 		HpVersion? version = entry.LatestId is null
 			? ( await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
-				[ entry.Id.Value ], nameof( HpEntry.latest_version_id ), excludedFields: NoBlobs, token: token )
+				[ entry.Id.Value ], nameof( HpEntry.latest_version_id ),
+				excludedFields: HpVersion.UsualExcludedFields, token: token )
 				.ConfigureAwait( false ) )?.FirstOrDefault()
-			: await HpVersion.GetRecordByIdAsync( entry.LatestId.Value, NoBlobs, token: token ).ConfigureAwait( false );
+			: await HpVersion.GetRecordByIdAsync( entry.LatestId.Value, HpVersion.UsualExcludedFields, token: token )
+				.ConfigureAwait( false );
 		return ShapeVersionInfo( version );
 	}
 

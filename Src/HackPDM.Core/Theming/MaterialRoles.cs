@@ -159,30 +159,31 @@ public static class MaterialRoles
 	/// breadcrumbs and any page not yet restyled still draw with these.
 	/// </summary>
 	/// <param name="scheme">Role → color; every role in <see cref="Names"/> must be present.</param>
+	internal static uint WithAlpha( uint color, byte alpha ) => ( (uint)alpha << 24 ) | ( color & 0x00FFFFFF );
+
 	public static FrozenDictionary<string, uint> FluentBrushes( IReadOnlyDictionary<string, uint> scheme )
 	{
 		uint R( string role ) => scheme[ role ];
-		static uint Alpha( uint color, byte alpha ) => (uint)alpha << 24 | ( color & 0x00FFFFFF );
 		return new Dictionary<string, uint>( StringComparer.Ordinal )
 		{
 			[ "TextFillColorPrimaryBrush" ] = R( OnSurface ),
 			[ "TextFillColorSecondaryBrush" ] = R( OnSurfaceVariant ),
 			[ "TextFillColorTertiaryBrush" ] = R( Outline ),
-			[ "TextFillColorDisabledBrush" ] = Alpha( R( OnSurface ), 0x61 ),
+			[ "TextFillColorDisabledBrush" ] = WithAlpha( R( OnSurface ), 0x61 ),
 			[ "TextOnAccentFillColorPrimaryBrush" ] = R( OnPrimary ),
 			[ "AccentFillColorDefaultBrush" ] = R( Primary ),
-			[ "AccentFillColorSecondaryBrush" ] = Alpha( R( Primary ), 0xE6 ),
-			[ "AccentFillColorTertiaryBrush" ] = Alpha( R( Primary ), 0xCC ),
+			[ "AccentFillColorSecondaryBrush" ] = WithAlpha( R( Primary ), 0xE6 ),
+			[ "AccentFillColorTertiaryBrush" ] = WithAlpha( R( Primary ), 0xCC ),
 			[ "AccentTextFillColorPrimaryBrush" ] = R( Primary ),
 			[ "ApplicationPageBackgroundThemeBrush" ] = R( Background ),
 			[ "SolidBackgroundFillColorBaseBrush" ] = R( Surface ),
 			[ "LayerFillColorDefaultBrush" ] = R( SurfaceContainerLow ),
 			[ "CardBackgroundFillColorDefaultBrush" ] = R( SurfaceContainerLow ),
-			[ "SubtleFillColorSecondaryBrush" ] = Alpha( R( OnSurface ), 0x14 ),
+			[ "SubtleFillColorSecondaryBrush" ] = WithAlpha( R( OnSurface ), 0x14 ),
 			[ "ControlFillColorDefaultBrush" ] = R( SurfaceContainerHigh ),
 			[ "ControlFillColorSecondaryBrush" ] = R( SurfaceVariant ),
 			[ "ControlFillColorTertiaryBrush" ] = R( SurfaceContainer ),
-			[ "ControlFillColorDisabledBrush" ] = Alpha( R( OnSurface ), 0x1F ),
+			[ "ControlFillColorDisabledBrush" ] = WithAlpha( R( OnSurface ), 0x1F ),
 			[ "ControlFillColorInputActiveBrush" ] = R( Surface ),
 			[ "ControlStrokeColorDefaultBrush" ] = R( OutlineVariant ),
 			[ "ControlStrongStrokeColorDefaultBrush" ] = R( Outline ),

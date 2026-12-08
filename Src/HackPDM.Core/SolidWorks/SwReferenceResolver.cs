@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 
+using HackPDM.Core.Pdm;
+
 namespace HackPDM.Core.SolidWorks;
 
 /// <summary>
@@ -19,7 +21,6 @@ namespace HackPDM.Core.SolidWorks;
 /// <param name="vaultRoot">The local working folder (vault root); null or empty disables the vault-based steps 1 and 4.</param>
 public sealed class SwReferenceResolver( string? vaultRoot )
 {
-	private static readonly char[] PathSeparators = [ '\\', '/' ];
 	private static readonly EnumerationOptions CaseInsensitiveSimple = new()
 	{
 		MatchCasing = MatchCasing.CaseInsensitive,
@@ -87,14 +88,14 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 	/// <param name="storedPath">The path as stored in a SolidWorks document.</param>
 	/// <returns>The non-empty path segments, drive (e.g. <c>C:</c>) included.</returns>
 	public static string[] Segments( string storedPath )
-		=> storedPath.Split( PathSeparators, StringSplitOptions.RemoveEmptyEntries );
+		=> storedPath.Split( PwaPaths.AnySeparator, StringSplitOptions.RemoveEmptyEntries );
 
 	/// <summary>Gets the file name of a stored Windows path on any OS (where <see cref="Path.GetFileName(string)"/> wouldn't split on backslashes).</summary>
 	/// <param name="storedPath">The path as stored in a SolidWorks document.</param>
 	/// <returns>The last segment, or "" for an empty path.</returns>
 	public static string FileName( string storedPath )
 	{
-		ReadOnlySpan<char> trimmed = storedPath.AsSpan().TrimEnd( PathSeparators );
+		ReadOnlySpan<char> trimmed = storedPath.AsSpan().TrimEnd( PwaPaths.AnySeparator );
 		if( trimmed.IsEmpty )
 			return "";
 		int sep = trimmed.LastIndexOfAny( '\\', '/' );

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 
 using HackPDM.Core.Configuration;
@@ -8,6 +9,7 @@ namespace HackPDM.Core.Pdm;
 public static class Checksums
 {
 	public const string EmptySha1 = "da39a3ee5e6b4b0d3255bfef95601890afd80709";
+	private static readonly SearchValues<char> HexDigits = SearchValues.Create( "0123456789abcdefABCDEF" );
 
 	public static string? OfFile( string? path, ChecksumType type = ChecksumType.Sha1 )
 	{
@@ -56,14 +58,5 @@ public static class Checksums
 			&& string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase );
 
 	internal static bool IsHexDigest( ReadOnlySpan<char> hex, int expectedLength )
-	{
-		if( hex.Length != expectedLength )
-			return false;
-		for( int i = 0; i < hex.Length; i++ )
-		{
-			if( !Uri.IsHexDigit( hex[ i ] ) )
-				return false;
-		}
-		return true;
-	}
+		=> hex.Length == expectedLength && !hex.ContainsAnyExcept( HexDigits );
 }

@@ -87,8 +87,8 @@ internal static class GraphEdgeRouter
 		{
 			NodeBox parentBox = byId[ chain.Edge.Parent ];
 			NodeBox childBox = byId[ chain.Edge.Child ];
-			int parentGc = g.MinGlobalCol + g.VertCol[ g.NodeToVert[ chain.Edge.Parent ] ];
-			int childGc = g.MinGlobalCol + g.VertCol[ g.NodeToVert[ chain.Edge.Child ] ];
+			int parentGc = g.GlobalCol( g.NodeToVert[ chain.Edge.Parent ] );
+			int childGc = g.GlobalCol( g.NodeToVert[ chain.Edge.Child ] );
 			double colExitX = ctx.ColRight[ parentGc ] + _backStub;
 			double colEnterX = Math.Max( 0.0, ctx.ColLeft[ childGc ] - _backStub );
 			(double fx, double fy) = parentBox.OutPort;
@@ -130,22 +130,24 @@ internal static class GraphEdgeRouter
 				return childGc - parentGc > 1 ? FallbackCorridorBends( parentGc, childGc, fy, ty ) : null;
 			}
 
-			List<(double X, double Y)> bends = new( chain.DummyIds.Count * 2 + 2 ) { ( colExitX, centerY[ chain.DummyIds[ ^1 ] ] ) };
-			bends.AddRange( DummyCorridorBends( chain.DummyIds, forward: false ) );
+			List<(double X, double Y)> bends = new( chain.DummyIds.Count * 2 + 2 );
+			bends.Add( ( colExitX, centerY[ chain.DummyIds[ ^1 ] ] ) );
+			DummyCorridorBends( chain.DummyIds, forward: false, bends );
 			bends.Add( ( colEnterX, centerY[ chain.DummyIds[ 0 ] ] ) );
 			return bends;
 		}
 
-		private readonly List<(double X, double Y)> DummyCorridorBends( List<int> dummyIds, bool forward )
+		private readonly List<(double X, double Y)> DummyCorridorBends(
+			List<int> dummyIds, bool forward, List<(double X, double Y)>? into = null )
 		{
-			List<(double X, double Y)> bends = new( dummyIds.Count * 2 );
+			List<(double X, double Y)> bends = into ?? new( dummyIds.Count * 2 );
 			int start = forward ? 0 : dummyIds.Count - 1;
 			int end = forward ? dummyIds.Count : -1;
 			int step = forward ? 1 : -1;
 			for( int i = start; i != end; i += step )
 			{
 				int d = dummyIds[ i ];
-				int gc = g.MinGlobalCol + g.VertCol[ d ];
+				int gc = g.GlobalCol( d );
 				bends.Add( ( forward ? ctx.ColLeft[ gc ] : ctx.ColRight[ gc ], centerY[ d ] ) );
 				bends.Add( ( forward ? ctx.ColRight[ gc ] : ctx.ColLeft[ gc ], centerY[ d ] ) );
 			}

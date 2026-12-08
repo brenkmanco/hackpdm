@@ -232,7 +232,7 @@ public static class OpCommitStaging
 			entry_id = entryId,
 			file_ext = hack.TypeExt is { Length: > 1 } ext ? ext[ 1.. ].ToLowerInvariant() : "",
 			WinPathway = serverName,
-			node_id = OdooDefaults.Instance.MyNode?.id,
+			node_id = OdooDefaults.Instance.Lookups.MyNode?.id,
 			file_contents = contents,
 			preview_image = hasPreReadPreview ? preReadPreview : PreviewOf( hack ),
 			commit_id = commit,
@@ -290,9 +290,10 @@ public static class OpCommitStaging
 
 	private static HpType? TypeOf( HackFile hack, out bool restricted )
 	{
+		OdooLookupCache lookups = OdooDefaults.Instance.Lookups;
 		HpType? type = null;
-		bool known = hack.TypeExt is { Length: > 0 } ext && OdooDefaults.Instance.ExtToType.TryGetValue( ext, out type );
-		restricted = OdooDefaults.Instance.RestrictTypes is true && !known;
+		bool known = hack.TypeExt is { Length: > 0 } ext && lookups.ExtToType.TryGetValue( ext, out type );
+		restricted = lookups.RestrictTypes is true && !known;
 		return type;
 	}
 

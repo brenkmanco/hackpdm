@@ -102,6 +102,9 @@ public sealed class EntryRow : RowData
 		}
 	}
 
+	internal string? ResolveLocalPath()
+		=> ReprType is EntryReprType.Local ? FullName : PwaPaths.ToAbsolute( FullName );
+
 	private void InvalidateLocalFile()
 	{
 		_localFile = null;

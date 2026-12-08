@@ -44,9 +44,7 @@ public static class DependencyScanner
 					continue;
 				}
 
-				string? localPath = item.ReprType is EntryReprType.Local
-					? item.FullName : PwaPaths.ToAbsolute( item.FullName );
-				if( HackFile.GetFromPath( localPath ) is { Exists: true } hack )
+				if( HackFile.GetFromPath( item.ResolveLocalPath() ) is { Exists: true } hack )
 					collected.Add( hack );
 			}
 			return ( collected, (List<BrokenDependency>?)null );

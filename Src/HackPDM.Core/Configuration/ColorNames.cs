@@ -68,26 +68,26 @@ public static class ColorNames
 	private static readonly FrozenDictionary<string, uint> ByName =
 		StandardColors.ToFrozenDictionary( static c => c.Name, static c => c.Argb, StringComparer.OrdinalIgnoreCase );
 
-	public static bool TryParse(string? text, out uint argb)
+	public static bool TryParse( string? text, out uint argb )
 	{
 		argb = 0;
-		if (string.IsNullOrWhiteSpace(text))
+		if( string.IsNullOrWhiteSpace( text ) )
 			return false;
 		ReadOnlySpan<char> s = text.AsSpan().Trim();
-		if (s[0] == '#')
-		{
-			ReadOnlySpan<char> hex = s[1..];
-			if (hex.Length is not (3 or 6 or 8) || !uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint value))
-				return false;
-			if (hex.Length == 3)
-			{
-				uint r = (value >> 8) & 0xF, g = (value >> 4) & 0xF, b = value & 0xF;
-				argb = 0xFF000000u | (r << 20) | (r << 16) | (g << 12) | (g << 8) | (b << 4) | b;
-				return true;
-			}
-			argb = hex.Length == 6 ? (0xFF000000u | value) : value;
-			return true;
-		}
-		return ByName.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(s, out argb);
+		return s[ 0 ] == '#'
+			? TryParseHex( s[ 1.. ], allowShort: true, out argb )
+			: ByName.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue( s, out argb );
+	}
+
+	internal static bool TryParseHex( ReadOnlySpan<char> hex, bool allowShort, out uint argb )
+	{
+		argb = 0;
+		if( !( hex.Length is 6 or 8 || ( allowShort && hex.Length == 3 ) )
+			|| !uint.TryParse( hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint value ) )
+			return false;
+		argb = hex.Length == 3
+			? 0xFF000000u | ( ( value & 0xF00u ) * 0x1100u ) | ( ( value & 0x0F0u ) * 0x110u ) | ( ( value & 0x00Fu ) * 0x11u )
+			: hex.Length == 6 ? ( 0xFF000000u | value ) : value;
+		return true;
 	}
 }

@@ -5,6 +5,8 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using HackPDM.Core.Configuration;
+
 namespace HackPDM.Core.Theming;
 
 /// <summary>
@@ -198,10 +200,8 @@ public readonly record struct ArgbColor( byte A, byte R, byte G, byte B )
 		ReadOnlySpan<char> hex = text.AsSpan().Trim();
 		if( hex.Length > 0 && hex[ 0 ] == '#' )
 			hex = hex[ 1.. ];
-		if( hex.Length is not ( 6 or 8 ) || !uint.TryParse( hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint value ) )
+		if( !ColorNames.TryParseHex( hex, allowShort: false, out uint value ) )
 			return false;
-		if( hex.Length == 6 )
-			value |= 0xFF000000;
 		color = FromPacked( value );
 		return true;
 	}

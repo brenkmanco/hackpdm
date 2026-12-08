@@ -167,7 +167,15 @@ public sealed record OdooLookupCache
 	public int DownloadBatchSize => MaxBatchSize is > 0 and int size ? size : DefaultBatchSize;
 	public int ConcurrencySize => MaxConcurrency is > 0 and int count ? count : DefaultConcurrency;
 
-	public string[] EntryFilterPatterns { get; init; } = [];
+	public string[] EntryFilterPatterns
+	{
+		get;
+		init
+		{
+			field = value ?? [];
+			EntryFilterRegex = BuildFilterRegex( field );
+		}
+	} = [];
 	public Regex? EntryFilterRegex { get; init; }
 	public Dictionary<string, HpType> ExtToType { get; init; } = [];
 	public Dictionary<string, HpCategory> ExtToCat { get; init; } = [];
@@ -232,7 +240,6 @@ public sealed record OdooLookupCache
 			MaxBatchSize = Setting( "max_batch_size" )?.int_value,
 			MaxConcurrency = Setting( "max_concurrency" )?.int_value,
 			EntryFilterPatterns = patterns,
-			EntryFilterRegex = BuildFilterRegex( patterns ),
 			IdToUser = MapBy( users, static u => u.id ?? 0 ),
 			ExtToProp = MapBy( properties, static p => p.name ?? "", StringComparer.OrdinalIgnoreCase ),
 			IdToProp = MapBy( properties, static p => p.id ?? 0 ),

@@ -192,7 +192,7 @@ public sealed class FileManagerState
 	}
 
 	public (IReadOnlyList<string> Segments, string? FileName)? TakePendingLocate()
-		=> Interlocked.Exchange( ref _pendingLocate, null ) is { } p ? ( p.Segments, p.FileName ) : null;
+		=> TakePendingLocateWithOptions() is { } p ? ( p.Segments, p.FileName ) : null;
 
 	public (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? TakePendingLocateWithOptions()
 		=> Interlocked.Exchange( ref _pendingLocate, null ) is { } p ? ( p.Segments, p.FileName, p.NotifyOnFailure ) : null;

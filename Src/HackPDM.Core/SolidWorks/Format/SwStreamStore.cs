@@ -199,10 +199,10 @@ public sealed class SwStreamStore
 	private uint[] _fat = [], _miniFat = [];
 	private byte[] _miniStream = [];
 
-	private static ushort U16( ReadOnlySpan<byte> span, int offset )
+	internal static ushort U16( ReadOnlySpan<byte> span, int offset = 0 )
 		=> BinaryPrimitives.ReadUInt16LittleEndian( span[ offset.. ] );
 
-	private static uint U32( ReadOnlySpan<byte> span, int offset )
+	internal static uint U32( ReadOnlySpan<byte> span, int offset = 0 )
 		=> BinaryPrimitives.ReadUInt32LittleEndian( span[ offset.. ] );
 
 	private void IndexOle()

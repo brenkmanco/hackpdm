@@ -49,13 +49,16 @@ public static class OdooValues
 			_ => element.GetRawText(),
 		};
 
-	private static Dictionary<string, object?> FromJsonObject( JsonElement element )
+	internal static TDict FillJsonObject<TDict>( TDict target, JsonElement element )
+		where TDict : IDictionary<string, object?>
 	{
-		Dictionary<string, object?> dict = new( StringComparer.Ordinal );
 		foreach( JsonProperty prop in element.EnumerateObject() )
-			dict[ prop.Name ] = FromJson( prop.Value );
-		return dict;
+			target[ prop.Name ] = FromJson( prop.Value );
+		return target;
 	}
+
+	private static Dictionary<string, object?> FromJsonObject( JsonElement element )
+		=> FillJsonObject( new Dictionary<string, object?>( StringComparer.Ordinal ), element );
 
 	private static List<object?> FromJsonArray( JsonElement element )
 		=> [ .. element.EnumerateArray().Select( FromJson ) ];

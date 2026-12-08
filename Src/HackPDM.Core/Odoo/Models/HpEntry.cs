@@ -28,7 +28,7 @@ public sealed class HpEntry : HpRecord<HpEntry>, IOdooModel<HpEntry>
 
 	private HpType? TypeStore
 		=> field ??= LocalFile?.TypeExt is { } ext
-			&& OdooDefaults.Instance.ExtToType.TryGetValue( ext, out HpType? found )
+			&& OdooDefaults.Instance.Lookups.ExtToType.TryGetValue( ext, out HpType? found )
 				? found
 				: null;
 

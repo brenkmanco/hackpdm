@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 using HackPDM.Core.Odoo;
 
 namespace HackPDM.Core.Pdm;
@@ -7,8 +5,6 @@ namespace HackPDM.Core.Pdm;
 /// <summary>Pure status resolution comparing remote Odoo metadata against local disk state.</summary>
 public static class EntryStatusResolver
 {
-	private sealed record CachedFilterRegex( string[] Patterns, Regex? Regex );
-	private static CachedFilterRegex? _filterRegexCache;
 
 	public static FileStatus ResolveRemote(
 		bool? deleted, int? checkoutUserId, int myUserId, object? latestChecksum,
@@ -35,24 +31,7 @@ public static class EntryStatusResolver
 			: ( restrictTypes || filtered ) && !knownType ? FileStatus.Ft : FileStatus.Lo;
 
 	public static bool IsFilteredName( string? name )
-		=> EntryFilter() is { } regex && regex.IsMatch( name ?? "" );
-
-	private static Regex? EntryFilter()
-	{
-		OdooLookupCache? lookups = OdooDefaults.Instance?.Lookups;
-		if( lookups is null )
-			return null;
-		if( lookups.EntryFilterRegex is { } compiled )
-			return compiled;
-		string[] patterns = lookups.EntryFilterPatterns;
-		if( patterns.Length == 0 )
-			return null;
-		if( _filterRegexCache is { } cached && ReferenceEquals( cached.Patterns, patterns ) )
-			return cached.Regex;
-		Regex? built = OdooLookupCache.BuildFilterRegex( patterns );
-		_filterRegexCache = new CachedFilterRegex( patterns, built );
-		return built;
-	}
+		=> OdooDefaults.Instance?.Lookups.EntryFilterRegex is { } regex && regex.IsMatch( name ?? "" );
 }
 
 public enum EntryOpenTarget
@@ -101,8 +80,11 @@ public static class PreviewImageValidator
 			: "Preview image must be a PNG, JPEG, BMP, GIF, or WebP image.";
 	}
 
+	public static bool IsPng( ReadOnlySpan<byte> bytes )
+		=> bytes.StartsWith( (ReadOnlySpan<byte>)[ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A ] );
+
 	public static bool HasSupportedImageHeader( ReadOnlySpan<byte> bytes )
-		=> bytes.StartsWith( (ReadOnlySpan<byte>)[ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A ] )
+		=> IsPng( bytes )
 			|| bytes.StartsWith( (ReadOnlySpan<byte>)[ 0xFF, 0xD8, 0xFF ] )
 			|| bytes.StartsWith( "GIF87a"u8 )
 			|| bytes.StartsWith( "GIF89a"u8 )

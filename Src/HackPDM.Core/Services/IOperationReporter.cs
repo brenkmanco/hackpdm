@@ -102,6 +102,9 @@ public static class AsyncHelper
 		return true;
 	}
 
+	internal static ParallelOptions ParallelOptions( int maxDegreeOfParallelism, CancellationToken token )
+		=> new() { MaxDegreeOfParallelism = maxDegreeOfParallelism, CancellationToken = token };
+
 	public static async Task<bool> AsyncRunner(
 		Func<Task> function, string statusHeader = "Status", CancellationTokenSource? tokenSource = null )
 	{
