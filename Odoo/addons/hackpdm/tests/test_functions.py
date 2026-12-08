@@ -43,7 +43,8 @@ class TestServerFunctions(HackpdmCase):
     def test_commit_creates_entries_versions_links_and_properties(self):
         self._checkout(self.alice, self.bracket_v1)
         commit = self._commit(self.alice)
-        frame_data, bracket_v2_data = b"frame assembly", b"bracket v2"
+        frame_data = b"frame assembly"
+        bracket_v2_data = b"bracket v2"
 
         frame_e_row, frame_v_row = self._stage_new_file(
             self.alice, commit, "frame.sldasm", data=frame_data,
@@ -71,24 +72,30 @@ class TestServerFunctions(HackpdmCase):
         self.assertIn("hp.entry", commit.commit_summary)
 
         frame = self.env["hp.entry"].search([("name", "=", "frame.sldasm"), ("dir_id", "=", self.folder.id)])
-        self.assertEqual((len(frame), frame.type_id, frame.commit_id), (1, self.asm_type, commit))
+        self.assertEqual(len(frame), 1)
+        self.assertEqual(frame.type_id, self.asm_type)
+        self.assertEqual(frame.commit_id, commit)
         frame_v = frame.latest_version_id
         self.assertEqual(frame_v.checksum, hashlib.sha1(frame_data).hexdigest())
-        self.assertEqual((frame_v.file_size, frame_v.node_id), (len(frame_data), self.node))
+        self.assertEqual(frame_v.file_size, len(frame_data))
         self.assertEqual(base64.b64decode(frame_v.file_contents), frame_data)
+        self.assertEqual(frame_v.node_id, self.node)
 
         self.assertEqual(len(self.bracket.version_ids), 2)
         bracket_v2 = self.bracket.latest_version_id
         self.assertNotEqual(bracket_v2, self.bracket_v1)
         self.assertEqual(base64.b64decode(bracket_v2.file_contents), bracket_v2_data)
-        self.assertFalse(self.bracket.is_checked_out or self.bracket.checkout_user)
-        self.assertFalse(
-            self.bracket_v1.checkout_user or self.bracket_v1.checkout_node or self.bracket_v1.checkout_date
-        )
+        self.assertFalse(self.bracket.is_checked_out)
+        self.assertFalse(self.bracket.checkout_user)
+        self.assertFalse(self.bracket_v1.checkout_user)
+        self.assertFalse(self.bracket_v1.checkout_node)
+        self.assertFalse(self.bracket_v1.checkout_date)
         self.assertFalse(bracket_v2.checkout_user)
-        self.assertEqual((frame_v.child_ids, bracket_v2.parent_ids), (bracket_v2, frame_v))
+        self.assertEqual(frame_v.child_ids, bracket_v2)
+        self.assertEqual(bracket_v2.parent_ids, frame_v)
         self.assertEqual(frame_v.version_property_ids.mapped("text_value"), ["steel"])
-        self.assertEqual((self.asm_type.file_ext, self.asm_type.cat_id), ("SLDASM", self.parts_cat))
+        self.assertEqual(self.asm_type.file_ext, "SLDASM")
+        self.assertEqual(self.asm_type.cat_id, self.parts_cat)
 
     def test_failed_commit_creates_nothing_and_reports_why(self):
         commit = self._commit(self.alice)
@@ -97,9 +104,11 @@ class TestServerFunctions(HackpdmCase):
         self._next_rpc()
         result = self._model("hp.pdm.commit", self.alice).start_commit(commit.id)
         self._next_rpc()
-        self.assertTrue(result[0]["errored"] and not result[0]["committed"])
+        self.assertTrue(result[0]["errored"])
+        self.assertFalse(result[0]["committed"])
         self.assertIn("already exists", result[0]["message_exception"])
-        self.assertFalse(self.env["hp.entry"].search([("name", "=", "good.txt")]) or commit.staged_ids)
+        self.assertFalse(self.env["hp.entry"].search([("name", "=", "good.txt")]))
+        self.assertFalse(commit.staged_ids)
 
     def test_commit_refuses_a_version_of_a_file_checked_out_to_someone_else(self):
         self._checkout(self.env.user, self.bracket_v1)
@@ -116,7 +125,9 @@ class TestServerFunctions(HackpdmCase):
         self._next_rpc()
         self.assertTrue(self._model("hp.pdm.commit", self.alice).clear_commit([commit.id]))
         self._next_rpc()
-        self.assertFalse(commit.staged_ids or commit.committed or commit.errored)
+        self.assertFalse(commit.staged_ids)
+        self.assertFalse(commit.committed)
+        self.assertFalse(commit.errored)
 
     def test_committed_commit_is_not_run_again(self):
         commit, _ = self._commit_staged(self.alice, ("hp.entry", {"name": "once.txt", "dir_id": self.folder.id}))
@@ -130,15 +141,15 @@ class TestServerFunctions(HackpdmCase):
         Version = self._model("hp.version", self.alice)
         self.assertTrue(Version.checkout_entry(self.bracket_v1.id, self.node.name))
         self._next_rpc()
-        self.assertTrue(
-            self.bracket.is_checked_out and self.bracket.checkout_date and self.bracket_v1.is_checkout_version
-        )
-        self.assertEqual((self.bracket.checkout_user, self.bracket.checkout_node), (self.alice, self.node))
+        self.assertTrue(self.bracket.is_checked_out)
+        self.assertEqual(self.bracket.checkout_user, self.alice)
+        self.assertEqual(self.bracket.checkout_node, self.node)
+        self.assertTrue(self.bracket.checkout_date)
+        self.assertTrue(self.bracket_v1.is_checkout_version)
         self.assertEqual(self.bracket.latest_version_id, self.bracket_v1)
-        self.assertEqual(
-            (self.bracket_v1.checkout_user, self.bracket_v1.checkout_node, self.bracket_v1.checkout_date),
-            (self.alice, self.node, self.bracket.checkout_date),
-        )
+        self.assertEqual(self.bracket_v1.checkout_user, self.alice)
+        self.assertEqual(self.bracket_v1.checkout_node, self.node)
+        self.assertEqual(self.bracket_v1.checkout_date, self.bracket.checkout_date)
         mine = self.env["hp.entry"].search([("checkout_user", "=", self.alice.id), ("id", "=", self.bracket.id)])
         self.assertEqual(mine, self.bracket)
         self.assertIn(self.bracket, self.env["hp.entry"].search([("is_checked_out", "=", True)]))
@@ -148,10 +159,12 @@ class TestServerFunctions(HackpdmCase):
             "checkout_user": False, "checkout_date": False, "checkout_node": False, "is_checked_out": False,
         })
         self._next_rpc()
-        self.assertFalse(self.bracket.is_checked_out or self.bracket.checkout_user or self.bracket.checkout_node)
-        self.assertFalse(
-            self.bracket_v1.checkout_user or self.bracket_v1.checkout_node or self.bracket_v1.checkout_date
-        )
+        self.assertFalse(self.bracket.is_checked_out)
+        self.assertFalse(self.bracket.checkout_user)
+        self.assertFalse(self.bracket.checkout_node)
+        self.assertFalse(self.bracket_v1.checkout_user)
+        self.assertFalse(self.bracket_v1.checkout_node)
+        self.assertFalse(self.bracket_v1.checkout_date)
         self.assertNotIn(self.bracket, self.env["hp.entry"].search([("is_checked_out", "=", True)]))
 
     def test_upgrade_moves_entry_checkouts_onto_the_latest_version(self):
@@ -176,8 +189,10 @@ class TestServerFunctions(HackpdmCase):
         migration.migrate(cr, "16.0.1.0.0")
         self.env.invalidate_all()
 
-        self.assertEqual((self.bracket_v1.checkout_user, self.bracket_v1.checkout_node), (self.alice, self.node))
-        self.assertTrue(self.bracket_v1.checkout_date and self.bracket.is_checked_out)
+        self.assertEqual(self.bracket_v1.checkout_user, self.alice)
+        self.assertEqual(self.bracket_v1.checkout_node, self.node)
+        self.assertTrue(self.bracket_v1.checkout_date)
+        self.assertTrue(self.bracket.is_checked_out)
         self.assertEqual(self.bracket.checkout_user, self.alice)
 
     def test_checkout_refuses_bad_arguments(self):
@@ -204,10 +219,10 @@ class TestServerFunctions(HackpdmCase):
         live = Dir.get_entries([self.folder.id, False])
         self.assertEqual(set(live), {"bracket.sldprt"})
         row = live["bracket.sldprt"]
-        self.assertEqual(
-            (row["id"], row["latest"], row["checkout"], row["deleted"]),
-            (self.bracket.id, self.bracket_v1.id, 0, False),
-        )
+        self.assertEqual(row["id"], self.bracket.id)
+        self.assertEqual(row["latest"], self.bracket_v1.id)
+        self.assertEqual(row["checkout"], 0)
+        self.assertFalse(row["deleted"])
         self.assertEqual(row["latest_checksum"], hashlib.sha1(self.bracket_v1_data).hexdigest())
         self.assertEqual(row["size"], len(self.bracket_v1_data))
         self.assertEqual(set(Dir.get_entries([self.folder.id, True])), {"bracket.sldprt", "gone.txt"})
@@ -233,15 +248,13 @@ class TestServerFunctions(HackpdmCase):
 
     def test_get_children_directories_by_id(self):
         tree = self._model("hp.directory", self.alice).get_children_directories_by_id(self.folder.id, True)
-        self.assertEqual(
-            (tree["id"], set(tree["directories"]), set(tree["entries"])),
-            (self.folder.id, {"Sub"}, {"bracket.sldprt"}),
-        )
+        self.assertEqual(tree["id"], self.folder.id)
+        self.assertEqual(set(tree["directories"]), {"Sub"})
         sub = tree["directories"]["Sub"]
-        self.assertEqual(
-            (sub["id"], set(sub["entries"]), sub["directories"]["Deep"]["id"]),
-            (self.sub.id, {"nested.txt"}, self.deep.id),
-        )
+        self.assertEqual(sub["id"], self.sub.id)
+        self.assertEqual(set(sub["entries"]), {"nested.txt"})
+        self.assertEqual(sub["directories"]["Deep"]["id"], self.deep.id)
+        self.assertEqual(set(tree["entries"]), {"bracket.sldprt"})
         self.assertEqual(self.env["hp.directory"].get_children_directories_by_id(self.folder.id, False)["entries"], {})
 
     def test_path_lookup_walks_as_far_as_the_folders_exist(self):
@@ -263,7 +276,8 @@ class TestServerFunctions(HackpdmCase):
         self.assertTrue(b.parent_path.startswith(self.folder.parent_path))
 
         admin_top = self._make_dir("admin_top")
-        self.assertTrue(admin_top.exists() and not admin_top.parent_id)
+        self.assertTrue(admin_top.exists())
+        self.assertFalse(admin_top.parent_id)
         self.env.ref("hackpdm.hp_settings_restrict_types").write({"bool_value": False})
         ent = self._make_entry("clear_type.txt", folder=a, user=self.alice, type_id=self.txt_type.id)
         ent.write({"type_id": False})
@@ -273,7 +287,8 @@ class TestServerFunctions(HackpdmCase):
 
     def _chain(self):
         pairs = [self._make_file(f"{n}.sldasm", data=None, folder=self.sub) for n in "abc"]
-        entries, versions = [e for e, _ in pairs], [v for _, v in pairs]
+        entries = [e for e, _ in pairs]
+        versions = [v for _, v in pairs]
         for parent, child in zip(versions, versions[1:] + versions[:1]):
             parent.write({"child_ids": [(4, child.id)]})
         self._next_rpc()
@@ -317,7 +332,9 @@ class TestServerFunctions(HackpdmCase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         dir_ref = {"id": self.folder.id, "name": "hp_fn_tests", "model": "hp.directory"}
-        self.assertEqual((row["id"], row["name"], row["dir_id"]), (self.bracket.id, "bracket.sldprt", dir_ref))
+        self.assertEqual(row["id"], self.bracket.id)
+        self.assertEqual(row["name"], "bracket.sldprt")
+        self.assertEqual(row["dir_id"], dir_ref)
         self.assertEqual(row["dir_id.name"], [{"value": "hp_fn_tests", "path": [dir_ref]}])
 
     def test_permanent_delete_like_the_client(self):
@@ -331,7 +348,9 @@ class TestServerFunctions(HackpdmCase):
         self.env["hp.version"].browse(version_ids).unlink()
         target.unlink()
         self._next_rpc()
-        self.assertFalse(target.exists() or versions[0].child_ids or versions[2].parent_ids)
+        self.assertFalse(target.exists())
+        self.assertFalse(versions[0].child_ids)
+        self.assertFalse(versions[2].parent_ids)
 
     # ------------------------------------------------------------ release review
 
@@ -350,15 +369,20 @@ class TestServerFunctions(HackpdmCase):
         result = self.env["hp.release.review"].reviewer_decision(review.id, True, "Approved by admin")
         self._next_rpc()
 
-        self.assertEqual((result["review_id"], result["reviewed"], result["accepted"]), (review.id, True, True))
-        self.assertTrue(result["release_id"] and review.reviewed and review.accepted and review.release_reviewed)
+        self.assertEqual(result["review_id"], review.id)
+        self.assertTrue(result["reviewed"])
+        self.assertTrue(result["accepted"])
+        self.assertTrue(result["release_id"])
+        self.assertTrue(review.reviewed)
+        self.assertTrue(review.accepted)
         self.assertEqual(review.review_note, "Approved by admin")
+        self.assertTrue(review.release_reviewed)
         self.assertFalse(review.review_deadline)
         rel = review.release_id
-        self.assertEqual(
-            (rel.id, rel.release_version_id, rel.release_user_id, rel.reviewer_user_id),
-            (result["release_id"], self.bracket_v1, self.alice, self.env.user),
-        )
+        self.assertEqual(rel.id, result["release_id"])
+        self.assertEqual(rel.release_version_id, self.bracket_v1)
+        self.assertEqual(rel.release_user_id, self.alice)
+        self.assertEqual(rel.reviewer_user_id, self.env.user)
         entry = self.bracket_v1.entry_id
         entry.invalidate_recordset()
         self.assertEqual(entry.latest_release_id, rel)
@@ -369,12 +393,16 @@ class TestServerFunctions(HackpdmCase):
         self._next_rpc()
         res = self.env["hp.release.review"].reviewer_decision(review.id, False, "Missing drawing")
         self._next_rpc()
-        self.assertEqual(
-            (res["review_id"], res["reviewed"], res["accepted"], res["release_id"]), (review.id, True, False, False)
-        )
-        self.assertTrue(review.reviewed and review.release_reviewed)
-        self.assertFalse(review.accepted or review.review_deadline or review.release_id)
+        self.assertEqual(res["review_id"], review.id)
+        self.assertTrue(res["reviewed"])
+        self.assertFalse(res["accepted"])
+        self.assertFalse(res["release_id"])
+        self.assertTrue(review.reviewed)
+        self.assertFalse(review.accepted)
         self.assertEqual(review.review_note, "Missing drawing")
+        self.assertTrue(review.release_reviewed)
+        self.assertFalse(review.review_deadline)
+        self.assertFalse(review.release_id)
         self.assertFalse(self.env["hp.release"].search([("release_review_id", "=", review.id)]))
 
     def test_release_review_denies_engineer_and_viewer(self):
@@ -454,7 +482,9 @@ class TestServerFunctions(HackpdmCase):
         self.assertTrue(attachments)
         self.assertTrue(self._model("hp.entry", pdm_admin).permanent_delete([entry.id]))
         self._next_rpc()
-        self.assertFalse(entry.exists() or version.exists() or attachments.exists())
+        self.assertFalse(entry.exists())
+        self.assertFalse(version.exists())
+        self.assertFalse(attachments.exists())
         self.assertFalse(self.env["hp.version.property"].sudo().search([("version_id", "=", version.id)]))
         self.assertTrue(self.bracket_v1.exists())
 
@@ -463,15 +493,17 @@ class TestServerFunctions(HackpdmCase):
         with self.assertRaises(AccessError):
             self._model("hp.entry", self.alice).permanent_delete([entry.id])
         self._next_rpc()
-        self.assertTrue(entry.exists() and version.exists())
+        self.assertTrue(entry.exists())
+        self.assertTrue(version.exists())
         self.assertEqual(version.child_ids, self.bracket_v1)
 
     # ------------------------------------------------------------ M1 bug fix & feature tests
 
     def test_fresh_install_seeds_root_directory_and_last_available_directory(self):
         root = self.env["hp.directory"].browse(1).exists()
-        self.assertTrue(root and not root.parent_id)
+        self.assertTrue(root)
         self.assertEqual(root.name.casefold(), "root")
+        self.assertFalse(root.parent_id)
         sub = self._make_dir("FreshProj", parent=root)
         found = self._model("hp.directory", self.alice).last_available_directory(["pwa", "FreshProj", "Missing"])
         self.assertEqual(found, {"dir_id": sub.id, "index": 1, "known": [root.id, sub.id]})
@@ -490,10 +522,12 @@ class TestServerFunctions(HackpdmCase):
         self.assertNotIn(hidden_entry.id, Dir.get_all_entry_ids(self.folder.id, withDeleted=False, withSubEntries=True))
         self.assertIn(hidden_entry.id, Dir.get_all_entry_ids(self.folder.id, withDeleted=True, withSubEntries=True))
         found = Dir._recurse_directories_finding(self.folder, ["root", "DeletedSub"], 0, [])
-        self.assertEqual((found["dir_id"], found["index"]), (self.folder.id, 0))
+        self.assertEqual(found["dir_id"], self.folder.id)
+        self.assertEqual(found["index"], 0)
 
     def test_read_rpcs_surface_errors_instead_of_swallowing(self):
-        Dir, Version = self._model("hp.directory", self.alice), self._model("hp.version", self.alice)
+        Dir = self._model("hp.directory", self.alice)
+        Version = self._model("hp.version", self.alice)
         self._assert_raises_all(UserError, (
             lambda: Dir.get_entries("bad"),
             lambda: Dir.get_all_entry_ids("bad"),
@@ -512,14 +546,16 @@ class TestServerFunctions(HackpdmCase):
     def test_folderless_entry_computes_windows_path_without_error(self):
         orphan = self.env["hp.entry"].new({"name": "floating.txt", "dir_id": False})
         orphan._compute_windows_path()
-        self.assertFalse(orphan.windows_complete_path or orphan.windows_complete_name)
+        self.assertFalse(orphan.windows_complete_path)
+        self.assertFalse(orphan.windows_complete_name)
 
     def test_settings_restrict_flags_have_noupdate(self):
         for xmlid in ("hackpdm.hp_settings_restrict_properties", "hackpdm.hp_settings_restrict_types"):
             imd = self.env["ir.model.data"].sudo().search(
                 [("module", "=", "hackpdm"), ("name", "=", xmlid.split(".", 1)[1])], limit=1
             )
-            self.assertTrue(imd and imd.noupdate, f"{xmlid} must exist with noupdate=True")
+            self.assertTrue(imd, f"Missing ir.model.data for {xmlid}")
+            self.assertTrue(imd.noupdate, f"{xmlid} must have noupdate=True")
 
     def test_permanent_delete_cleans_releases_and_reviews(self):
         entry, version = self._entry_with_property("released_doomed.sldprt")
@@ -541,7 +577,8 @@ class TestServerFunctions(HackpdmCase):
         )
         res = self.env["hp.release.review"].reviewer_decision(review.id, True, "OK")
         self._next_rpc()
-        self.assertEqual((version.release_id.id, review.release_id.release_user_id), (res["release_id"], bob))
+        self.assertEqual(version.release_id.id, res["release_id"])
+        self.assertEqual(review.release_id.release_user_id, bob)
 
     def test_relationship_does_not_fallback_across_folders_when_path_given(self):
         self._make_file("decoy.sldprt", b"decoy", folder=self.sub)
@@ -557,7 +594,8 @@ class TestServerFunctions(HackpdmCase):
         res = self._run_commit(self.alice, commit)
         self.assertTrue(res["committed"])
         asm_entry = self.env["hp.entry"].search([("name", "=", "no_decoy_asm.sldasm"), ("dir_id", "=", self.folder.id)])
-        self.assertFalse(asm_entry.latest_version_id.child_ids or rel_row.payload.get("complete"))
+        self.assertFalse(asm_entry.latest_version_id.child_ids)
+        self.assertFalse(rel_row.payload.get("complete"))
         self.assertTrue(rel_row.payload.get("skipped"))
 
     def test_start_commit_reraises_serialization_failure(self):
@@ -592,8 +630,10 @@ class TestServerFunctions(HackpdmCase):
             stats = self.env["hp.version"].cleanup_filestore()
             self.assertGreaterEqual(stats["orphan_attachments_removed"], 1)
             self.assertGreaterEqual(stats["orphan_spools_removed"], 1)
-            self.assertFalse(orphan_att.exists() or os.path.exists(old_orphan_spool))
-            self.assertTrue(os.path.isfile(live_spool) and os.path.isfile(fresh_unknown_spool))
+            self.assertFalse(orphan_att.exists())
+            self.assertTrue(os.path.isfile(live_spool))
+            self.assertFalse(os.path.exists(old_orphan_spool))
+            self.assertTrue(os.path.isfile(fresh_unknown_spool))
             self.assertTrue(self.bracket_v1.sudo().attachment_id.exists())
         finally:
             for p in (old_orphan_spool, fresh_unknown_spool, live_spool):

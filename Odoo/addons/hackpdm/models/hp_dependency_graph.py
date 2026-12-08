@@ -27,7 +27,8 @@ class hp_entry_dependency_graph(models.Model):
             raise UserError(f"dependency_graph: direction must be one of {', '.join(DIRECTIONS)}")
         depth_val = hp_guard.require_int(max_depth, f"dependency_graph: invalid max_depth {max_depth!r}", min_value=0)
         nodes_val = hp_guard.require_int(max_nodes, f"dependency_graph: invalid max_nodes {max_nodes!r}")
-        max_depth, max_nodes = min(depth_val, MAX_DEPTH), min(nodes_val, MAX_NODES)
+        max_depth = min(depth_val, MAX_DEPTH)
+        max_nodes = min(nodes_val, MAX_NODES)
 
         roots = self.browse(entry_ids).exists()
         roots.check_access_rights("read")
@@ -73,13 +74,15 @@ class hp_entry_dependency_graph(models.Model):
                 break
             c_steps = list(self._children_of(c_frontier)) if c_frontier else []
             p_steps = list(self._parents_of(p_frontier)) if p_frontier else []
-            c_next, p_next = self.browse(), self.browse()
+            c_next = self.browse()
+            p_next = self.browse()
             for c_item, p_item in zip_longest(c_steps, p_steps):
                 if c_item is not None:
                     c_next = _visit(c_item[0], c_item[1], children_seen, c_next)
                 if p_item is not None:
                     p_next = _visit(p_item[0], p_item[1], parents_seen, p_next)
-            c_frontier, p_frontier = c_next, p_next
+            c_frontier = c_next
+            p_frontier = p_next
         else:
             if c_frontier and any(n.id not in children_seen for n, _ in self._children_of(c_frontier)):
                 truncated = True

@@ -77,7 +77,8 @@ class TestTransfer(HackpdmCase):
 
         got, last = self._read_all(self.viewer, version.id, 3 * 1024 * 1024)
         self.assertEqual(got, self.big)
-        self.assertEqual((last["size"], last["checksum"]), (len(self.big), version.checksum))
+        self.assertEqual(last["size"], len(self.big))
+        self.assertEqual(last["checksum"], version.checksum)
 
     def test_text_file_upload_is_not_indexed(self):
         data = b"plain text words " * 1000
@@ -212,7 +213,8 @@ class TestTransfer(HackpdmCase):
         spool_dir = os.path.dirname(dummy._spool_path())
         os.makedirs(spool_dir, exist_ok=True)
         old_dt = fields.Datetime.now() - timedelta(days=2)
-        created_ids, spools = [], []
+        created_ids = []
+        spools = []
 
         def seed_stale_upload(cr, payload):
             token = secrets.token_hex(16)

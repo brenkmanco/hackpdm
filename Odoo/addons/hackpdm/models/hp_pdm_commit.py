@@ -157,7 +157,7 @@ class hp_pdm_commit(models.Model):
         dir_rec = self.env["hp.directory"]._validate_active_dir(
             dir_id, missing_msg=bad_dir, invalid_msg=bad_dir,
             not_found_msg=f"Directory with ID {dir_id} for entry '{entry_name}' does not exist.",
-            deleted_fmt=f"Directory '{{name}}' for entry '{entry_name}' has been deleted.",
+            deleted_msg=lambda dname: f"Directory '{dname}' for entry '{entry_name}' has been deleted.",
         )
         Entry = self.env["hp.entry"]
         Entry._check_name_filters(entry_name, action="committed")

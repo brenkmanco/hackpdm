@@ -246,7 +246,9 @@ class TestSafeguards(HackpdmCase):
 
         with self.assertRaises(UserError):
             self.env["hp.release.review"].reviewer_decision(review.id, True, "approved in deleted dir")
-        self.assertFalse(review.reviewed or review.release_id or ver.release_id)
+        self.assertFalse(review.reviewed)
+        self.assertFalse(review.release_id)
+        self.assertFalse(ver.release_id)
 
         as_alice = ent.with_user(self.alice)
         self._assert_raises_all(UserError, (

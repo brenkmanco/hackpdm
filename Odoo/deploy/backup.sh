@@ -12,9 +12,9 @@ RETENTION_DAYS="${RETENTION_DAYS:-30}"
 DOCKER_PG="${DOCKER_PG:-}"
 DOCKER_ODOO="${DOCKER_ODOO:-}"
 
-run_in() {
-    local ctr="$1"; shift
-    if [[ -n "$ctr" ]]; then docker exec "$ctr" "$@"; else "$@"; fi
+die() {
+    echo "[backup] ERROR: $*" >&2
+    exit 1
 }
 
 DEST="${BACKUP_ROOT}/${ODOO_DB}-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -22,12 +22,18 @@ mkdir -p "$DEST"
 chmod 700 "$DEST"
 echo "[backup] Starting consistent backup for '${ODOO_DB}' -> ${DEST}"
 
-run_in "$DOCKER_PG" pg_dump -U "$PG_USER" -Fc --no-owner "$ODOO_DB" > "${DEST}/database.dump"
+if [[ -n "$DOCKER_PG" ]]; then
+    docker exec "$DOCKER_PG" pg_dump -U "$PG_USER" -Fc --no-owner "$ODOO_DB" > "${DEST}/database.dump"
+else
+    pg_dump -U "$PG_USER" -Fc --no-owner "$ODOO_DB" > "${DEST}/database.dump"
+fi
 
 if [[ -n "$DOCKER_ODOO" ]]; then
     docker exec "$DOCKER_ODOO" tar -C "${DATA_DIR}/filestore" -czf - "$ODOO_DB" > "${DEST}/filestore.tar.gz"
 else
-    [[ -d "${DATA_DIR}/filestore/${ODOO_DB}" ]] || { echo "[backup] ERROR: filestore directory not found: ${DATA_DIR}/filestore/${ODOO_DB}" >&2; exit 1; }
+    if [[ ! -d "${DATA_DIR}/filestore/${ODOO_DB}" ]]; then
+        die "filestore directory not found: ${DATA_DIR}/filestore/${ODOO_DB}"
+    fi
     tar -C "${DATA_DIR}/filestore" -czf "${DEST}/filestore.tar.gz" "$ODOO_DB"
 fi
 

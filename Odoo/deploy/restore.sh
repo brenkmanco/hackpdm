@@ -10,7 +10,10 @@ DATA_DIR="${DATA_DIR:-/var/lib/odoo}"
 DOCKER_PG="${DOCKER_PG:-}"
 DOCKER_ODOO="${DOCKER_ODOO:-}"
 
-die() { echo "[restore] ERROR: $*" >&2; exit 1; }
+die() {
+    echo "[restore] ERROR: $*" >&2
+    exit 1
+}
 
 [[ -f "${BACKUP_DIR}/SHA256SUMS" ]] || die "SHA256SUMS missing in ${BACKUP_DIR}"
 echo "[restore] Verifying backup checksums..."

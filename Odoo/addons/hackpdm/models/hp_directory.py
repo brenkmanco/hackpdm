@@ -48,8 +48,10 @@ class hp_directory(models.Model):
             cur = cur.parent_id
         return self.browse()
 
-    def _validate_active_dir(self, dir_id, *, required=True, label="Directory", missing_msg=None,
-                             invalid_msg=None, not_found_msg=None, deleted_fmt=None):
+    def _validate_active_dir(
+        self, dir_id, *, required=True, label="Directory",
+        missing_msg=None, invalid_msg=None, not_found_msg=None, deleted_msg=None,
+    ):
         if dir_id is False or dir_id is None:
             if required:
                 raise UserError(missing_msg or f"{label} is required.")
@@ -61,7 +63,12 @@ class hp_directory(models.Model):
         )
         deleted = dir_rec._deleted_ancestor()
         if deleted:
-            raise UserError((deleted_fmt or f"{label} '{{name}}' has been deleted.").format(name=deleted.complete_name))
+            msg = (
+                deleted_msg(deleted.complete_name)
+                if deleted_msg
+                else f"{label} '{deleted.complete_name}' has been deleted."
+            )
+            raise UserError(msg)
         return dir_rec
 
     def _validate_parent_id(self, parent_id, required=True):
@@ -183,7 +190,8 @@ class hp_directory(models.Model):
         """List files directly in [directory_id, show_deleted], keyed by file name."""
         if not isinstance(value, (list, tuple)) or len(value) < 2 or not hp_guard.is_pos_int(value[0]):
             raise UserError(f"get_entries expects [directory_id, show_deleted], got {value!r}")
-        dir_id, show_inactive = value[0], bool(value[1])
+        dir_id = value[0]
+        show_inactive = bool(value[1])
         self.env["hp.directory"].check_access_rights("read")
         self.env["hp.entry"].check_access_rights("read")
         record = self.env["hp.directory"].browse(dir_id).exists()

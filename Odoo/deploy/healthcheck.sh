@@ -10,10 +10,25 @@ DISK_WARN_PCT="${DISK_WARN_PCT:-75}"
 DISK_CRIT_PCT="${DISK_CRIT_PCT:-85}"
 STATUS=0
 
-ok() { echo "[OK] $*"; }
-warn() { echo "[WARN] $*" >&2; if (( STATUS < 1 )); then STATUS=1; fi; }
-crit() { echo "[CRIT] $*" >&2; STATUS=2; }
-http_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1" || echo "000"; }
+ok() {
+    echo "[OK] $*"
+}
+
+warn() {
+    echo "[WARN] $*" >&2
+    if (( STATUS < 1 )); then
+        STATUS=1
+    fi
+}
+
+crit() {
+    echo "[CRIT] $*" >&2
+    STATUS=2
+}
+
+http_code() {
+    curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1" || echo "000"
+}
 
 HEALTH="$(curl -fsS --max-time 10 "https://${HOST}/web/health" || true)"
 if [[ "$HEALTH" == *"pass"* ]]; then

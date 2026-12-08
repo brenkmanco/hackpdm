@@ -90,7 +90,8 @@ class TestAttacks(HackpdmCase):
             self._make_version(new, b"x", user=self.bob, checkout_user=self.alice.id)
 
     def test_cannot_stage_rows_into_someone_elses_commit(self):
-        alices, bobs = self._commit(self.alice), self._commit(self.bob)
+        alices = self._commit(self.alice)
+        bobs = self._commit(self.bob)
         with self.assertRaises(AccessError):
             self._stage(
                 self.bob, bobs, "hp.entry", {"name": "planted.txt", "dir_id": self.folder.id}, committing=alices
@@ -158,7 +159,8 @@ class TestAttacks(HackpdmCase):
 
     def test_cannot_take_or_release_someone_elses_checkout(self):
         self._checkout(self.alice, self.part_v1)
-        as_bob_e, as_bob_v = self.part.with_user(self.bob), self.part_v1.with_user(self.bob)
+        as_bob_e = self.part.with_user(self.bob)
+        as_bob_v = self.part_v1.with_user(self.bob)
         attempts = (
             lambda: self._model("hp.version", self.bob).checkout_entry(self.part_v1.id, self.node.id),
             lambda: as_bob_e.write({"checkout_user": self.bob.id}),
@@ -233,8 +235,9 @@ class TestAttacks(HackpdmCase):
             with self.assertRaises(AccessError):
                 step()
             self._next_rpc()
-        self.assertTrue(self.part.exists() and self.part_v1.version_property_ids)
+        self.assertTrue(self.part.exists())
         self.assertEqual(self.part_v1.parent_ids, self.asm_v1)
+        self.assertTrue(self.part_v1.version_property_ids)
 
     # ------------------------------------------------------------ server functions & domain guards
 
@@ -310,8 +313,10 @@ class TestAttacks(HackpdmCase):
         )
 
         for actor in (self.bob, viewer):
-            Entry, Settings = self._model("hp.entry", actor), self._model("hp.settings", actor)
-            Version, Users = self._model("hp.version", actor), self._model("res.users", actor)
+            Entry = self._model("hp.entry", actor)
+            Settings = self._model("hp.settings", actor)
+            Version = self._model("hp.version", actor)
+            Users = self._model("res.users", actor)
 
             self._assert_domain_rpcs_denied(Entry, forbidden_domains, "dir_id", include_extra=True)
             self._assert_domain_rpcs_denied(Users, user_secret_domains, "active")
@@ -440,7 +445,10 @@ class TestAttacks(HackpdmCase):
         self._checkout(self.alice, v1)
         v2 = self._make_version(entry, b"v2", user=self.alice)
         self._next_rpc()
-        self.assertFalse(v1.checkout_user or v1.checkout_date or v1.checkout_node or v2.checkout_user)
+        self.assertFalse(v1.checkout_user)
+        self.assertFalse(v1.checkout_date)
+        self.assertFalse(v1.checkout_node)
+        self.assertFalse(v2.checkout_user)
 
     def test_version_write_blocks_release_and_node_latest(self):
         rel = self.env["hp.release"].create({"release_version_id": self.part_v1.id})
@@ -578,7 +586,8 @@ class TestAttacks(HackpdmCase):
         restrict_types.write({"bool_value": True})
 
     def test_rpc_input_validation_on_read_and_directory_and_permanent_delete(self):
-        EntryBob, DirBob = self._model("hp.entry", self.bob), self._model("hp.directory", self.bob)
+        EntryBob = self._model("hp.entry", self.bob)
+        DirBob = self._model("hp.directory", self.bob)
         self._assert_raises_all(UserError, (
             lambda: EntryBob.related_browse([self.part.id], "name", ["id"]),
             lambda: EntryBob.smart_read([("id", "=", self.part.id)], None, ["name.id"]),
@@ -757,7 +766,8 @@ class TestAttacks(HackpdmCase):
                     [admin_entry.latest_version_id.id], "attachment_id", []
                 )
             rows = EntryActor.related_browse([admin_entry.id], "create_uid", ["id", "name"])
-            self.assertEqual((len(rows), set(rows[0].keys())), (1, {"id", "name"}))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(set(rows[0].keys()), {"id", "name"})
 
     def test_res_users_direct_read_other_user_blocked(self):
         viewer = self._create_viewer("hp_atk_viewer_read_user")
@@ -767,7 +777,8 @@ class TestAttacks(HackpdmCase):
             Users = self._model("res.users", actor)
             self._assert_cross_user_reads_denied(Users, pdm_admin)
             safe_rows = Users.browse(pdm_admin.id).read(["name", "active"])
-            self.assertEqual((len(safe_rows), safe_rows[0]["name"]), (1, pdm_admin.name))
+            self.assertEqual(len(safe_rows), 1)
+            self.assertEqual(safe_rows[0]["name"], pdm_admin.name)
             self.assertEqual(Users.browse(actor.id).read(["name", "login", "active"])[0]["login"], actor.login)
 
     def test_version_create_refreshes_entry_cache_after_lock(self):
@@ -783,7 +794,8 @@ class TestAttacks(HackpdmCase):
             self._make_version(entry, b"competing", user=self.bob)
 
     def test_staged_foreign_commit_id_rejected_and_cannot_spoof_attribution(self):
-        alice_commit, bob_commit = self._commit(self.alice), self._commit(self.bob)
+        alice_commit = self._commit(self.alice)
+        bob_commit = self._commit(self.bob)
         self._next_rpc()
         with self.assertRaises(AccessError):
             self._stage(
@@ -805,9 +817,9 @@ class TestAttacks(HackpdmCase):
         res = self._run(self.alice, alice_commit)
         self.assertTrue(res["committed"], res.get("message_exception"))
         created = self.env["hp.entry"].search([("name", "=", "honest_attr.txt"), ("dir_id", "=", self.folder.id)])
-        self.assertEqual(
-            (len(created), created.commit_id, created.latest_version_id.commit_id), (1, alice_commit, alice_commit)
-        )
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created.commit_id, alice_commit)
+        self.assertEqual(created.latest_version_id.commit_id, alice_commit)
 
     def test_res_users_read_group_and_search_login_blocked(self):
         viewer = self._create_viewer("hp_atk_viewer_enum")

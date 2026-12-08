@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Publish a HackPDM client release to Odoo's hp.settings records over XML-RPC."""
+from __future__ import annotations
+
 import argparse
 import os
 import re
@@ -37,11 +39,16 @@ def _parse_and_validate() -> tuple[str, str, str, str | None]:
     parser.add_argument("version", help="Required client_version or range (e.g. '1.2.0', '>=1.2.0, <2.0.0')")
     parser.add_argument("download_url", help="Installer https:// URL or UNC network share path")
     parser.add_argument("sha256", help="Installer SHA-256 hex digest (64 hex chars)")
-    parser.add_argument("--latest-version", dest="latest_version", default=None,
-                        help="Optional recommended version (e.g. '1.2.0') for non-blocking update prompts")
+    parser.add_argument(
+        "--latest-version",
+        dest="latest_version",
+        default=None,
+        help="Optional recommended version (e.g. '1.2.0') for non-blocking update prompts",
+    )
     args = parser.parse_args()
 
-    version, download_url = args.version.strip(), args.download_url.strip()
+    version = args.version.strip()
+    download_url = args.download_url.strip()
     sha256 = args.sha256.strip().lower()
     latest = args.latest_version.strip() if args.latest_version else None
 
@@ -58,8 +65,10 @@ def _parse_and_validate() -> tuple[str, str, str, str | None]:
 
 def main() -> int:
     version, download_url, sha256, latest = _parse_and_validate()
-    url, db = os.environ["ODOO_URL"].rstrip("/"), os.environ["ODOO_DB"]
-    user, password = os.environ["ODOO_USER"], os.environ["ODOO_PASSWORD"]
+    url = os.environ["ODOO_URL"].rstrip("/")
+    db = os.environ["ODOO_DB"]
+    user = os.environ["ODOO_USER"]
+    password = os.environ["ODOO_PASSWORD"]
 
     uid = xmlrpc.client.ServerProxy(f"{url}/xmlrpc/2/common", allow_none=True).authenticate(db, user, password, {})
     if not uid:
