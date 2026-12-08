@@ -1,8 +1,3 @@
-using System.Text.Json;
-
-using HackPDM.Core.Graph;
-using HackPDM.Core.Theming;
-
 namespace HackPDM.Tests.Core;
 
 public sealed class UiSettingsTests
@@ -37,14 +32,11 @@ public sealed class UiSettingsTests
 	public void AppUiConfig_RoundTripsViaSourceGeneratedOptions()
 	{
 		AppUiConfig config = new();
-		config.Theme.Palette = PaletteName.NavyBlue;
-		config.Theme.Form = FormName.Fancy;
-		config.Theme.Mode = AppThemeMode.Dark;
+		(config.Theme.Palette, config.Theme.Form, config.Theme.Mode) = (PaletteName.NavyBlue, FormName.Fancy, AppThemeMode.Dark);
 		config.Theme.Dark[ "AccentFillColorDefaultBrush" ] = "#FFF2B134";
 		config.WorkspaceLayout.ApplyPreset( WorkspaceLayoutPreset.RightInspector );
-		config.Accessibility.HighContrastText = true;
-		config.Accessibility.ComfortableRowSpacing = true;
-		config.Accessibility.TextSize = TextSize.ExtraLarge;
+		(config.Accessibility.HighContrastText, config.Accessibility.ComfortableRowSpacing, config.Accessibility.TextSize) =
+			(true, true, TextSize.ExtraLarge);
 
 		AppUiConfig parsed = RoundTrip( config );
 		Assert.Equal( PaletteName.NavyBlue, parsed.Theme.Palette );
@@ -65,13 +57,11 @@ public sealed class UiSettingsTests
 	public void OutOfRangeEnumNumbersAndUnknownNames_FallBackSafelyOnDeserialization()
 	{
 		AppUiConfig parsed = Deserialize( """
-		{
-			"Theme": { "Mode": 99, "Palette": 99, "Form": 99 },
-			"ColumnSettings": { "GroupBy": { "FieldName": "Status", "SortDirection": 99 } },
-			"WindowSettings": { "Windows": { "Custom": { "Title": "X", "WindowKind": 99 } } },
-			"WorkspaceLayout": { "FoldersDock": 99, "DetailsDock": "NotAValue", "PreviewPlacement": "99", "SearchDock": 99 }
-		}
-		""" );
+			{"Theme":{"Mode":99,"Palette":99,"Form":99},
+			 "ColumnSettings":{"GroupBy":{"FieldName":"Status","SortDirection":99}},
+			 "WindowSettings":{"Windows":{"Custom":{"Title":"X","WindowKind":99}}},
+			 "WorkspaceLayout":{"FoldersDock":99,"DetailsDock":"NotAValue","PreviewPlacement":"99","SearchDock":99}}
+			""" );
 
 		Assert.Equal( AppThemeMode.System, parsed.Theme.Mode );
 		Assert.Null( parsed.Theme.Palette );
@@ -82,7 +72,6 @@ public sealed class UiSettingsTests
 		Assert.Equal( DetailsDockPosition.Bottom, parsed.WorkspaceLayout.DetailsDock );
 		Assert.Equal( PreviewDockPlacement.AfterDetails, parsed.WorkspaceLayout.PreviewPlacement );
 		Assert.Equal( FolderDockSide.Left, parsed.WorkspaceLayout.SearchDock );
-
 		Assert.NotNull( ThemePresets.Palette( parsed.Theme.ResolvePalette( systemIsDark: false ) ) );
 		Assert.NotNull( ThemePresets.Form( parsed.Theme.Form ) );
 		Assert.NotNull( GraphThemes.From( parsed.Theme.ResolvePalette( systemIsDark: false ), parsed.Theme.Form ) );
@@ -92,14 +81,9 @@ public sealed class UiSettingsTests
 	public void ExplicitJsonNulls_CoalesceToNonNullDefaults()
 	{
 		AppUiConfig parsed = Deserialize( """
-		{
-			"WindowSettings": null,
-			"OdooEntryColors": null,
-			"ColumnSettings": null,
-			"Theme": { "Light": null, "Dark": null },
-			"WorkspaceLayout": null
-		}
-		""" );
+			{"WindowSettings":null,"OdooEntryColors":null,"ColumnSettings":null,
+			 "Theme":{"Light":null,"Dark":null},"WorkspaceLayout":null}
+			""" );
 
 		Assert.NotEmpty( parsed.Win.PresetWindowConfig );
 		Assert.NotNull( parsed.EColors );
@@ -114,7 +98,6 @@ public sealed class UiSettingsTests
 	public void ProgrammaticOutOfRangeEnums_CoalesceInThemeSettingsSetters()
 	{
 		ThemeSettings ts = new() { Mode = (AppThemeMode)123, Palette = (PaletteName)123, Form = (FormName)123, Light = null!, Dark = null! };
-
 		Assert.Equal( AppThemeMode.System, ts.Mode );
 		Assert.Null( ts.Palette );
 		Assert.Equal( FormName.Default, ts.Form );
@@ -147,37 +130,30 @@ public sealed class UiSettingsTests
 	public void SanitizePresets_RepairsLegacyZeroDimensionsAndAddsMissingDefaults()
 	{
 		AppUiConfig parsed = Deserialize( """
-		{
-			"WindowSettings": {
-				"Windows": {
-					"ProfileManager": { "Title": "Profile Manager", "PositionAndSize": "(0, 0, 0, 0)", "WindowKind": "Overlapped" },
-					"ConfigSettings": { "Title": "Configuration Settings", "PositionAndSize": "(0, 0, 0, 0)", "WindowKind": "Overlapped" },
-					"HackFileManager": { "Title": "Hack File Manager", "PositionAndSize": "(0, 0, 0, 0)", "WindowKind": "Overlapped" },
-					"NotLoggedIn": { "Title": "Not Logged In", "PositionAndSize": "(0, 0, 0, 0)", "WindowKind": "Overlapped" },
-					"MessageBox": { "Title": "Info", "PositionAndSize": "(0, 0, 0, 0)", "WindowKind": "CompactOverlay" },
-					"DynamicJsonForm": { "Title": "Json Editor", "PositionAndSize": "(0, 0, 0, 0)", "WindowKind": "Overlapped" }
-				}
-			}
-		}
-		""" );
+			{"WindowSettings":{"Windows":{
+			  "ProfileManager":{"Title":"Profile Manager","PositionAndSize":"(0, 0, 0, 0)","WindowKind":"Overlapped"},
+			  "ConfigSettings":{"Title":"Configuration Settings","PositionAndSize":"(0, 0, 0, 0)","WindowKind":"Overlapped"},
+			  "HackFileManager":{"Title":"Hack File Manager","PositionAndSize":"(0, 0, 0, 0)","WindowKind":"Overlapped"},
+			  "NotLoggedIn":{"Title":"Not Logged In","PositionAndSize":"(0, 0, 0, 0)","WindowKind":"Overlapped"},
+			  "MessageBox":{"Title":"Info","PositionAndSize":"(0, 0, 0, 0)","WindowKind":"CompactOverlay"},
+			  "DynamicJsonForm":{"Title":"Json Editor","PositionAndSize":"(0, 0, 0, 0)","WindowKind":"Overlapped"}}}}
+			""" );
 		var windows = parsed.Win.PresetWindowConfig;
-
-		var pmSize = windows[ WindowPresetKeys.ProfileManager ].PositionAndSize;
-		Assert.Equal( 1000, pmSize.z );
-		Assert.Equal( 600, pmSize.w );
-		var fmSize = windows[ WindowPresetKeys.HackFileManager ].PositionAndSize;
-		Assert.Equal( 1480, fmSize.z );
-		Assert.Equal( 880, fmSize.w );
-		var msgBox = windows[ WindowPresetKeys.MessageBox ];
-		Assert.Equal( 520, msgBox.PositionAndSize.z );
-		Assert.Equal( 280, msgBox.PositionAndSize.w );
-		Assert.Equal( WindowKind.Overlapped, msgBox.WindowKind );
+		foreach( var (key, w, h) in new[]
+		{
+			( WindowPresetKeys.ProfileManager, 1000, 600 ),
+			( WindowPresetKeys.HackFileManager, 1480, 880 ),
+			( WindowPresetKeys.MessageBox, 520, 280 ),
+			( "DynamicJsonForm", 900, 620 ),
+		} )
+		{
+			Assert.Equal( w, windows[ key ].PositionAndSize.z );
+			Assert.Equal( h, windows[ key ].PositionAndSize.w );
+		}
+		Assert.Equal( WindowKind.Overlapped, windows[ WindowPresetKeys.MessageBox ].WindowKind );
 		Assert.False( windows[ WindowPresetKeys.HackFileManager ].HasSavedSize );
 		Assert.False( windows[ WindowPresetKeys.HackFileManager ].HasSavedPosition );
 		Assert.False( windows[ WindowPresetKeys.HackFileManager ].IsMaximized );
-		var dynSize = windows[ "DynamicJsonForm" ].PositionAndSize;
-		Assert.Equal( 900, dynSize.z );
-		Assert.Equal( 620, dynSize.w );
 
 		foreach( string key in new[]
 		{
@@ -215,20 +191,18 @@ public sealed class UiSettingsTests
 		Assert.Equal( 0.6, defaults.StatusTopSplitRatio );
 		Assert.Equal( 0.5, defaults.StatusLeftSplitRatio );
 
-		defaults.StatusTopSplitRatio = 0.01;
-		Assert.Equal( 0.2, defaults.StatusTopSplitRatio );
-		defaults.StatusTopSplitRatio = 0.99;
-		Assert.Equal( 0.8, defaults.StatusTopSplitRatio );
-		defaults.StatusTopSplitRatio = double.NaN;
-		Assert.Equal( 0.6, defaults.StatusTopSplitRatio );
+		foreach( var (input, expected) in new[] { ( 0.01, 0.2 ), ( 0.99, 0.8 ), ( double.NaN, 0.6 ) } )
+		{
+			defaults.StatusTopSplitRatio = input;
+			Assert.Equal( expected, defaults.StatusTopSplitRatio );
+		}
 		defaults.StatusLeftSplitRatio = double.PositiveInfinity;
 		Assert.Equal( 0.5, defaults.StatusLeftSplitRatio );
 
 		AppUiConfig config = new();
-		config.WorkspaceLayout.ShowGraphFoldersPane = false;
-		config.WorkspaceLayout.ShowGraphFilesPane = false;
-		config.WorkspaceLayout.StatusTopSplitRatio = 0.72;
-		config.WorkspaceLayout.StatusLeftSplitRatio = 0.38;
+		var l = config.WorkspaceLayout;
+		(l.ShowGraphFoldersPane, l.ShowGraphFilesPane) = (false, false);
+		(l.StatusTopSplitRatio, l.StatusLeftSplitRatio) = (0.72, 0.38);
 
 		AppUiConfig parsed = RoundTrip( config );
 		Assert.False( parsed.WorkspaceLayout.ShowGraphFoldersPane );

@@ -1,7 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text.Json;
-
-using HackPDM.Core.Theming;
 
 namespace HackPDM.Tests.Core;
 
@@ -9,8 +6,6 @@ public sealed class CoreRefactorContractsTests : IDisposable
 {
 	private readonly TempDir _tempDir = new( "contracts" );
 	public void Dispose() => _tempDir.Dispose();
-
-	#region OdooFieldMap<T> & Model Contracts
 
 	[Fact]
 	public void HpUser_AllFields_IsTwoFieldSubset_WhileTrySetFieldAndToOdooCoverAllSevenFields()
@@ -58,14 +53,11 @@ public sealed class CoreRefactorContractsTests : IDisposable
 	{
 		OdooFieldMap<GetterSpyRecord> spyMap = new(
 			OdooField<GetterSpyRecord>.String( "keep", static ( r, v ) => r.Keep = v, static r => r.Keep ),
-			OdooField<GetterSpyRecord>.String(
-				"heavy_blob",
-				static ( _, _ ) => { },
-				static r =>
-				{
-					r.ExcludedGetterCalls++;
-					throw new InvalidOperationException( "Excluded field getter should not be invoked." );
-				} ) );
+			OdooField<GetterSpyRecord>.String( "heavy_blob", static ( _, _ ) => { }, static r =>
+			{
+				r.ExcludedGetterCalls++;
+				throw new InvalidOperationException( "Excluded field getter should not be invoked." );
+			} ) );
 
 		GetterSpyRecord spy = new() { Keep = "ok" };
 		Dictionary<string, object?> filtered = spyMap.ToOdoo( spy, [ "heavy_blob" ] );
@@ -93,21 +85,17 @@ public sealed class CoreRefactorContractsTests : IDisposable
 	public void IrAttachment_RoundTrips_ViaRepositoryPopulateFromJsonAndToOdoo()
 	{
 		Assert.Equal( "ir.attachment", IrAttachment.ModelName );
-		Assert.Equal(
-			[
-				nameof( IrAttachment.name ), nameof( IrAttachment.res_model ), nameof( IrAttachment.checksum ),
-				nameof( IrAttachment.mimetype ), nameof( IrAttachment.type ), nameof( IrAttachment.file_size ), nameof( IrAttachment.res_id ),
-			],
-			IrAttachment.AllFields );
+		Assert.Equal( [
+			nameof( IrAttachment.name ), nameof( IrAttachment.res_model ), nameof( IrAttachment.checksum ),
+			nameof( IrAttachment.mimetype ), nameof( IrAttachment.type ), nameof( IrAttachment.file_size ),
+			nameof( IrAttachment.res_id ),
+		], IrAttachment.AllFields );
 
 		const string json = """
-		[{
-			"id": 88, "name": "bracket.step", "res_model": "hp.version", "checksum": "deadbeef",
-			"mimetype": "application/octet-stream", "type": "binary", "file_size": 1024,
-			"res_id": [ 77, "bracket.step" ], "description": "extra-unmapped"
-		}]
-		""";
-
+			[{"id":88,"name":"bracket.step","res_model":"hp.version","checksum":"deadbeef",
+			  "mimetype":"application/octet-stream","type":"binary","file_size":1024,
+			  "res_id":[77,"bracket.step"],"description":"extra-unmapped"}]
+			""";
 		using JsonDocument doc = JsonDocument.Parse( json );
 		IrAttachment att = Assert.Single( Repository<IrAttachment>.PopulateFromJson( doc.RootElement ) );
 
@@ -130,10 +118,6 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		Assert.Equal( 1024, outbound[ nameof( IrAttachment.file_size ) ] );
 	}
 
-	#endregion
-
-	#region SafeEnumJsonConverter<TEnum> & NullableSafeEnumJsonConverter
-
 	[Theory]
 	[InlineData( "\"UnknownValue\"" )]
 	[InlineData( "\"\"" )]
@@ -149,13 +133,9 @@ public sealed class CoreRefactorContractsTests : IDisposable
 	public void NonZeroEnumFallbacks_PreserveNonZeroDefaults_OnCorruptOrUnknownJson( string rawToken )
 	{
 		string json = $$"""
-		{
-			"WindowSettings": { "Windows": { "Probe": { "Title": "Probe", "WindowKind": {{rawToken}} } } },
-			"Theme": { "Palette": {{rawToken}}, "Form": {{rawToken}} },
-			"Accessibility": { "TextSize": {{rawToken}} }
-		}
-		""";
-
+			{"WindowSettings":{"Windows":{"Probe":{"Title":"Probe","WindowKind":{{rawToken}} } } },
+			 "Theme":{"Palette":{{rawToken}},"Form":{{rawToken}}},"Accessibility":{"TextSize":{{rawToken}} } }
+			""";
 		AppUiConfig parsed = JsonSerializer.Deserialize<AppUiConfig>( json, AppUiConfig.JsonOptions )!;
 		Assert.Equal( WindowKind.Overlapped, parsed.Win.PresetWindowConfig[ "Probe" ].WindowKind );
 		Assert.Equal( FormName.Default, parsed.Theme.Form );
@@ -167,47 +147,39 @@ public sealed class CoreRefactorContractsTests : IDisposable
 	public void SafeEnumJsonConverters_WriteOutOfRangeValuesUsingFallbackNames_AndParseCaseInsensitively()
 	{
 		const string json = """
-		{
-			"WindowSettings": { "Windows": { "Probe": { "Title": "Probe", "WindowKind": "compactoverlay" } } },
-			"Theme": { "Palette": "navyblue", "Form": "modern" },
-			"Accessibility": { "TextSize": "extralarge" }
-		}
-		""";
-
+			{"WindowSettings":{"Windows":{"Probe":{"Title":"Probe","WindowKind":"compactoverlay"}}},
+			 "Theme":{"Palette":"navyblue","Form":"modern"},"Accessibility":{"TextSize":"extralarge"}}
+			""";
 		AppUiConfig parsed = JsonSerializer.Deserialize<AppUiConfig>( json, AppUiConfig.JsonOptions )!;
 		Assert.Equal( WindowKind.CompactOverlay, parsed.Win.PresetWindowConfig[ "Probe" ].WindowKind );
 		Assert.Equal( PaletteName.NavyBlue, parsed.Theme.Palette );
 		Assert.Equal( FormName.Modern, parsed.Theme.Form );
 		Assert.Equal( TextSize.ExtraLarge, parsed.Accessibility.TextSize );
 
-		string serialized = JsonSerializer.Serialize( new ThemeSettings { Palette = null, Form = FormName.Fancy }, AppUiConfig.JsonOptions );
+		string serialized = JsonSerializer.Serialize(
+			new ThemeSettings { Palette = null, Form = FormName.Fancy }, AppUiConfig.JsonOptions );
 		Assert.Contains( "\"Palette\":null", serialized );
 		Assert.Contains( "\"Form\":\"Fancy\"", serialized );
 	}
-
-	#endregion
-
-	#region AtomicFileStore
 
 	[Fact]
 	public async Task AtomicFileStore_WriteAndRollbackTempOnError_LeavesTargetUntouched()
 	{
 		string target = _tempDir.Combine( "nested", "data.json" );
 		string dir = Path.GetDirectoryName( target )!;
+		void AssertTarget( string expected )
+		{
+			Assert.Equal( expected, File.ReadAllText( target ) );
+			Assert.Empty( Directory.GetFiles( dir, "*.tmp" ) );
+		}
 
 		AtomicFileStore.WriteAtomic( target, "{\"v\":1}" );
-		Assert.Equal( "{\"v\":1}", File.ReadAllText( target ) );
-		Assert.Empty( Directory.GetFiles( dir, "*.tmp" ) );
-
+		AssertTarget( "{\"v\":1}" );
 		await AtomicFileStore.WriteAtomicAsync( target, "{\"v\":2}"u8.ToArray(), flushToDisk: true );
-		Assert.Equal( "{\"v\":2}", File.ReadAllText( target ) );
-		Assert.Empty( Directory.GetFiles( dir, "*.tmp" ) );
-
+		AssertTarget( "{\"v\":2}" );
 		Assert.Throws<InvalidOperationException>( () => AtomicFileStore.WriteAtomic(
-			target, "{\"v\":999}",
-			prepareTempFile: _ => throw new InvalidOperationException( "abort before move" ) ) );
-		Assert.Equal( "{\"v\":2}", File.ReadAllText( target ) );
-		Assert.Empty( Directory.GetFiles( dir, "*.tmp" ) );
+			target, "{\"v\":999}", prepareTempFile: _ => throw new InvalidOperationException( "abort before move" ) ) );
+		AssertTarget( "{\"v\":2}" );
 	}
 
 	[Fact]
@@ -217,34 +189,38 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		string target = Path.Combine( concurrentDir, "shared.txt" );
 		string[] payloads = [ .. Enumerable.Range( 0, 12 ).Select( i => $"PAYLOAD-{i:D2}-{new string( 'X', 2048 )}" ) ];
 
-		using ManualResetEventSlim goDistinct = new( false );
-		Task[] distinctWriters = Enumerable.Range( 0, payloads.Length ).Select( i => Task.Run( () =>
+		static async Task RunAllAtOnceAsync( int count, Action<int> action )
 		{
-			goDistinct.Wait();
+			using ManualResetEventSlim go = new( false );
+			Task[] tasks = [ .. Enumerable.Range( 0, count ).Select( i => Task.Run( () =>
+			{
+				go.Wait();
+				action( i );
+			} ) ) ];
+			go.Set();
+			await Task.WhenAll( tasks );
+		}
+
+		await RunAllAtOnceAsync( payloads.Length, i =>
+		{
 			string distinctTarget = Path.Combine( concurrentDir, $"distinct-{i}.txt" );
 			AtomicFileStore.WriteAtomic( distinctTarget, payloads[ i ] );
 			Assert.Equal( payloads[ i ], File.ReadAllText( distinctTarget ) );
-		} ) ).ToArray();
-		goDistinct.Set();
-		await Task.WhenAll( distinctWriters );
+		} );
 
-		using ManualResetEventSlim goShared = new( false );
 		int successes = 0;
-		Task[] sharedWriters = payloads.Select( payload => Task.Run( () =>
+		await RunAllAtOnceAsync( payloads.Length, i =>
 		{
-			goShared.Wait();
 			for( int round = 0; round < 5; round++ )
 			{
 				try
 				{
-					AtomicFileStore.WriteAtomic( target, payload );
+					AtomicFileStore.WriteAtomic( target, payloads[ i ] );
 					Interlocked.Increment( ref successes );
 				}
 				catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException ) { }
 			}
-		} ) ).ToArray();
-		goShared.Set();
-		await Task.WhenAll( sharedWriters );
+		} );
 
 		Assert.True( successes > 0 );
 		Assert.Contains( File.ReadAllText( target ), payloads );
@@ -261,7 +237,6 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		AtomicFileStore.WriteAtomic( target, "corrupt-1" );
 		string? firstBackup = AtomicFileStore.TryBackUp( target, suffix: "corrupt", useUtcTimestamp: true );
 		string? secondBackup = AtomicFileStore.TryBackUp( target, suffix: "corrupt", useUtcTimestamp: true );
-
 		Assert.NotNull( firstBackup );
 		Assert.NotNull( secondBackup );
 		Assert.NotEqual( firstBackup, secondBackup );
@@ -273,9 +248,8 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		File.SetAttributes( target, FileAttributes.ReadOnly );
 		AtomicFileStore.TryDelete( target );
 		Assert.False( File.Exists( target ) );
-		AtomicFileStore.TryDelete( target );
-		AtomicFileStore.TryDelete( null );
-		AtomicFileStore.TryDelete( string.Empty );
+		foreach( string? p in new[] { target, null, string.Empty } )
+			AtomicFileStore.TryDelete( p );
 	}
 
 	[Fact]
@@ -297,36 +271,33 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		}
 	}
 
-	#endregion
-
-	#region OpRunner & OpContext
-
 	private sealed class ProbeOp(
-		Func<string, OpContext, ValueTask<string>> prep,
-		Func<string, OpContext, Task<int>> execute,
-		Func<int, OpContext, ValueTask<string>> finish,
-		Func<string, OpContext, Task>? rollback = null ) : IOp<string, string, int, string>
+		Func<string, string>? prep = null,
+		Func<string, OpContext, Task<int>>? execute = null,
+		Func<int, string>? finish = null,
+		Action<string>? rollback = null ) : IOp<string, string, int, string>
 	{
-		public ValueTask<string> PrepAsync( string request, OpContext context ) => prep( request, context );
-		public Task<int> ExecuteAsync( string plan, OpContext context ) => execute( plan, context );
-		public ValueTask<string> FinishAsync( int outcome, OpContext context ) => finish( outcome, context );
-		public Task RollbackAsync( string plan, OpContext context ) => rollback is not null ? rollback( plan, context ) : Task.CompletedTask;
+		public ValueTask<string> PrepAsync( string request, OpContext context )
+			=> ValueTask.FromResult( prep is not null ? prep( request ) : $"plan-{request}" );
+		public Task<int> ExecuteAsync( string plan, OpContext context )
+			=> execute is not null ? execute( plan, context ) : Task.FromResult( 1 );
+		public ValueTask<string> FinishAsync( int outcome, OpContext context )
+			=> ValueTask.FromResult( finish is not null ? finish( outcome ) : "ok" );
+		public Task RollbackAsync( string plan, OpContext context )
+		{
+			rollback?.Invoke( plan );
+			return Task.CompletedTask;
+		}
 	}
 
 	private static ProbeOp CreateCancellableOp( TaskCompletionSource entered, List<string> rolledBack ) => new(
-		( req, _ ) => ValueTask.FromResult( $"plan-{req}" ),
-		async ( _, ctx ) =>
+		execute: async ( _, ctx ) =>
 		{
 			entered.SetResult();
 			await Task.Delay( Timeout.InfiniteTimeSpan, ctx.Token );
 			return 1;
 		},
-		( _, _ ) => ValueTask.FromResult( "ok" ),
-		( plan, _ ) =>
-		{
-			rolledBack.Add( plan );
-			return Task.CompletedTask;
-		} );
+		rollback: rolledBack.Add );
 
 	[Fact]
 	public async Task OpRunner_ExecutesPrepExecuteFinishInOrder_AndRejectsWhenLockBusy()
@@ -336,27 +307,26 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		RecordingReporter reporter = new();
 
 		ProbeOp op = new(
-			( req, _ ) =>
+			prep: req =>
 			{
 				Assert.True( opLock.IsHeldByCurrentFlow );
 				trace.Add( $"prep:{req}" );
-				return ValueTask.FromResult( $"plan:{req}" );
+				return $"plan:{req}";
 			},
-			( plan, ctx ) =>
+			execute: ( plan, ctx ) =>
 			{
 				trace.Add( $"exec:{plan}" );
 				ctx.Log( StatusMessage.INFO, "step" );
 				return Task.FromResult( 42 );
 			},
-			( outcome, _ ) =>
+			finish: outcome =>
 			{
 				trace.Add( $"finish:{outcome}" );
-				return ValueTask.FromResult( $"done:{outcome}" );
+				return $"done:{outcome}";
 			} );
 
 		OpRunResult<string> result = await OpRunner.RunAsync(
 			op, "item", new OpContext( reporter, operationLock: opLock ), new OpRunOptions( OperationName: "Probe" ) );
-
 		Assert.True( result.Completed );
 		Assert.Equal( "done:42", result.Value );
 		Assert.Equal( [ "prep:item", "exec:plan:item", "finish:42" ], trace );
@@ -369,21 +339,16 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		{
 			RecordingReporter busyReporter = new();
 			int prepCalls = 0;
-			ProbeOp rejectedOp = new(
-				( _, _ ) =>
-				{
-					Interlocked.Increment( ref prepCalls );
-					return ValueTask.FromResult( "p" );
-				},
-				( _, _ ) => Task.FromResult( 1 ),
-				( _, _ ) => ValueTask.FromResult( "r" ) );
+			ProbeOp rejectedOp = new( prep: _ =>
+			{
+				Interlocked.Increment( ref prepCalls );
+				return "p";
+			} );
 
 			PdmOperationInProgressException ex = await Assert.ThrowsAsync<PdmOperationInProgressException>( () =>
-				OpRunner.RunAsync(
-					rejectedOp, "x",
+				OpRunner.RunAsync( rejectedOp, "x",
 					new OpContext( busyReporter, operationLock: opLock ),
 					new OpRunOptions( OperationName: "BlockedOp" ) ) );
-
 			Assert.Equal( "OtherOp", ex.ActiveOperation );
 			Assert.Equal( "BlockedOp", ex.AttemptedOperation );
 			Assert.Equal( 0, prepCalls );
@@ -398,14 +363,8 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		int prepRollbackCount = 0;
 		RecordingReporter prepReporter = new();
 		ProbeOp prepFailOp = new(
-			( _, _ ) => throw new InvalidOperationException( "prep failed" ),
-			( _, _ ) => Task.FromResult( 1 ),
-			( _, _ ) => ValueTask.FromResult( "ok" ),
-			( _, _ ) =>
-			{
-				prepRollbackCount++;
-				return Task.CompletedTask;
-			} );
+			prep: _ => throw new InvalidOperationException( "prep failed" ),
+			rollback: _ => prepRollbackCount++ );
 
 		await Assert.ThrowsAsync<InvalidOperationException>(
 			() => OpRunner.RunAsync( prepFailOp, "req", new OpContext( prepReporter ) ) );
@@ -415,10 +374,8 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		List<string> rolledBackPlans = [];
 		RecordingReporter execReporter = new();
 		ProbeOp execFailOp = new(
-			( req, _ ) => ValueTask.FromResult( $"plan-{req}" ),
-			( _, _ ) => throw new IOException( "disk full" ),
-			( _, _ ) => ValueTask.FromResult( "ok" ),
-			( plan, _ ) =>
+			execute: ( _, _ ) => throw new IOException( "disk full" ),
+			rollback: plan =>
 			{
 				rolledBackPlans.Add( plan );
 				throw new InvalidOperationException( "rollback secondary failure" );
@@ -434,16 +391,13 @@ public sealed class CoreRefactorContractsTests : IDisposable
 	[Fact]
 	public async Task OpRunner_Cancellation_TriggersRollback_ForReporterAndExternalTokens()
 	{
-		static async Task<ProbeOp> RunCancelledCaseAsync(
-			string req,
-			bool cancelExternal,
-			bool expectThrow )
+		static async Task<ProbeOp> RunCancelledCaseAsync( string req, bool cancelExternal, bool expectThrow )
 		{
 			RecordingReporter reporter = new();
 			List<string> rolledBack = [];
 			int cancelledCallbacks = 0;
 			using CancellationTokenSource externalCts = new();
-			TaskCompletionSource entered = new( TaskCreationOptions.RunContinuationsAsynchronously );
+			TaskCompletionSource entered = TestKit.Tcs();
 			ProbeOp op = CreateCancellableOp( entered, rolledBack );
 
 			Task<OpRunResult<string>> runTask = OpRunner.RunAsync(
@@ -455,41 +409,32 @@ public sealed class CoreRefactorContractsTests : IDisposable
 				} ),
 				externalToken: cancelExternal ? externalCts.Token : default );
 
-			await entered.Task.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+			await entered.Task.Wait5s();
 			if( cancelExternal )
 				await externalCts.CancelAsync();
 			else
 				reporter.Cancel();
 
 			if( expectThrow )
-			{
-				await Assert.ThrowsAnyAsync<OperationCanceledException>(
-					() => runTask.WaitAsync( TimeSpan.FromSeconds( 5 ) ) );
-			}
+				await Assert.ThrowsAnyAsync<OperationCanceledException>( () => runTask.Wait5s() );
 			else
 			{
-				OpRunResult<string> result = await runTask.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+				OpRunResult<string> result = await runTask.Wait5s();
 				Assert.False( result.Completed );
 				Assert.Null( result.Value );
 			}
-
 			Assert.Equal( [ $"plan-{req}" ], rolledBack );
 			Assert.Equal( 1, cancelledCallbacks );
 			Assert.Equal( 1, reporter.CompletedCount );
 			return op;
 		}
 
-		// 1. Reporter cancellation returns Completed=false, runs rollback and OnCancelledAsync
 		ProbeOp sampleOp = await RunCancelledCaseAsync( "R", cancelExternal: false, expectThrow: false );
-		// 2. External token cancellation throws OperationCanceledException after single rollback & callback
 		await RunCancelledCaseAsync( "E", cancelExternal: true, expectThrow: true );
 
-		// 3. Pre-cancelled external token rejects immediately without BeginOperation
 		RecordingReporter preReporter = new();
-		using CancellationTokenSource preCts = new();
-		await preCts.CancelAsync();
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () =>
-			OpRunner.RunAsync( sampleOp, "P", new OpContext( preReporter ), externalToken: preCts.Token ) );
+			OpRunner.RunAsync( sampleOp, "P", new OpContext( preReporter ), externalToken: TestKit.Canceled ) );
 		Assert.Equal( 0, preReporter.BeginCount );
 	}
 
@@ -498,13 +443,10 @@ public sealed class CoreRefactorContractsTests : IDisposable
 	{
 		RecordingReporter reporter = new( pausable: true );
 		ConcurrentQueue<OperationPauseState> observedStates = new();
-		TaskCompletionSource inWorkScope = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		TaskCompletionSource releaseWorkScope = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		TaskCompletionSource reachedWaitGate = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		TaskCompletionSource inWorkScope = TestKit.Tcs(), releaseWorkScope = TestKit.Tcs(), reachedWaitGate = TestKit.Tcs();
 
 		ProbeOp pauseOp = new(
-			( _, _ ) => ValueTask.FromResult( "p" ),
-			async ( _, ctx ) =>
+			execute: async ( _, ctx ) =>
 			{
 				using( ctx.EnterWorkScope() )
 				{
@@ -515,24 +457,24 @@ public sealed class CoreRefactorContractsTests : IDisposable
 				await ctx.WaitIfPausedAsync();
 				return 7;
 			},
-			( outcome, _ ) => ValueTask.FromResult( $"res:{outcome}" ) );
+			finish: outcome => $"res:{outcome}" );
 
 		Task<OpRunResult<string>> runTask = OpRunner.RunAsync(
 			pauseOp, "req", new OpContext( reporter ),
-			new OpRunOptions( CanPause: true, OnPauseChanged: s => observedStates.Enqueue( s ) ) );
+			new OpRunOptions( CanPause: true, OnPauseChanged: observedStates.Enqueue ) );
 
-		await inWorkScope.Task.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+		await inWorkScope.Task.Wait5s();
 		reporter.PauseController!.RequestPause();
 		Assert.Equal( OperationPauseState.Pausing, reporter.PauseController.State );
 
 		releaseWorkScope.SetResult();
-		await reachedWaitGate.Task.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+		await reachedWaitGate.Task.Wait5s();
 		await TestKit.WaitUntilAsync( () => reporter.PauseController.State == OperationPauseState.Paused );
 		Assert.Equal( OperationPauseState.Paused, reporter.PauseController.State );
 		Assert.False( runTask.IsCompleted );
 
 		reporter.PauseController.Resume();
-		OpRunResult<string> done = await runTask.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+		OpRunResult<string> done = await runTask.Wait5s();
 		Assert.True( done.Completed );
 		Assert.Equal( "res:7", done.Value );
 		Assert.True( reporter.LastCanPause );
@@ -540,10 +482,6 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		Assert.Contains( OperationPauseState.Paused, observedStates );
 		Assert.Contains( OperationPauseState.Running, observedStates );
 	}
-
-	#endregion
-
-	#region Pure In-Memory Query*.Shape* Methods
 
 	[Fact]
 	public void QueryTree_Shape_MergesRemoteAndLocalInMemoryWithoutDiskOrRpc()
@@ -555,16 +493,16 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		Assert.True( root.ExistsLocally );
 		Assert.Equal( [ "Alpha", "LocalOnly", "Zebra" ], root.Children.Select( c => c.Name ).ToArray() );
 
-		DirectoryNode alpha = root.FindChild( "Alpha" )!;
-		Assert.True( alpha.IsRemote );
-		Assert.True( alpha.ExistsLocally );
-		DirectoryNode zebra = root.FindChild( "Zebra" )!;
-		Assert.True( zebra.IsRemote );
-		Assert.False( zebra.ExistsLocally );
-		DirectoryNode localOnly = root.FindChild( "LocalOnly" )!;
-		Assert.False( localOnly.IsRemote );
-		Assert.True( localOnly.ExistsLocally );
-		Assert.Equal( "Sub", Assert.Single( localOnly.Children ).Name );
+		DirectoryNode AssertNode( string name, bool isRemote, bool existsLocally )
+		{
+			DirectoryNode node = root.FindChild( name )!;
+			Assert.Equal( isRemote, node.IsRemote );
+			Assert.Equal( existsLocally, node.ExistsLocally );
+			return node;
+		}
+		AssertNode( "Alpha", isRemote: true, existsLocally: true );
+		AssertNode( "Zebra", isRemote: true, existsLocally: false );
+		Assert.Equal( "Sub", Assert.Single( AssertNode( "LocalOnly", isRemote: false, existsLocally: true ).Children ).Name );
 	}
 
 	[Fact]
@@ -589,14 +527,9 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		HackFile?[] resolvedLocals =
 		[
 			new HackFile( "ok.txt", null, ".txt", modifiedDate: DateTime.UtcNow, sha1Checksum: "aaaa", fileSize: 3 ),
-			null,
-			null,
+			null, null,
 		];
-		HackFile[] localOnly =
-		[
-			new HackFile( "new.txt", null, ".txt", fileSize: 10 ),
-			new HackFile( "weird.bin", null, ".bin", fileSize: 10 ),
-		];
+		HackFile[] localOnly = [ new( "new.txt", null, ".txt", fileSize: 10 ), new( "weird.bin", null, ".bin", fileSize: 10 ) ];
 
 		EntryListResult shaped = QueryEntryList.Shape( remote, resolvedLocals, localOnly, defaults, filterUnknownTypes: false );
 		Assert.Equal( 3, shaped.RemoteCount );
@@ -617,23 +550,21 @@ public sealed class CoreRefactorContractsTests : IDisposable
 
 		HpVersion v1 = new()
 		{
-			id = 101, name = "part.sldprt", checksum = "sha1", file_size = 512,
-			file_modify_stamp = new DateTime( 2025, 1, 1 ),
+			id = 101, name = "part.sldprt", checksum = "sha1", file_size = 512, file_modify_stamp = new DateTime( 2025, 1, 1 ),
 			dir_id = new Many2One { id = 4, name = "root / Parts" },
 			HashedValues = { [ "create_uid" ] = new object[] { 7, "Alice" } },
 		};
 		HpVersion v2 = new()
-		{
-			id = 102, name = "part.sldprt", file_size = 1024, WinPathway = "Parts",
-			HashedValues = { [ "create_uid" ] = 7 },
-		};
+			{ id = 102, name = "part.sldprt", file_size = 1024, WinPathway = "Parts", HashedValues = { [ "create_uid" ] = 7 } };
 
 		List<HistoryRow> history = QueryEntryDetails.ShapeHistory( [ v1, v2 ], users );
 		Assert.Equal( [ 102, 101 ], history.Select( h => h.Version ).ToArray() );
 		Assert.All( history, h => Assert.Same( alice, h.ModUser ) );
 
 		List<ParentRow> parents = QueryEntryDetails.ShapeRelatedRows(
-			[ v1, v2 ], static v => new ParentRow { Version = v.id ?? 0, Name = v.name, BasePath = v.WinPathway }, static r => r.Version );
+			[ v1, v2 ],
+			static v => new ParentRow { Version = v.id ?? 0, Name = v.name, BasePath = v.WinPathway },
+			static r => r.Version );
 		Assert.Equal( [ 102, 101 ], parents.Select( p => p.Version ).ToArray() );
 
 		HpVersionProperty[] props =
@@ -694,6 +625,4 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		Assert.False( otherHistorical.IsEntryCheckedOutToCurrentUser );
 		Assert.Null( alreadySet.IsEntryCheckedOutToCurrentUser );
 	}
-
-	#endregion
 }

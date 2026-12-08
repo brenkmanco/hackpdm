@@ -2,8 +2,7 @@ namespace HackPDM.Tests.Core;
 
 public class EntryStatusResolverTests
 {
-	private static readonly DateTime Older = new( 2024, 1, 1 );
-	private static readonly DateTime Newer = new( 2025, 1, 1 );
+	private static readonly DateTime Older = new( 2024, 1, 1 ), Newer = new( 2025, 1, 1 );
 
 	public static TheoryData<bool?, int?, object?, string?, DateTime?, DateTime?, FileStatus> RemoteCases => new()
 	{
@@ -48,12 +47,14 @@ public class DirectoryTreeMergerTests
 		return root;
 	}
 
+	private static DirectoryNode SampleTree()
+		=> TreeWith( @"root\Library", @"root\Projects\Assembly", @"root\Projects\Parts" );
+
 	[Fact]
 	public void AddsMissingLocalFoldersUnderTheRightParent()
 	{
-		DirectoryNode root = new( "root", 1 );
-		DirectoryNode remote = new( "parts", 2 );
-		root.Children.Add( remote );
+		DirectoryNode remote = TestKit.Dir( "parts", 2 );
+		DirectoryNode root = TestKit.Dir( "root", 1, children: remote );
 
 		DirectoryTreeMerger.AddLocalDirectories( root, [ @"root\parts", @"root\parts\new", @"root\local\deep\er" ] );
 		Assert.True( remote.ExistsLocally );
@@ -69,10 +70,7 @@ public class DirectoryTreeMergerTests
 
 	[Fact]
 	public void DoesNotDuplicateExistingFolders()
-	{
-		DirectoryNode root = TreeWith( @"root\a", @"root\a", @"root\a\b" );
-		Assert.Single( Assert.Single( root.Children ).Children );
-	}
+		=> Assert.Single( Assert.Single( TreeWith( @"root\a", @"root\a", @"root\a\b" ).Children ).Children );
 
 	[Fact]
 	public void SortsChildrenCaseInsensitively()
@@ -83,13 +81,12 @@ public class DirectoryTreeMergerTests
 	}
 
 	[Fact]
-	public void CountsAllFoldersRecursively()
-		=> Assert.Equal( 5, TreeWith( @"root\Library", @"root\Projects\Assembly", @"root\Projects\Parts" ).CountRecursive() );
+	public void CountsAllFoldersRecursively() => Assert.Equal( 5, SampleTree().CountRecursive() );
 
 	[Fact]
 	public void FilterPreservesAncestorsAndMatchingBranches()
 	{
-		DirectoryNode root = TreeWith( @"root\Library", @"root\Projects\Assembly", @"root\Projects\Parts" );
+		DirectoryNode root = SampleTree();
 		root.SortRecursive();
 
 		DirectoryNode? filtered = root.Filter( "part" );
@@ -105,8 +102,7 @@ public class DirectoryTreeMergerTests
 	[Fact]
 	public void FilterIncludesSubtreeWhenParentMatches()
 	{
-		DirectoryNode root = TreeWith( @"root\Library", @"root\Projects\Assembly", @"root\Projects\Parts" );
-		DirectoryNode? filtered = root.Filter( "projects" );
+		DirectoryNode? filtered = SampleTree().Filter( "projects" );
 		Assert.NotNull( filtered );
 		Assert.Equal( 2, filtered!.FindChild( "Projects" )!.Children.Count );
 		Assert.Null( filtered.FindChild( "Library" ) );
@@ -115,7 +111,7 @@ public class DirectoryTreeMergerTests
 	[Fact]
 	public void FilterReturnsNullWhenNothingMatches()
 	{
-		DirectoryNode root = TreeWith( @"root\Library", @"root\Projects\Parts" );
+		DirectoryNode root = SampleTree();
 		Assert.Null( root.Filter( "nonexistent" ) );
 		Assert.Same( root, root.Filter( "   " ) );
 	}

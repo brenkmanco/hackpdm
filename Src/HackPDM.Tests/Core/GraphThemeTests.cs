@@ -1,13 +1,7 @@
-using HackPDM.Core.Graph;
-using HackPDM.Core.Theming;
-
 namespace HackPDM.Tests.Core;
 
 public class GraphThemeTests
 {
-	public static TheoryData<PaletteName> PaletteNames => [ .. Enum.GetValues<PaletteName>() ];
-	public static TheoryData<FormName> FormNames => [ .. Enum.GetValues<FormName>() ];
-
 	[Fact]
 	public void TheChosenPresetsExist()
 	{
@@ -16,29 +10,25 @@ public class GraphThemeTests
 	}
 
 	[Theory]
-	[MemberData( nameof( PaletteNames ) )]
+	[MemberData( nameof( GraphTestKit.PaletteNames ), MemberType = typeof( GraphTestKit ) )]
 	public void Palette_IsReadable( PaletteName name )
 	{
 		GraphPalette p = GraphThemes.Palette( name );
 		foreach( NodeKind kind in Enum.GetValues<NodeKind>() )
 			Assert.True( ThemePresets.Contrast( p.HeaderText, p.Header( kind ) ) >= 4.5, $"{name}: header text on {kind}" );
-		(uint Fg, uint Bg, double Min, string What)[] checks =
-		[
+		GraphTestKit.AssertContrast( name.ToString(),
 			( p.Text, p.Body, 7, "text" ),
 			( p.SubText, p.Body, 4.5, "folder line" ),
 			( p.Link | 0xFF000000, p.Backdrop, 3, "links" ),
 			( p.LinkHighlight, p.Backdrop, 3, "highlighted links" ),
 			( p.Port, p.Backdrop, 2.5, "ports" ),
 			( p.SelectedBorder, p.Body, 3, "selected border" ),
-			( p.RootBorder, p.Body, 2.5, "selected-file border" ),
-		];
-		foreach( var (fg, bg, min, what) in checks )
-			Assert.True( ThemePresets.Contrast( fg, bg ) >= min, $"{name}: {what}" );
+			( p.RootBorder, p.Body, 2.5, "selected-file border" ) );
 		Assert.True( ThemePresets.Contrast( p.GridLine, p.Backdrop ) < 1.5, $"{name}: the grid stays in the background" );
 	}
 
 	[Theory]
-	[MemberData( nameof( FormNames ) )]
+	[MemberData( nameof( GraphTestKit.FormNames ), MemberType = typeof( GraphTestKit ) )]
 	public void Form_WorksWithEveryPalette_AndLaysOutWithoutOverlaps( FormName name )
 	{
 		GraphForm form = GraphThemes.Form( name );
@@ -52,14 +42,9 @@ public class GraphThemeTests
 			Assert.Equal( form, built.Form );
 		}
 
-		DependencyGraph graph = new(
-			[ 1 ],
-			[
-				GraphTestKit.Node( 1, 5_000_000 ), GraphTestKit.Node( 2, 200 ),
-				GraphTestKit.Node( 3, 90_000_000 ), GraphTestKit.Node( 4, 40_000 ),
-			],
-			[ new( 1, 2 ), new( 1, 3 ), new( 3, 4 ), new( 1, 4 ) ],
-			false );
+		DependencyGraph graph = GraphTestKit.Graph( [ 1 ], [ ( 1, 2 ), ( 1, 3 ), ( 3, 4 ), ( 1, 4 ) ],
+			GraphTestKit.Node( 1, 5_000_000 ), GraphTestKit.Node( 2, 200 ),
+			GraphTestKit.Node( 3, 90_000_000 ), GraphTestKit.Node( 4, 40_000 ) );
 		GraphTestKit.AssertNoOverlaps( GraphLayout.Arrange( graph, GraphDirection.Children, form.Layout ) );
 	}
 
@@ -116,7 +101,7 @@ public class GraphThemeTests
 	}
 
 	[Theory]
-	[MemberData( nameof( PaletteNames ) )]
+	[MemberData( nameof( GraphTestKit.PaletteNames ), MemberType = typeof( GraphTestKit ) )]
 	public void Palette_FollowsTheAppsMaterialScheme( PaletteName name )
 	{
 		IReadOnlyDictionary<string, uint> scheme = ThemePresets.Palette( name ).Scheme;

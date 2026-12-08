@@ -1,5 +1,3 @@
-using HackPDM.Core.Graph;
-
 namespace HackPDM.Tests.Operations;
 
 public class DependencyGraphLoaderTests
@@ -7,24 +5,22 @@ public class DependencyGraphLoaderTests
 	[Fact]
 	public void Parse_ReadsNodesEdgesAndRoots()
 	{
+		Dictionary<string, object?> topNode = new()
+		{
+			[ "id" ] = 1L, [ "name" ] = "top.sldasm", [ "ext" ] = "sldasm", [ "size" ] = 5_000_000_000L,
+			[ "category" ] = false, [ "version_id" ] = 10L, [ "deleted" ] = false, [ "checked_out" ] = true,
+			[ "path" ] = @"root\top.sldasm", [ "checkout_user" ] = "Ann", [ "type" ] = "SolidWorks assembly",
+			[ "modified" ] = "2026-11-01 08:30:00", [ "versions" ] = 3L,
+		};
 		Dictionary<string, object?> reply = new()
 		{
-			[ "roots" ] = new List<object?> { 1L },
+			[ "roots" ] = new List<object?> { 1L }, [ "truncated" ] = true,
 			[ "nodes" ] = new List<object?>
 			{
-				new Dictionary<string, object?>
-				{
-					[ "id" ] = 1L, [ "name" ] = "top.sldasm", [ "ext" ] = "sldasm", [ "size" ] = 5_000_000_000L,
-					[ "category" ] = false, [ "version_id" ] = 10L, [ "deleted" ] = false, [ "checked_out" ] = true,
-					[ "path" ] = @"root\top.sldasm", [ "checkout_user" ] = "Ann", [ "type" ] = "SolidWorks assembly",
-					[ "modified" ] = "2026-11-01 08:30:00", [ "versions" ] = 3L,
-				},
-				new Dictionary<string, object?> { [ "id" ] = 2L, [ "name" ] = "bolt.sldprt", [ "size" ] = 12.0 },
-				new Dictionary<string, object?> { [ "name" ] = "no id" },
-				"not a row",
+				topNode, new Dictionary<string, object?> { [ "id" ] = 2L, [ "name" ] = "bolt.sldprt", [ "size" ] = 12.0 },
+				new Dictionary<string, object?> { [ "name" ] = "no id" }, "not a row",
 			},
 			[ "edges" ] = new List<object?> { new List<object?> { 1L, 2L }, new List<object?> { 1L }, "bad" },
-			[ "truncated" ] = true,
 		};
 
 		DependencyGraph graph = DependencyGraphLoader.Parse( reply );

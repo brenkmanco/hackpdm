@@ -1,5 +1,3 @@
-using HackPDM.Tests.Characterization;
-
 namespace HackPDM.Tests.Compatibility;
 
 public sealed class UnixFactAttribute : FactAttribute
@@ -20,24 +18,28 @@ public sealed class SecretServiceFactAttribute : FactAttribute
 	}
 }
 
-/// <summary>
-/// Credential store routing: system keychain when available, fallback file otherwise, and
-/// migrating fallback entries into the keychain.
-/// </summary>
+/// <summary>Credential store routing: system keychain when available, fallback file otherwise, and migration.</summary>
 [Collection( SharedStateCollection.Name )]
 public sealed class CredentialStoreTests : IDisposable
 {
 	private readonly ICredentialStore? _previous = CrossPlatformCredentialManager.PlatformStore;
 	private readonly TempDir _temp = new( "cred-store" );
-	private readonly string _file;
-
-	public CredentialStoreTests() => _file = _temp.Combine( "cred.dat" );
+	private string CredFile => _temp.Combine( "cred.dat" );
 
 	public void Dispose()
 	{
 		CrossPlatformCredentialManager.PlatformStore = _previous;
 		_temp.Dispose();
 	}
+
+	private void WriteCred( string target, string user, string pass )
+		=> CrossPlatformCredentialManager.WriteCredential( target, user, pass, forceFallback: false, customFilePath: CredFile );
+	private (string? UserName, string? Password)? ReadCred( string target )
+		=> CrossPlatformCredentialManager.ReadCredential( target, false, CredFile );
+	private void WriteFb( string target, string user, string pass )
+		=> CrossPlatformCredentialManager.WriteFallback( target, user, pass, CredFile );
+	private (string? UserName, string? Password)? ReadFb( string target )
+		=> CrossPlatformCredentialManager.ReadFallback( target, CredFile );
 
 	private sealed class FakeKeychain( bool reachable = true ) : ICredentialStore
 	{
@@ -58,38 +60,34 @@ public sealed class CredentialStoreTests : IDisposable
 	{
 		FakeKeychain keychain = new();
 		CrossPlatformCredentialManager.PlatformStore = keychain;
-
-		CrossPlatformCredentialManager.WriteCredential( "HackPDM-OdooUser", "engineer", "s3cret", forceFallback: false, customFilePath: _file );
+		WriteCred( "HackPDM-OdooUser", "engineer", "s3cret" );
 
 		Assert.Equal( new StoredCredential( "engineer", "s3cret" ), keychain.Items[ "HackPDM-OdooUser" ] );
-		Assert.False( File.Exists( _file ) );
-		Assert.Equal( ( "engineer", "s3cret" ), CrossPlatformCredentialManager.ReadCredential( "HackPDM-OdooUser", false, _file ) );
+		Assert.False( File.Exists( CredFile ) );
+		Assert.Equal( ( "engineer", "s3cret" ), ReadCred( "HackPDM-OdooUser" ) );
 	}
 
 	[Fact]
 	public void LoginInTheOldFile_IsMovedIntoTheKeychain()
 	{
-		CrossPlatformCredentialManager.WriteFallback( "HackPDM-OdooUser", "engineer", "old-pass", _file );
-		CrossPlatformCredentialManager.WriteFallback( "other-target", "someone", "x", _file );
+		WriteFb( "HackPDM-OdooUser", "engineer", "old-pass" );
+		WriteFb( "other-target", "someone", "x" );
 		FakeKeychain keychain = new();
 		CrossPlatformCredentialManager.PlatformStore = keychain;
 
-		var read = CrossPlatformCredentialManager.ReadCredential( "HackPDM-OdooUser", false, _file );
-
-		Assert.Equal( ( "engineer", "old-pass" ), read );
+		Assert.Equal( ( "engineer", "old-pass" ), ReadCred( "HackPDM-OdooUser" ) );
 		Assert.Equal( new StoredCredential( "engineer", "old-pass" ), keychain.Items[ "HackPDM-OdooUser" ] );
-		Assert.Null( CrossPlatformCredentialManager.ReadFallback( "HackPDM-OdooUser", _file ) );
-		Assert.NotNull( CrossPlatformCredentialManager.ReadFallback( "other-target", _file ) );
+		Assert.Null( ReadFb( "HackPDM-OdooUser" ) );
+		Assert.NotNull( ReadFb( "other-target" ) );
 	}
 
 	[Fact]
 	public void UnreachableKeychain_FallsBackToTheFile()
 	{
 		CrossPlatformCredentialManager.PlatformStore = new FakeKeychain( reachable: false );
-		CrossPlatformCredentialManager.WriteCredential( "HackPDM-OdooUser", "engineer", "s3cret", false, _file );
-
-		Assert.Equal( ( "engineer", "s3cret" ), CrossPlatformCredentialManager.ReadFallback( "HackPDM-OdooUser", _file ) );
-		Assert.Equal( ( "engineer", "s3cret" ), CrossPlatformCredentialManager.ReadCredential( "HackPDM-OdooUser", false, _file ) );
+		WriteCred( "HackPDM-OdooUser", "engineer", "s3cret" );
+		Assert.Equal( ( "engineer", "s3cret" ), ReadFb( "HackPDM-OdooUser" ) );
+		Assert.Equal( ( "engineer", "s3cret" ), ReadCred( "HackPDM-OdooUser" ) );
 	}
 
 	[UnixFact]
@@ -97,17 +95,16 @@ public sealed class CredentialStoreTests : IDisposable
 	{
 		if( OperatingSystem.IsWindows() )
 			return;
-		CrossPlatformCredentialManager.WriteFallback( "t", "u", "p", _file );
-		Assert.Equal( UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode( _file ) );
+		WriteFb( "t", "u", "p" );
+		Assert.Equal( UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode( CredFile ) );
 	}
 
 	[Fact]
 	public void NoKeychain_UsesTheFile()
 	{
 		CrossPlatformCredentialManager.PlatformStore = null;
-		CrossPlatformCredentialManager.WriteCredential( "t", "u", "p", false, _file );
-
-		Assert.Equal( ( "u", "p" ), CrossPlatformCredentialManager.ReadCredential( "t", false, _file ) );
+		WriteCred( "t", "u", "p" );
+		Assert.Equal( ( "u", "p" ), ReadCred( "t" ) );
 		Assert.Equal( "fallback file", CrossPlatformCredentialManager.StoreName );
 	}
 
@@ -139,14 +136,10 @@ public sealed class CredentialStoreTests : IDisposable
 		ICredentialStore[] stores = [ new MacKeychainStore(), new SecretServiceStore(), new WindowsCredentialStore() ];
 		foreach( ICredentialStore store in stores )
 		{
-			Assert.Null( store.Read( null! ) );
-			Assert.Null( store.Read( "" ) );
-			Assert.False( store.Write( null!, "u", "p" ) );
-			Assert.False( store.Write( "", "u", "p" ) );
-			Assert.False( store.Write( "t", null!, "p" ) );
-			Assert.False( store.Write( "t", "u", null! ) );
-			Assert.False( store.Delete( null! ) );
-			Assert.False( store.Delete( "" ) );
+			Assert.All( new[] { null!, "" }, bad => Assert.Null( store.Read( bad ) ) );
+			Assert.All( new[] { ( null!, "u", "p" ), ( "", "u", "p" ), ( "t", null!, "p" ), ( "t", "u", null! ) },
+				t => Assert.False( store.Write( t.Item1, t.Item2, t.Item3 ) ) );
+			Assert.All( new[] { null!, "" }, bad => Assert.False( store.Delete( bad ) ) );
 		}
 	}
 
@@ -158,7 +151,8 @@ public sealed class CredentialStoreTests : IDisposable
 	[InlineData( "Cannot create an item in a locked collection", false )]
 	[InlineData( "Prompt dismissed", false )]
 	[InlineData( null, false )]
-	public void SecretService_IsServiceUnavailableError_DistinguishesMissingDaemonFromTransientFailure( string? message, bool expectedUnavailable )
+	public void SecretService_IsServiceUnavailableError_DistinguishesMissingDaemonFromTransientFailure(
+		string? message, bool expectedUnavailable )
 		=> Assert.Equal( expectedUnavailable, SecretServiceStore.IsServiceUnavailableError( message ) );
 #pragma warning restore CA1416
 
@@ -167,27 +161,20 @@ public sealed class CredentialStoreTests : IDisposable
 	{
 		string encoded = CredentialSecret.Encode( "alice", "p@ss\"1" );
 		Assert.Equal( new StoredCredential( "alice", "p@ss\"1" ), CredentialSecret.Decode( encoded ) );
-		Assert.Null( CredentialSecret.Decode( null ) );
-		Assert.Null( CredentialSecret.Decode( "" ) );
-		Assert.Null( CredentialSecret.Decode( "null" ) );
-		Assert.Null( CredentialSecret.Decode( "{bad json" ) );
+		foreach( string? bad in new[] { null, "", "null", "{bad json" } )
+			Assert.Null( CredentialSecret.Decode( bad ) );
 	}
 
 	[Fact]
 	public async Task FallbackStore_ConcurrentWritesAndReads_AreSerializedAndAtomic()
 	{
-		Task[] workers = Enumerable.Range( 0, 12 ).Select( i => Task.Run( () =>
+		await Task.WhenAll( Enumerable.Range( 0, 12 ).Select( i => Task.Run( () =>
 		{
-			string target = $"worker-{i}";
-			CrossPlatformCredentialManager.WriteFallback( target, $"user-{i}", $"pass-{i}", _file );
-			Assert.Equal( ( $"user-{i}", $"pass-{i}" ), CrossPlatformCredentialManager.ReadFallback( target, _file ) );
-		} ) ).ToArray();
-
-		await Task.WhenAll( workers );
-
+			WriteFb( $"worker-{i}", $"user-{i}", $"pass-{i}" );
+			Assert.Equal( ( $"user-{i}", $"pass-{i}" ), ReadFb( $"worker-{i}" ) );
+		} ) ) );
 		for( int i = 0; i < 12; i++ )
-			Assert.Equal( ( $"user-{i}", $"pass-{i}" ), CrossPlatformCredentialManager.ReadFallback( $"worker-{i}", _file ) );
-
+			Assert.Equal( ( $"user-{i}", $"pass-{i}" ), ReadFb( $"worker-{i}" ) );
 		Assert.Empty( Directory.GetFiles( _temp.Path, "cred.dat.*.tmp" ) );
 	}
 }

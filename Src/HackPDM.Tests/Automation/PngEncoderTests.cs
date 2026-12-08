@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.IO.Hashing;
-using System.Text;
 
 using HackPDM.Core.Automation;
 
@@ -9,21 +8,15 @@ namespace HackPDM.Tests.Automation;
 
 public class PngEncoderTests
 {
-	private static readonly byte[] PngMagic = [ 137, 80, 78, 71, 13, 10, 26, 10 ];
-
 	[Fact]
 	public void FromBgra_ProducesValidPngWithCrc32AndUnpremultipliedRgba()
 	{
 		// 2x2 premultiplied BGRA: blue, half-transparent green, transparent, red.
-		byte[] bgra =
-		[
-			255, 0, 0, 255,   0, 128, 0, 128,
-			0, 0, 0, 0,       0, 0, 255, 255,
-		];
+		byte[] bgra = [ 255, 0, 0, 255, 0, 128, 0, 128, 0, 0, 0, 0, 0, 0, 255, 255 ];
 
 		byte[] png = PngEncoder.FromBgra( bgra, 2, 2 );
-		Assert.True( png.Length > PngMagic.Length );
-		Assert.Equal( PngMagic, png[ ..8 ] );
+		Assert.True( png.Length > TestKit.PngHeader.Length );
+		Assert.Equal( TestKit.PngHeader, png[ ..8 ] );
 
 		List<(string Type, byte[] Data)> chunks = ParseAndVerifyChunks( png );
 		Assert.Equal( [ "IHDR", "IDAT", "IEND" ], chunks.Select( c => c.Type ).ToArray() );
@@ -39,11 +32,7 @@ public class PngEncoderTests
 		using MemoryStream decompressed = new();
 		zlib.CopyTo( decompressed );
 
-		byte[] expected =
-		[
-			0,  0, 0, 255, 255,   0, 255, 0, 128,
-			0,  0, 0, 0, 0,       255, 0, 0, 255,
-		];
+		byte[] expected = [ 0, 0, 0, 255, 255, 0, 255, 0, 128, 0, 0, 0, 0, 0, 255, 0, 0, 255 ];
 		Assert.Equal( expected, decompressed.ToArray() );
 		Assert.Empty( chunks[ 2 ].Data );
 	}
@@ -72,7 +61,7 @@ public class PngEncoderTests
 	private static List<(string Type, byte[] Data)> ParseAndVerifyChunks( byte[] png )
 	{
 		List<(string, byte[])> chunks = [];
-		int offset = PngMagic.Length;
+		int offset = TestKit.PngHeader.Length;
 		while( offset < png.Length )
 		{
 			uint length = BinaryPrimitives.ReadUInt32BigEndian( png.AsSpan( offset, 4 ) );

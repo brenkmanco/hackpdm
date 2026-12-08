@@ -2,25 +2,19 @@ using System.Runtime.InteropServices;
 
 namespace HackPDM.Tests.Compatibility;
 
-/// <summary>
-/// Cross-platform compatibility and adapter checks across Windows, Linux, and macOS.
-/// </summary>
-public class PlatformCompatibilityTests
+/// <summary>Cross-platform compatibility and adapter checks across Windows, Linux, and macOS.</summary>
+public sealed class PlatformCompatibilityTests : IDisposable
 {
+	private readonly TempDir _temp = new( "plat-compat" );
+	public void Dispose() => _temp.Dispose();
+
 	[Fact]
 	public void OperatingSystem_Detection_IdentifiesCurrentPlatformWithoutCrashing()
 	{
-		bool isWindows = OperatingSystem.IsWindows();
-		bool isLinux = OperatingSystem.IsLinux();
-		bool isMacOS = OperatingSystem.IsMacOS();
-
+		bool isWindows = OperatingSystem.IsWindows(), isLinux = OperatingSystem.IsLinux(), isMacOS = OperatingSystem.IsMacOS();
 		Assert.True( isWindows || isLinux || isMacOS );
-		if( isWindows )
-			Assert.True( RuntimeInformation.IsOSPlatform( OSPlatform.Windows ) );
-		else if( isLinux )
-			Assert.True( RuntimeInformation.IsOSPlatform( OSPlatform.Linux ) );
-		else if( isMacOS )
-			Assert.True( RuntimeInformation.IsOSPlatform( OSPlatform.OSX ) );
+		OSPlatform expected = isWindows ? OSPlatform.Windows : isLinux ? OSPlatform.Linux : OSPlatform.OSX;
+		Assert.True( RuntimeInformation.IsOSPlatform( expected ) );
 	}
 
 	[Fact]
@@ -36,22 +30,17 @@ public class PlatformCompatibilityTests
 	[Fact]
 	public void CrossPlatformCredentialManager_FallbackAdapter_WritesAndReadsOnAnyPlatform()
 	{
-		using TempDir temp = new( "plat-cred" );
-		string file = temp.Combine( "cred.dat" );
-
+		string file = _temp.Combine( "cred-rw.dat" );
 		CrossPlatformCredentialManager.WriteFallback( "test_odoo_server_linux", "cad_engineer_linux", "VaultPassword456$!", file );
 		Assert.True( File.Exists( file ) );
-
-		var result = CrossPlatformCredentialManager.ReadFallback( "test_odoo_server_linux", file );
-		Assert.Equal( ( "cad_engineer_linux", "VaultPassword456$!" ), result );
+		Assert.Equal( ( "cad_engineer_linux", "VaultPassword456$!" ),
+			CrossPlatformCredentialManager.ReadFallback( "test_odoo_server_linux", file ) );
 	}
 
 	[Fact]
 	public void CrossPlatformCredentialManager_FallbackAdapter_MissingTargetReturnsNullGracefully()
 	{
-		using TempDir temp = new( "plat-missing" );
-		string file = temp.Combine( "cred.dat" );
-
+		string file = _temp.Combine( "cred-missing.dat" );
 		Assert.Null( CrossPlatformCredentialManager.ReadFallback( "unknown_target", file ) );
 		CrossPlatformCredentialManager.WriteFallback( "target_A", "userA", "passA", file );
 		Assert.Null( CrossPlatformCredentialManager.ReadFallback( "target_B", file ) );
@@ -60,14 +49,11 @@ public class PlatformCompatibilityTests
 	[Fact]
 	public void CrossPlatformCredentialManager_ForceFallback_ExecutesEndToEnd()
 	{
-		using TempDir temp = new( "plat-force" );
-		string file = temp.Combine( "cred.dat" );
-
+		string file = _temp.Combine( "cred-force.dat" );
 		CrossPlatformCredentialManager.WriteCredential(
-			"odoo.company.internal", "linux_worker", "SecretP@ss789",
-			forceFallback: true, customFilePath: file );
-		var read = CrossPlatformCredentialManager.ReadCredential( "odoo.company.internal", forceFallback: true, customFilePath: file );
-		Assert.Equal( ( "linux_worker", "SecretP@ss789" ), read );
+			"odoo.company.internal", "linux_worker", "SecretP@ss789", forceFallback: true, customFilePath: file );
+		Assert.Equal( ( "linux_worker", "SecretP@ss789" ),
+			CrossPlatformCredentialManager.ReadCredential( "odoo.company.internal", forceFallback: true, customFilePath: file ) );
 	}
 
 	[Theory]
@@ -75,10 +61,7 @@ public class PlatformCompatibilityTests
 	[InlineData( "root/Mechanical/Gears/Pinion.sldprt" )]
 	[InlineData( @"root\Mechanical/Gears\Pinion.sldprt" )]
 	public void PathNormalization_WindowsAndLinuxSeparators_ProducePlatformSeparators( string input )
-	{
-		string expected = Path.Combine( "Mechanical", "Gears", "Pinion.sldprt" );
-		Assert.Equal( expected, PwaPaths.ToRelative( input ) );
-	}
+		=> Assert.Equal( Path.Combine( "Mechanical", "Gears", "Pinion.sldprt" ), PwaPaths.ToRelative( input ) );
 
 	[Fact]
 	public void PathNormalization_NullInput_ReturnsNullGracefully()

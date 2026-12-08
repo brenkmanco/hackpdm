@@ -1,4 +1,3 @@
-using HackPDM.Tests.Characterization;
 using HackPDM.Tests.Operations;
 
 namespace HackPDM.Tests.Core;
@@ -16,8 +15,8 @@ public sealed class PathAndTreeCaseTests
 
 		Assert.Equal( existingFile, PwaPaths.ToAbsolute( @"root\Projects\Parts\part.txt" ) );
 		Assert.Equal( existingDir, PwaPaths.ToAbsolute( @"root\Projects\Parts" ) );
-		HackFile target = new() { Name = "part.txt", DirectoryName = @"Projects\Parts" };
-		Assert.Equal( existingFile, LocalFileWriter.LocalTargetPath( target ) );
+		Assert.Equal( existingFile,
+			LocalFileWriter.LocalTargetPath( new() { Name = "part.txt", DirectoryName = @"Projects\Parts" } ) );
 		Assert.Equal( Path.Combine( existingDir, "NewPart.txt" ), PwaPaths.ToAbsolute( @"root\Projects\Parts\NewPart.txt" ) );
 	}
 
@@ -25,27 +24,21 @@ public sealed class PathAndTreeCaseTests
 	public async Task DirectoryTreeService_AndEntryListService_MergeCaseMismatchedFoldersAndFiles()
 	{
 		byte[] fileBytes = "case-test-payload"u8.ToArray();
-		string sha1 = TestKit.Sha1Hex( fileBytes );
+		await using OdooTestHost host = OdooMock.Create()
+			.On( HpDirectory.ModelName, "get_children_directories_by_id", OdooRows.DirNode( 1, "root", new()
+			{
+				[ "Projects" ] = OdooRows.DirNode( 2, "Projects", new() { [ "Parts" ] = OdooRows.DirNode( 3, "Parts" ) } ),
+			} ) )
+			.On( HpDirectory.ModelName, "get_entries", new Dictionary<string, object?>
+			{
+				[ "part.txt" ] = OdooRows.GetEntriesItem( 10, "txt", "root / Projects / Parts / part.txt",
+					fileBytes.Length, 100, TestKit.Sha1Hex( fileBytes ) ),
+			} )
+			.Host()
+			.WithRootDir();
 
-		await using MockOdooServer server = new( call =>
-		{
-			if( call.Is( HpDirectory.ModelName, "get_children_directories_by_id" ) )
-				return OdooRows.DirNode( 1, "root", new()
-				{
-					[ "Projects" ] = OdooRows.DirNode( 2, "Projects", new() { [ "Parts" ] = OdooRows.DirNode( 3, "Parts" ) } ),
-				} );
-			if( call.Is( HpDirectory.ModelName, "get_entries" ) )
-				return new Dictionary<string, object?>
-				{
-					[ "part.txt" ] = OdooRows.GetEntriesItem( 10, "txt", "root / Projects / Parts / part.txt", fileBytes.Length, 100, sha1 ),
-				};
-			return Array.Empty<object>();
-		} );
-
-		using ScopedOdooEnvironment env = new( server.BaseUrl );
-		OdooDefaults.Instance.Lookups = new OdooLookupCache { HpDirectoryRoot = new HpDirectory { id = 1, name = "root", IsRecord = true } };
-		env.WriteVaultBytes( "projects/parts/Part.txt", fileBytes );
-		Directory.CreateDirectory( Path.Combine( env.Vault, "projects", "parts", "LocalSub" ) );
+		host.WriteVaultBytes( "projects/parts/Part.txt", fileBytes );
+		Directory.CreateDirectory( Path.Combine( host.Vault, "projects", "parts", "LocalSub" ) );
 
 		DirectoryNode? tree = await new QueryTree().LoadAsync();
 		Assert.NotNull( tree );

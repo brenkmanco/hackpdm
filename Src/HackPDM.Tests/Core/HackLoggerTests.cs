@@ -1,5 +1,3 @@
-using HackPDM.Tests.Characterization;
-
 namespace HackPDM.Tests.Core;
 
 [Collection( SharedStateCollection.Name )]
@@ -15,33 +13,33 @@ public sealed class HackLoggerTests : IDisposable
 
 	public void Dispose()
 	{
-		try
-		{
-			HackLogger.FlushAsync().GetAwaiter().GetResult();
-		}
-		catch { }
+		TestKit.TryIgnore( () => HackLogger.FlushAsync().GetAwaiter().GetResult() );
 		HackLogger.ResetToDefaults();
 		_tempDir.Dispose();
+	}
+
+	private string[] LogFiles() => Directory.GetFiles( _tempDir.Path, "hackpdm-*.log" );
+	private string ReadAllLogs( out string[] files )
+	{
+		files = LogFiles();
+		Assert.NotEmpty( files );
+		return string.Concat( files.Select( File.ReadAllText ) );
 	}
 
 	[Fact]
 	public void LogRedactor_RedactsPasswordsTokensCookiesAndBase64Payloads()
 	{
-		string fakeBase64 = new( 'A', 300 );
-		string urlSafeBase64 = new( '-', 260 );
+		string fakeBase64 = new( 'A', 300 ), urlSafeBase64 = new( '-', 260 );
 		string multilineBase64 = string.Join( "\n", Enumerable.Repeat( new string( 'C', 76 ), 4 ) ) + "==";
-		string raw = "Login failed: " +
-			"{\"password\": \"SuperSecret!123\", \"api_key\": \"ak_live_999\", \"swdocmgr_key\": \"SWK_999\", " +
-			"\"SwLicenseKey\": \"LIC_1\", \"pwd\": \"P4ss\"} " +
-			$"url=https://alice:urlSecret99@odoo.example.com:8069/xmlrpc Authorization: Bearer eyJhbGciOiJIUzI1NiJ9 " +
-			$"cookie=sess_abc123 body={fakeBase64} urlb64={urlSafeBase64} pem={multilineBase64}";
+		string raw = "Login failed: "
+			+ "{\"password\": \"SuperSecret!123\", \"api_key\": \"ak_live_999\", \"swdocmgr_key\": \"SWK_999\", "
+			+ "\"SwLicenseKey\": \"LIC_1\", \"pwd\": \"P4ss\"} "
+			+ "url=https://alice:urlSecret99@odoo.example.com:8069/xmlrpc Authorization: Bearer eyJhbGciOiJIUzI1NiJ9 "
+			+ $"cookie=sess_abc123 body={fakeBase64} urlb64={urlSafeBase64} pem={multilineBase64}";
 
 		string redacted = LogRedactor.Redact( raw );
-		string[] forbidden =
-		[
-			"SuperSecret!123", "ak_live_999", "SWK_999", "LIC_1", "P4ss", "urlSecret99", "alice:urlSecret99",
-			"eyJhbGciOiJIUzI1NiJ9", "sess_abc123", fakeBase64, urlSafeBase64, new string( 'C', 76 ),
-		];
+		string[] forbidden = [ "SuperSecret!123", "ak_live_999", "SWK_999", "LIC_1", "P4ss", "urlSecret99",
+			"alice:urlSecret99", "eyJhbGciOiJIUzI1NiJ9", "sess_abc123", fakeBase64, urlSafeBase64, new string( 'C', 76 ) ];
 		Assert.All( forbidden, secret => Assert.DoesNotContain( secret, redacted ) );
 		Assert.Contains( "https://[REDACTED]@odoo.example.com:8069/xmlrpc", redacted );
 		Assert.Contains( "[REDACTED]", redacted );
@@ -53,11 +51,7 @@ public sealed class HackLoggerTests : IDisposable
 	public void BuildDiagnosticSummary_RedactsUrlCredentials()
 	{
 		string summary = HackLogger.BuildDiagnosticSummary(
-			clientVersion: "1.2.3",
-			odooUrl: "https://svc:MyTopSecret@pdm.company.org:8069",
-			odooDb: "prod",
-			credentialStore: "Windows Credential Manager" );
-
+			"1.2.3", "https://svc:MyTopSecret@pdm.company.org:8069", "prod", "Windows Credential Manager" );
 		Assert.DoesNotContain( "MyTopSecret", summary );
 		Assert.Contains( "https://[REDACTED]@pdm.company.org:8069", summary );
 	}
@@ -67,13 +61,10 @@ public sealed class HackLoggerTests : IDisposable
 	{
 		for( int i = 0; i < 120; i++ )
 			HackLogger.Info( "TestCat", $"Entry {i}: password=MySecretPassword{i} payload={new string( 'B', 260 )}" );
-
 		await HackLogger.FlushAsync();
-		string[] logFiles = Directory.GetFiles( _tempDir.Path, "hackpdm-*.log" );
-		Assert.NotEmpty( logFiles );
-		Assert.True( logFiles.Length <= 3, $"Expected <= maxRetainedFiles (3), got {logFiles.Length}" );
 
-		string combined = string.Concat( logFiles.Select( File.ReadAllText ) );
+		string combined = ReadAllLogs( out string[] logFiles );
+		Assert.True( logFiles.Length <= 3, $"Expected <= maxRetainedFiles (3), got {logFiles.Length}" );
 		Assert.DoesNotContain( "MySecretPassword", combined );
 		Assert.Contains( "[REDACTED]", combined );
 		Assert.Contains( "[REDACTED_BASE64:260chars]", combined );
@@ -85,21 +76,13 @@ public sealed class HackLoggerTests : IDisposable
 		string day = DateTimeOffset.UtcNow.ToString( "yyyyMMdd" );
 		DateTime stamp = new( 2026, 11, 24, 12, 0, 0, DateTimeKind.Utc );
 		for( int n = 1; n <= 11; n++ )
-		{
-			string p = _tempDir.WriteText( $"hackpdm-{day}.{n}.log", $"rot-{n}" );
-			File.SetLastWriteTimeUtc( p, stamp );
-		}
+			File.SetLastWriteTimeUtc( _tempDir.WriteText( $"hackpdm-{day}.{n}.log", $"rot-{n}" ), stamp );
 
 		HackLogger.Configure( _tempDir.Path, HackLogLevel.Information, maxFileBytes: 1024 * 1024, maxRetainedFiles: 3 );
 		HackLogger.Info( "Tie", "active-line" );
 		await HackLogger.FlushAsync();
 
-		string[] remaining =
-		[
-			.. Directory.GetFiles( _tempDir.Path, "hackpdm-*.log" )
-				.Select( Path.GetFileName )
-				.Order( StringComparer.Ordinal )!,
-		];
+		string[] remaining = [ .. LogFiles().Select( Path.GetFileName ).Order( StringComparer.Ordinal )! ];
 		Assert.Equal( 3, remaining.Length );
 		Assert.Contains( $"hackpdm-{day}.log", remaining );
 		Assert.Contains( $"hackpdm-{day}.11.log", remaining );
@@ -113,7 +96,6 @@ public sealed class HackLoggerTests : IDisposable
 		Exception ex2 = new InvalidOperationException( "Second crash with pwd=SecondSecret99" );
 		string? dump1 = HackLogger.WriteCrashDump( "TestCrash1", ex1, appVersion: "1.1.0", context: "Page=FileManager" );
 		string? dump2 = HackLogger.WriteCrashDump( "TestCrash2", ex2, appVersion: "1.1.0", context: "Page=Graph" );
-
 		Assert.NotNull( dump1 );
 		Assert.NotNull( dump2 );
 		Assert.NotEqual( dump1, dump2 );
@@ -135,17 +117,15 @@ public sealed class HackLoggerTests : IDisposable
 	public async Task LocalFileWriter_AtomicWriteLeavesNoTempFilesBehind()
 	{
 		using PwaScope pwa = new( _tempDir.Path );
-		HackFile file = new() { Name = "bracket.txt", DirectoryName = "Sub", FileContents = "initial content"u8.ToArray(), Owner = true };
-
-		Assert.True( await LocalFileWriter.WriteAsync( file ) );
+		HackFile file = new() { Name = "bracket.txt", DirectoryName = "Sub", Owner = true };
 		string target = _tempDir.Combine( "Sub", "bracket.txt" );
-		Assert.Equal( "initial content", File.ReadAllText( target ) );
-		Assert.Empty( Directory.GetFiles( _tempDir.Combine( "Sub" ), "*.tmp" ) );
-
-		file.FileContents = "updated content"u8.ToArray();
-		Assert.True( await LocalFileWriter.WriteAsync( file ) );
-		Assert.Equal( "updated content", File.ReadAllText( target ) );
-		Assert.Empty( Directory.GetFiles( _tempDir.Combine( "Sub" ), "*.tmp" ) );
+		foreach( string content in new[] { "initial content", "updated content" } )
+		{
+			file.FileContents = Encoding.UTF8.GetBytes( content );
+			Assert.True( await LocalFileWriter.WriteAsync( file ) );
+			Assert.Equal( content, File.ReadAllText( target ) );
+			Assert.Empty( Directory.GetFiles( _tempDir.Combine( "Sub" ), "*.tmp" ) );
+		}
 	}
 
 	[Fact]
@@ -154,10 +134,7 @@ public sealed class HackLoggerTests : IDisposable
 		for( int i = 0; i < 40; i++ )
 			HackLogger.Info( "AsyncBatch", $"Queued line {i}" );
 		await HackLogger.FlushAsync();
-
-		string[] logFiles = Directory.GetFiles( _tempDir.Path, "hackpdm-*.log" );
-		Assert.NotEmpty( logFiles );
-		string combined = string.Concat( logFiles.Select( File.ReadAllText ) );
+		string combined = ReadAllLogs( out _ );
 		Assert.Contains( "Queued line 0", combined );
 		Assert.Contains( "Queued line 39", combined );
 	}
@@ -167,7 +144,6 @@ public sealed class HackLoggerTests : IDisposable
 	{
 		if( OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable( "USER" ) == "root" )
 			return;
-
 		string day = DateTimeOffset.UtcNow.ToString( "yyyyMMdd" );
 		string activePath = _tempDir.WriteText( $"hackpdm-{day}.log", new string( 'X', 5000 ) );
 		File.SetUnixFileMode( activePath, UnixFileMode.UserRead | UnixFileMode.UserWrite );

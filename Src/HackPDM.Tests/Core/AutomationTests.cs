@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 using HackPDM.Core.Automation;
 
 namespace HackPDM.Tests.Core;
@@ -9,37 +7,33 @@ public class AutomationRegistryTests
 	private static AutomationRegistry NewRegistry()
 	{
 		AutomationRegistry r = new() { IsLoggedIn = () => false, IsUiAvailable = () => false };
+		void Add( string name, AutomationHints hints, Func<AutomationArgs, AutomationContext, object?> handler )
+			=> r.Register( name, name, name, null, hints, handler );
 		r.Register(
 			"test.echo", "Echo", "Returns its input",
 			s => s.String( "text", "Text", required: true ).Integer( "times", "Repeat", @default: 1 ),
 			AutomationHints.ReadOnly,
 			( a, _ ) => new { text = string.Concat( Enumerable.Repeat( a.RequiredString( "text" ), a.Int( "times", 1 ) ) ) } );
-		r.Register( "test.write", "Write", "Changes state", null, AutomationHints.None, ( _, _ ) => "written" );
-		r.Register( "test.nuke", "Nuke", "Destroys", null, AutomationHints.Destructive, ( _, _ ) => "gone" );
-		r.Register( "test.ui", "Ui", "Needs UI", null, AutomationHints.RequiresUi, ( _, _ ) => "ui" );
-		r.Register( "test.login", "Login", "Needs login", null, AutomationHints.RequiresLogin, ( _, _ ) => "in" );
-		r.Register(
-			"test.throws", "Throws", "Fails", null, AutomationHints.None,
-			( _, _ ) => throw new InvalidOperationException( "boom" ) );
-		r.Register(
-			"test.expected", "Expected", "Fails cleanly", null, AutomationHints.None,
+		Add( "test.write", AutomationHints.None, ( _, _ ) => "written" );
+		Add( "test.nuke", AutomationHints.Destructive, ( _, _ ) => "gone" );
+		Add( "test.ui", AutomationHints.RequiresUi, ( _, _ ) => "ui" );
+		Add( "test.login", AutomationHints.RequiresLogin, ( _, _ ) => "in" );
+		Add( "test.throws", AutomationHints.None, ( _, _ ) => throw new InvalidOperationException( "boom" ) );
+		Add( "test.expected", AutomationHints.None,
 			( _, _ ) => throw new AutomationException( AutomationErrorCodes.NotFound, "nope" ) );
-		r.Register(
-			"test.slow", "Slow", "Waits", null, AutomationHints.None,
-			async ( _, _, token ) =>
-			{
-				await Task.Delay( 10_000, token );
-				return "late";
-			} );
+		r.Register( "test.slow", "Slow", "Waits", null, AutomationHints.None, async ( _, _, token ) =>
+		{
+			await Task.Delay( 10_000, token );
+			return "late";
+		} );
 		return r;
 	}
 
 	[Fact]
 	public async Task Invoke_ReturnsSerializedValue()
 	{
-		AutomationResult result = await NewRegistry().InvokeAsync( "test.echo", """{"text":"ab","times":3}""" );
-		Assert.True( result.Ok, result.ErrorMessage );
-		Assert.Equal( "ababab", result.Value![ "text" ]!.GetValue<string>() );
+		JsonNode value = await NewRegistry().InvokeOkAsync( "test.echo", """{"text":"ab","times":3}""" );
+		Assert.Equal( "ababab", value[ "text" ]!.GetValue<string>() );
 	}
 
 	[Theory]
@@ -48,9 +42,8 @@ public class AutomationRegistryTests
 	[InlineData( "[1,2]", null )]
 	public async Task Invoke_InvalidArguments_ReturnsInvalidArgumentsError( string argsJson, string? expectedMessageSnippet )
 	{
-		AutomationResult result = await NewRegistry().InvokeAsync( "test.echo", argsJson );
-		Assert.False( result.Ok );
-		Assert.Equal( AutomationErrorCodes.InvalidArguments, result.ErrorCode );
+		AutomationResult result = await NewRegistry()
+			.InvokeErrorAsync( "test.echo", argsJson, AutomationErrorCodes.InvalidArguments );
 		if( expectedMessageSnippet is not null )
 			Assert.Contains( expectedMessageSnippet, result.ErrorMessage );
 	}
@@ -58,8 +51,7 @@ public class AutomationRegistryTests
 	[Fact]
 	public async Task Invoke_UnknownCommand_SuggestsSimilar()
 	{
-		AutomationResult result = await NewRegistry().InvokeAsync( "echo", "{}" );
-		Assert.Equal( AutomationErrorCodes.UnknownCommand, result.ErrorCode );
+		AutomationResult result = await NewRegistry().InvokeErrorAsync( "echo", "{}", AutomationErrorCodes.UnknownCommand );
 		Assert.Contains( "test.echo", result.ErrorMessage );
 	}
 
@@ -67,29 +59,28 @@ public class AutomationRegistryTests
 	public async Task Invoke_Guards_UiAndLogin()
 	{
 		AutomationRegistry r = NewRegistry();
-		Assert.Equal( AutomationErrorCodes.UiUnavailable, ( await r.InvokeAsync( "test.ui", "{}" ) ).ErrorCode );
-		Assert.Equal( AutomationErrorCodes.NotLoggedIn, ( await r.InvokeAsync( "test.login", "{}" ) ).ErrorCode );
+		await r.InvokeErrorAsync( "test.ui", "{}", AutomationErrorCodes.UiUnavailable );
+		await r.InvokeErrorAsync( "test.login", "{}", AutomationErrorCodes.NotLoggedIn );
 		r.IsLoggedIn = () => true;
 		r.IsUiAvailable = () => true;
-		Assert.True( ( await r.InvokeAsync( "test.ui", "{}" ) ).Ok );
-		Assert.True( ( await r.InvokeAsync( "test.login", "{}" ) ).Ok );
+		await r.InvokeOkAsync( "test.ui" );
+		await r.InvokeOkAsync( "test.login" );
 	}
 
 	[Fact]
 	public async Task Invoke_UnexpectedException_IsInternalError_ExpectedOneKeepsCode()
 	{
 		AutomationRegistry r = NewRegistry();
-		AutomationResult internalError = await r.InvokeAsync( "test.throws", "{}" );
-		Assert.Equal( AutomationErrorCodes.Internal, internalError.ErrorCode );
+		AutomationResult internalError = await r.InvokeErrorAsync( "test.throws", "{}", AutomationErrorCodes.Internal );
 		Assert.Contains( "boom", internalError.ErrorMessage );
-		Assert.Equal( AutomationErrorCodes.NotFound, ( await r.InvokeAsync( "test.expected", "{}" ) ).ErrorCode );
+		await r.InvokeErrorAsync( "test.expected", "{}", AutomationErrorCodes.NotFound );
 	}
 
 	[Fact]
 	public async Task Invoke_Cancelled_IsCancelled()
 	{
 		using CancellationTokenSource cts = new( 50 );
-		Assert.Equal( AutomationErrorCodes.Cancelled, ( await NewRegistry().InvokeAsync( "test.slow", "{}", token: cts.Token ) ).ErrorCode );
+		await NewRegistry().InvokeErrorAsync( "test.slow", "{}", AutomationErrorCodes.Cancelled, cts.Token );
 	}
 
 	[Fact]
@@ -97,34 +88,31 @@ public class AutomationRegistryTests
 	{
 		AutomationRegistry r = NewRegistry();
 		r.Policy = new AutomationPolicy { ReadOnly = true };
-		Assert.True( ( await r.InvokeAsync( "test.echo", """{"text":"x"}""" ) ).Ok );
-		Assert.Equal( AutomationErrorCodes.Disabled, ( await r.InvokeAsync( "test.write", "{}" ) ).ErrorCode );
+		await r.InvokeOkAsync( "test.echo", """{"text":"x"}""" );
+		await r.InvokeErrorAsync( "test.write", "{}", AutomationErrorCodes.Disabled );
 
 		r.Policy = new AutomationPolicy { AllowDestructive = false };
-		Assert.True( ( await r.InvokeAsync( "test.write", "{}" ) ).Ok );
-		Assert.Equal( AutomationErrorCodes.Disabled, ( await r.InvokeAsync( "test.nuke", "{}" ) ).ErrorCode );
+		await r.InvokeOkAsync( "test.write" );
+		await r.InvokeErrorAsync( "test.nuke", "{}", AutomationErrorCodes.Disabled );
 
 		r.Policy = new AutomationPolicy { Denied = new HashSet<string>( [ "test.*" ], StringComparer.OrdinalIgnoreCase ) };
-		Assert.Equal( AutomationErrorCodes.Disabled, ( await r.InvokeAsync( "test.echo", """{"text":"x"}""" ) ).ErrorCode );
-		Assert.True( ( await r.InvokeAsync( "automation.describe", "{}" ) ).Ok );
+		await r.InvokeErrorAsync( "test.echo", """{"text":"x"}""", AutomationErrorCodes.Disabled );
+		await r.InvokeOkAsync( "automation.describe" );
 	}
 
 	[Fact]
 	public async Task BuiltIns_ListAndDescribe()
 	{
 		AutomationRegistry r = NewRegistry();
-		AutomationResult list = await r.InvokeAsync( "automation.list", """{"category":"test"}""" );
-		Assert.True( list.Ok );
-		JsonArray items = list.Value!.AsArray();
+		JsonArray items = ( await r.InvokeOkAsync( "automation.list", """{"category":"test"}""" ) ).AsArray();
 		Assert.Equal( 8, items.Count );
 		JsonObject echo = items.Single( i => i![ "name" ]!.GetValue<string>() == "test.echo" )!.AsObject();
 		Assert.Equal( "object", echo[ "inputSchema" ]![ "type" ]!.GetValue<string>() );
 		Assert.Equal( "text", echo[ "inputSchema" ]![ "required" ]![ 0 ]!.GetValue<string>() );
 		Assert.True( echo[ "annotations" ]![ "readOnlyHint" ]!.GetValue<bool>() );
 
-		AutomationResult describe = await r.InvokeAsync( "automation.describe", "{}" );
-		Assert.True( describe.Ok );
-		Assert.Equal( 8L, describe.Value![ "categories" ]![ "test" ]!.GetValue<long>() );
+		JsonNode describe = await r.InvokeOkAsync( "automation.describe" );
+		Assert.Equal( 8L, describe[ "categories" ]![ "test" ]!.GetValue<long>() );
 	}
 
 	[Fact]
@@ -169,8 +157,8 @@ public class AutomationJsonTests
 	{
 		Node a = new() { Name = "a" };
 		a.Next = a;
-		JsonNode? json = AutomationJson.ToNode( a );
-		Assert.Equal( "a", json![ "Name" ]!.GetValue<string>() );
+		JsonNode json = AutomationJson.ToNode( a )!;
+		Assert.Equal( "a", json[ "Name" ]!.GetValue<string>() );
 		Assert.Equal( "<cycle>", json[ "Next" ]!.GetValue<string>() );
 		Assert.Null( json[ "Callback" ] );
 		Assert.Contains( "getter failed", json[ "Throws" ]!.GetValue<string>() );
@@ -191,17 +179,12 @@ public class AutomationJsonTests
 	[Fact]
 	public void ToNode_ScalarsAndAnonymousObjects()
 	{
-		object payload = new
+		JsonNode json = AutomationJson.ToNode( new
 		{
-			i = 5,
-			l = long.MaxValue,
-			d = 1.5,
-			e = StatusMessage.ERROR,
-			t = new DateTime( 2026, 1, 2, 3, 4, 5, DateTimeKind.Utc ),
-			n = (string?)null,
-		};
-		JsonNode? json = AutomationJson.ToNode( payload );
-		Assert.Equal( 5, json![ "i" ]!.GetValue<long>() );
+			i = 5, l = long.MaxValue, d = 1.5, e = StatusMessage.ERROR,
+			t = new DateTime( 2026, 1, 2, 3, 4, 5, DateTimeKind.Utc ), n = (string?)null,
+		} )!;
+		Assert.Equal( 5, json[ "i" ]!.GetValue<long>() );
 		Assert.Equal( long.MaxValue, json[ "l" ]!.GetValue<long>() );
 		Assert.Equal( "ERROR", json[ "e" ]!.GetValue<string>() );
 		Assert.StartsWith( "2026-01-02T03:04:05", json[ "t" ]!.GetValue<string>() );
@@ -299,20 +282,16 @@ public class AutomationBridgeTests
 			s => s.Integer( "a", "a", required: true ).Integer( "b", "b", required: true ),
 			AutomationHints.ReadOnly,
 			( a, _ ) => new { sum = a.RequiredInt( "a" ) + a.RequiredInt( "b" ) } );
-		registry.Register(
-			"test.forever", "Forever", "Never ends", null, AutomationHints.None,
-			async ( _, _, token ) =>
-			{
-				await Task.Delay( Timeout.Infinite, token );
-				return 0;
-			} );
-		registry.Register(
-			"test.emit", "Emit", "Raises an event", null, AutomationHints.None,
-			( _, ctx ) =>
-			{
-				ctx.Emit( "test.event", new { hello = "world" } );
-				return true;
-			} );
+		registry.Register( "test.forever", "Forever", "Never ends", null, AutomationHints.None, async ( _, _, token ) =>
+		{
+			await Task.Delay( Timeout.Infinite, token );
+			return 0;
+		} );
+		registry.Register( "test.emit", "Emit", "Raises an event", null, AutomationHints.None, ( _, ctx ) =>
+		{
+			ctx.Emit( "test.event", new { hello = "world" } );
+			return true;
+		} );
 		return ( registry, AutomationPipeClient.CreateOptions( "test" ) );
 	}
 
@@ -327,24 +306,15 @@ public class AutomationBridgeTests
 		JsonObject list = await client.RequestAsync( "commands.list", new JsonObject { [ "category" ] = "test" } );
 		Assert.Equal( 3, list[ "result" ]![ "commands" ]!.AsArray().Count );
 
-		JsonObject invoke = await client.RequestAsync( "commands.invoke", new JsonObject
-		{
-			[ "name" ] = "test.add",
-			[ "arguments" ] = new JsonObject { [ "a" ] = 2, [ "b" ] = 40 },
-		} );
+		JsonObject invoke = await client.InvokeAsync( "test.add", new JsonObject { [ "a" ] = 2, [ "b" ] = 40 } );
 		Assert.True( invoke[ "result" ]![ "ok" ]!.GetValue<bool>() );
 		Assert.Equal( 42, invoke[ "result" ]![ "value" ]![ "sum" ]!.GetValue<int>() );
 
-		JsonObject bad = await client.RequestAsync( "commands.invoke", new JsonObject
-		{
-			[ "name" ] = "test.add",
-			[ "arguments" ] = new JsonObject { [ "a" ] = 2 },
-		} );
-		Assert.False( bad[ "result" ]![ "ok" ]!.GetValue<bool>() );
-		Assert.Equal( AutomationErrorCodes.InvalidArguments, bad[ "result" ]![ "error" ]![ "code" ]!.GetValue<string>() );
+		AutomationTestKit.AssertInvokeError(
+			await client.InvokeAsync( "test.add", new JsonObject { [ "a" ] = 2 } ), AutomationErrorCodes.InvalidArguments );
 
 		await client.RequestAsync( "events.subscribe", new JsonObject { [ "kindPrefix" ] = "test." } );
-		await client.SendRequestAsync( 900, "commands.invoke", new JsonObject { [ "name" ] = "test.emit" } );
+		await client.SendInvokeAsync( 900, "test.emit" );
 		bool sawEvent = false, sawResponse = false;
 		while( !( sawEvent && sawResponse ) )
 		{
@@ -358,31 +328,15 @@ public class AutomationBridgeTests
 				sawResponse = true;
 		}
 
-		JsonObject timedOut = await client.RequestAsync( "commands.invoke", new JsonObject
-		{
-			[ "name" ] = "test.forever",
-			[ "timeoutMs" ] = 200,
-		} );
-		Assert.Equal( AutomationErrorCodes.Timeout, timedOut[ "result" ]![ "error" ]![ "code" ]!.GetValue<string>() );
+		AutomationTestKit.AssertInvokeError(
+			await client.InvokeAsync( "test.forever", timeoutMs: 200 ), AutomationErrorCodes.Timeout );
 
-		await client.SendRequestAsync( 77, "commands.invoke", new JsonObject { [ "name" ] = "test.forever" } );
+		await client.SendInvokeAsync( 77, "test.forever" );
 		await Task.Delay( 100 );
-		await client.SendAsync( new JsonObject
-		{
-			[ "jsonrpc" ] = "2.0",
-			[ "method" ] = "$/cancelRequest",
-			[ "params" ] = new JsonObject { [ "id" ] = 77 },
-		} );
-		JsonObject cancelled;
-		do
-		{
-			cancelled = await client.ReadAsync();
-		}
-		while( cancelled[ "id" ]?.GetValue<int>() != 77 );
-		Assert.Equal( AutomationErrorCodes.Cancelled, cancelled[ "result" ]![ "error" ]![ "code" ]!.GetValue<string>() );
+		await client.SendCancelAsync( 77 );
+		AutomationTestKit.AssertInvokeError( ( await client.ReadRepliesAsync( 77 ) )[ 77 ], AutomationErrorCodes.Cancelled );
 
-		JsonObject unknown = await client.RequestAsync( "nope" );
-		Assert.Equal( -32601, unknown[ "error" ]![ "code" ]!.GetValue<int>() );
+		AutomationTestKit.AssertRpcError( await client.RequestAsync( "nope" ), -32601 );
 	}
 
 	[Fact]
@@ -393,10 +347,10 @@ public class AutomationBridgeTests
 		server.Start();
 
 		await using( AutomationPipeClient wrong = await AutomationPipeClient.ConnectAsync( options.PipeName ) )
-			Assert.Equal( -32001, ( await wrong.InitializeAsync( "not-the-token" ) )[ "error" ]![ "code" ]!.GetValue<int>() );
+			AutomationTestKit.AssertRpcError( await wrong.InitializeAsync( "not-the-token" ), -32001 );
 
 		await using AutomationPipeClient skip = await AutomationPipeClient.ConnectAsync( options.PipeName );
-		Assert.Equal( -32002, ( await skip.RequestAsync( "commands.list" ) )[ "error" ]![ "code" ]!.GetValue<int>() );
+		AutomationTestKit.AssertRpcError( await skip.RequestAsync( "commands.list" ), -32002 );
 	}
 
 	[Fact]
@@ -404,24 +358,17 @@ public class AutomationBridgeTests
 	{
 		var (registry, options) = Setup();
 		using TempDir dataDir = new( "automation-test", create: false );
-		string? previous = Environment.GetEnvironmentVariable( AppDataPaths.DataDirVariable );
-		Environment.SetEnvironmentVariable( AppDataPaths.DataDirVariable, dataDir.Path );
-		try
-		{
-			AutomationBridgeServer server = new( registry, options );
-			server.Start();
-			Assert.True( File.Exists( server.DiscoveryFile ) );
-			JsonNode info = JsonNode.Parse( await File.ReadAllTextAsync( server.DiscoveryFile ) )!;
-			Assert.Equal( options.PipeName, info[ "pipeName" ]!.GetValue<string>() );
-			Assert.Equal( options.Token, info[ "token" ]!.GetValue<string>() );
-			if( !OperatingSystem.IsWindows() )
-				Assert.Equal( UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode( server.DiscoveryFile ) );
-			await server.DisposeAsync();
-			Assert.False( File.Exists( server.DiscoveryFile ) );
-		}
-		finally
-		{
-			Environment.SetEnvironmentVariable( AppDataPaths.DataDirVariable, previous );
-		}
+		using IDisposable env = TestKit.WithEnvVar( AppDataPaths.DataDirVariable, dataDir.Path );
+
+		AutomationBridgeServer server = new( registry, options );
+		server.Start();
+		Assert.True( File.Exists( server.DiscoveryFile ) );
+		JsonNode info = JsonNode.Parse( await File.ReadAllTextAsync( server.DiscoveryFile ) )!;
+		Assert.Equal( options.PipeName, info[ "pipeName" ]!.GetValue<string>() );
+		Assert.Equal( options.Token, info[ "token" ]!.GetValue<string>() );
+		if( !OperatingSystem.IsWindows() )
+			Assert.Equal( UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode( server.DiscoveryFile ) );
+		await server.DisposeAsync();
+		Assert.False( File.Exists( server.DiscoveryFile ) );
 	}
 }

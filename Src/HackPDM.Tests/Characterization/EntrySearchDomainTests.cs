@@ -8,39 +8,34 @@ public class EntrySearchDomainTests
 		string fileName = "", string comparer = "ilike", bool mine = false, bool deleted = false, bool localOnly = false )
 		=> new( fileName, comparer, mine, deleted, localOnly, MaxResults: 100, Properties: [] );
 
+	private static object?[] Term( string field, string op, object? val ) => [ field, op, val ];
 	private static async Task<object?[]> DomainOf( EntrySearchQuery query )
 		=> [ .. ( await QuerySearch.BuildDomainWithStatusAsync( query ) ).Domain.ToRpc() ];
 
 	[Fact]
 	public async Task EmptyQuery_ExcludesDeletedEntriesAndDirectories()
-		=> Assert.Equal(
-			[ new object[] { "deleted", "=", false }, new object[] { "dir_id.deleted", "=", false } ],
-			await DomainOf( Query() ) );
+		=> Assert.Equal( [ Term( "deleted", "=", false ), Term( "dir_id.deleted", "=", false ) ], await DomainOf( Query() ) );
 
 	[Fact]
 	public async Task Name_UsesChosenComparer()
 		=> Assert.Equal(
-			[
-				new object[] { "name", "ilike", "brack" },
-				new object[] { "deleted", "=", false },
-				new object[] { "dir_id.deleted", "=", false },
-			],
+			[ Term( "name", "ilike", "brack" ), Term( "deleted", "=", false ), Term( "dir_id.deleted", "=", false ) ],
 			await DomainOf( Query( "brack" ) ) );
 
 	[Fact]
 	public async Task AllRemoteFilters_InOrder()
 		=> Assert.Equal(
 			[
-				new object[] { "name", "=", "bracket.txt" },
-				new object?[] { "checkout_user", "=", OdooDefaults.Instance.OdooId },
-				new object[] { "deleted", "=", true },
+				Term( "name", "=", "bracket.txt" ),
+				Term( "checkout_user", "=", OdooDefaults.Instance.OdooId ),
+				Term( "deleted", "=", true ),
 			],
 			await DomainOf( Query( "bracket.txt", "=", mine: true, deleted: true ) ) );
 
 	[Fact]
 	public async Task LocalOnly_IgnoresRemoteFilters()
 		=> Assert.Equal(
-			[ new object[] { "name", "ilike", "x" } ],
+			[ Term( "name", "ilike", "x" ) ],
 			await DomainOf( Query( "x", mine: true, deleted: true, localOnly: true ) ) );
 
 	[Fact]
@@ -55,7 +50,8 @@ public class EntrySearchDomainTests
 	{
 		using PwaScope pwa = new();
 		QuerySearch service = new();
-		Assert.Equal( [ "Projects", "Parts" ], service.TreeSegmentsBelowRoot( new SearchRow { Directory = Path.Combine( pwa.Absolute, "Projects", "Parts" ) } ) );
+		Assert.Equal( [ "Projects", "Parts" ],
+			service.TreeSegmentsBelowRoot( new SearchRow { Directory = Path.Combine( pwa.Absolute, "Projects", "Parts" ) } ) );
 		Assert.Empty( service.TreeSegmentsBelowRoot( new SearchRow { Directory = pwa.Absolute } ) );
 	}
 
@@ -73,16 +69,8 @@ public class EntrySearchDomainTests
 	[Fact]
 	public void TryBuildPropertyFilterTerm_NormalizesDateAndRejectsInvalidTypedValues()
 	{
-		OdooDefaults.Instance.Lookups = new OdooLookupCache
-		{
-			IdToProp = new()
-			{
-				[ 1 ] = new HpProperty { id = 1, name = "Mass", prop_type = "number" },
-				[ 2 ] = new HpProperty { id = 2, name = "Approved", prop_type = "yesno" },
-				[ 3 ] = new HpProperty { id = 3, name = "ReleasedOn", prop_type = "date" },
-				[ 4 ] = new HpProperty { id = 4, name = "Material", prop_type = "text" },
-			},
-		};
+		OdooDefaults.Instance.Lookups = TestKit.PropCache(
+			( 1, "Mass", "number" ), ( 2, "Approved", "yesno" ), ( 3, "ReleasedOn", "date" ), ( 4, "Material", "text" ) );
 
 		Assert.True( QuerySearch.TryBuildPropertyFilterTerm(
 			new SearchPropertiesRow { ID = 3, Value = " 12/31/2026 " },
@@ -96,19 +84,17 @@ public class EntrySearchDomainTests
 			out _, out object? dtVal, out _ ) );
 		Assert.Equal( "2026-07-04 15:30:45", dtVal );
 
-		foreach( string? badDate in new[] { null, "", "   ", "31/12/2026", "not-a-date" } )
+		static void AssertFails( int propId, string? val, string expectedErr )
 		{
 			Assert.False( QuerySearch.TryBuildPropertyFilterTerm(
-				new SearchPropertiesRow { ID = 3, Value = badDate }, out _, out object? val, out string? err ) );
-			Assert.Null( val );
-			Assert.Contains( "valid date", err );
+				new SearchPropertiesRow { ID = propId, Value = val }, out _, out object? outVal, out string? err ) );
+			Assert.Null( outVal );
+			Assert.Contains( expectedErr, err );
 		}
 
-		Assert.False( QuerySearch.TryBuildPropertyFilterTerm(
-			new SearchPropertiesRow { ID = 1, Value = "NaN" }, out _, out _, out string? numErr ) );
-		Assert.Contains( "valid number", numErr );
-		Assert.False( QuerySearch.TryBuildPropertyFilterTerm(
-			new SearchPropertiesRow { ID = 2, Value = "perhaps" }, out _, out _, out string? boolErr ) );
-		Assert.Contains( "true/false", boolErr );
+		foreach( string? badDate in new[] { null, "", "   ", "31/12/2026", "not-a-date" } )
+			AssertFails( 3, badDate, "valid date" );
+		AssertFails( 1, "NaN", "valid number" );
+		AssertFails( 2, "perhaps", "true/false" );
 	}
 }

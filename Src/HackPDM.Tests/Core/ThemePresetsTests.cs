@@ -1,12 +1,7 @@
-using HackPDM.Core.Graph;
-using HackPDM.Core.Theming;
-
 namespace HackPDM.Tests.Core;
 
 public class ThemePresetsTests
 {
-	public static TheoryData<PaletteName> PaletteNames => [ .. Enum.GetValues<PaletteName>() ];
-
 	[Fact]
 	public void TheChosenPresetsExist_ForTheAppAndTheGraph()
 	{
@@ -17,13 +12,12 @@ public class ThemePresetsTests
 	}
 
 	[Theory]
-	[MemberData( nameof( PaletteNames ) )]
+	[MemberData( nameof( GraphTestKit.PaletteNames ), MemberType = typeof( GraphTestKit ) )]
 	public void Palette_TextAndAccentAreReadable( PaletteName name )
 	{
 		AppPalette p = ThemePresets.Palette( name );
 		uint R( string role ) => p.Scheme[ role ];
-		(uint Fg, uint Bg, double Min, string What)[] checks =
-		[
+		GraphTestKit.AssertContrast( "",
 			( p.Text, p.PageBackground, 7, "text on the page" ),
 			( p.PanelStroke, p.PageBackground, 1.4, "panel borders show" ),
 			( p.FancyPanelStroke, p.PageBackground, 3, "accent panel borders" ),
@@ -34,14 +28,11 @@ public class ThemePresetsTests
 			( R( MaterialRoles.OnSecondaryContainer ), R( MaterialRoles.SecondaryContainer ), 4.5, "text on selected rows" ),
 			( R( MaterialRoles.OnPrimaryContainer ), R( MaterialRoles.PrimaryContainer ), 4.5, "text on tonal buttons" ),
 			( R( MaterialRoles.OnErrorContainer ), R( MaterialRoles.ErrorContainer ), 4.5, "text on error banners" ),
-			( R( MaterialRoles.Primary ), p.PageBackground, 4.5, "links and the selected tab" ),
-		];
-		foreach( var (fg, bg, min, what) in checks )
-			Assert.True( ThemePresets.Contrast( fg, bg ) >= min, what );
+			( R( MaterialRoles.Primary ), p.PageBackground, 4.5, "links and the selected tab" ) );
 	}
 
 	[Theory]
-	[MemberData( nameof( PaletteNames ) )]
+	[MemberData( nameof( GraphTestKit.PaletteNames ), MemberType = typeof( GraphTestKit ) )]
 	public void Palette_DefinesEveryRole_AndDrivesTheFluentBrushes( PaletteName name )
 	{
 		AppPalette p = ThemePresets.Palette( name );
@@ -50,24 +41,26 @@ public class ThemePresetsTests
 		Assert.Equal( p.Scheme[ MaterialRoles.Background ], p.Brushes[ "ApplicationPageBackgroundThemeBrush" ] );
 		Assert.Equal( p.Scheme[ MaterialRoles.OnSurface ], p.Brushes[ "TextFillColorPrimaryBrush" ] );
 		Assert.Equal( p.Scheme[ MaterialRoles.Primary ], p.Brushes[ "AccentFillColorDefaultBrush" ] );
-		Assert.True( ThemePresets.Contrast( p.Brushes[ "TextOnAccentFillColorPrimaryBrush" ], p.Brushes[ "AccentFillColorDefaultBrush" ] ) >= 4.5, "text on accent buttons" );
+		Assert.True( ThemePresets.Contrast(
+			p.Brushes[ "TextOnAccentFillColorPrimaryBrush" ], p.Brushes[ "AccentFillColorDefaultBrush" ] ) >= 4.5,
+			"text on accent buttons" );
 		Assert.All( p.Brushes.Keys, key => Assert.EndsWith( "Brush", key ) );
 	}
 
 	[Fact]
 	public void Palettes_MatchTheFigmaColors()
 	{
-		IReadOnlyDictionary<string, uint> light = ThemePresets.Palette( PaletteName.Light ).Scheme;
-		IReadOnlyDictionary<string, uint> dark = ThemePresets.Palette( PaletteName.Dark ).Scheme;
-		IReadOnlyDictionary<string, uint> navy = ThemePresets.Palette( PaletteName.NavyBlue ).Scheme;
-		Assert.Equal( 0xFF485E92u, light[ MaterialRoles.Primary ] );
-		Assert.Equal( 0xFFC5C6D0u, light[ MaterialRoles.OutlineVariant ] );
-		Assert.Equal( 0xFFF4F3FAu, light[ MaterialRoles.SurfaceContainerLow ] );
-		Assert.Equal( 0xFF141218u, dark[ MaterialRoles.Background ] );
-		Assert.Equal( 0xFF282A2Fu, dark[ MaterialRoles.SurfaceContainerHigh ] );
-		Assert.Equal( 0xFFF2B134u, navy[ MaterialRoles.Primary ] );
-		Assert.Equal( 0xFF2A4570u, navy[ MaterialRoles.OutlineVariant ] );
-		Assert.Equal( 0xFF0F2240u, navy[ MaterialRoles.SurfaceContainerLow ] );
+		foreach( var (palette, role, expected) in ((PaletteName, string, uint)[])[
+			( PaletteName.Light, MaterialRoles.Primary, 0xFF485E92u ),
+			( PaletteName.Light, MaterialRoles.OutlineVariant, 0xFFC5C6D0u ),
+			( PaletteName.Light, MaterialRoles.SurfaceContainerLow, 0xFFF4F3FAu ),
+			( PaletteName.Dark, MaterialRoles.Background, 0xFF141218u ),
+			( PaletteName.Dark, MaterialRoles.SurfaceContainerHigh, 0xFF282A2Fu ),
+			( PaletteName.NavyBlue, MaterialRoles.Primary, 0xFFF2B134u ),
+			( PaletteName.NavyBlue, MaterialRoles.OutlineVariant, 0xFF2A4570u ),
+			( PaletteName.NavyBlue, MaterialRoles.SurfaceContainerLow, 0xFF0F2240u ),
+		] )
+			Assert.Equal( expected, ThemePresets.Palette( palette ).Scheme[ role ] );
 	}
 
 	[Fact]
@@ -154,11 +147,8 @@ public class ThemePresetsTests
 	[Fact]
 	public void HighContrastText_RaisesTextAndOutlineContrastInEveryPalette_AndKeepsOtherRoles()
 	{
-		string[] changed =
-		[
-			MaterialRoles.OnSurface, MaterialRoles.OnBackground, MaterialRoles.OnSurfaceVariant,
-			MaterialRoles.Outline, MaterialRoles.OutlineVariant,
-		];
+		string[] changed = [ MaterialRoles.OnSurface, MaterialRoles.OnBackground,
+			MaterialRoles.OnSurfaceVariant, MaterialRoles.Outline, MaterialRoles.OutlineVariant ];
 		foreach( AppPalette palette in ThemePresets.Palettes )
 		{
 			var normal = palette.Scheme;
@@ -167,11 +157,9 @@ public class ThemePresetsTests
 
 			Assert.Equal( palette.IsDark ? 0xFFFFFFFFu : 0xFF000000u, strong[ MaterialRoles.OnSurface ] );
 			foreach( string role in new[] { MaterialRoles.OnSurfaceVariant, MaterialRoles.Outline, MaterialRoles.OutlineVariant } )
-			{
 				Assert.True(
 					ThemePresets.Contrast( strong[ role ], surface ) >= ThemePresets.Contrast( normal[ role ], surface ),
 					$"{palette.Name}.{role} lost contrast" );
-			}
 			Assert.True( ThemePresets.Contrast( strong[ MaterialRoles.OnSurfaceVariant ], surface ) >= 7, $"{palette.Name} secondary text" );
 			foreach( string role in MaterialRoles.Names.Except( changed ) )
 				Assert.Equal( normal[ role ], strong[ role ] );

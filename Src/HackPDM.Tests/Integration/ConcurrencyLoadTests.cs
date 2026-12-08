@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace HackPDM.Tests.Integration;
 
 /// <summary>
@@ -14,18 +12,15 @@ public sealed class ConcurrencyLoadTests
 	private static async Task<int> EnsureUserAsync( string login, string name, string password )
 	{
 		var existing = ( await OdooRpc.SearchAsync( "res.users", OdooDomain.Where( "login", login ) ) ).Unwrap();
-		if( existing.Count > 0 )
-			return existing[ 0 ];
-		return ( await OdooRpc.CreateAsync( "res.users", new Dictionary<string, object?>
-		{
-			[ "name" ] = name,
-			[ "login" ] = login,
-			[ "password" ] = password,
-		} ) ).Unwrap();
+		return existing.Count > 0 ? existing[ 0 ]
+			: await CreateAsync( "res.users", new() { [ "name" ] = name, [ "login" ] = login, [ "password" ] = password } );
 	}
 
 	private static Task<Result<JsonElement>> CallAsAsync( int uid, string password, string model, string method, params object?[] args )
 		=> OdooRpc.CallAsync( "object", "execute", [ OdooDefaults.Instance.OdooDb!, uid, password, model, method, .. args ] );
+
+	private static async Task<int> CreateAsync( string model, Dictionary<string, object?> values )
+		=> ( await OdooRpc.CreateAsync( model, values ) ).Unwrap();
 
 	[OdooFact]
 	public async Task ConcurrentReaders_DirectoryAndDependencyQueries_SucceedWithoutErrors()
@@ -53,15 +48,12 @@ public sealed class ConcurrencyLoadTests
 		int alice = await EnsureUserAsync( $"race_alice_{tag}", "Race Alice", pass );
 		int bob = await EnsureUserAsync( $"race_bob_{tag}", "Race Bob", pass );
 
-		int nodeId = ( await OdooRpc.CreateAsync( "hp.node", new Dictionary<string, object?> { [ "name" ] = $"race-node-{tag}" } ) ).Unwrap();
-		int dirId = ( await OdooRpc.CreateAsync( "hp.directory", new Dictionary<string, object?> { [ "name" ] = $"RaceDir_{tag}", [ "parent_id" ] = 1 } ) ).Unwrap();
-		int entryId = ( await OdooRpc.CreateAsync( "hp.entry", new Dictionary<string, object?> { [ "name" ] = "contested.txt", [ "dir_id" ] = dirId } ) ).Unwrap();
-		int versionId = ( await OdooRpc.CreateAsync( "hp.version", new Dictionary<string, object?>
-		{
-			[ "entry_id" ] = entryId,
-			[ "dir_id" ] = dirId,
-			[ "file_contents" ] = Convert.ToBase64String( "contested payload"u8.ToArray() ),
-		} ) ).Unwrap();
+		int nodeId = await CreateAsync( "hp.node", new() { [ "name" ] = $"race-node-{tag}" } );
+		int dirId = await CreateAsync( "hp.directory", new() { [ "name" ] = $"RaceDir_{tag}", [ "parent_id" ] = 1 } );
+		int entryId = await CreateAsync( "hp.entry", new() { [ "name" ] = "contested.txt", [ "dir_id" ] = dirId } );
+		string b64 = Convert.ToBase64String( "contested payload"u8.ToArray() );
+		int versionId = await CreateAsync( "hp.version",
+			new() { [ "entry_id" ] = entryId, [ "dir_id" ] = dirId, [ "file_contents" ] = b64 } );
 
 		Result<JsonElement>[] race = await Task.WhenAll(
 			CallAsAsync( alice, pass, "hp.version", "checkout_entry", versionId, nodeId ),
@@ -80,7 +72,7 @@ public sealed class ConcurrencyLoadTests
 	{
 		await OdooTestServer.LoginAsync();
 		string tag = Guid.NewGuid().ToString( "N" )[ ..8 ];
-		int dirId = ( await OdooRpc.CreateAsync( "hp.directory", new Dictionary<string, object?> { [ "name" ] = $"UniqDir_{tag}", [ "parent_id" ] = 1 } ) ).Unwrap();
+		int dirId = await CreateAsync( "hp.directory", new() { [ "name" ] = $"UniqDir_{tag}", [ "parent_id" ] = 1 } );
 
 		string[] names = [ "Bracket.SLDPRT", "bracket.sldprt", "BRACKET.SLDPRT" ];
 		Result<int>[] results = await Task.WhenAll( names.Select( name =>

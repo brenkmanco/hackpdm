@@ -1,7 +1,5 @@
 using System.Text.RegularExpressions;
 
-using HackPDM.Tests.Characterization;
-
 namespace HackPDM.Tests.Core;
 
 /// <summary>Stored SolidWorks references (Windows paths from the saving machine) → local files.</summary>
@@ -12,20 +10,21 @@ public sealed class SwReferenceResolverTests : IDisposable
 	public void Dispose() => _root.Dispose();
 
 	private string Touch( params string[] segments ) => _root.WriteText( string.Join( '/', [ "pwa", .. segments ] ), "" );
+	private string? Resolve( string reference, string? from = null )
+		=> new SwReferenceResolver( Vault ).Resolve( reference, from );
 
 	[Fact]
 	public void PathThroughTheVaultFolder_MapsUnderTheLocalVault_IgnoringCase()
-	{
-		string shaft = Touch( "Projects", "Parts", "shaft.sldprt" );
-		Assert.Equal( shaft, new SwReferenceResolver( Vault ).Resolve( @"D:\Work\PWA\PROJECTS\parts\Shaft.SLDPRT" ) );
-	}
+		=> Assert.Equal(
+			Touch( "Projects", "Parts", "shaft.sldprt" ),
+			Resolve( @"D:\Work\PWA\PROJECTS\parts\Shaft.SLDPRT" ) );
 
 	[Fact]
 	public void PathFromAnotherMachine_IsFoundNextToTheReferencingFile()
 	{
 		string assembly = Touch( "Robot", "drive.SLDASM" );
 		string wheel = Touch( "Robot", "wheel.SLDPRT" );
-		Assert.Equal( wheel, new SwReferenceResolver( Vault ).Resolve( @"C:\Users\someone\Desktop\Robot v2\wheel.SLDPRT", assembly ) );
+		Assert.Equal( wheel, Resolve( @"C:\Users\someone\Desktop\Robot v2\wheel.SLDPRT", assembly ) );
 	}
 
 	[Fact]
@@ -34,14 +33,13 @@ public sealed class SwReferenceResolverTests : IDisposable
 		Touch( "Old", "Robot", "bracket.SLDPRT" );
 		string wanted = Touch( "Library", "Gearbox", "bracket.SLDPRT" );
 		string assembly = Touch( "Top", "robot.SLDASM" );
-		Assert.Equal( wanted, new SwReferenceResolver( Vault ).Resolve( @"C:\cad\Gearbox\bracket.SLDPRT", assembly ) );
+		Assert.Equal( wanted, Resolve( @"C:\cad\Gearbox\bracket.SLDPRT", assembly ) );
 	}
 
 	[Fact]
 	public void MissingReference_IsNull()
 	{
-		string asm = Touch( "Top", "robot.SLDASM" );
-		Assert.Null( new SwReferenceResolver( Vault ).Resolve( @"C:\cad\nowhere.SLDPRT", asm ) );
+		Assert.Null( Resolve( @"C:\cad\nowhere.SLDPRT", Touch( "Top", "robot.SLDASM" ) ) );
 		Assert.Null( new SwReferenceResolver( null ).Resolve( "" ) );
 	}
 
@@ -74,8 +72,7 @@ public sealed class SwReferenceResolverTests : IDisposable
 		string expected = Touch( "Sub", "Gearbox", "pinion.SLDPRT" );
 		SwReferenceResolver resolver = new( Vault );
 		string?[] results = await Task.WhenAll(
-			Enumerable.Range( 0, 16 )
-				.Select( _ => Task.Run( () => resolver.Resolve( @"C:\foreign\Gearbox\pinion.SLDPRT" ) ) ) );
+			Enumerable.Range( 0, 16 ).Select( _ => Task.Run( () => resolver.Resolve( @"C:\foreign\Gearbox\pinion.SLDPRT" ) ) ) );
 		Assert.All( results, r => Assert.Equal( expected, r ) );
 	}
 }

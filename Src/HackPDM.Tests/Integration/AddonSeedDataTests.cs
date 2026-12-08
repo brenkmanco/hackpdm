@@ -2,24 +2,18 @@ using HackPDM.Tests.Operations;
 
 namespace HackPDM.Tests.Integration;
 
-/// <summary>
-/// Verifies that every record declared in the hackpdm addon's data file
-/// (Odoo/addons/hackpdm/data/hp_settings_data.xml) is loaded into Odoo with the expected values.
-/// </summary>
+/// <summary>Verifies every record in Odoo/addons/hackpdm/data/hp_settings_data.xml is loaded into Odoo.</summary>
 [Collection( OdooCollection.Name )]
 public class AddonSeedDataTests
 {
 	private const string Module = "hackpdm";
-
 	public AddonSeedDataTests() => OdooTestServer.ConfigureClient();
 
 	private static async Task<(string Model, int ResId)?> ResolveXmlIdAsync( string xmlId )
 	{
 		var rows = await OdooRpc.SearchReadAsync( "ir.model.data",
 			OdooDomain.Where( "module", Module ).And( "name", xmlId ), [ "model", "res_id" ] );
-		if( rows.Value is not { Count: 1 } found )
-			return null;
-		return ( found[ 0 ].Text( "model" )!, found[ 0 ].Int( "res_id" ) ?? 0 );
+		return rows.Value is [ var found ] ? ( found.Text( "model" )!, found.Int( "res_id" ) ?? 0 ) : null;
 	}
 
 	private static async Task<OdooRow> ReadAsync( string model, string xmlId, params string[] fields )
@@ -58,9 +52,7 @@ public class AddonSeedDataTests
 		var resolved = await ResolveXmlIdAsync( xmlId );
 		Assert.True( resolved is not null, $"{Module}.{xmlId} missing from ir.model.data" );
 		Assert.Equal( model, resolved!.Value.Model );
-
-		var count = await OdooRpc.SearchCountAsync( model, OdooDomain.Where( "id", resolved.Value.ResId ) );
-		Assert.Equal( 1, count.Value );
+		Assert.Equal( 1, ( await OdooRpc.SearchCountAsync( model, OdooDomain.Where( "id", resolved.Value.ResId ) ) ).Value );
 	}
 
 	[OdooFact]
@@ -76,7 +68,6 @@ public class AddonSeedDataTests
 	{
 		await OdooTestServer.LoginAsync();
 		OdooRow row = await ReadAsync( "hp.settings", "hp_settings_client_version", "name", "description", "type", "char_value" );
-
 		Assert.Equal( "client_version", row[ "name" ] );
 		Assert.Equal( "char", row[ "type" ] );
 		Assert.Equal( ">=1.1.0, <2.0.0", row[ "char_value" ] );
@@ -104,8 +95,6 @@ public class AddonSeedDataTests
 			OdooDomain.Where( "name", "hackpdm_test" ).And( "state", "installed" ) );
 		if( testModule.Value > 0 )
 			return;
-
-		var hpTestModel = await OdooRpc.SearchCountAsync( "ir.model", OdooDomain.Where( "model", "hp.test" ) );
-		Assert.Equal( 0, hpTestModel.Value );
+		Assert.Equal( 0, ( await OdooRpc.SearchCountAsync( "ir.model", OdooDomain.Where( "model", "hp.test" ) ) ).Value );
 	}
 }

@@ -1,7 +1,5 @@
 using System.Diagnostics;
 
-using HackPDM.Core.Graph;
-
 namespace HackPDM.Tests.Core;
 
 public class LinkRasterTests
@@ -11,10 +9,13 @@ public class LinkRasterTests
 	private static EdgeRoute Route( double fromX, double fromY, double toX, double toY, int parent = 1, int child = 2 )
 		=> new( new GraphEdge( parent, child ), fromX, fromY, toX, toY );
 
-	private static LinkRasterRequest Request( IReadOnlyList<EdgeRoute> routes, double scale = 1, LinkStyle style = LinkStyle.Curve, IReadOnlyList<RasterBox>? boxes = null )
+	private static LinkRasterRequest Request(
+		IReadOnlyList<EdgeRoute> routes, double scale = 1,
+		LinkStyle style = LinkStyle.Curve, IReadOnlyList<RasterBox>? boxes = null )
 		=> new( routes, style, 0, 0, 100, 50, scale, 2, White, Clear, boxes );
 
 	private static byte Alpha( LinkRasterImage image, int x, int y ) => image.Bgra[ ( y * image.Width + x ) * 4 + 3 ];
+	private static void AssertEmpty( LinkRasterImage image ) => Assert.All( image.Bgra, b => Assert.Equal( 0, b ) );
 
 	[Fact]
 	public void Render_SizeFollowsAreaAndScale()
@@ -23,7 +24,7 @@ public class LinkRasterTests
 		Assert.Equal( 200, image.Width );
 		Assert.Equal( 100, image.Height );
 		Assert.Equal( 200 * 100 * 4, image.Bgra.Length );
-		Assert.All( image.Bgra, b => Assert.Equal( 0, b ) );
+		AssertEmpty( image );
 	}
 
 	[Fact]
@@ -70,7 +71,8 @@ public class LinkRasterTests
 	[Fact]
 	public void Render_BoxesAreFilledOverTheLinks()
 	{
-		LinkRasterImage image = LinkRaster.Render( Request( [ Route( 10, 25, 90, 25 ) ], boxes: [ new RasterBox( 40, 15, 20, 20, Red ) ] ) );
+		LinkRasterImage image = LinkRaster.Render(
+			Request( [ Route( 10, 25, 90, 25 ) ], boxes: [ new RasterBox( 40, 15, 20, 20, Red ) ] ) );
 		int o = ( 25 * image.Width + 50 ) * 4;
 		Assert.Equal( new byte[] { 0, 0, 255, 255 }, image.Bgra[ o..( o + 4 ) ] );
 	}
@@ -81,10 +83,7 @@ public class LinkRasterTests
 
 	[Fact]
 	public void Render_LinksFarOutsideTheAreaCostNothingAndDrawNothing()
-	{
-		EdgeRoute[] offscreen = [ Route( 1000, 1000, 2000, 1100 ), Route( -500, -500, -100, -400 ) ];
-		Assert.All( LinkRaster.Render( Request( offscreen ) ).Bgra, b => Assert.Equal( 0, b ) );
-	}
+		=> AssertEmpty( LinkRaster.Render( Request( [ Route( 1000, 1000, 2000, 1100 ), Route( -500, -500, -100, -400 ) ] ) ) );
 
 	[Fact]
 	public void Render_GridIsDrawnUnderTheLinksAndLeftOutWhenTooDense()
@@ -95,16 +94,13 @@ public class LinkRasterTests
 		Assert.Equal( 255, Alpha( image, 5, 30 ) );
 		Assert.Equal( 0, Alpha( image, 35, 35 ) );
 		Assert.True( image.Bgra[ ( 20 * image.Width + 30 ) * 4 + 1 ] > 200, "link over the grid" );
-		Assert.All( LinkRaster.Render( request with { Routes = [], Scale = 0.5 } ).Bgra, b => Assert.Equal( 0, b ) );
+		AssertEmpty( LinkRaster.Render( request with { Routes = [], Scale = 0.5 } ) );
 	}
 
 	[Fact]
 	public void Render_Cancelled_Throws()
-	{
-		using CancellationTokenSource cts = new();
-		cts.Cancel();
-		Assert.ThrowsAny<OperationCanceledException>( () => LinkRaster.Render( Request( [ Route( 10, 25, 90, 25 ) ] ), cts.Token ) );
-	}
+		=> Assert.ThrowsAny<OperationCanceledException>(
+			() => LinkRaster.Render( Request( [ Route( 10, 25, 90, 25 ) ] ), TestKit.Canceled ) );
 
 	[Fact]
 	public void Render_DenseLayeredGraph_IsQuick()
@@ -113,11 +109,11 @@ public class LinkRasterTests
 		for( int layer = 0; layer < 19; layer++ )
 			for( int a = 0; a < 100; a++ )
 				for( int b = 0; b < 100; b++ )
-					routes.Add( Route( layer * 300 + 200, a * 90 + 30, ( layer + 1 ) * 300, b * 90 + 30, layer * 100 + a, ( layer + 1 ) * 100 + b ) );
+					routes.Add( Route( layer * 300 + 200, a * 90 + 30, ( layer + 1 ) * 300, b * 90 + 30,
+						layer * 100 + a, ( layer + 1 ) * 100 + b ) );
 
 		Stopwatch sw = Stopwatch.StartNew();
-		LinkRasterRequest req = new( routes, LinkStyle.Curve, 0, 0, 6000, 9000, 0.15, 2, White, Clear );
-		LinkRasterImage image = LinkRaster.Render( req );
+		LinkRasterImage image = LinkRaster.Render( new( routes, LinkStyle.Curve, 0, 0, 6000, 9000, 0.15, 2, White, Clear ) );
 		Assert.Equal( 900, image.Width );
 		Assert.Equal( 1350, image.Height );
 		Assert.True( sw.ElapsedMilliseconds < 15_000, $"took {sw.ElapsedMilliseconds} ms" );

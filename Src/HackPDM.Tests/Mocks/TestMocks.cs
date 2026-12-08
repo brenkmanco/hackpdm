@@ -68,9 +68,7 @@ internal sealed class RecordingReporter( bool pausable = false ) : IOperationRep
 
 	public void RestoreProgress( int total, int processed, int skipped, long downloadedBytes )
 	{
-		Total = total;
-		Processed = processed;
-		Skipped = skipped;
+		(Total, Processed, Skipped) = (total, processed, skipped);
 		DownloadedBytes += downloadedBytes;
 	}
 
@@ -103,8 +101,8 @@ internal sealed class FakeWorkflowService( bool waitOnGate = false ) : IPdmWorkf
 	public event Action? ResumableDownloadChanged { add { } remove { } }
 	public bool HasActiveCommit => false;
 	public bool ThrowInternalCancel { get; set; }
-	public TaskCompletionSource Entered { get; } = new( TaskCreationOptions.RunContinuationsAsynchronously );
-	public TaskCompletionSource Gate { get; } = new( TaskCreationOptions.RunContinuationsAsynchronously );
+	public TaskCompletionSource Entered { get; } = TestKit.Tcs();
+	public TaskCompletionSource Gate { get; } = TestKit.Tcs();
 
 	private async Task RunAsync( CancellationToken token = default )
 	{
@@ -145,17 +143,18 @@ internal sealed class FakeWorkflowService( bool waitOnGate = false ) : IPdmWorkf
 
 	public Task CommitAsync( IEnumerable<HackFile> hackFiles ) => RunAsync();
 	public Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken ct ) => RunAsync( ct );
+	private static HackFile StubSwFile( string dir )
+		=> new() { FullPath = Path.Combine( dir, "part.sldprt" ), Name = "part.sldprt" };
+
 	public Task<HashSet<HackFile>> CollectCommitFilesAsync( IEnumerable<EntryRow> entries, CancellationToken ct = default )
 	{
 		ct.ThrowIfCancellationRequested();
-		return Task.FromResult<HashSet<HackFile>>(
-			waitOnGate ? [ new HackFile { FullPath = @"C:\fake\part.sldprt", Name = "part.sldprt" } ] : [] );
+		return Task.FromResult<HashSet<HackFile>>( waitOnGate ? [ StubSwFile( @"C:\fake" ) ] : [] );
 	}
 	public Task<List<HackFile>> CollectFolderCommitFilesAsync( string folderPath, CancellationToken ct = default )
 	{
 		ct.ThrowIfCancellationRequested();
-		return Task.FromResult<List<HackFile>>(
-			waitOnGate ? [ new HackFile { FullPath = Path.Combine( folderPath, "part.sldprt" ), Name = "part.sldprt" } ] : [] );
+		return Task.FromResult<List<HackFile>>( waitOnGate ? [ StubSwFile( folderPath ) ] : [] );
 	}
 
 	public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds ) => RunAsync();
@@ -179,4 +178,15 @@ internal sealed class FakeWorkflowService( bool waitOnGate = false ) : IPdmWorkf
 	public void ClearResumableDownload() { }
 	public bool PrepareForShutdown() => true;
 	public Task WaitActiveCommitCleanupAsync( TimeSpan timeout ) => Task.CompletedTask;
+}
+
+/// <summary>Thread-safe mock logger recording <see cref="StatusMessage"/> notifications from PDM operations.</summary>
+public class MockStatusLogger
+{
+	private readonly ConcurrentQueue<(StatusMessage Status, string Message)> _records = new();
+	public int Count => _records.Count;
+	public void Log( StatusMessage status, string message ) => _records.Enqueue( ( status, message ) );
+	public bool HasMessageContaining( string text, StringComparison comparison = StringComparison.OrdinalIgnoreCase )
+		=> _records.Any( r => r.Message.Contains( text, comparison ) );
+	public static implicit operator Action<StatusMessage, string>( MockStatusLogger logger ) => logger.Log;
 }
