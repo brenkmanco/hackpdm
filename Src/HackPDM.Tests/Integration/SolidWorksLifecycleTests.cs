@@ -64,7 +64,9 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 	private async Task<int> CommitAssemblyAsync()
 	{
 		int? dirId = await DirectoryIdAsync( _folder );
-		var rows = ( await _list.LoadAsync( dirId, $@"root\{_folder}", includeDeleted: true, filterUnknownTypes: false, CancellationToken.None ) ).Rows;
+		var loaded = await _list.LoadAsync(
+			dirId, $@"root\{_folder}", includeDeleted: true, filterUnknownTypes: false, CancellationToken.None );
+		var rows = loaded.Rows;
 		EntryRow row = rows.Single( r => r.Name == Assembly );
 		HashSet<HackFile> files = await _service.CollectCommitFilesAsync( [ row ] );
 		Note( $"commit picked up {files.Count} file(s): {string.Join( ", ", files.Select( f => Short( f.Name ?? "" ) ) )}" );
@@ -79,7 +81,8 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		OdooRow commit = ( await OdooRpc.ReadAsync( "hp.pdm.commit", commits, [ "committed", "errored", "message_exception", "staged_ids" ] ) ).Unwrap()[ 0 ];
 		Assert.True( commit[ "committed" ] is true, $"commit not done: {commit[ "message_exception" ]}" );
 		Assert.True( commit[ "errored" ] is false );
-		var staged = ( await OdooRpc.ReadAsync( "hp.record.staged", commit.RefIds( "staged_ids" ), [ "target_model", "target_id" ] ) ).Unwrap();
+		var staged = ( await OdooRpc.ReadAsync(
+			"hp.record.staged", commit.RefIds( "staged_ids" ), [ "target_model", "target_id" ] ) ).Unwrap();
 		Note( $"hp.pdm.commit {commits[ 0 ]}: committed, {staged.Count} hp.record.staged record(s): "
 			+ string.Join( ", ", staged.GroupBy( s => s[ "target_model" ] ).Select( g => $"{g.Count()} {g.Key}" ) ) );
 		return commits[ 0 ];

@@ -283,7 +283,8 @@ public sealed class M4_1CoreHardeningTests
 		Assert.Equal( 66, Assert.Single( multiProp.Value! ).Id );
 
 		host.ClearCalls();
-		AutomationResult activeOnly = await CreateSearchRegistry( search ).InvokeAsync( "search.entries", """{"file_name":"","deleted":false}""" );
+		AutomationResult activeOnly = await CreateSearchRegistry( search )
+			.InvokeAsync( "search.entries", """{"file_name":"","deleted":false}""" );
 		Assert.True( activeOnly.Ok, activeOnly.ErrorMessage );
 		Assert.Single( activeOnly.Value!.AsArray() );
 		string sentDomain = Assert.Single( host.Calls, c => c.Model == HpEntry.ModelName ).Args[ 5 ].GetRawText();
@@ -322,8 +323,9 @@ public sealed class M4_1CoreHardeningTests
 
 		EntryFileService fileSvc = new();
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () => fileSvc.OpenLatestRemoteAsync( 1, cts.Token ) );
+		EntryRow[] remoteRows = [ new EntryRow { Id = 1, Name = "a.txt", Status = FileStatus.Ro } ];
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () =>
-			fileSvc.OpenEntriesAsync( [ new EntryRow { Id = 1, Name = "a.txt", Status = FileStatus.Ro } ], EntryOpenMode.LatestRemote, cts.Token ) );
+			fileSvc.OpenEntriesAsync( remoteRows, EntryOpenMode.LatestRemote, cts.Token ) );
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () =>
 			new QueryEntryList().RefreshRowAsync( null, Path.Combine( env.Vault, "a.txt" ), false, cts.Token ) );
 	}

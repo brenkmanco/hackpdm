@@ -63,7 +63,9 @@ public class PlatformCompatibilityTests
 		using TempDir temp = new( "plat-force" );
 		string file = temp.Combine( "cred.dat" );
 
-		CrossPlatformCredentialManager.WriteCredential( "odoo.company.internal", "linux_worker", "SecretP@ss789", forceFallback: true, customFilePath: file );
+		CrossPlatformCredentialManager.WriteCredential(
+			"odoo.company.internal", "linux_worker", "SecretP@ss789",
+			forceFallback: true, customFilePath: file );
 		var read = CrossPlatformCredentialManager.ReadCredential( "odoo.company.internal", forceFallback: true, customFilePath: file );
 		Assert.Equal( ( "linux_worker", "SecretP@ss789" ), read );
 	}

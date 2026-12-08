@@ -148,7 +148,8 @@ public class AutomationRegistryTests
 
 	[Fact]
 	public void Register_RejectsBadNames()
-		=> Assert.Throws<ArgumentException>( () => new AutomationRegistry().Register( "bad name", "t", "d", null, AutomationHints.None, ( _, _ ) => null ) );
+		=> Assert.Throws<ArgumentException>(
+			() => new AutomationRegistry().Register( "bad name", "t", "d", null, AutomationHints.None, ( _, _ ) => null ) );
 }
 
 public class AutomationJsonTests
@@ -180,7 +181,9 @@ public class AutomationJsonTests
 	[Fact]
 	public void ToNode_CapsCollections()
 	{
-		JsonArray array = AutomationJson.ToNode( Enumerable.Range( 0, 1000 ).ToList(), new AutomationJson.SnapshotLimits( MaxItems: 10 ) )!.AsArray();
+		JsonArray array = AutomationJson.ToNode(
+			Enumerable.Range( 0, 1000 ).ToList(),
+			new AutomationJson.SnapshotLimits( MaxItems: 10 ) )!.AsArray();
 		Assert.Equal( 11, array.Count );
 		Assert.Contains( "990 more", array[ 10 ]!.GetValue<string>() );
 	}

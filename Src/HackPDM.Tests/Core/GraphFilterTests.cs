@@ -50,11 +50,15 @@ public class GraphFilterTests
 	[InlineData( 1, new[] { 1, 2, 3, 4, 7, 9, 10 } )]
 	[InlineData( 2, new[] { 1, 2, 3, 4, 5, 6, 7, 9, 10 } )]
 	public void BranchLimit_TrimsNonTrunkSubtrees( int maxBranchDepth, int[] expectedIds )
-		=> Assert.Equal( expectedIds, Ids( GraphFilter.Limit( Tree(), GraphDirection.Children, new GraphLimits { MaxBranchDepth = maxBranchDepth } ) ) );
+		=> Assert.Equal(
+			expectedIds,
+			Ids( GraphFilter.Limit( Tree(), GraphDirection.Children, new GraphLimits { MaxBranchDepth = maxBranchDepth } ) ) );
 
 	[Fact]
 	public void Parents_WalksUpward()
-		=> Assert.Equal( [ 7, 9, 10 ], Ids( GraphFilter.Limit( Tree() with { Roots = [ 10 ] }, GraphDirection.Parents, new GraphLimits { MaxDepth = 2 } ) ) );
+		=> Assert.Equal(
+			[ 7, 9, 10 ],
+			Ids( GraphFilter.Limit( Tree() with { Roots = [ 10 ] }, GraphDirection.Parents, new GraphLimits { MaxDepth = 2 } ) ) );
 
 	[Fact]
 	public void PathsTo_KeepsOnlyChainsToTargets()

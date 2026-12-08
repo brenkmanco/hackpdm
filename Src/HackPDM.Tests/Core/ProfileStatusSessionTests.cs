@@ -19,7 +19,10 @@ public sealed class ProfileStatusSessionTests
 		Assert.Equal( 4, observed.Count );
 		Assert.Equal( 4, session.LastErrors.Count );
 		Assert.Equal(
-			[ ProfileStatusCategory.Configuration, ProfileStatusCategory.Connection, ProfileStatusCategory.Settings, ProfileStatusCategory.Login ],
+			[
+				ProfileStatusCategory.Configuration, ProfileStatusCategory.Connection,
+				ProfileStatusCategory.Settings, ProfileStatusCategory.Login,
+			],
 			session.LastErrors.Select( m => m.Category ).ToArray() );
 		Assert.Equal(
 			[ StatusMessage.INFO, StatusMessage.ERROR, StatusMessage.WARNING, StatusMessage.SUCCESS ],

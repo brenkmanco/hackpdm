@@ -54,7 +54,10 @@ public class GraphThemeTests
 
 		DependencyGraph graph = new(
 			[ 1 ],
-			[ GraphTestKit.Node( 1, 5_000_000 ), GraphTestKit.Node( 2, 200 ), GraphTestKit.Node( 3, 90_000_000 ), GraphTestKit.Node( 4, 40_000 ) ],
+			[
+				GraphTestKit.Node( 1, 5_000_000 ), GraphTestKit.Node( 2, 200 ),
+				GraphTestKit.Node( 3, 90_000_000 ), GraphTestKit.Node( 4, 40_000 ),
+			],
 			[ new( 1, 2 ), new( 1, 3 ), new( 3, 4 ), new( 1, 4 ) ],
 			false );
 		GraphTestKit.AssertNoOverlaps( GraphLayout.Arrange( graph, GraphDirection.Children, form.Layout ) );

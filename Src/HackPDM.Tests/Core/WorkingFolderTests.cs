@@ -58,22 +58,33 @@ public class WorkingFolderTests
 			|| !SymlinkVaultScope.TryLinkFile( Path.Combine( scope.Vault, "escape_file.txt" ), existingOutsideFile ) )
 			return;
 
-		Assert.False( await LocalFileWriter.WriteAsync( new HackFile { Name = "pwned.txt", DirectoryName = "EscapeDir", FileContents = "PWNED"u8.ToArray() } ) );
+		HackFile escapeDirWrite = new()
+		{
+			Name = "pwned.txt", DirectoryName = "EscapeDir", FileContents = "PWNED"u8.ToArray(),
+		};
+		Assert.False( await LocalFileWriter.WriteAsync( escapeDirWrite ) );
 		Assert.False( File.Exists( Path.Combine( scope.Outside, "pwned.txt" ) ) );
 
-		Assert.False( await LocalFileWriter.WriteAsync( new HackFile { Name = "escape_file.txt", DirectoryName = "", FileContents = "OVERWRITTEN"u8.ToArray() } ) );
+		HackFile escapeFileWrite = new()
+		{
+			Name = "escape_file.txt", DirectoryName = "", FileContents = "OVERWRITTEN"u8.ToArray(),
+		};
+		Assert.False( await LocalFileWriter.WriteAsync( escapeFileWrite ) );
 		Assert.Equal( "DO_NOT_OVERWRITE", File.ReadAllText( existingOutsideFile ) );
 
 		string largeSource = Path.Combine( scope.Temp, "payload.bin" );
 		File.WriteAllBytes( largeSource, "LARGE_PAYLOAD"u8.ToArray() );
-		Assert.False( await LocalFileWriter.WriteFromFileAsync( new HackFile { Name = "pwned_large.bin", DirectoryName = "EscapeDir" }, largeSource ) );
+		HackFile largeDirEscape = new() { Name = "pwned_large.bin", DirectoryName = "EscapeDir" };
+		Assert.False( await LocalFileWriter.WriteFromFileAsync( largeDirEscape, largeSource ) );
 		Assert.False( File.Exists( Path.Combine( scope.Outside, "pwned_large.bin" ) ) );
 		Assert.True( File.Exists( largeSource ) );
 
-		Assert.False( await LocalFileWriter.WriteFromFileAsync( new HackFile { Name = "escape_file.txt", DirectoryName = "" }, largeSource ) );
+		HackFile largeFileEscape = new() { Name = "escape_file.txt", DirectoryName = "" };
+		Assert.False( await LocalFileWriter.WriteFromFileAsync( largeFileEscape, largeSource ) );
 		Assert.Equal( "DO_NOT_OVERWRITE", File.ReadAllText( existingOutsideFile ) );
 
-		Assert.True( await LocalFileWriter.WriteAsync( new HackFile { Name = "safe.txt", DirectoryName = "Sub", FileContents = "SAFE"u8.ToArray() } ) );
+		HackFile safeFile = new() { Name = "safe.txt", DirectoryName = "Sub", FileContents = "SAFE"u8.ToArray() };
+		Assert.True( await LocalFileWriter.WriteAsync( safeFile ) );
 		Assert.Equal( "SAFE", File.ReadAllText( Path.Combine( scope.Vault, "Sub", "safe.txt" ) ) );
 	}
 
@@ -158,7 +169,10 @@ public class WorkingFolderTests
 		string stagedTempFile = Path.Combine( scope.Temp, "pwned_move.txt" );
 		File.WriteAllText( stagedTempFile, "MOVE_ESCAPE" );
 		HpVersion moveTarget = new() { id = 4, name = "pwned_move.txt", windows_complete_name = null, WinPathway = escapeDirLink };
-		VersionMovePlan evilPlan = new( new FileInfo( stagedTempFile ), new FileInfo( Path.Combine( escapeDirLink, "pwned_move.txt" ) ), ToTemp: false );
+		VersionMovePlan evilPlan = new(
+			new FileInfo( stagedTempFile ),
+			new FileInfo( Path.Combine( escapeDirLink, "pwned_move.txt" ) ),
+			ToTemp: false );
 		await entryFiles.ExecuteMoveAsync( moveTarget, evilPlan );
 		Assert.False( File.Exists( Path.Combine( scope.Outside, "pwned_move.txt" ) ) );
 		Assert.True( File.Exists( stagedTempFile ) );

@@ -41,8 +41,10 @@ public class PdmWorkflowTests : LiveVaultTests, IAsyncLifetime
 	private string LocalPath( string vault, params string[] relative ) => VaultPath( vault, _folder, relative );
 	private string WriteFile( string relative, string contents ) => WriteVaultFile( Vault, _folder, relative, contents );
 	private Task CommitAsync( params string[] paths ) => _service.CommitAsync( paths.Select( Hack ) );
-	private Task<OdooRow?> EntryAsync( string relative, bool includeDeleted = false ) => EntryAsync( _folder, relative, includeDeleted );
-	private Task<OdooRow> RequireEntryAsync( string relative, bool includeDeleted = false ) => RequireEntryAsync( _folder, relative, includeDeleted );
+	private Task<OdooRow?> EntryAsync( string relative, bool includeDeleted = false )
+		=> EntryAsync( _folder, relative, includeDeleted );
+	private Task<OdooRow> RequireEntryAsync( string relative, bool includeDeleted = false )
+		=> RequireEntryAsync( _folder, relative, includeDeleted );
 	private async Task<int> EntryIdAsync( string relative ) => Convert.ToInt32( ( await RequireEntryAsync( relative ) )[ "id" ] );
 
 	private async Task<(string Path, int EntryId)> CommitNewFileAsync( string relative, string contents )

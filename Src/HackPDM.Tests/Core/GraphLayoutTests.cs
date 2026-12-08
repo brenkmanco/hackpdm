@@ -160,7 +160,11 @@ public class GraphLayoutTests
 	public void Cycle_StaysAtShallowDepthInsteadOfPumpingToNodeCount()
 	{
 		List<GraphNode> nodes = [ .. Enumerable.Range( 1, 20 ).Select( id => Node( id ) ) ];
-		List<GraphEdge> edges = [ new( 1, 2 ), new( 2, 3 ), new( 3, 2 ), .. Enumerable.Range( 4, 17 ).Select( id => new GraphEdge( 1, id ) ) ];
+		List<GraphEdge> edges =
+		[
+			new( 1, 2 ), new( 2, 3 ), new( 3, 2 ),
+			.. Enumerable.Range( 4, 17 ).Select( id => new GraphEdge( 1, id ) ),
+		];
 		GraphLayoutResult r = GraphLayout.Arrange( new DependencyGraph( [ 1 ], nodes, edges, false ), GraphDirection.Children );
 		AssertLayers( r, ( 1, 0 ), ( 2, 1 ), ( 3, 2 ) );
 	}
@@ -185,8 +189,16 @@ public class GraphLayoutTests
 	[Fact]
 	public void AsymmetricSubtrees_AlignParentsWithOwnChildrenAndSeparateComponents()
 	{
-		List<GraphNode> nodes = [ Node( 1 ), Node( 2 ), Node( 3 ), Node( 20 ), Node( 100 ), Node( 101 ), .. Enumerable.Range( 10, 8 ).Select( id => Node( id ) ) ];
-		List<GraphEdge> edges = [ new( 1, 2 ), new( 1, 3 ), new( 3, 20 ), new( 100, 101 ), .. Enumerable.Range( 10, 8 ).Select( id => new GraphEdge( 2, id ) ) ];
+		List<GraphNode> nodes =
+		[
+			Node( 1 ), Node( 2 ), Node( 3 ), Node( 20 ), Node( 100 ), Node( 101 ),
+			.. Enumerable.Range( 10, 8 ).Select( id => Node( id ) ),
+		];
+		List<GraphEdge> edges =
+		[
+			new( 1, 2 ), new( 1, 3 ), new( 3, 20 ), new( 100, 101 ),
+			.. Enumerable.Range( 10, 8 ).Select( id => new GraphEdge( 2, id ) ),
+		];
 		GraphLayoutResult r = GraphLayout.Arrange( new DependencyGraph( [ 1, 100 ], nodes, edges, false ), GraphDirection.Children );
 
 		NodeBox c2Root = r.Find( 100 )!;

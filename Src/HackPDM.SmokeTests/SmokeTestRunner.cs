@@ -61,7 +61,8 @@ internal static class SmokeTestRunner
 	private static bool IsPerfOnly => EnvBool( "HACKPDM_SMOKE_PERF" );
 
 	private static bool EnvBool( string name ) => Environment.GetEnvironmentVariable( name ) is "1" or "true" or "TRUE" or "True";
-	private static string Env( string name, string fallback ) => Environment.GetEnvironmentVariable( name ) is { Length: > 0 } v ? v : fallback;
+	private static string Env( string name, string fallback )
+		=> Environment.GetEnvironmentVariable( name ) is { Length: > 0 } v ? v : fallback;
 	private static int EnvInt( string name, int fallback ) => int.TryParse( Env( name, "" ), out int value ) ? value : fallback;
 	private static void Require( bool condition, string message )
 	{
@@ -195,8 +196,16 @@ internal static class SmokeTestRunner
 		Directory.CreateDirectory( pwa );
 		HackDefaults.Instance.PwaPathAbsolute = pwa;
 
-		await WaitUntil( () => HackApp.HomePage?.ContentFrame.Content is ProfileManagerView { IsLoaded: true }, "initial ProfileManagerView loaded" );
-		Func<object>[] warmups = [ () => AppComposition.StatusLog, () => AppComposition.LocalFiles, () => AppComposition.Workflow, () => AppComposition.SearchOdoo ];
+		await WaitUntil(
+			() => HackApp.HomePage?.ContentFrame.Content is ProfileManagerView { IsLoaded: true },
+			"initial ProfileManagerView loaded" );
+		Func<object>[] warmups =
+		[
+			() => AppComposition.StatusLog,
+			() => AppComposition.LocalFiles,
+			() => AppComposition.Workflow,
+			() => AppComposition.SearchOdoo,
+		];
 		foreach( Func<object> init in warmups )
 		{
 			await UiDispatcher.YieldSliceAsync();
@@ -216,11 +225,16 @@ internal static class SmokeTestRunner
 		{
 			pm.IsLoggedIn = await pm.AbleToLoginAsync();
 			string reasons = string.Join( "; ", pm.OStatus.Select( s => s.Message ) );
-			Require( pm.IsLoggedIn, $"login rejected: {( reasons.Length > 0 ? reasons : "no status" )}; login: {OdooDefaults.Instance.LoginError}" );
+			Require(
+				pm.IsLoggedIn,
+				$"login rejected: {( reasons.Length > 0 ? reasons : "no status" )}; login: {OdooDefaults.Instance.LoginError}" );
 			var odoo = OdooDefaults.Instance;
 			return $"uid={odoo.OdooId} node={odoo.MyNode?.name} root={odoo.HpDirectoryRoot?.name}";
 		}
-		finally { owned?.Dispose(); }
+		finally
+		{
+			owned?.Dispose();
+		}
 	}
 
 	private static async Task<string> NavigateFileManagerStepAsync( RunContext ctx )
@@ -277,7 +291,9 @@ internal static class SmokeTestRunner
 		await WaitUntil( () => vm.IsListLoaded, "IsListLoaded set after the directory loaded" );
 
 		int? gridRows = ( page.GetOdooEntryList().ItemsSource as System.Collections.ICollection )?.Count;
-		string statuses = string.Join( " ", master.GroupBy( e => $"{e.Status}/{e.ReprType}" ).OrderBy( g => g.Key ).Select( g => $"{g.Key}={g.Count()}" ) );
+		string statuses = string.Join(
+			" ",
+			master.GroupBy( e => $"{e.Status}/{e.ReprType}" ).OrderBy( g => g.Key ).Select( g => $"{g.Key}={g.Count()}" ) );
 		string firstFive = string.Join( ", ", master.Take( 5 ).Select( e => e.Name ) );
 		return $"{master.Count} entries [{statuses}] grid rows={gridRows}; first: {firstFive}";
 	}
@@ -286,7 +302,8 @@ internal static class SmokeTestRunner
 	{
 		var page = ctx.Page!;
 		var vm = page.ViewModel;
-		var entry = vm.Entries.FirstOrDefault( e => e.Id is > 0 ) ?? throw new InvalidOperationException( "no entry that exists on the server" );
+		var entry = vm.Entries.FirstOrDefault( e => e.Id is > 0 )
+			?? throw new InvalidOperationException( "no entry that exists on the server" );
 
 		page.LowerTabIndex = page.HistoryTabItem;
 		page.SelectEntriesForTest( entry );
@@ -307,7 +324,8 @@ internal static class SmokeTestRunner
 		Require( oldVm.IsDisposed, "the file manager's view model was not disposed when its page was left" );
 
 		var sw = Stopwatch.StartNew();
-		ctx.Page = await NavigateToAsync<HackFileManagerView>( NavigatePageMenu.HackFileManager, "file manager shown again", p => p != before );
+		ctx.Page = await NavigateToAsync<HackFileManagerView>(
+			NavigatePageMenu.HackFileManager, "file manager shown again", p => p != before );
 		var page = ctx.Page;
 		var vm = page.ViewModel;
 		Require( !ReferenceEquals( vm, oldVm ), "the view model was reused instead of made for the new visit" );
@@ -482,7 +500,9 @@ internal static class SmokeTestRunner
 			EntryRow? FindRow() => vm.Entries.FirstOrDefault( e => e.Name == smokeName );
 			EntryRow? row = null;
 
-			async Task RunRowOpAsync( Func<Task> execute, Func<bool> done, string what, bool verifySelected = false, Func<string>? detail = null )
+			async Task RunRowOpAsync(
+				Func<Task> execute, Func<bool> done, string what,
+				bool verifySelected = false, Func<string>? detail = null )
 			{
 				page.SelectEntriesForTest( row! );
 				if( verifySelected )
@@ -610,7 +630,8 @@ internal static class SmokeTestRunner
 
 		pmPage.ViewModel.SelectedCategoryFilterIndex = 2;
 		await WaitUntil(
-			() => pmPage.ViewModel.FilteredStatus.All( m => m.Category == ProfileStatusCategory.Connection ) && pmPage.ViewModel.FilteredStatus.Count > 0,
+			() => pmPage.ViewModel.FilteredStatus.All( m => m.Category == ProfileStatusCategory.Connection )
+				&& pmPage.ViewModel.FilteredStatus.Count > 0,
 			"ProfileManager Connection filter applied" );
 		pmPage.ViewModel.SelectedCategoryFilterIndex = 0;
 		await snapAsync( pmPage, "profile-manager", 200 );
@@ -624,7 +645,8 @@ internal static class SmokeTestRunner
 		ConfigurationView cfgPage = await NavigateToAsync<ConfigurationView>( NavigatePageMenu.Configuration, "ConfigurationView shown" );
 		await snapAsync( cfgPage, "configuration", 200 );
 
-		ApplicationSettingsView settingsPage = await NavigateToAsync<ApplicationSettingsView>( NavigatePageMenu.Settings, "ApplicationSettingsView shown" );
+		ApplicationSettingsView settingsPage = await NavigateToAsync<ApplicationSettingsView>(
+			NavigatePageMenu.Settings, "ApplicationSettingsView shown" );
 		foreach( string section in new[] { "Theme", "About" } )
 		{
 			settingsPage.SelectSection( section );
@@ -743,12 +765,14 @@ internal static class SmokeTestRunner
 
 	private static async Task<string> DependencyGraphStepAsync()
 	{
-		DependencyGraphView page = await NavigateToAsync<DependencyGraphView>( NavigatePageMenu.DependencyGraph, "dependency graph page loaded" );
+		DependencyGraphView page = await NavigateToAsync<DependencyGraphView>(
+			NavigatePageMenu.DependencyGraph, "dependency graph page loaded" );
 		var graph = page.GraphView;
 
 		TreeData? folder = null;
 		await WaitUntil(
-			() => ( folder = Flatten( page.Folders.RootNodes.Select( n => n.LinkedData ) ).FirstOrDefault( d => d.Name == "Assembly" ) ) is not null,
+			() => ( folder = Flatten( page.Folders.RootNodes.Select( n => n.LinkedData ) )
+				.FirstOrDefault( d => d.Name == "Assembly" ) ) is not null,
 			"Assembly folder in the tree" );
 		await page.OpenFolderAsync( folder!.Node! );
 		await WaitUntil( () => page.Entries.Count == 5, "5 files listed in Assembly",
@@ -766,23 +790,31 @@ internal static class SmokeTestRunner
 
 		page.SelectEntries( "frame.sldasm" );
 		await Expect( "children of frame.sldasm", "frame.sldasm", "arm.sldasm", "bolt.sldprt", "plate.sldprt" );
-		Require( graph.Layout.Nodes.All( n => n.Node.Name == "frame.sldasm" || n.X > X( "frame.sldasm" ) ), $"frame.sldasm is not leftmost: {Dump()}" );
+		Require(
+			graph.Layout.Nodes.All( n => n.Node.Name == "frame.sldasm" || n.X > X( "frame.sldasm" ) ),
+			$"frame.sldasm is not leftmost: {Dump()}" );
 		Require( X( "bolt.sldprt" ) > X( "arm.sldasm" ), $"bolt is not right of arm (it is used through arm): {Dump()}" );
 		Require( graph.Layout.Edges.Count == 4, $"expected 4 links, got {graph.Layout.Edges.Count}" );
 
 		page.SetDirection( GraphDirection.Parents );
 		page.SelectEntries( "bolt.sldprt" );
 		await Expect( "parents of bolt.sldprt", "bolt.sldprt", "arm.sldasm", "frame.sldasm", "frame.slddrw" );
-		Require( graph.Layout.Nodes.All( n => n.Node.Name == "bolt.sldprt" || n.X < X( "bolt.sldprt" ) ), $"bolt.sldprt is not rightmost: {Dump()}" );
+		Require(
+			graph.Layout.Nodes.All( n => n.Node.Name == "bolt.sldprt" || n.X < X( "bolt.sldprt" ) ),
+			$"bolt.sldprt is not rightmost: {Dump()}" );
 
 		page.SetDirection( GraphDirection.Both );
 		page.SelectEntries( "arm.sldasm" );
 		await Expect( "both around arm.sldasm", "arm.sldasm", "frame.sldasm", "frame.slddrw", "bolt.sldprt", "plate.sldprt" );
-		Require( X( "frame.sldasm" ) < X( "arm.sldasm" ) && X( "arm.sldasm" ) < X( "plate.sldprt" ), $"arm.sldasm is not in the middle: {Dump()}" );
+		Require(
+			X( "frame.sldasm" ) < X( "arm.sldasm" ) && X( "arm.sldasm" ) < X( "plate.sldprt" ),
+			$"arm.sldasm is not in the middle: {Dump()}" );
 
 		page.SetDirection( GraphDirection.Children );
 		page.SetSelectAll( true );
-		await WaitUntil( () => page.Roots.Count == 5 && page.PendingLoad is { IsCompleted: true }, "all 5 files as roots", () => $"{page.Roots.Count} roots" );
+		await WaitUntil(
+			() => page.Roots.Count == 5 && page.PendingLoad is { IsCompleted: true },
+			"all 5 files as roots", () => $"{page.Roots.Count} roots" );
 
 		page.SelectEntries( "frame.slddrw" );
 		await Expect( "children of frame.slddrw", "frame.slddrw", "frame.sldasm", "arm.sldasm", "bolt.sldprt", "plate.sldprt" );
@@ -790,7 +822,9 @@ internal static class SmokeTestRunner
 		graph.ZoomBy( 2 );
 		graph.PanBy( 30, -20 );
 		var after = graph.View;
-		Require( Math.Abs( after.Zoom - Math.Min( before.Zoom * 2, NodeGraphView.MaxZoom ) ) <= 1e-6, $"zoom {before.Zoom} -> {after.Zoom}" );
+		Require(
+			Math.Abs( after.Zoom - Math.Min( before.Zoom * 2, NodeGraphView.MaxZoom ) ) <= 1e-6,
+			$"zoom {before.Zoom} -> {after.Zoom}" );
 		graph.Fit();
 		Require( Math.Abs( graph.View.Zoom - before.Zoom ) <= 1e-6, $"fit gave {graph.View.Zoom}, first fit was {before.Zoom}" );
 
@@ -864,7 +898,8 @@ internal static class SmokeTestRunner
 
 			string tag = startup.Replace( ':', '-' ).ToLowerInvariant();
 			string shots = await SaveScreenshotAsync( root, $"{tag}-graph" );
-			await NavigateToAsync<HackFileManagerView>( NavigatePageMenu.HackFileManager, "file manager shown", fm => fm.ViewModel.IsListLoaded );
+			await NavigateToAsync<HackFileManagerView>(
+				NavigatePageMenu.HackFileManager, "file manager shown", fm => fm.ViewModel.IsListLoaded );
 			shots += await SaveScreenshotAsync( root, $"{tag}-files" );
 			await NavigateToAsync<ApplicationSettingsView>( NavigatePageMenu.Settings, "settings shown" );
 			shots += await CaptureAsync( root, $"{tag}-settings", delayMs: 1000 );

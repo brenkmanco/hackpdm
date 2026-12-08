@@ -115,8 +115,14 @@ internal sealed class MockOdooServer : IAsyncDisposable
 				}
 
 				int read;
-				try { read = await stream.ReadAsync( buffer, _stop.Token ); }
-				catch { return; }
+				try
+				{
+					read = await stream.ReadAsync( buffer, _stop.Token );
+				}
+				catch
+				{
+					return;
+				}
 				if( read == 0 )
 					return;
 				for( int i = 0; i < read; i++ )
@@ -189,7 +195,11 @@ internal sealed class MockOdooServer : IAsyncDisposable
 	{
 		_stop.Cancel();
 		_listener.Stop();
-		try { await _acceptLoop; } catch { }
+		try
+		{
+			await _acceptLoop;
+		}
+		catch { }
 		_stop.Dispose();
 	}
 }
@@ -238,13 +248,27 @@ internal static class JsonRpc
 	{
 		switch( value )
 		{
-			case null: writer.WriteNullValue(); break;
-			case bool b: writer.WriteBooleanValue( b ); break;
-			case string s: writer.WriteStringValue( s ); break;
-			case int i: writer.WriteNumberValue( i ); break;
-			case long l: writer.WriteNumberValue( l ); break;
-			case double d: writer.WriteNumberValue( d ); break;
-			case JsonElement je: je.WriteTo( writer ); break;
+			case null:
+				writer.WriteNullValue();
+				break;
+			case bool b:
+				writer.WriteBooleanValue( b );
+				break;
+			case string s:
+				writer.WriteStringValue( s );
+				break;
+			case int i:
+				writer.WriteNumberValue( i );
+				break;
+			case long l:
+				writer.WriteNumberValue( l );
+				break;
+			case double d:
+				writer.WriteNumberValue( d );
+				break;
+			case JsonElement je:
+				je.WriteTo( writer );
+				break;
 			case IReadOnlyDictionary<string, object?> roDict:
 				writer.WriteStartObject();
 				foreach( var (k, v) in roDict )
@@ -269,7 +293,9 @@ internal static class JsonRpc
 					WriteValue( writer, item );
 				writer.WriteEndArray();
 				break;
-			default: writer.WriteStringValue( value.ToString() ); break;
+			default:
+				writer.WriteStringValue( value.ToString() );
+				break;
 		}
 	}
 }

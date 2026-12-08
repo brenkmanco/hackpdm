@@ -154,7 +154,11 @@ public class ThemePresetsTests
 	[Fact]
 	public void HighContrastText_RaisesTextAndOutlineContrastInEveryPalette_AndKeepsOtherRoles()
 	{
-		string[] changed = [ MaterialRoles.OnSurface, MaterialRoles.OnBackground, MaterialRoles.OnSurfaceVariant, MaterialRoles.Outline, MaterialRoles.OutlineVariant ];
+		string[] changed =
+		[
+			MaterialRoles.OnSurface, MaterialRoles.OnBackground, MaterialRoles.OnSurfaceVariant,
+			MaterialRoles.Outline, MaterialRoles.OutlineVariant,
+		];
 		foreach( AppPalette palette in ThemePresets.Palettes )
 		{
 			var normal = palette.Scheme;
@@ -163,7 +167,11 @@ public class ThemePresetsTests
 
 			Assert.Equal( palette.IsDark ? 0xFFFFFFFFu : 0xFF000000u, strong[ MaterialRoles.OnSurface ] );
 			foreach( string role in new[] { MaterialRoles.OnSurfaceVariant, MaterialRoles.Outline, MaterialRoles.OutlineVariant } )
-				Assert.True( ThemePresets.Contrast( strong[ role ], surface ) >= ThemePresets.Contrast( normal[ role ], surface ), $"{palette.Name}.{role} lost contrast" );
+			{
+				Assert.True(
+					ThemePresets.Contrast( strong[ role ], surface ) >= ThemePresets.Contrast( normal[ role ], surface ),
+					$"{palette.Name}.{role} lost contrast" );
+			}
 			Assert.True( ThemePresets.Contrast( strong[ MaterialRoles.OnSurfaceVariant ], surface ) >= 7, $"{palette.Name} secondary text" );
 			foreach( string role in MaterialRoles.Names.Except( changed ) )
 				Assert.Equal( normal[ role ], strong[ role ] );

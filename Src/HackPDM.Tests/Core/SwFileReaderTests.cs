@@ -28,7 +28,8 @@ internal static class SwSamples
 	];
 
 	public static string? Root { get; } = Find();
-	public static string Old( string name ) => Path.Combine( Root ?? throw new DirectoryNotFoundException( "support_files not found" ), name );
+	public static string Old( string name )
+		=> Path.Combine( Root ?? throw new DirectoryNotFoundException( "support_files not found" ), name );
 	public static string KitBot( string name ) => Path.Combine( Root!, KitBotFolder, name );
 	public static bool HasKitBot => Root is not null && Directory.Exists( Path.Combine( Root, KitBotFolder ) );
 
@@ -99,21 +100,24 @@ internal static class SwSamples
 			+ "<property name=\"Part Number\"><lpstr>SW-PN</lpstr><FPVals><lpstr>Kitbot 2026</lpstr></FPVals></property>"
 			+ "</propertySection></Properties>";
 
+		const string infoXml =
+			"<ISolidWorksInformation><property name=\"SW-Configuration Name\"><lpstr>Default</lpstr></property></ISolidWorksInformation>";
 		List<byte[]> chunks =
 		[
 			SwStreamStoreChunkTests.Chunk( "PreviewPNG", MinimalPng ),
-			SwStreamStoreChunkTests.Chunk(
-				"docProps/ISolidWorksInformation.xml",
-				"<ISolidWorksInformation><property name=\"SW-Configuration Name\"><lpstr>Default</lpstr></property></ISolidWorksInformation>"u8.ToArray() ),
+			SwStreamStoreChunkTests.Chunk( "docProps/ISolidWorksInformation.xml", Encoding.UTF8.GetBytes( infoXml ) ),
 			SwStreamStoreChunkTests.Chunk( "docProps/custom.xml", Encoding.UTF8.GetBytes( customXml ?? defaultCustom ) ),
 		];
 
 		if( refs is { Length: > 0 } )
 		{
 			string[] allPaths = [ $@"C:\KitBot\{selfSavedName ?? fileName}", .. refs.Select( r => $@"C:\KitBot\{r}" ) ];
-			chunks.Add( SwStreamStoreChunkTests.Chunk( "SwDocContentMgr/SwDocContentMgrInfo", Encoding.Unicode.GetBytes( string.Join( "\0", allPaths ) + "\0" ) ) );
+			byte[] contentMgrBytes = Encoding.Unicode.GetBytes( string.Join( "\0", allPaths ) + "\0" );
+			chunks.Add( SwStreamStoreChunkTests.Chunk( "SwDocContentMgr/SwDocContentMgrInfo", contentMgrBytes ) );
 			string[] treeItems = treeAllFiles ?? [ fileName, .. refs ];
-			string treeXml = "<COMPINSTANCETREE>" + string.Join( "", treeItems.Select( f => $"<swFile swPath=\"C:\\KitBot\\{f}\" />" ) ) + "</COMPINSTANCETREE>";
+			string treeXml = "<COMPINSTANCETREE>"
+				+ string.Join( "", treeItems.Select( f => $"<swFile swPath=\"C:\\KitBot\\{f}\" />" ) )
+				+ "</COMPINSTANCETREE>";
 			chunks.Add( SwStreamStoreChunkTests.Chunk( "swXmlContents/COMPINSTANCETREE", Encoding.UTF8.GetBytes( treeXml ) ) );
 		}
 
@@ -177,7 +181,8 @@ public class SwFileReaderOleTests
 	public void References_ComeFromHeader2_WithoutTheDocumentItself()
 	{
 		Assert.Equal( [ [ "new.SLDPRT", @"C:\temp\new.SLDPRT" ] ], _reader.GetDependencies( SwSamples.Old( "old.SLDASM" ) )! );
-		Assert.Equal( [ "new.SLDPRT", "old.SLDASM" ], _reader.GetDependencies( SwSamples.Old( "new.SLDASM" ) )!.Select( d => d[ 0 ] ).Order() );
+		var newAsmDeps = _reader.GetDependencies( SwSamples.Old( "new.SLDASM" ) )!.Select( d => d[ 0 ] ).Order();
+		Assert.Equal( [ "new.SLDPRT", "old.SLDASM" ], newAsmDeps );
 	}
 
 	[Fact]
@@ -211,7 +216,8 @@ public class SwFileReaderModernTests
 	public void References_AreTheDirectComponents_WithoutTheDocumentItself()
 	{
 		var deps = _reader.GetDependencies( SwSamples.KitBot( Shaft ) )!;
-		Assert.Equal( [ "250x1000_dowel_1.SLDPRT", "am-4722 ToughBox S AM14U Length Hex Output Shaft_1.SLDPRT" ], deps.Select( d => d[ 0 ] ).Order() );
+		string[] expected = [ "250x1000_dowel_1.SLDPRT", "am-4722 ToughBox S AM14U Length Hex Output Shaft_1.SLDPRT" ];
+		Assert.Equal( expected, deps.Select( d => d[ 0 ] ).Order() );
 		Assert.All( deps, d => Assert.EndsWith( @"\" + d[ 0 ], d[ 1 ] ) );
 	}
 
@@ -238,7 +244,10 @@ public class SwFileReaderModernTests
 
 	[KitBotFact]
 	public void SingleConfiguration_IsNamedAfterTheActiveConfiguration()
-		=> Assert.Equal( "Default", SwFileReader.ConfigurationNames( SwStreamStore.Open( SwSamples.KitBot( "KB-26014_ Battery Access Panel_1.SLDPRT" ) ), [ 0 ] )[ 0 ] );
+	{
+		SwStreamStore store = SwStreamStore.Open( SwSamples.KitBot( "KB-26014_ Battery Access Panel_1.SLDPRT" ) );
+		Assert.Equal( "Default", SwFileReader.ConfigurationNames( store, [ 0 ] )[ 0 ] );
+	}
 
 	[KitBotFact]
 	public void EveryAssembly_HasReferences_AndNoneReferencesItself()
@@ -299,11 +308,17 @@ public class SwStreamStoreChunkTests
 
 	[Fact]
 	public void AStreamWithOnlyDamagedCopies_IsMissing()
-		=> Assert.Null( SwStreamStore.FromBytes( Container( Chunk( "Header2", [ 1, 2, 3, 4, 5, 6, 7, 8 ], corrupt: true ) ) ).Get( "Header2" ) );
+	{
+		byte[] damaged = Container( Chunk( "Header2", [ 1, 2, 3, 4, 5, 6, 7, 8 ], corrupt: true ) );
+		Assert.Null( SwStreamStore.FromBytes( damaged ).Get( "Header2" ) );
+	}
 
 	[Fact]
 	public void UnknownBytes_AreNotAContainer()
-		=> Assert.Equal( SwStreamStore.ContainerFormat.Unknown, SwStreamStore.FromBytes( "not a solidworks file at all"u8.ToArray() ).Format );
+	{
+		var format = SwStreamStore.FromBytes( "not a solidworks file at all"u8.ToArray() ).Format;
+		Assert.Equal( SwStreamStore.ContainerFormat.Unknown, format );
+	}
 }
 
 /// <summary>Saved preview images, read without SolidWorks.</summary>

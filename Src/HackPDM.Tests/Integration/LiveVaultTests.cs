@@ -59,7 +59,13 @@ public abstract class LiveVaultTests
 		HackDefaults.Instance.SettingsProvider = _previousSettings;
 		HackDefaults.Instance.PwaPathAbsolute = _previousPwa;
 		foreach( string dir in tempDirs )
-			try { Directory.Delete( dir, true ); } catch { }
+		{
+			try
+			{
+				Directory.Delete( dir, true );
+			}
+			catch { }
+		}
 	}
 
 	protected void AssertNoErrors() => Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
@@ -119,7 +125,10 @@ public abstract class LiveVaultTests
 			?? throw new Xunit.Sdk.XunitException( $"no entry for {relative}\n{_reporter.Dump()}" );
 
 	protected static async Task<OdooRow> VersionAsync( int id, params string[] extraFields )
-		=> ( await OdooRpc.ReadAsync( "hp.version", [ id ], [ "name", "checksum", "file_size", "entry_id", .. extraFields ] ) ).Unwrap()[ 0 ];
+	{
+		string[] fields = [ "name", "checksum", "file_size", "entry_id", .. extraFields ];
+		return ( await OdooRpc.ReadAsync( "hp.version", [ id ], fields ) ).Unwrap()[ 0 ];
+	}
 
 	protected static async Task<(string Login, int Id)> CreateUserAsync( string login, string? password = null )
 	{
@@ -157,9 +166,12 @@ public abstract class LiveVaultTests
 		string prefix = subFolder is null ? "" : $"{subFolder}/";
 		foreach( string name in names )
 		{
-			FileStatus? actual = rows.FirstOrDefault( r => string.Equals( r.Name, name, StringComparison.OrdinalIgnoreCase ) )?.Status;
-			steps.AppendLine( $"   {( actual == expected ? "ok  " : "FAIL" )} {prefix}{Short( name )}: {actual?.ToString() ?? "no row"} (expected {expected})" );
-			Assert.True( actual == expected, $"{name}: {actual?.ToString() ?? "no row"}, expected {expected}\n{steps}\n{_reporter.Dump()}" );
+			FileStatus? actual = rows
+				.FirstOrDefault( r => string.Equals( r.Name, name, StringComparison.OrdinalIgnoreCase ) )?.Status;
+			string tag = actual == expected ? "ok  " : "FAIL";
+			string actualText = actual?.ToString() ?? "no row";
+			steps.AppendLine( $"   {tag} {prefix}{Short( name )}: {actualText} (expected {expected})" );
+			Assert.True( actual == expected, $"{name}: {actualText}, expected {expected}\n{steps}\n{_reporter.Dump()}" );
 		}
 	}
 }

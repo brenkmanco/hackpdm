@@ -42,8 +42,9 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 			importPackagedSettings: importPackagedSettings,
 			debounceMs: debounceMs );
 
-	private (AppSettingsBackend Backend, ManualResetEventSlim Entered, ManualResetEventSlim Release, Func<int> Opens, Func<bool> ReleasedCleanly)
-		CreateGatedBackend( string key )
+	private (
+		AppSettingsBackend Backend, ManualResetEventSlim Entered, ManualResetEventSlim Release,
+		Func<int> Opens, Func<bool> ReleasedCleanly) CreateGatedBackend( string key )
 	{
 		ManualResetEventSlim entered = new( false );
 		ManualResetEventSlim release = new( false );

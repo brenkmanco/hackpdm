@@ -110,7 +110,9 @@ public class HackFileConstructionTests
 	[Fact]
 	public void FromFields_UsesBasePathAsDirectoryName()
 	{
-		HackFile hack = new( "bracket.txt", fullPath: null, typeExt: ".txt", basePath: "dir", relativePath: "rel", hpVersionId: 10, hpEntryId: 42 );
+		HackFile hack = new(
+			"bracket.txt", fullPath: null, typeExt: ".txt",
+			basePath: "dir", relativePath: "rel", hpVersionId: 10, hpEntryId: 42 );
 
 		Assert.Equal( "bracket.txt", hack.Name );
 		Assert.Equal( "dir", hack.DirectoryName );

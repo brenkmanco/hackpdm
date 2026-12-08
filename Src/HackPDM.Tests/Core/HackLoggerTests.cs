@@ -15,7 +15,11 @@ public sealed class HackLoggerTests : IDisposable
 
 	public void Dispose()
 	{
-		try { HackLogger.FlushAsync().GetAwaiter().GetResult(); } catch { }
+		try
+		{
+			HackLogger.FlushAsync().GetAwaiter().GetResult();
+		}
+		catch { }
 		HackLogger.ResetToDefaults();
 		_tempDir.Dispose();
 	}
@@ -90,7 +94,12 @@ public sealed class HackLoggerTests : IDisposable
 		HackLogger.Info( "Tie", "active-line" );
 		await HackLogger.FlushAsync();
 
-		string[] remaining = [ .. Directory.GetFiles( _tempDir.Path, "hackpdm-*.log" ).Select( Path.GetFileName ).Order( StringComparer.Ordinal )! ];
+		string[] remaining =
+		[
+			.. Directory.GetFiles( _tempDir.Path, "hackpdm-*.log" )
+				.Select( Path.GetFileName )
+				.Order( StringComparer.Ordinal )!,
+		];
 		Assert.Equal( 3, remaining.Length );
 		Assert.Contains( $"hackpdm-{day}.log", remaining );
 		Assert.Contains( $"hackpdm-{day}.11.log", remaining );

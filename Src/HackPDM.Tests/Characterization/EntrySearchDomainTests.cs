@@ -104,9 +104,11 @@ public class EntrySearchDomainTests
 			Assert.Contains( "valid date", err );
 		}
 
-		Assert.False( QuerySearch.TryBuildPropertyFilterTerm( new SearchPropertiesRow { ID = 1, Value = "NaN" }, out _, out _, out string? numErr ) );
+		Assert.False( QuerySearch.TryBuildPropertyFilterTerm(
+			new SearchPropertiesRow { ID = 1, Value = "NaN" }, out _, out _, out string? numErr ) );
 		Assert.Contains( "valid number", numErr );
-		Assert.False( QuerySearch.TryBuildPropertyFilterTerm( new SearchPropertiesRow { ID = 2, Value = "perhaps" }, out _, out _, out string? boolErr ) );
+		Assert.False( QuerySearch.TryBuildPropertyFilterTerm(
+			new SearchPropertiesRow { ID = 2, Value = "perhaps" }, out _, out _, out string? boolErr ) );
 		Assert.Contains( "true/false", boolErr );
 	}
 }

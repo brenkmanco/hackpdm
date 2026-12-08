@@ -215,7 +215,8 @@ public class FileManagerStateTests
 		for( int i = 0; i < 10_000; i++ )
 		{
 			bool even = ( i & 1 ) == 0;
-			Task reqTask = Task.Run( () => state.RequestLocateAsync( even ? [ "Even" ] : [ "Odd", "Sub" ], even ? "even.txt" : "odd.txt", even ) );
+			string[] segments = even ? [ "Even" ] : [ "Odd", "Sub" ];
+			Task reqTask = Task.Run( () => state.RequestLocateAsync( segments, even ? "even.txt" : "odd.txt", even ) );
 			var take1 = Task.Run( state.TakePendingLocateWithOptions );
 			var take2 = Task.Run( state.TakePendingLocateWithOptions );
 			await Task.WhenAll( reqTask, take1, take2 );

@@ -72,7 +72,11 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		Assert.Equal( 0, spy.ExcludedGetterCalls );
 		Assert.Equal( "ok", Assert.Single( filtered ).Value );
 
-		HpVersion version = new() { id = 42, name = "part.sldprt", checksum = "abc", preview_image = [ 1, 2, 3 ], file_contents = [ 4, 5, 6 ] };
+		HpVersion version = new()
+		{
+			id = 42, name = "part.sldprt", checksum = "abc",
+			preview_image = [ 1, 2, 3 ], file_contents = [ 4, 5, 6 ],
+		};
 		Dictionary<string, object?> withoutBlobs = HpVersion.FieldMap.ToOdoo( version, HpVersion.UsualExcludedFields );
 		Assert.False( withoutBlobs.ContainsKey( nameof( HpVersion.preview_image ) ) );
 		Assert.False( withoutBlobs.ContainsKey( nameof( HpVersion.file_contents ) ) );
@@ -199,8 +203,9 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		Assert.Equal( "{\"v\":2}", File.ReadAllText( target ) );
 		Assert.Empty( Directory.GetFiles( dir, "*.tmp" ) );
 
-		Assert.Throws<InvalidOperationException>( () =>
-			AtomicFileStore.WriteAtomic( target, "{\"v\":999}", prepareTempFile: _ => throw new InvalidOperationException( "abort before move" ) ) );
+		Assert.Throws<InvalidOperationException>( () => AtomicFileStore.WriteAtomic(
+			target, "{\"v\":999}",
+			prepareTempFile: _ => throw new InvalidOperationException( "abort before move" ) ) );
 		Assert.Equal( "{\"v\":2}", File.ReadAllText( target ) );
 		Assert.Empty( Directory.GetFiles( dir, "*.tmp" ) );
 	}
@@ -374,7 +379,10 @@ public sealed class CoreRefactorContractsTests : IDisposable
 				( _, _ ) => ValueTask.FromResult( "r" ) );
 
 			PdmOperationInProgressException ex = await Assert.ThrowsAsync<PdmOperationInProgressException>( () =>
-				OpRunner.RunAsync( rejectedOp, "x", new OpContext( busyReporter, operationLock: opLock ), new OpRunOptions( OperationName: "BlockedOp" ) ) );
+				OpRunner.RunAsync(
+					rejectedOp, "x",
+					new OpContext( busyReporter, operationLock: opLock ),
+					new OpRunOptions( OperationName: "BlockedOp" ) ) );
 
 			Assert.Equal( "OtherOp", ex.ActiveOperation );
 			Assert.Equal( "BlockedOp", ex.AttemptedOperation );
@@ -578,8 +586,17 @@ public sealed class CoreRefactorContractsTests : IDisposable
 			new( "missing.txt", 2, "txt", null, null, @"root\missing.txt", 5, 12, null, "bbbb", DateTime.UtcNow, Deleted: false ),
 			new( "deleted.txt", 3, "txt", 10, null, @"root\deleted.txt", 5, 13, null, "cccc", DateTime.UtcNow, Deleted: true ),
 		];
-		HackFile?[] resolvedLocals = [ new HackFile( "ok.txt", null, ".txt", modifiedDate: DateTime.UtcNow, sha1Checksum: "aaaa", fileSize: 3 ), null, null ];
-		HackFile[] localOnly = [ new HackFile( "new.txt", null, ".txt", fileSize: 10 ), new HackFile( "weird.bin", null, ".bin", fileSize: 10 ) ];
+		HackFile?[] resolvedLocals =
+		[
+			new HackFile( "ok.txt", null, ".txt", modifiedDate: DateTime.UtcNow, sha1Checksum: "aaaa", fileSize: 3 ),
+			null,
+			null,
+		];
+		HackFile[] localOnly =
+		[
+			new HackFile( "new.txt", null, ".txt", fileSize: 10 ),
+			new HackFile( "weird.bin", null, ".bin", fileSize: 10 ),
+		];
 
 		EntryListResult shaped = QueryEntryList.Shape( remote, resolvedLocals, localOnly, defaults, filterUnknownTypes: false );
 		Assert.Equal( 3, shaped.RemoteCount );
@@ -587,7 +604,9 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		Assert.Equal( 1, shaped.LocalAndRemoteCount );
 		Assert.Equal( 5, shaped.Rows.Count );
 		Assert.Equal( EntryReprType.Remote, shaped.Rows[ 1 ].ReprType );
-		Assert.Equal( [ FileStatus.Ok, FileStatus.Ro, FileStatus.Dt, FileStatus.Lo, FileStatus.Ft ], shaped.Rows.Select( r => r.Status ).ToArray() );
+		Assert.Equal(
+			[ FileStatus.Ok, FileStatus.Ro, FileStatus.Dt, FileStatus.Lo, FileStatus.Ft ],
+			shaped.Rows.Select( r => r.Status ).ToArray() );
 	}
 
 	[Fact]
@@ -603,7 +622,11 @@ public sealed class CoreRefactorContractsTests : IDisposable
 			dir_id = new Many2One { id = 4, name = "root / Parts" },
 			HashedValues = { [ "create_uid" ] = new object[] { 7, "Alice" } },
 		};
-		HpVersion v2 = new() { id = 102, name = "part.sldprt", file_size = 1024, WinPathway = "Parts", HashedValues = { [ "create_uid" ] = 7 } };
+		HpVersion v2 = new()
+		{
+			id = 102, name = "part.sldprt", file_size = 1024, WinPathway = "Parts",
+			HashedValues = { [ "create_uid" ] = 7 },
+		};
 
 		List<HistoryRow> history = QueryEntryDetails.ShapeHistory( [ v1, v2 ], users );
 		Assert.Equal( [ 102, 101 ], history.Select( h => h.Version ).ToArray() );

@@ -88,7 +88,10 @@ public sealed class PdmOperationLockTests
 			foreach( Func<Task> blocked in getBlockedOps( workflow ) )
 				await Assert.ThrowsAsync<PdmOperationInProgressException>( blocked );
 		}
-		finally { release.Set(); }
+		finally
+		{
+			release.Set();
+		}
 
 		TResult outcome = await primaryTask.WaitAsync( TimeSpan.FromSeconds( 5 ) );
 		assertResult?.Invoke( outcome );
@@ -345,7 +348,10 @@ public sealed class PdmOperationLockTests
 			Assert.NotNull( await new QueryEntryList().LoadAsync( 1, "root", false, false, CancellationToken.None ) );
 			Assert.NotNull( await new QueryTree().LoadAsync( null ) );
 		}
-		finally { allowDownloadFinish.Set(); }
+		finally
+		{
+			allowDownloadFinish.Set();
+		}
 
 		await getLatestTask.WaitAsync( TimeSpan.FromSeconds( 5 ) );
 		Assert.False( opLock.IsLocked );
@@ -617,8 +623,14 @@ public sealed class PdmOperationLockTests
 		Assert.True( rpcStarted.Wait( TimeSpan.FromSeconds( 5 ) ), "OdooLookupCache.LoadAsync did not issue RPC" );
 		cts.Cancel();
 
-		try { await Assert.ThrowsAnyAsync<OperationCanceledException>( () => loadTask.WaitAsync( TimeSpan.FromSeconds( 5 ) ) ); }
-		finally { releaseServer.Set(); }
+		try
+		{
+			await Assert.ThrowsAnyAsync<OperationCanceledException>( () => loadTask.WaitAsync( TimeSpan.FromSeconds( 5 ) ) );
+		}
+		finally
+		{
+			releaseServer.Set();
+		}
 	}
 
 	[Fact]
@@ -629,7 +641,8 @@ public sealed class PdmOperationLockTests
 		int stateChanges = 0;
 		opLock.StateChanged += () => Interlocked.Increment( ref stateChanges );
 
-		AutomationRegistry registry = CreateAutomationRegistry( env, opLock, new JsonFileSettingsProvider( Path.Combine( env.Vault, "settings.json" ) ) );
+		JsonFileSettingsProvider settings = new( Path.Combine( env.Vault, "settings.json" ) );
+		AutomationRegistry registry = CreateAutomationRegistry( env, opLock, settings );
 		AutomationResult missingValue = await registry.InvokeAsync( "settings.set", """{"key":"OnlyKey"}""" );
 
 		Assert.False( missingValue.Ok );

@@ -73,7 +73,9 @@ public sealed class SwReferenceResolverTests : IDisposable
 	{
 		string expected = Touch( "Sub", "Gearbox", "pinion.SLDPRT" );
 		SwReferenceResolver resolver = new( Vault );
-		string?[] results = await Task.WhenAll( Enumerable.Range( 0, 16 ).Select( _ => Task.Run( () => resolver.Resolve( @"C:\foreign\Gearbox\pinion.SLDPRT" ) ) ) );
+		string?[] results = await Task.WhenAll(
+			Enumerable.Range( 0, 16 )
+				.Select( _ => Task.Run( () => resolver.Resolve( @"C:\foreign\Gearbox\pinion.SLDPRT" ) ) ) );
 		Assert.All( results, r => Assert.Equal( expected, r ) );
 	}
 }

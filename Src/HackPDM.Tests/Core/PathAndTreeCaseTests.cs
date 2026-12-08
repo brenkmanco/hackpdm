@@ -16,7 +16,8 @@ public sealed class PathAndTreeCaseTests
 
 		Assert.Equal( existingFile, PwaPaths.ToAbsolute( @"root\Projects\Parts\part.txt" ) );
 		Assert.Equal( existingDir, PwaPaths.ToAbsolute( @"root\Projects\Parts" ) );
-		Assert.Equal( existingFile, LocalFileWriter.LocalTargetPath( new HackFile { Name = "part.txt", DirectoryName = @"Projects\Parts" } ) );
+		HackFile target = new() { Name = "part.txt", DirectoryName = @"Projects\Parts" };
+		Assert.Equal( existingFile, LocalFileWriter.LocalTargetPath( target ) );
 		Assert.Equal( Path.Combine( existingDir, "NewPart.txt" ), PwaPaths.ToAbsolute( @"root\Projects\Parts\NewPart.txt" ) );
 	}
 

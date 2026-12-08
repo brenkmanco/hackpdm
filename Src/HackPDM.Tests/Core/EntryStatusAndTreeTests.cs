@@ -24,7 +24,9 @@ public class EntryStatusResolverTests
 	public void ResolveRemote_HandlesAllStatusRules(
 		bool? deleted, int? checkoutUser, object? latestChecksum, string? localChecksum,
 		DateTime? remoteDate, DateTime? localModified, FileStatus expected )
-		=> Assert.Equal( expected, EntryStatusResolver.ResolveRemote( deleted, checkoutUser, 7, latestChecksum, localChecksum, remoteDate, localModified ) );
+		=> Assert.Equal(
+			expected,
+			EntryStatusResolver.ResolveRemote( deleted, checkoutUser, 7, latestChecksum, localChecksum, remoteDate, localModified ) );
 
 	[Theory]
 	[InlineData( false, false, false, false, FileStatus.Lo )]

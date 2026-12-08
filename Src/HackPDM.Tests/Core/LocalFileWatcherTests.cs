@@ -34,7 +34,8 @@ public class LocalFileWatcherTests
 					return;
 				await Task.Delay( 100 );
 			}
-			Assert.Fail( $"no {kind} for {path}; saw: {string.Join( ", ", Seen.Select( c => $"{c.Kind} {Path.GetFileName( c.FullPath )}" ) )}" );
+			string saw = string.Join( ", ", Seen.Select( c => $"{c.Kind} {Path.GetFileName( c.FullPath )}" ) );
+			Assert.Fail( $"no {kind} for {path}; saw: {saw}" );
 		}
 
 		public void Dispose()

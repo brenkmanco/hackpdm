@@ -165,7 +165,10 @@ public class AutomationBridgeHardeningTests
 			await disposeTask.WaitAsync( TimeSpan.FromSeconds( 5 ) );
 			Assert.False( File.Exists( session.Server.DiscoveryFile ) );
 		}
-		finally { release.TrySetResult(); }
+		finally
+		{
+			release.TrySetResult();
+		}
 	}
 
 	[Fact]

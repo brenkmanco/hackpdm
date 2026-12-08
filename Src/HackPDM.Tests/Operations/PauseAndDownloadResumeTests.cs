@@ -24,7 +24,9 @@ public sealed class PauseAndDownloadResumeTests
 				int[] requested = call.IntArrayArg( 5 );
 				if( wantsContents && pauseEnabled() )
 					onContentRead?.Invoke( requested );
-				return requested.Select( vid => OdooRows.Version( vid, $"f{vid}.txt", payloads[ vid ], includeContents: wantsContents ) ).ToArray();
+				return requested
+					.Select( vid => OdooRows.Version( vid, $"f{vid}.txt", payloads[ vid ], includeContents: wantsContents ) )
+					.ToArray();
 			}
 			return Array.Empty<object>();
 		} );
@@ -92,7 +94,10 @@ public sealed class PauseAndDownloadResumeTests
 		string otherAccount = OpDownloadResume.BuildAccountKey( "http://other-host:8069", "testdb", "alice", env.Vault );
 		Assert.Null( store.LoadForAccount( otherAccount ) );
 
-		store.Save( new DownloadResumeState { AccountKey = accountKey, VaultPath = env.Vault, RemainingVersionIds = [], PendingEntryIds = [] } );
+		store.Save( new DownloadResumeState
+		{
+			AccountKey = accountKey, VaultPath = env.Vault, RemainingVersionIds = [], PendingEntryIds = [],
+		} );
 		Assert.Null( store.LoadForAccount( accountKey ) );
 
 		File.WriteAllText( store.FilePath, "{ not valid json" );
@@ -119,7 +124,9 @@ public sealed class PauseAndDownloadResumeTests
 			{
 				if( Interlocked.Increment( ref readBatchCount ) == 1 )
 					adaptivePause.RequestPause();
-				return call.IntArrayArg( 5 ).Select( vid => OdooRows.Version( vid, $"f{vid}.txt", payloads[ vid ], includeContents: true ) ).ToArray();
+				return call.IntArrayArg( 5 )
+					.Select( vid => OdooRows.Version( vid, $"f{vid}.txt", payloads[ vid ], includeContents: true ) )
+					.ToArray();
 			}
 			if( call.Is( HpVersion.ModelName, "read_contents" ) )
 			{
@@ -157,7 +164,10 @@ public sealed class PauseAndDownloadResumeTests
 		HashSet<string> existingParts = Directory.GetFiles( Path.GetTempPath(), "hackpdm-*.part" ).ToHashSet( StringComparer.OrdinalIgnoreCase );
 		try
 		{
-			HpVersion largeVersion = new() { id = 555, name = "large.bin", file_size = largeBytes.Length, checksum = TestKit.Sha1Hex( largeBytes ) };
+			HpVersion largeVersion = new()
+			{
+				id = 555, name = "large.bin", file_size = largeBytes.Length, checksum = TestKit.Sha1Hex( largeBytes ),
+			};
 			using CancellationTokenSource chunkCts = new();
 			Task<Result<string>> largeTask = ContentTransfer.DownloadToTempFileAsync( largeVersion, chunkCts.Token, pause: chunkPause );
 
@@ -167,9 +177,13 @@ public sealed class PauseAndDownloadResumeTests
 
 			chunkCts.Cancel();
 			await Assert.ThrowsAnyAsync<OperationCanceledException>( () => largeTask.WaitAsync( TimeSpan.FromSeconds( 5 ) ) );
-			Assert.Empty( Directory.GetFiles( Path.GetTempPath(), "hackpdm-*.part" ).Except( existingParts, StringComparer.OrdinalIgnoreCase ) );
+			string[] remainingParts = Directory.GetFiles( Path.GetTempPath(), "hackpdm-*.part" );
+			Assert.Empty( remainingParts.Except( existingParts, StringComparer.OrdinalIgnoreCase ) );
 		}
-		finally { ContentTransfer.ChunkBytes = prevChunkBytes; }
+		finally
+		{
+			ContentTransfer.ChunkBytes = prevChunkBytes;
+		}
 	}
 
 	[Fact]

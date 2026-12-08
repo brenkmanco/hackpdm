@@ -216,7 +216,10 @@ public sealed class RpcAndWorkflowProductionTests
 						false, true, OdooRows.M2O( 5, "root / Sub" ) ),
 				};
 			if( call.Is( HpVersion.ModelName, "read" ) )
-				return new object[] { new Dictionary<string, object?> { [ "id" ] = 101, [ "checksum" ] = new string( 'a', 40 ), [ "file_size" ] = 12 } };
+				return new object[]
+				{
+					new Dictionary<string, object?> { [ "id" ] = 101, [ "checksum" ] = new string( 'a', 40 ), [ "file_size" ] = 12 },
+				};
 			return Array.Empty<object>();
 		} );
 		string existingPath = host.WriteVaultText( "Sub/existing_part.txt", "modified content" );
@@ -286,7 +289,10 @@ public sealed class RpcAndWorkflowProductionTests
 				: Array.Empty<object>();
 		} );
 
-		HpVersion inlineEmpty = new() { id = 500, name = "empty.txt", file_size = 0, WinPathway = "", windows_complete_name = @"root\empty.txt" };
+		HpVersion inlineEmpty = new()
+		{
+			id = 500, name = "empty.txt", file_size = 0, WinPathway = "", windows_complete_name = @"root\empty.txt",
+		};
 		List<HpVersion> filtered = await OpDownload.FilterVersionsToDownloadAsync( [ inlineEmpty ], CancellationToken.None, new() );
 		Assert.Single( filtered );
 
@@ -556,7 +562,10 @@ public sealed class RpcAndWorkflowProductionTests
 			Assert.True( commit.committed );
 			Assert.Equal( 2, starts );
 		}
-		finally { HpPDMCommit.OutcomeRetryDelaysMs = savedDelays; }
+		finally
+		{
+			HpPDMCommit.OutcomeRetryDelaysMs = savedDelays;
+		}
 	}
 
 	[Fact]

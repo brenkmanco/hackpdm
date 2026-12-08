@@ -55,9 +55,17 @@ public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 				log.Add( $"{s}: {m}" );
 		};
 		if( maxBatchCount is int cap )
-			await OpDownload.DownloadAdaptiveAsync( versions, CancellationToken.None, summary, maxBatchCount: cap, maxConcurrency: maxConcurrency, log: sink );
+		{
+			await OpDownload.DownloadAdaptiveAsync(
+				versions, CancellationToken.None, summary,
+				maxBatchCount: cap, maxConcurrency: maxConcurrency, log: sink );
+		}
 		else
-			await OpDownload.DownloadAdaptiveAsync( versions, CancellationToken.None, summary, maxConcurrency: maxConcurrency, log: sink );
+		{
+			await OpDownload.DownloadAdaptiveAsync(
+				versions, CancellationToken.None, summary,
+				maxConcurrency: maxConcurrency, log: sink );
+		}
 		return ( summary, log );
 	}
 

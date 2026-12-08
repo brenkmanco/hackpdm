@@ -13,7 +13,8 @@ public class EntryListServiceTests
 		File.WriteAllText( Path.Combine( sub, "part.txt" ), "abc" );
 		File.WriteAllText( Path.Combine( sub, ".hidden.txt" ), "hidden" );
 
-		EntryListResult result = await new QueryEntryList().LoadAsync( null, @"root\LocalFolder", false, false, null, CancellationToken.None );
+		EntryListResult result = await new QueryEntryList().LoadAsync(
+			null, @"root\LocalFolder", false, false, null, CancellationToken.None );
 
 		Assert.Equal( 0, result.RemoteCount );
 		Assert.Equal( 2, result.LocalOnlyCount );

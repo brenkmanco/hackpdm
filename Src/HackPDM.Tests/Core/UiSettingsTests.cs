@@ -8,7 +8,8 @@ namespace HackPDM.Tests.Core;
 public sealed class UiSettingsTests
 {
 	private static AppUiConfig Deserialize( string json ) => JsonSerializer.Deserialize<AppUiConfig>( json, AppUiConfig.JsonOptions )!;
-	private static AppUiConfig RoundTrip( AppUiConfig config ) => Deserialize( JsonSerializer.Serialize( config, AppUiConfig.JsonOptions ) );
+	private static AppUiConfig RoundTrip( AppUiConfig config )
+		=> Deserialize( JsonSerializer.Serialize( config, AppUiConfig.JsonOptions ) );
 
 	[Fact]
 	public void WindowPresetKeys_MatchDefaultPresetWindowConfigEntries()
@@ -20,7 +21,8 @@ public sealed class UiSettingsTests
 			WindowPresetKeys.HackSettings, WindowPresetKeys.HackSettingsView, WindowPresetKeys.ConfigSettings, WindowPresetKeys.HackFileManager,
 			WindowPresetKeys.DependencyGraph, WindowPresetKeys.NotLoggedIn, WindowPresetKeys.MessageBox, WindowPresetKeys.StatusDialogView,
 			WindowPresetKeys.StatusDialogViewMinimal, WindowPresetKeys.SearchOdooView, WindowPresetKeys.SearchOdooViewMinimal,
-			WindowPresetKeys.OdooFileTypeManagerView, WindowPresetKeys.ApplicationSettingsView, WindowPresetKeys.AppSettings, WindowPresetKeys.PipWindow,
+			WindowPresetKeys.OdooFileTypeManagerView, WindowPresetKeys.ApplicationSettingsView,
+			WindowPresetKeys.AppSettings, WindowPresetKeys.PipWindow,
 		];
 
 		Assert.All( expectedKeys, key => Assert.True( defaults.PresetWindowConfig.ContainsKey( key ), $"Missing preset '{key}'" ) );

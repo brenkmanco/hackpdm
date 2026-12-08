@@ -81,7 +81,10 @@ public class LinkRasterTests
 
 	[Fact]
 	public void Render_LinksFarOutsideTheAreaCostNothingAndDrawNothing()
-		=> Assert.All( LinkRaster.Render( Request( [ Route( 1000, 1000, 2000, 1100 ), Route( -500, -500, -100, -400 ) ] ) ).Bgra, b => Assert.Equal( 0, b ) );
+	{
+		EdgeRoute[] offscreen = [ Route( 1000, 1000, 2000, 1100 ), Route( -500, -500, -100, -400 ) ];
+		Assert.All( LinkRaster.Render( Request( offscreen ) ).Bgra, b => Assert.Equal( 0, b ) );
+	}
 
 	[Fact]
 	public void Render_GridIsDrawnUnderTheLinksAndLeftOutWhenTooDense()
@@ -113,7 +116,8 @@ public class LinkRasterTests
 					routes.Add( Route( layer * 300 + 200, a * 90 + 30, ( layer + 1 ) * 300, b * 90 + 30, layer * 100 + a, ( layer + 1 ) * 100 + b ) );
 
 		Stopwatch sw = Stopwatch.StartNew();
-		LinkRasterImage image = LinkRaster.Render( new LinkRasterRequest( routes, LinkStyle.Curve, 0, 0, 6000, 9000, 0.15, 2, White, Clear ) );
+		LinkRasterRequest req = new( routes, LinkStyle.Curve, 0, 0, 6000, 9000, 0.15, 2, White, Clear );
+		LinkRasterImage image = LinkRaster.Render( req );
 		Assert.Equal( 900, image.Width );
 		Assert.Equal( 1350, image.Height );
 		Assert.True( sw.ElapsedMilliseconds < 15_000, $"took {sw.ElapsedMilliseconds} ms" );

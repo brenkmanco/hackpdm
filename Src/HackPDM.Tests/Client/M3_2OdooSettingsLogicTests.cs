@@ -33,7 +33,10 @@ public sealed class M3_2OdooSettingsLogicTests
 		if( expectedUrl is not null )
 			Assert.Equal( expectedUrl, result.BuiltUrl );
 		if( expectedPlainHttpConfirm.HasValue )
-			Assert.Equal( expectedPlainHttpConfirm.Value, OdooSettingsRules.RequiresPlainHttpConfirmation( result.BuiltUrl, result.EffectiveUseHttps ) );
+		{
+			bool needsConfirm = OdooSettingsRules.RequiresPlainHttpConfirmation( result.BuiltUrl, result.EffectiveUseHttps );
+			Assert.Equal( expectedPlainHttpConfirm.Value, needsConfirm );
+		}
 	}
 
 	[Theory]
