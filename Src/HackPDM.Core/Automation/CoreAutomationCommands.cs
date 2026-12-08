@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
 
 namespace HackPDM.Core.Automation;
@@ -14,10 +15,10 @@ public sealed record OperationOutcome( bool CompletedWithoutErrors, bool HadErro
 public sealed class CoreAutomationServices
 {
 	public required Func<IPdmWorkflowService> Workflow { get; init; }
-	public IEntryDetailsService EntryDetails { get; init; } = new EntryDetailsService();
-	public IEntrySearchService Search { get; init; } = new EntrySearchService();
-	public IDirectoryTreeService DirectoryTree { get; init; } = new DirectoryTreeService();
-	public IEntryListService EntryList { get; init; } = new EntryListService();
+	public IQueryEntryDetails EntryDetails { get; init; } = new QueryEntryDetails();
+	public IQuerySearch Search { get; init; } = new QuerySearch();
+	public IQueryTree DirectoryTree { get; init; } = new QueryTree();
+	public IQueryEntryList EntryList { get; init; } = new QueryEntryList();
 	public IEntryFileService EntryFiles { get; init; } = new EntryFileService();
 	public ISettingsProvider? Settings { get; init; }
 	public LoginSession? Session { get; init; }
@@ -151,6 +152,22 @@ public static partial class CoreAutomationCommands
 		}
 	}
 
+	public static object EntryToJson( EntryRow e )
+		=> new
+		{
+			id = e.Id,
+			name = e.Name,
+			status = e.StatusText,
+			checkout = e.Checkout?.name,
+			size = e.Size,
+			type = e.Type,
+			category = e.Category?.name,
+			localDate = e.LocalDate,
+			remoteDate = e.RemoteDate,
+			latestVersionId = e.LatestId,
+			fullName = e.FullName,
+		};
+
 	private static SchemaBuilder AddDialogsArg( SchemaBuilder s, bool withEnum = true )
 		=> s.String( "dialogs", DialogsArgDescription, @default: "auto_ok", @enum: withEnum ? (string[])[ "auto_ok", "auto_accept", "auto_decline", "show" ] : null );
 
@@ -193,20 +210,4 @@ public static partial class CoreAutomationCommands
 
 	private static T Unwrap<T>( Result<T> result )
 		=> result.Ok ? result.Value! : throw new AutomationException( AutomationErrorCodes.ServerError, result.Error );
-
-	public static object EntryToJson( EntryRow e )
-		=> new
-		{
-			id = e.Id,
-			name = e.Name,
-			status = e.StatusText,
-			checkout = e.Checkout?.name,
-			size = e.Size,
-			type = e.Type,
-			category = e.Category?.name,
-			localDate = e.LocalDate,
-			remoteDate = e.RemoteDate,
-			latestVersionId = e.LatestId,
-			fullName = e.FullName,
-		};
 }

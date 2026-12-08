@@ -1,3 +1,8 @@
+using System.Text.RegularExpressions;
+
+using HackPDM.Core.Configuration;
+using HackPDM.Core.Odoo;
+
 namespace HackPDM.Core.Pdm;
 
 /// <summary>Pure status resolution comparing remote Odoo metadata against local disk state.</summary>
@@ -36,6 +41,30 @@ public static class EntryStatusResolver
 			return FileStatus.Ft;
 		return FileStatus.Lo;
 	}
+
+	private sealed record CachedFilterRegex( string[] Patterns, Regex? Regex );
+	private static CachedFilterRegex? _filterRegexCache;
+
+	private static Regex? EntryFilter()
+	{
+		OdooLookupCache? lookups = OdooDefaults.Instance?.Lookups;
+		if( lookups is null )
+			return null;
+		if( lookups.EntryFilterRegex is { } compiled )
+			return compiled;
+		string[] patterns = lookups.EntryFilterPatterns;
+		if( patterns.Length == 0 )
+			return null;
+		CachedFilterRegex? cached = _filterRegexCache;
+		if( cached is not null && ReferenceEquals( cached.Patterns, patterns ) )
+			return cached.Regex;
+		Regex? built = OdooLookupCache.BuildFilterRegex( patterns );
+		_filterRegexCache = new CachedFilterRegex( patterns, built );
+		return built;
+	}
+
+	public static bool IsFilteredName( string? name )
+		=> EntryFilter() is { } regex && regex.IsMatch( name ?? "" );
 }
 
 public enum EntryOpenTarget

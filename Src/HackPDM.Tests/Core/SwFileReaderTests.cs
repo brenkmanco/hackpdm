@@ -402,10 +402,10 @@ public class VersionPreviewStagingTests
 			defaults.Lookups = lookups with { RestrictTypes = false };
 			var entry = new HackPDM.Core.Odoo.Models.HpEntry { id = 1, windows_complete_name = @"root\Projects" };
 
-			var part = HackPDM.Core.Pdm.CommitStaging.PrepareVersion( new HackPDM.Core.Pdm.HackFile( SwSamples.Old( "old.SLDPRT" ) ), entry, 1 )!;
+			var part = HackPDM.Core.Ops.OpCommitStaging.PrepareVersion( new HackPDM.Core.Pdm.HackFile( SwSamples.Old( "old.SLDPRT" ) ), entry, 1 )!;
 			Assert.Equal( new SwFileReader().GetPreviewPng( SwSamples.Old( "old.SLDPRT" ) ), part.preview_image );
 
-			var other = HackPDM.Core.Pdm.CommitStaging.PrepareVersion( new HackPDM.Core.Pdm.HackFile( SwSamples.Old( "asm.signature" ) ), entry, 1 )!;
+			var other = HackPDM.Core.Ops.OpCommitStaging.PrepareVersion( new HackPDM.Core.Pdm.HackFile( SwSamples.Old( "asm.signature" ) ), entry, 1 )!;
 			Assert.Null( other.preview_image );
 		}
 		finally

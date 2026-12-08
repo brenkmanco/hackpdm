@@ -39,15 +39,10 @@ public sealed record AutomationPolicy
 			return true;
 		foreach( string pattern in Denied )
 		{
-			if( pattern.EndsWith( ".*", StringComparison.Ordinal ) )
-			{
-				if( name.StartsWith( pattern[ ..^1 ], StringComparison.OrdinalIgnoreCase ) )
-					return true;
-			}
-			else if( string.Equals( pattern, name, StringComparison.OrdinalIgnoreCase ) )
-			{
+			if( pattern.EndsWith( ".*", StringComparison.Ordinal )
+				? name.StartsWith( pattern[ ..^1 ], StringComparison.OrdinalIgnoreCase )
+				: string.Equals( pattern, name, StringComparison.OrdinalIgnoreCase ) )
 				return true;
-			}
 		}
 		return false;
 	}

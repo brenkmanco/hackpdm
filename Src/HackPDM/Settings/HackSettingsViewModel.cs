@@ -3,25 +3,27 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
 namespace HackPDM.Settings;
 
 [Bindable]
-public sealed partial class HackSettingsViewModel : OperationLockViewModelBase
+public sealed partial class HackSettingsViewModel : ObservableObject, IDisposable
 {
 	private readonly IDialogService _dialogs;
 	private readonly IFilePickerService? _pickers;
 	private readonly LoginSession? _session;
 	private readonly Func<Task>? _onVaultPathChanged;
+	private readonly OperationLockGate _lockGate;
 
 	[ObservableProperty] public partial string PwaPath { get; set; }
 	[ObservableProperty] public partial string TempFolderPath { get; set; }
@@ -32,19 +34,31 @@ public sealed partial class HackSettingsViewModel : OperationLockViewModelBase
 		LoginSession? session = null,
 		Func<Task>? onVaultPathChanged = null,
 		IPdmOperationLock? operationLock = null )
-		: base( operationLock, attachImmediately: false )
 	{
 		_dialogs = dialogs;
 		_pickers = pickers;
 		_session = session;
 		_onVaultPathChanged = onVaultPathChanged;
+		_lockGate = new OperationLockGate( operationLock, OnOperationLockChanged );
 		PwaPath = HackDefaults.Instance.PwaPathAbsolute is { Length: > 0 } pwa
 			? pwa
 			: Path.Combine( Environment.GetFolderPath( Environment.SpecialFolder.MyDocuments ), PdmConstants.AppName, "pwa" );
 		TempFolderPath = PdmConstants.TemporaryPath;
 	}
 
-	protected override void OnOperationLockChanged() => SubmitCommand.NotifyCanExecuteChanged();
+	public bool IsOperationLocked => _lockGate.IsLocked;
+
+	public void Attach() => _lockGate.Attach();
+
+	public void Detach() => _lockGate.Detach();
+
+	public void Dispose() => _lockGate.Dispose();
+
+	private void OnOperationLockChanged()
+	{
+		OnPropertyChanged( nameof( IsOperationLocked ) );
+		SubmitCommand.NotifyCanExecuteChanged();
+	}
 
 	private bool CanSubmit() => !IsOperationLocked;
 
@@ -71,7 +85,7 @@ public sealed partial class HackSettingsViewModel : OperationLockViewModelBase
 
 	private List<string> Validate()
 	{
-		var (pwa, temp, errors) = HackSettingsLogic.ValidateFolders( PwaPath, TempFolderPath );
+		(string pwa, string temp, List<string> errors) = HackSettingsRules.ValidateFolders( PwaPath, TempFolderPath );
 		PwaPath = pwa;
 		TempFolderPath = temp;
 		return errors;
@@ -80,7 +94,7 @@ public sealed partial class HackSettingsViewModel : OperationLockViewModelBase
 	[RelayCommand( CanExecute = nameof( CanSubmit ) )]
 	private async Task SubmitAsync()
 	{
-		if( !await EnsureNotOperationLockedAsync( _dialogs, "Save Local Folders" ) )
+		if( !await _lockGate.EnsureNotLockedAsync( _dialogs, "Save Local Folders" ) )
 			return;
 		try
 		{
@@ -89,7 +103,7 @@ public sealed partial class HackSettingsViewModel : OperationLockViewModelBase
 			string temp = TempFolderPath;
 			if( errors.Count == 0 )
 			{
-				var (pwaOk, tempOk) = await Task.Run( () => ( TryCreateDirectory( pwa ), TryCreateDirectory( temp ) ) );
+				(bool pwaOk, bool tempOk) = await Task.Run( () => ( TryCreateDirectory( pwa ), TryCreateDirectory( temp ) ) );
 				if( !pwaOk )
 					errors.Add( "invalid pwa directory path" );
 				if( !tempOk )
@@ -103,7 +117,7 @@ public sealed partial class HackSettingsViewModel : OperationLockViewModelBase
 				return;
 			}
 
-			var (acquired, lease) = await TryAcquireOperationLockAsync( _dialogs, "Save Local Folders" );
+			(bool acquired, IDisposable? lease) = await _lockGate.TryAcquireAsync( _dialogs, "Save Local Folders" );
 			if( !acquired )
 				return;
 			using( lease )
@@ -115,7 +129,7 @@ public sealed partial class HackSettingsViewModel : OperationLockViewModelBase
 					HackDefaults.Instance.PwaPathRelative = new DirectoryInfo( pwa ).Name;
 					PdmConstants.TemporaryPath = temp;
 					HackDefaults.Instance.SettingsProvider?.Set( nameof( PdmConstants.TemporaryPath ), temp );
-					return HackSettingsLogic.HasVaultPathChanged( previousPwa, pwa );
+					return HackSettingsRules.HasVaultPathChanged( previousPwa, pwa );
 				} );
 
 				if( vaultChanged && _onVaultPathChanged is not null )
@@ -147,7 +161,7 @@ public sealed partial class HackSettingsViewModel : OperationLockViewModelBase
 
 	private static bool TryCreateDirectory( string path )
 	{
-		if( !HackSettingsLogic.IsValidDirectoryPath( path ) )
+		if( !HackSettingsRules.IsValidDirectoryPath( path ) )
 			return false;
 		try
 		{

@@ -3,10 +3,12 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
+using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Infrastructure;
+using HackPDM.Windowing;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;

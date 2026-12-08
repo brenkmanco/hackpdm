@@ -14,31 +14,31 @@ public sealed class M4_2FileManagerPolicyTests
 	{
 		var layout = new WorkspaceLayoutSettings();
 
-		Assert.Equal( WorkspaceLayoutPolicy.MinFoldersWidth, WorkspaceLayoutPolicy.ApplyFoldersSplitterDelta( layout, 200, -500 ) );
-		Assert.Equal( WorkspaceLayoutPolicy.MaxFoldersWidth, WorkspaceLayoutPolicy.ApplyFoldersSplitterDelta( layout, 200, 900 ) );
+		Assert.Equal( LayoutRules.MinFoldersWidth, LayoutRules.ApplyFoldersSplitterDelta( layout, 200, -500 ) );
+		Assert.Equal( LayoutRules.MaxFoldersWidth, LayoutRules.ApplyFoldersSplitterDelta( layout, 200, 900 ) );
 
 		layout.DetailsDock = DetailsDockPosition.Bottom;
-		Assert.Equal( WorkspaceLayoutPolicy.MaxDetailsHeight, WorkspaceLayoutPolicy.ApplyInspectorSplitterDelta( layout, 240, -500 ) );
+		Assert.Equal( LayoutRules.MaxDetailsHeight, LayoutRules.ApplyInspectorSplitterDelta( layout, 240, -500 ) );
 
 		layout.DetailsDock = DetailsDockPosition.Right;
-		Assert.Equal( WorkspaceLayoutPolicy.MinDetailsRightWidth, WorkspaceLayoutPolicy.ApplyInspectorSplitterDelta( layout, 300, 500 ) );
+		Assert.Equal( LayoutRules.MinDetailsRightWidth, LayoutRules.ApplyInspectorSplitterDelta( layout, 300, 500 ) );
 
-		Assert.True( WorkspaceLayoutPolicy.ApplyPaneDrop( layout, "Folders", nameof( FolderDockSide.Right ) ) );
+		Assert.True( LayoutRules.ApplyPaneDrop( layout, "Folders", nameof( FolderDockSide.Right ) ) );
 		Assert.Equal( FolderDockSide.Right, layout.FoldersDock );
 
-		Assert.True( WorkspaceLayoutPolicy.ApplyPaneDrop( layout, "Details", nameof( DetailsDockPosition.Bottom ) ) );
+		Assert.True( LayoutRules.ApplyPaneDrop( layout, "Details", nameof( DetailsDockPosition.Bottom ) ) );
 		Assert.Equal( DetailsDockPosition.Bottom, layout.DetailsDock );
 
 		var beforePlacement = layout.PreviewPlacement;
-		Assert.True( WorkspaceLayoutPolicy.ApplyPaneDrop( layout, "Preview", "SwapPreview" ) );
+		Assert.True( LayoutRules.ApplyPaneDrop( layout, "Preview", "SwapPreview" ) );
 		Assert.NotEqual( beforePlacement, layout.PreviewPlacement );
-		Assert.False( WorkspaceLayoutPolicy.ApplyPaneDrop( layout, "Unknown", "Left" ) );
+		Assert.False( LayoutRules.ApplyPaneDrop( layout, "Unknown", "Left" ) );
 	}
 
 	[Fact]
 	public void EntryColumnLayoutPolicy_ResolvesDateWidthAndSavesStarAndFixedColumns()
 	{
-		var dateSpec = EntryColumnLayoutPolicy.ResolveColumn( nameof( EntryRow.RemoteDate ), savedEntry: null, defaultEntry: null );
+		var dateSpec = ColumnRules.ResolveColumn( nameof( EntryRow.RemoteDate ), savedEntry: null, defaultEntry: null );
 		Assert.False( dateSpec.AutoSize );
 		Assert.Equal( 155, dateSpec.Width );
 
@@ -47,12 +47,12 @@ public sealed class M4_2FileManagerPolicyTests
 			BindingPath = nameof( EntryRow.Name ),
 			Column = new OdooEntryColumn { Header = "File Name", AutoSize = true, Width = 0, DisplayIndex = 0 },
 		};
-		var starSpec = EntryColumnLayoutPolicy.ResolveColumn( nameof( EntryRow.Name ), starSaved, defaultEntry: null );
+		var starSpec = ColumnRules.ResolveColumn( nameof( EntryRow.Name ), starSaved, defaultEntry: null );
 		Assert.True( starSpec.AutoSize );
 		Assert.Equal( 180, starSpec.MinWidth );
 
 		var map = new Dictionary<string, OdooEntryColumnID?>();
-		EntryColumnLayoutPolicy.SaveColumnState(
+		ColumnRules.SaveColumnState(
 			map,
 			nameof( EntryRow.Size ),
 			"Size",
@@ -75,7 +75,7 @@ public sealed class M4_2FileManagerPolicyTests
 	[Fact]
 	public void SelectionRangePlanner_ComputesContiguousRangesAndReconciles()
 	{
-		var ranges = SelectionRangePlanner.ComputeContiguousRanges( [ 1, 2, 3, 7, 10, 11 ] );
+		var ranges = SelectionRules.ComputeContiguousRanges( [ 1, 2, 3, 7, 10, 11 ] );
 		Assert.Equal(
 			[ new IndexRange( 1, 3 ), new IndexRange( 7, 1 ), new IndexRange( 10, 2 ) ],
 			ranges );
@@ -87,10 +87,10 @@ public sealed class M4_2FileManagerPolicyTests
 
 		var current = new HashSet<EntryRow> { newA, keptB };
 		var replacements = new Dictionary<EntryRow, EntryRow?> { [ oldA ] = newA, [ removedC ] = null };
-		var restored = SelectionRangePlanner.ReconcileSelection( [ oldA, keptB, removedC ], current, replacements );
+		var restored = SelectionRules.ReconcileSelection( [ oldA, keptB, removedC ], current, replacements );
 		Assert.Equal( [ newA, keptB ], restored );
 
-		var toExpand = SelectionRangePlanner.FindGroupIndicesToExpand(
+		var toExpand = SelectionRules.FindGroupIndicesToExpand(
 			[
 				(true, [ newA ]),
 				(false, [ keptB ]),
@@ -105,13 +105,13 @@ public sealed class M4_2FileManagerPolicyTests
 	{
 		long windowStart = 0;
 		int count = 0;
-		Assert.True( FolderBadgePolicy.ShouldShowBadge( 1000, null, LocalChangeKind.Created, ref windowStart, ref count ) );
+		Assert.True( FolderBadgeRules.ShouldShowBadge( 1000, null, LocalChangeKind.Created, ref windowStart, ref count ) );
 		// Within BadgeMinIntervalMs (<50ms)
-		Assert.False( FolderBadgePolicy.ShouldShowBadge( 1020, (1000, LocalChangeKind.Created), LocalChangeKind.Updated, ref windowStart, ref count ) );
+		Assert.False( FolderBadgeRules.ShouldShowBadge( 1020, (1000, LocalChangeKind.Created), LocalChangeKind.Updated, ref windowStart, ref count ) );
 		// Same kind within BadgeCooldownMs (<150ms)
-		Assert.False( FolderBadgePolicy.ShouldShowBadge( 1100, (1000, LocalChangeKind.Created), LocalChangeKind.Created, ref windowStart, ref count ) );
+		Assert.False( FolderBadgeRules.ShouldShowBadge( 1100, (1000, LocalChangeKind.Created), LocalChangeKind.Created, ref windowStart, ref count ) );
 		// Different kind after BadgeMinIntervalMs
-		Assert.True( FolderBadgePolicy.ShouldShowBadge( 1060, (1000, LocalChangeKind.Created), LocalChangeKind.Updated, ref windowStart, ref count ) );
+		Assert.True( FolderBadgeRules.ShouldShowBadge( 1060, (1000, LocalChangeKind.Created), LocalChangeKind.Updated, ref windowStart, ref count ) );
 
 		var leaf = new DirectoryNode( "Sub", 3 );
 		var collapsedMid = new DirectoryNode( "Mid", 2 );
@@ -120,7 +120,7 @@ public sealed class M4_2FileManagerPolicyTests
 		root.Children.Add( collapsedMid );
 
 		var expanded = new HashSet<DirectoryNode> { root };
-		var resolved = FolderBadgePolicy.ResolveVisibleNode(
+		var resolved = FolderBadgeRules.ResolveVisibleNode(
 			root,
 			[ "Mid", "Sub" ],
 			n => expanded.Contains( n ),
@@ -140,7 +140,7 @@ public sealed class M4_2FileManagerPolicyTests
 		root.Children.Add( alpha );
 		root.Children.Add( beta );
 
-		var plan = DirectoryTreePlan.BuildPlan( root, new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { "Root", @"Root\Alpha" } );
+		var plan = TreeRules.BuildPlan( root, new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { "Root", @"Root\Alpha" } );
 		Assert.Equal( PlannedFolderOrigin.Synced, plan.Origin );
 		Assert.Equal( 2, plan.Children.Count );
 		Assert.False( plan.Children[ 0 ].IsLastSibling );
@@ -149,11 +149,11 @@ public sealed class M4_2FileManagerPolicyTests
 		// Bracket is child of non-last Alpha at depth 1, so AncestorContinuations[0] should be true
 		Assert.Equal( [ true ], plan.Children[ 0 ].Children[ 0 ].AncestorContinuations );
 
-		var (filtered, shownCount, totalCount) = DirectoryTreePlan.FilterAndBuildPlan( root, "Brack" );
+		var (filtered, shownCount, totalCount) = TreeRules.FilterAndBuildPlan( root, "Brack" );
 		Assert.NotNull( filtered );
 		Assert.Equal( 4, totalCount );
 		Assert.Equal( 3, shownCount ); // Root -> Alpha -> Bracket
-		Assert.Equal( @"Root\Alpha", DirectoryTreePlan.FindNearestAncestorPath( @"Root\Alpha\MissingChild", plan ) );
+		Assert.Equal( @"Root\Alpha", TreeRules.FindNearestAncestorPath( @"Root\Alpha\MissingChild", plan ) );
 	}
 
 	[Fact]
@@ -161,11 +161,11 @@ public sealed class M4_2FileManagerPolicyTests
 	{
 		var queue = new Dictionary<string, LocalFileChange>( PwaPaths.PathComparer );
 		string filePath = Path.Combine( PwaPaths.Vault, "Asm", "part.sldprt" );
-		WatcherBatchPolicy.MergeQueuedChange( queue, new LocalFileChange( filePath, LocalChangeKind.Created, false ) );
-		WatcherBatchPolicy.MergeQueuedChange( queue, new LocalFileChange( filePath, LocalChangeKind.Deleted, false ) );
+		WatcherRules.MergeQueuedChange( queue, new LocalFileChange( filePath, LocalChangeKind.Created, false ) );
+		WatcherRules.MergeQueuedChange( queue, new LocalFileChange( filePath, LocalChangeKind.Deleted, false ) );
 		Assert.Empty( queue ); // Create + Delete cancels out
 
-		var index = WatcherBatchPolicy.BuildNameIndex(
+		var index = WatcherRules.BuildNameIndex(
 		[
 			new EntryRow { Name = "Part.sldprt" },
 		] );
@@ -184,7 +184,7 @@ public sealed class M4_2FileManagerPolicyTests
 			root.Children.Add( sub );
 			var treeLock = new Lock();
 			string deletedDir = Path.Combine( testVault, "Sub" );
-			var batch = WatcherBatchPolicy.ClassifyChanges(
+			var batch = WatcherRules.ClassifyChanges(
 				[ new LocalFileChange( deletedDir, LocalChangeKind.Deleted, IsDirectory: false ) ],
 				listed: "root\\Sub",
 				activeFolder: "root\\Sub",
@@ -214,21 +214,21 @@ public sealed class M4_2FileManagerPolicyTests
 			new() { Name = "d.sldprt", Status = FileStatus.Ok, Size = 300 },
 		};
 		var result = new EntryListResult( rows, RemoteCount: 3, LocalOnlyCount: 1, LocalAndRemoteCount: 2 );
-		var prepared = EntryListPresentationLogic.PreparePresentation( result, ( nameof( EntryRow.Name ), Descending: false ) );
+		var prepared = EntryListRules.PreparePresentation( result, ( nameof( EntryRow.Name ), Descending: false ) );
 
 		Assert.Equal( [ "a.sldprt", "b.sldprt", "c.sldprt", "d.sldprt" ], prepared.Rows.Select( r => r.Name ) );
 		Assert.Equal( 2, prepared.LocalPending.Count );
 		Assert.Single( prepared.RemotePending );
 		Assert.Equal( 1, prepared.ModifiedCount );
 
-		var labels = EntryListPresentationLogic.FormatLabels( result, prepared.LocalPending.Count, prepared.RemotePending.Count, prepared.ModifiedCount );
+		var labels = EntryListRules.FormatLabels( result, prepared.LocalPending.Count, prepared.RemotePending.Count, prepared.ModifiedCount );
 		Assert.Equal( "Entries: 4", labels.EntriesLabel );
 		Assert.Equal( "Local Only: 1", labels.EntriesLabelLocal );
 		Assert.Equal( "Remote Only: 1", labels.EntriesLabelRemote );
 		Assert.Equal( "Modified / Checked Out: 1", labels.EntriesLabelModified );
 		Assert.Equal( "Changes (3)", labels.ChangesTabHeader );
 
-		var restored = EntryListPresentationLogic.MatchSelectionToRestore( [ "b.sldprt" ], @"Root\Asm", @"root\asm", prepared.Rows );
+		var restored = EntryListRules.MatchSelectionToRestore( [ "b.sldprt" ], @"Root\Asm", @"root\asm", prepared.Rows );
 		Assert.Single( restored );
 		Assert.Equal( "b.sldprt", restored[ 0 ].Name );
 	}
@@ -236,29 +236,29 @@ public sealed class M4_2FileManagerPolicyTests
 	[Fact]
 	public void FileManagerActionPolicy_EnforcesS3FixesAndCommandEnablement()
 	{
-		Assert.False( FileManagerActionPolicy.GetLatestDirectoryWithDeleted() ); // S3-16
-		Assert.Equal( FileManagerRefresh.All, FileManagerActionPolicy.RefreshScopeForSelectionAction() ); // S3-05
-		Assert.Null( FileManagerActionPolicy.BuildOperationOutcomeMessage( wasCancelled: true, hasErrors: false ) ); // S3-07
-		Assert.Equal( "Completed!", FileManagerActionPolicy.BuildOperationOutcomeMessage( wasCancelled: false, hasErrors: false ) );
+		Assert.False( ActionRules.GetLatestDirectoryWithDeleted() ); // S3-16
+		Assert.Equal( FileManagerRefresh.All, ActionRules.RefreshScopeForSelectionAction() ); // S3-05
+		Assert.Null( ActionRules.BuildOperationOutcomeMessage( wasCancelled: true, hasErrors: false ) ); // S3-07
+		Assert.Equal( "Completed!", ActionRules.BuildOperationOutcomeMessage( wasCancelled: false, hasErrors: false ) );
 
 		var emptyPlan = new CheckoutPlan( [ 1 ], [], [] );
-		Assert.Null( FileManagerActionPolicy.BuildDependencyPrompt( emptyPlan, checkout: true ) );
-		Assert.Null( FileManagerActionPolicy.BuildUncheckoutRevertPrompt( emptyPlan ) );
+		Assert.Null( ActionRules.BuildDependencyPrompt( emptyPlan, checkout: true ) );
+		Assert.Null( ActionRules.BuildUncheckoutRevertPrompt( emptyPlan ) );
 
 		var planWithDepsAndEdits = new CheckoutPlan( [ 1 ], [ 2, 3 ], [ "/vault/a.sldprt" ] );
-		Assert.Contains( "2 additional dependency", FileManagerActionPolicy.BuildDependencyPrompt( planWithDepsAndEdits, checkout: true )!.Message );
-		Assert.Contains( "a.sldprt", FileManagerActionPolicy.BuildUncheckoutRevertPrompt( planWithDepsAndEdits )!.Message );
+		Assert.Contains( "2 additional dependency", ActionRules.BuildDependencyPrompt( planWithDepsAndEdits, checkout: true )!.Message );
+		Assert.Contains( "a.sldprt", ActionRules.BuildUncheckoutRevertPrompt( planWithDepsAndEdits )!.Message );
 
-		var remaining = FileManagerActionPolicy.FindRemainingFiles( [ "/v/a.sldprt", "/v/b.sldprt" ], p => p.EndsWith( "b.sldprt", StringComparison.Ordinal ) );
+		var remaining = ActionRules.FindRemainingFiles( [ "/v/a.sldprt", "/v/b.sldprt" ], p => p.EndsWith( "b.sldprt", StringComparison.Ordinal ) );
 		Assert.Equal( [ "/v/b.sldprt" ], remaining ); // S3-13
 
 		var checkedOutByOther = new EntryRow { Id = 10, Status = FileStatus.Ok, Checkout = new HpUser { id = 99 } };
 		var checkedOutByMe = new EntryRow { Id = 11, Status = FileStatus.Cm, Checkout = new HpUser { id = 5 } };
 		var remoteCheckedOut = new EntryRow { Id = 12, Status = FileStatus.Co, Checkout = new HpUser { id = 5 } };
-		Assert.False( FileManagerActionPolicy.CanUndoCheckoutSelected( [ checkedOutByOther ], currentUserId: 5 ) );
-		Assert.False( FileManagerActionPolicy.CanUndoCheckoutSelected( [ remoteCheckedOut ], currentUserId: 5 ) );
-		Assert.True( FileManagerActionPolicy.CanUndoCheckoutSelected( [ checkedOutByMe ], currentUserId: 5 ) );
-		Assert.False( FileManagerActionPolicy.CanCommitSelected( [ checkedOutByMe ], isOperationBusy: true ) ); // S3-20 busy lock
+		Assert.False( ActionRules.CanUndoCheckoutSelected( [ checkedOutByOther ], currentUserId: 5 ) );
+		Assert.False( ActionRules.CanUndoCheckoutSelected( [ remoteCheckedOut ], currentUserId: 5 ) );
+		Assert.True( ActionRules.CanUndoCheckoutSelected( [ checkedOutByMe ], currentUserId: 5 ) );
+		Assert.False( ActionRules.CanCommitSelected( [ checkedOutByMe ], isOperationBusy: true ) ); // S3-20 busy lock
 	}
 
 	[Fact]
@@ -270,50 +270,50 @@ public sealed class M4_2FileManagerPolicyTests
 		EntryRow[] selection = [ availableRemote, checkedOutByMe ];
 
 		// Idle: all valid actions are enabled.
-		Assert.True( FileManagerActionPolicy.CanRunRemoteDirectoryOp( syncedDir, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanCommitDirectory( syncedDir, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanOpenDirectory( syncedDir, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanLocalDeleteDirectory( syncedDir, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanGetLatestSelected( selection, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanCheckoutSelected( selection, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanUndoCheckoutSelected( selection, currentUserId: 5, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanCommitSelected( selection, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanLogicalDeleteSelected( selection, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanPermanentDeleteSelected( selection, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanLocalDeleteSelected( selection, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanOpenSelected( selection, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanOpenSelectedLatestLocal( selection, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanOpenSelectedLatestRemote( selection, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanOpenSelectedFolders( selection, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanUploadPreview( [ availableRemote ], selectedHistoryVersionId: 100, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanRunHistoryAction( isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanResumeSavedDownload( hasResumableDownload: true, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanClearSavedDownload( hasResumableDownload: true, isOperationBusy: false ) );
-		Assert.True( FileManagerActionPolicy.CanShowInGraph( selection ) );
+		Assert.True( ActionRules.CanRunRemoteDirectoryOp( syncedDir, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanCommitDirectory( syncedDir, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanOpenDirectory( syncedDir, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanLocalDeleteDirectory( syncedDir, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanGetLatestSelected( selection, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanCheckoutSelected( selection, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanUndoCheckoutSelected( selection, currentUserId: 5, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanCommitSelected( selection, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanLogicalDeleteSelected( selection, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanPermanentDeleteSelected( selection, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanLocalDeleteSelected( selection, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanOpenSelected( selection, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanOpenSelectedLatestLocal( selection, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanOpenSelectedLatestRemote( selection, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanOpenSelectedFolders( selection, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanUploadPreview( [ availableRemote ], selectedHistoryVersionId: 100, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanRunHistoryAction( isOperationBusy: false ) );
+		Assert.True( ActionRules.CanResumeSavedDownload( hasResumableDownload: true, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanClearSavedDownload( hasResumableDownload: true, isOperationBusy: false ) );
+		Assert.True( ActionRules.CanShowInGraph( selection ) );
 
 		// Locked: every PDM mutation, open, preview-latest, upload-preview, history download/move, and resume/clear is disabled.
-		Assert.False( FileManagerActionPolicy.CanRunRemoteDirectoryOp( syncedDir, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanCommitDirectory( syncedDir, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanOpenDirectory( syncedDir, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanLocalDeleteDirectory( syncedDir, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanGetLatestSelected( selection, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanCheckoutSelected( selection, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanUndoCheckoutSelected( selection, currentUserId: 5, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanCommitSelected( selection, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanLogicalDeleteSelected( selection, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanPermanentDeleteSelected( selection, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanLocalDeleteSelected( selection, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanOpenSelected( selection, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanOpenSelectedLatestLocal( selection, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanOpenSelectedLatestRemote( selection, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanOpenSelectedFolders( selection, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanUploadPreview( [ availableRemote ], selectedHistoryVersionId: 100, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanRunHistoryAction( isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanResumeSavedDownload( hasResumableDownload: true, isOperationBusy: true ) );
-		Assert.False( FileManagerActionPolicy.CanClearSavedDownload( hasResumableDownload: true, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanRunRemoteDirectoryOp( syncedDir, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanCommitDirectory( syncedDir, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanOpenDirectory( syncedDir, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanLocalDeleteDirectory( syncedDir, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanGetLatestSelected( selection, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanCheckoutSelected( selection, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanUndoCheckoutSelected( selection, currentUserId: 5, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanCommitSelected( selection, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanLogicalDeleteSelected( selection, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanPermanentDeleteSelected( selection, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanLocalDeleteSelected( selection, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanOpenSelected( selection, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanOpenSelectedLatestLocal( selection, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanOpenSelectedLatestRemote( selection, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanOpenSelectedFolders( selection, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanUploadPreview( [ availableRemote ], selectedHistoryVersionId: 100, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanRunHistoryAction( isOperationBusy: true ) );
+		Assert.False( ActionRules.CanResumeSavedDownload( hasResumableDownload: true, isOperationBusy: true ) );
+		Assert.False( ActionRules.CanClearSavedDownload( hasResumableDownload: true, isOperationBusy: true ) );
 
 		// Read-only graph inspection remains allowed while locked.
-		Assert.True( FileManagerActionPolicy.CanShowInGraph( selection ) );
+		Assert.True( ActionRules.CanShowInGraph( selection ) );
 	}
 
 	[Fact]
@@ -322,43 +322,43 @@ public sealed class M4_2FileManagerPolicyTests
 		double[] nonFiniteValues = [ double.NaN, double.PositiveInfinity, double.NegativeInfinity ];
 		foreach( double bad in nonFiniteValues )
 		{
-			Assert.InRange( WorkspaceLayoutPolicy.ClampFoldersWidth( bad ), WorkspaceLayoutPolicy.MinFoldersWidth, WorkspaceLayoutPolicy.MaxFoldersWidth );
-			Assert.InRange( WorkspaceLayoutPolicy.ClampDetailsHeight( bad ), WorkspaceLayoutPolicy.MinDetailsHeight, WorkspaceLayoutPolicy.MaxDetailsHeight );
-			Assert.InRange( WorkspaceLayoutPolicy.ClampDetailsRightWidth( bad ), WorkspaceLayoutPolicy.MinDetailsRightWidth, WorkspaceLayoutPolicy.MaxDetailsRightWidth );
-			Assert.InRange( WorkspaceLayoutPolicy.ClampPreviewBottomWidth( bad ), WorkspaceLayoutPolicy.MinPreviewBottomWidth, WorkspaceLayoutPolicy.MaxPreviewBottomWidth );
-			Assert.InRange( WorkspaceLayoutPolicy.ClampPreviewRightHeight( bad ), WorkspaceLayoutPolicy.MinPreviewRightHeight, WorkspaceLayoutPolicy.MaxPreviewRightHeight );
+			Assert.InRange( LayoutRules.ClampFoldersWidth( bad ), LayoutRules.MinFoldersWidth, LayoutRules.MaxFoldersWidth );
+			Assert.InRange( LayoutRules.ClampDetailsHeight( bad ), LayoutRules.MinDetailsHeight, LayoutRules.MaxDetailsHeight );
+			Assert.InRange( LayoutRules.ClampDetailsRightWidth( bad ), LayoutRules.MinDetailsRightWidth, LayoutRules.MaxDetailsRightWidth );
+			Assert.InRange( LayoutRules.ClampPreviewBottomWidth( bad ), LayoutRules.MinPreviewBottomWidth, LayoutRules.MaxPreviewBottomWidth );
+			Assert.InRange( LayoutRules.ClampPreviewRightHeight( bad ), LayoutRules.MinPreviewRightHeight, LayoutRules.MaxPreviewRightHeight );
 		}
 
 		var layout = new WorkspaceLayoutSettings();
-		double nextFolders = WorkspaceLayoutPolicy.ApplyFoldersSplitterDelta( layout, 250, double.NaN );
+		double nextFolders = LayoutRules.ApplyFoldersSplitterDelta( layout, 250, double.NaN );
 		Assert.True( double.IsFinite( nextFolders ) );
 		Assert.Equal( 250, nextFolders );
 		Assert.Equal( 250, layout.FoldersPaneWidth );
 
 		layout.FoldersPaneWidth = double.NaN;
-		double sanitizedFolders = WorkspaceLayoutPolicy.ApplyFoldersSplitterDelta( layout, double.NaN, double.PositiveInfinity );
+		double sanitizedFolders = LayoutRules.ApplyFoldersSplitterDelta( layout, double.NaN, double.PositiveInfinity );
 		Assert.True( double.IsFinite( sanitizedFolders ) );
-		Assert.Equal( WorkspaceLayoutPolicy.MinFoldersWidth, layout.FoldersPaneWidth );
+		Assert.Equal( LayoutRules.MinFoldersWidth, layout.FoldersPaneWidth );
 
 		layout.DetailsDock = DetailsDockPosition.Bottom;
-		double nextDetailsHeight = WorkspaceLayoutPolicy.ApplyInspectorSplitterDelta( layout, 240, double.NaN );
+		double nextDetailsHeight = LayoutRules.ApplyInspectorSplitterDelta( layout, 240, double.NaN );
 		Assert.Equal( 240, nextDetailsHeight );
 		Assert.Equal( 240, layout.DetailsPaneHeight );
 
 		layout.DetailsDock = DetailsDockPosition.Right;
-		double nextDetailsWidth = WorkspaceLayoutPolicy.ApplyInspectorSplitterDelta( layout, double.NaN, double.NegativeInfinity );
+		double nextDetailsWidth = LayoutRules.ApplyInspectorSplitterDelta( layout, double.NaN, double.NegativeInfinity );
 		Assert.True( double.IsFinite( nextDetailsWidth ) );
 		Assert.Equal( layout.DetailsRightWidth, nextDetailsWidth );
 
 		layout.DetailsDock = DetailsDockPosition.Bottom;
-		double nextPreviewBottom = WorkspaceLayoutPolicy.ApplyDetailsPreviewSplitterDelta( layout, 260, double.NaN );
+		double nextPreviewBottom = LayoutRules.ApplyDetailsPreviewSplitterDelta( layout, 260, double.NaN );
 		Assert.Equal( 260, nextPreviewBottom );
 		Assert.Equal( 260, layout.PreviewPaneSize );
 
 		layout.DetailsDock = DetailsDockPosition.Right;
 		layout.PreviewPaneSize = double.NaN;
-		double nextPreviewRight = WorkspaceLayoutPolicy.ApplyDetailsPreviewSplitterDelta( layout, double.NaN, double.NaN );
+		double nextPreviewRight = LayoutRules.ApplyDetailsPreviewSplitterDelta( layout, double.NaN, double.NaN );
 		Assert.True( double.IsFinite( nextPreviewRight ) );
-		Assert.Equal( WorkspaceLayoutPolicy.MinPreviewRightHeight, layout.PreviewPaneSize );
+		Assert.Equal( LayoutRules.MinPreviewRightHeight, layout.PreviewPaneSize );
 	}
 }

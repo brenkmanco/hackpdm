@@ -16,22 +16,22 @@ public sealed class M3_2GraphLogicTests
 		// Empty graph only applies theme without scheduling layout work.
 		Assert.Equal(
 			GraphThemeTransitionKind.ApplyThemeOnly,
-			GraphViewLogic.EvaluateThemeTransition( darkDefault, navyFancy, loadedNodeCount: 0, layoutNodeCount: 0 ).Kind );
+			GraphViewRules.EvaluateThemeTransition( darkDefault, navyFancy, loadedNodeCount: 0, layoutNodeCount: 0 ).Kind );
 
 		// Same layout palette switch applies synchronously without async arrange.
 		Assert.Equal(
 			GraphThemeTransitionKind.RecolorSync,
-			GraphViewLogic.EvaluateThemeTransition( darkDefault, lightDefault, loadedNodeCount: 5, layoutNodeCount: 5 ).Kind );
+			GraphViewRules.EvaluateThemeTransition( darkDefault, lightDefault, loadedNodeCount: 5, layoutNodeCount: 5 ).Kind );
 
 		// Different layout switches require async arrange before mutating Graph.Theme.
 		Assert.Equal(
 			GraphThemeTransitionKind.ArrangeAsync,
-			GraphViewLogic.EvaluateThemeTransition( darkDefault, navyFancy, loadedNodeCount: 5, layoutNodeCount: 5 ).Kind );
+			GraphViewRules.EvaluateThemeTransition( darkDefault, navyFancy, loadedNodeCount: 5, layoutNodeCount: 5 ).Kind );
 
 		// T0 -> T1 -> T0 revert while T1 is in flight still sees Graph.Theme == T0; must cancel pending T1!
 		Assert.Equal(
 			GraphThemeTransitionKind.CancelPendingOnly,
-			GraphViewLogic.EvaluateThemeTransition( darkDefault, darkDefault, loadedNodeCount: 5, layoutNodeCount: 5 ).Kind );
+			GraphViewRules.EvaluateThemeTransition( darkDefault, darkDefault, loadedNodeCount: 5, layoutNodeCount: 5 ).Kind );
 	}
 
 	[Fact]
@@ -41,7 +41,7 @@ public sealed class M3_2GraphLogicTests
 		GraphTheme navyFancy = GraphThemes.From( PaletteName.NavyBlue, FormName.Fancy );
 		GraphLayoutResult layout = new( [], [], 100, 100 );
 
-		Assert.True( GraphViewLogic.CanCommitThemeArrangement(
+		Assert.True( GraphViewRules.CanCommitThemeArrangement(
 			isLeft: false,
 			isCancelled: false,
 			arranged: layout,
@@ -51,7 +51,7 @@ public sealed class M3_2GraphLogicTests
 			currentGeneration: 3 ) );
 
 		// Reverted or switched to another theme mid-flight:
-		Assert.False( GraphViewLogic.CanCommitThemeArrangement(
+		Assert.False( GraphViewRules.CanCommitThemeArrangement(
 			isLeft: false,
 			isCancelled: false,
 			arranged: layout,
@@ -61,7 +61,7 @@ public sealed class M3_2GraphLogicTests
 			currentGeneration: 4 ) );
 
 		// Same theme after T0 -> T1 -> T0 -> T1, superseded generation:
-		Assert.False( GraphViewLogic.CanCommitThemeArrangement(
+		Assert.False( GraphViewRules.CanCommitThemeArrangement(
 			isLeft: false,
 			isCancelled: false,
 			arranged: layout,
@@ -71,9 +71,9 @@ public sealed class M3_2GraphLogicTests
 			currentGeneration: 5 ) );
 
 		// Left view, cancelled, or null arrangement:
-		Assert.False( GraphViewLogic.CanCommitThemeArrangement( true, false, layout, navyFancy, navyFancy, 1, 1 ) );
-		Assert.False( GraphViewLogic.CanCommitThemeArrangement( false, true, layout, navyFancy, navyFancy, 1, 1 ) );
-		Assert.False( GraphViewLogic.CanCommitThemeArrangement( false, false, null, navyFancy, navyFancy, 1, 1 ) );
+		Assert.False( GraphViewRules.CanCommitThemeArrangement( true, false, layout, navyFancy, navyFancy, 1, 1 ) );
+		Assert.False( GraphViewRules.CanCommitThemeArrangement( false, true, layout, navyFancy, navyFancy, 1, 1 ) );
+		Assert.False( GraphViewRules.CanCommitThemeArrangement( false, false, null, navyFancy, navyFancy, 1, 1 ) );
 	}
 
 	[Fact]
@@ -83,9 +83,9 @@ public sealed class M3_2GraphLogicTests
 		LayoutOptions fancy = GraphThemes.Form( FormName.Fancy ).Layout;
 		LayoutOptions compact = GraphThemes.Form( FormName.Compact ).Layout;
 
-		Assert.False( GraphViewLogic.NeedsLayoutRearrange( def, GraphThemes.Form( FormName.Default ).Layout ) );
-		Assert.True( GraphViewLogic.NeedsLayoutRearrange( def, fancy ) );
-		Assert.True( GraphViewLogic.NeedsLayoutRearrange( compact, fancy ) );
+		Assert.False( GraphViewRules.NeedsLayoutRearrange( def, GraphThemes.Form( FormName.Default ).Layout ) );
+		Assert.True( GraphViewRules.NeedsLayoutRearrange( def, fancy ) );
+		Assert.True( GraphViewRules.NeedsLayoutRearrange( compact, fancy ) );
 	}
 
 	[Fact]
@@ -96,10 +96,10 @@ public sealed class M3_2GraphLogicTests
 		GraphTheme navyFancy = GraphThemes.From( PaletteName.NavyBlue, FormName.Fancy );
 
 		// Mid-load / mid-refilter palette-only change (Dark/Default -> Light/Default): emit live Light/Default palette!
-		Assert.Equal( lightDefault, GraphViewLogic.ResolveFinalRenderTheme( darkDefault, lightDefault ) );
+		Assert.Equal( lightDefault, GraphViewRules.ResolveFinalRenderTheme( darkDefault, lightDefault ) );
 
 		// Layout mismatch (Default boxes vs Fancy live theme): preserve arranged theme until rearranged!
-		Assert.Equal( darkDefault, GraphViewLogic.ResolveFinalRenderTheme( darkDefault, navyFancy ) );
+		Assert.Equal( darkDefault, GraphViewRules.ResolveFinalRenderTheme( darkDefault, navyFancy ) );
 	}
 
 	[Fact]
@@ -108,25 +108,25 @@ public sealed class M3_2GraphLogicTests
 		int[] entries = [ 10, 20, 30 ];
 
 		// Multi-root graph focusing an entry in the list: select in list + reload roots to [20].
-		FocusNodePlan focusOther = GraphViewLogic.ComputeFocusPlan( entries, currentRoots: [ 10, 20 ], targetNodeId: 20 );
+		FocusNodePlan focusOther = GraphViewRules.ComputeFocusPlan( entries, currentRoots: [ 10, 20 ], targetNodeId: 20 );
 		Assert.Equal( 1, focusOther.SelectEntryIndex );
 		Assert.False( focusOther.ClearListSelection );
 		Assert.True( focusOther.ShouldReloadRoots );
 
 		// Already sole root [20]: select in list without reloading roots (prevents closing details / flicker).
-		FocusNodePlan alreadyFocused = GraphViewLogic.ComputeFocusPlan( entries, currentRoots: [ 20 ], targetNodeId: 20 );
+		FocusNodePlan alreadyFocused = GraphViewRules.ComputeFocusPlan( entries, currentRoots: [ 20 ], targetNodeId: 20 );
 		Assert.Equal( 1, alreadyFocused.SelectEntryIndex );
 		Assert.False( alreadyFocused.ClearListSelection );
 		Assert.False( alreadyFocused.ShouldReloadRoots );
 
 		// Node from another folder not in Entries: clear list selection + reload roots.
-		FocusNodePlan externalNode = GraphViewLogic.ComputeFocusPlan( entries, currentRoots: [ 10 ], targetNodeId: 999 );
+		FocusNodePlan externalNode = GraphViewRules.ComputeFocusPlan( entries, currentRoots: [ 10 ], targetNodeId: 999 );
 		Assert.Null( externalNode.SelectEntryIndex );
 		Assert.True( externalNode.ClearListSelection );
 		Assert.True( externalNode.ShouldReloadRoots );
 
 		// External node already sole root: clear list selection without redundant reload.
-		FocusNodePlan externalAlreadyFocused = GraphViewLogic.ComputeFocusPlan( entries, currentRoots: [ 999 ], targetNodeId: 999 );
+		FocusNodePlan externalAlreadyFocused = GraphViewRules.ComputeFocusPlan( entries, currentRoots: [ 999 ], targetNodeId: 999 );
 		Assert.Null( externalAlreadyFocused.SelectEntryIndex );
 		Assert.True( externalAlreadyFocused.ClearListSelection );
 		Assert.False( externalAlreadyFocused.ShouldReloadRoots );
@@ -140,9 +140,9 @@ public sealed class M3_2GraphLogicTests
 		GraphNode n3 = new( 3, "sub.sldprt", "sldprt", 512, "CAD", 12, false, false, @"root\sub.sldprt" );
 		DependencyGraph graph = new( [ 1 ], [ n1, n2, n3 ], [ new GraphEdge( 1, 2 ), new GraphEdge( 1, 3 ) ], Truncated: true );
 
-		Assert.Equal( string.Empty, GraphViewLogic.FormatStatusText( DependencyGraph.Empty, GraphDirection.Children, 0, null ) );
+		Assert.Equal( string.Empty, GraphViewRules.FormatStatusText( DependencyGraph.Empty, GraphDirection.Children, 0, null ) );
 
-		string status = GraphViewLogic.FormatStatusText( graph, GraphDirection.Children, hiddenNodes: 2, selectedNode: n2 );
+		string status = GraphViewRules.FormatStatusText( graph, GraphDirection.Children, hiddenNodes: 2, selectedNode: n2 );
 		Assert.Contains( "1 selected", status );
 		Assert.Contains( "2 files used", status );
 		Assert.Contains( "2 links", status );
@@ -150,7 +150,7 @@ public sealed class M3_2GraphLogicTests
 		Assert.Contains( "stopped early", status );
 		Assert.Contains( @"root\part.sldprt", status );
 
-		var (nodesById, childrenByParent, parentsByChild) = GraphViewLogic.IndexGraph( graph );
+		var (nodesById, childrenByParent, parentsByChild) = GraphViewRules.IndexGraph( graph );
 		Assert.Equal( 3, nodesById.Count );
 		Assert.Equal( [ 2, 3 ], childrenByParent[ 1 ] );
 		Assert.Equal( [ 1 ], parentsByChild[ 2 ] );

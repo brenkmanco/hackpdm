@@ -33,6 +33,29 @@ public static class FileOps
 		}
 	}
 
+	internal static void SetReadOnly( string? path, bool readOnly )
+	{
+		if( string.IsNullOrEmpty( path ) )
+			return;
+		if( !readOnly )
+		{
+			ClearReadOnlyIfPresent( path );
+			return;
+		}
+		if( !File.Exists( path ) )
+			return;
+		try
+		{
+			FileAttributes attributes = File.GetAttributes( path );
+			if( ( attributes & FileAttributes.ReadOnly ) == 0 )
+				File.SetAttributes( path, attributes | FileAttributes.ReadOnly );
+		}
+		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
+		{
+			HackLogger.Warn( nameof( FileOps ), $"Could not set read-only on '{path}': {ex.Message}", ex );
+		}
+	}
+
 	public static void ClearReadOnlyRecursive( string directory )
 	{
 		try

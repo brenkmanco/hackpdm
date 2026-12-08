@@ -4,11 +4,11 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
 
 namespace HackPDM.Login;
 
@@ -108,7 +108,7 @@ internal static class HackUpdater
 
 	private static UpdateInfo? GetServerUpdateInfo( bool isMandatory )
 	{
-		UpdateInfo? info = UpdatePolicyLogic.ResolveServerUpdateInfo(
+		UpdateInfo? info = UpdateRules.ResolveServerUpdateInfo(
 			ClientUpdate.Current,
 			RequiredVersionRequirement,
 			LatestServerVersion,

@@ -144,7 +144,7 @@ public sealed class AttackTests : LiveVaultTests, IAsyncLifetime
 	{
 		HpPDMCommit commit = new() { node_by = OdooDefaults.Instance.MyNode?.id };
 		await commit.CreateCommitAsync();
-		Assert.True( await CommitOperations.CommitRecordInternalAsync(
+		Assert.True( await OpCommit.CommitRecordInternalAsync(
 			Hack( path ), commit, inOdoo: existing, log: null, onRecordStaged: null, onBytesUploaded: null,
 			directoryCache: null, remoteEntryCache: null, clearOnFailure: true, token: default ) );
 		return await commit.ServerCommit();

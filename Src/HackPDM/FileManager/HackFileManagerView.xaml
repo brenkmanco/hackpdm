@@ -5,7 +5,7 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:tv="using:WinUI.TableView"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-	xmlns:common="using:HackPDM.Common"
+	xmlns:controls="using:HackPDM.Controls"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	xmlns:rep="using:HackPDM.Core.Services"
 	xmlns:ut="using:Uno.Themes"
@@ -17,7 +17,7 @@
 		<Style
 			x:Key="FileManagerTableStyle"
 			BasedOn="{StaticResource CompactTableViewStyle}"
-			TargetType="common:EntryTableView">
+			TargetType="controls:EntryTableView">
 			<Setter Property="AutoGenerateColumns" Value="False" />
 			<Setter Property="IsReadOnly" Value="True" />
 			<Setter Property="SelectionMode" Value="Single" />
@@ -87,7 +87,7 @@
 			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}" />
 		</DataTemplate>
 		<!--  Grouped Entry List Templates  -->
-		<DataTemplate x:Key="GroupHeaderTemplate" x:DataType="common:EntryGroupHeader">
+		<DataTemplate x:Key="GroupHeaderTemplate" x:DataType="controls:EntryGroupHeader">
 			<Border
 				Margin="0,4,0,2"
 				Padding="10,6"
@@ -121,7 +121,7 @@
 				</Grid>
 			</Border>
 		</DataTemplate>
-		<common:GroupedEntryColumnWidths x:Key="GroupedColWidths" />
+		<controls:GroupedEntryColumnWidths x:Key="GroupedColWidths" />
 		<DataTemplate x:Key="GroupedEntryRowTemplate" x:DataType="rep:EntryRow">
 			<Grid
 				MinHeight="26"
@@ -177,7 +177,7 @@
 					Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}" />
 			</Grid>
 		</DataTemplate>
-		<common:EntryGroupTemplateSelector
+		<controls:EntryGroupTemplateSelector
 			x:Key="EntryGroupTemplateSelector"
 			EntryRowTemplate="{StaticResource GroupedEntryRowTemplate}"
 			GroupHeaderTemplate="{StaticResource GroupHeaderTemplate}" />
@@ -241,7 +241,7 @@
 					VerticalAlignment="Center"
 					ItemsSource="{x:Bind BreadcrumbPath}">
 					<BreadcrumbBar.ItemTemplate>
-						<DataTemplate x:DataType="common:TreeData">
+						<DataTemplate x:DataType="controls:TreeData">
 							<StackPanel
 								Padding="0,2"
 								Orientation="Horizontal"
@@ -517,9 +517,9 @@
 								</MenuFlyout>
 							</TreeView.ContextFlyout>
 							<TreeView.ItemTemplate>
-								<DataTemplate x:DataType="common:TreeData">
+								<DataTemplate x:DataType="controls:TreeData">
 									<TreeViewItem
-										common:RowSizing.BaseHeight="32"
+										controls:RowSizing.BaseHeight="32"
 										CornerRadius="16"
 										IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
 										Loaded="TreeViewItem_Loaded"
@@ -528,12 +528,12 @@
 										<StackPanel
 											VerticalAlignment="Stretch"
 											Orientation="Horizontal">
-											<common:TreeBranchGuides
+											<controls:TreeBranchGuides
 												VerticalAlignment="Stretch"
 												BranchRevision="{x:Bind BranchRevision, Mode=OneWay}"
 												IndentWidth="16"
 												NodeData="{x:Bind}" />
-											<common:FolderIcon
+											<controls:FolderIcon
 												Margin="0,0,6,0"
 												VerticalAlignment="Center"
 												IconSize="20"
@@ -631,7 +631,7 @@
 			</Border>
 
 			<!--  Splitter: Folders <-> Workspace  -->
-			<common:PaneSplitter
+			<controls:PaneSplitter
 				x:Name="FoldersSplitter"
 				DragCompleted="OnSplitterDragCompleted"
 				DragDelta="FoldersSplitter_DragDelta"
@@ -732,7 +732,7 @@
 							IsClosable="False">
 							<Grid HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
 								<!--  headers and widths come from the saved column settings (ApplyColumnSettings), matched by SortMemberPath  -->
-								<common:EntryTableView
+								<controls:EntryTableView
 									x:Name="OdooEntryList"
 									x:Load="{x:Bind ViewModel.IsFlatTableLoaded, Mode=OneWay}"
 									VerticalAlignment="Stretch"
@@ -785,7 +785,7 @@
 											</MenuFlyoutSubItem>
 										</MenuFlyout>
 									</tv:TableView.ContextFlyout>
-								</common:EntryTableView>
+								</controls:EntryTableView>
 
 								<!--  Grouped entry list (used on non-Windows targets where TableView.GroupDescriptions is unavailable)  -->
 								<Grid
@@ -842,7 +842,7 @@
 										Padding="14,3,6,3"
 										BorderBrush="{ThemeResource OutlineVariantBrush}"
 										BorderThickness="0,0,0,1">
-										<Grid common:RowSizing.ScalesColumns="True" ColumnSpacing="8">
+										<Grid controls:RowSizing.ScalesColumns="True" ColumnSpacing="8">
 											<Grid.ColumnDefinitions>
 												<ColumnDefinition Width="36" />
 												<ColumnDefinition Width="*" MinWidth="160" />
@@ -879,8 +879,8 @@
 												     virtualizing panel realize every item to fill the viewport (5 900 containers for 2 000 rows)  -->
 												<Setter Property="MinHeight" Value="26" />
 												<!--  26 and 14px text, resized by Settings → Accessibility (Text size, row spacing)  -->
-												<Setter Property="common:RowSizing.BaseHeight" Value="26" />
-												<Setter Property="common:RowSizing.BaseFontSize" Value="14" />
+												<Setter Property="controls:RowSizing.BaseHeight" Value="26" />
+												<Setter Property="controls:RowSizing.BaseFontSize" Value="14" />
 												<Setter Property="Template">
 													<Setter.Value>
 														<ControlTemplate TargetType="ListViewItem">
@@ -1027,7 +1027,7 @@
 												Content="Commit Folder"
 												Style="{StaticResource FilledTonalButtonStyle}" />
 										</Grid>
-										<common:EntryTableView
+										<controls:EntryTableView
 											x:Name="HackChangesList"
 											Grid.Row="1"
 											ItemsSource="{x:Bind ViewModel.LocalChanges}"
@@ -1038,7 +1038,7 @@
 												<tv:TableViewTemplateColumn Width="78" CellTemplate="{StaticResource ChangesSizeCellTemplate}" Header="Size" />
 												<tv:TableViewTemplateColumn Width="152" CellTemplate="{StaticResource EntryLocalDateCellTemplate}" Header="Local Date" />
 											</tv:TableView.Columns>
-										</common:EntryTableView>
+										</controls:EntryTableView>
 									</Grid>
 								</Border>
 
@@ -1055,7 +1055,7 @@
 												Command="{x:Bind ViewModel.GetLatestDirectoryTopCommand}"
 												Content="Download Folder" />
 										</Grid>
-										<common:EntryTableView
+										<controls:EntryTableView
 											x:Name="OdooChangesList"
 											Grid.Row="1"
 											ItemsSource="{x:Bind ViewModel.RemoteChanges}"
@@ -1066,7 +1066,7 @@
 												<tv:TableViewTemplateColumn Width="78" CellTemplate="{StaticResource ChangesSizeCellTemplate}" Header="Size" />
 												<tv:TableViewTemplateColumn Width="152" CellTemplate="{StaticResource EntryRemoteDateCellTemplate}" Header="Remote Date" />
 											</tv:TableView.Columns>
-										</common:EntryTableView>
+										</controls:EntryTableView>
 									</Grid>
 								</Border>
 								</Grid>
@@ -1106,7 +1106,7 @@
 			</Border>
 
 			<!--  Splitter: Entries <-> Details+Preview Inspector Host  -->
-			<common:PaneSplitter
+			<controls:PaneSplitter
 				x:Name="InspectorSplitter"
 				DragCompleted="OnSplitterDragCompleted"
 				DragDelta="InspectorSplitter_DragDelta"
@@ -1181,7 +1181,7 @@
 								</TabView.TabStripFooter>
 								<TabViewItem x:Name="HistoryTab" Header="History" IsClosable="False">
 									<Grid>
-									<common:EntryTableView
+									<controls:EntryTableView
 										x:Name="OdooHistory"
 										x:Load="{x:Bind ViewModel.IsHistoryTabLoaded, Mode=OneWay}"
 										ItemsSource="{x:Bind ViewModel.OHistories}"
@@ -1211,12 +1211,12 @@
 												</MenuFlyoutSubItem>
 											</MenuFlyout>
 										</tv:TableView.ContextFlyout>
-									</common:EntryTableView>
+									</controls:EntryTableView>
 									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="ParentTab" Header="Where Used" IsClosable="False">
 									<Grid>
-									<common:EntryTableView
+									<controls:EntryTableView
 										x:Name="OdooParents"
 										x:Load="{x:Bind ViewModel.IsParentTabLoaded, Mode=OneWay}"
 										CanSortColumns="False"
@@ -1228,12 +1228,12 @@
 											<tv:TableViewTemplateColumn Width="220" CellTemplate="{StaticResource ParentNameCellTemplate}" Header="Name" />
 											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ParentPathCellTemplate}" Header="Folder Path" />
 										</tv:TableView.Columns>
-									</common:EntryTableView>
+									</controls:EntryTableView>
 									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="ChildTab" Header="Dependents" IsClosable="False">
 									<Grid>
-									<common:EntryTableView
+									<controls:EntryTableView
 										x:Name="OdooChildren"
 										x:Load="{x:Bind ViewModel.IsChildTabLoaded, Mode=OneWay}"
 										ItemsSource="{x:Bind ViewModel.OChildren}"
@@ -1245,12 +1245,12 @@
 											<tv:TableViewTemplateColumn Width="220" CellTemplate="{StaticResource ChildNameCellTemplate}" Header="Name" />
 											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ChildPathCellTemplate}" Header="Folder Path" />
 										</tv:TableView.Columns>
-									</common:EntryTableView>
+									</controls:EntryTableView>
 									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="PropertiesTab" Header="Properties" IsClosable="False">
 									<Grid>
-									<common:EntryTableView
+									<controls:EntryTableView
 										x:Name="OdooPropertiesTable"
 										x:Load="{x:Bind ViewModel.IsPropertiesTabLoaded, Mode=OneWay}"
 										ItemsSource="{x:Bind ViewModel.OProperties}"
@@ -1263,12 +1263,12 @@
 											<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyTypeCellTemplate}" Header="Type" />
 											<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource PropertyValueCellTemplate}" Header="Value" />
 										</tv:TableView.Columns>
-									</common:EntryTableView>
+									</controls:EntryTableView>
 									</Grid>
 								</TabViewItem>
 								<TabViewItem x:Name="InfoTab" Header="Info" IsClosable="False">
 									<Grid>
-									<common:EntryTableView
+									<controls:EntryTableView
 										x:Name="OdooInfoTable"
 										x:Load="{x:Bind ViewModel.IsInfoTabLoaded, Mode=OneWay}"
 										ItemsSource="{x:Bind ViewModel.OVersions}"
@@ -1285,7 +1285,7 @@
 											<tv:TableViewTemplateColumn Width="180" CellTemplate="{StaticResource VersionChecksumCellTemplate}" Header="Checksum" />
 											<tv:TableViewTemplateColumn Width="260" CellTemplate="{StaticResource VersionOdooPathCellTemplate}" Header="Odoo Complete Path" />
 										</tv:TableView.Columns>
-									</common:EntryTableView>
+									</controls:EntryTableView>
 									</Grid>
 								</TabViewItem>
 							</TabView>
@@ -1299,7 +1299,7 @@
 				</Border>
 
 				<!--  Splitter: Details <-> Preview  -->
-				<common:PaneSplitter
+				<controls:PaneSplitter
 					x:Name="DetailsPreviewSplitter"
 					DragCompleted="OnSplitterDragCompleted"
 					DragDelta="DetailsPreviewSplitter_DragDelta"

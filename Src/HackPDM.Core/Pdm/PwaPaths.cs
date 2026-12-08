@@ -655,4 +655,16 @@ public static class PwaPaths
 		}
 		return sb.ToString();
 	}
+
+	internal static string EscapeLikeLiteral( string value )
+		=> value
+			.Replace( "\\", "\\\\", StringComparison.Ordinal )
+			.Replace( "%", "\\%", StringComparison.Ordinal )
+			.Replace( "_", "\\_", StringComparison.Ordinal );
+
+	internal static string[] DirectorySegments( HackFile hack )
+		=> LocalSegments( hack.FullPath is { Length: > 0 } full ? Path.GetDirectoryName( full ) : hack.DirectoryName ) ?? [];
+
+	internal static string ServerWindowsName( HackFile hack )
+		=> ToServerName( [ .. DirectorySegments( hack ), hack.Name ?? "" ] );
 }

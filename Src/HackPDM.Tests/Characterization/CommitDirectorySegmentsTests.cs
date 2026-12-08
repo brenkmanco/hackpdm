@@ -11,7 +11,7 @@ public class CommitDirectorySegmentsTests
 	{
 		using var pwa = new PwaScope( create: true );
 		var hack = new HackFile( Path.Combine( pwa.Absolute, "Projects", "Parts", "bracket.txt" ) );
-		Assert.Equal( [ "Projects", "Parts" ], CommitOperations.DirectorySegments( hack ).Cast<string>() );
+		Assert.Equal( [ "Projects", "Parts" ], OpCommit.DirectorySegments( hack ).Cast<string>() );
 	}
 
 	[Fact]
@@ -19,7 +19,7 @@ public class CommitDirectorySegmentsTests
 	{
 		using var pwa = new PwaScope( create: true );
 		var hack = new HackFile( Path.Combine( pwa.Absolute, "readme.txt" ) );
-		Assert.Empty( CommitOperations.DirectorySegments( hack ) );
+		Assert.Empty( OpCommit.DirectorySegments( hack ) );
 	}
 
 	[Fact]
@@ -27,6 +27,6 @@ public class CommitDirectorySegmentsTests
 	{
 		using var pwa = new PwaScope( create: true );
 		var hack = new HackFile( Path.Combine( Path.GetTempPath(), "elsewhere", "x.txt" ) );
-		Assert.Empty( CommitOperations.DirectorySegments( hack ) );
+		Assert.Empty( OpCommit.DirectorySegments( hack ) );
 	}
 }

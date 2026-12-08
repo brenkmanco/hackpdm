@@ -110,7 +110,7 @@ public sealed class PathAndTreeCaseTests
 		Directory.CreateDirectory( Path.Combine( partsDir, "LocalSub" ) );
 		await File.WriteAllBytesAsync( Path.Combine( partsDir, "Part.txt" ), fileBytes );
 
-		DirectoryNode? tree = await new DirectoryTreeService().LoadAsync();
+		DirectoryNode? tree = await new QueryTree().LoadAsync();
 		Assert.NotNull( tree );
 		// Only one "Projects" node (no duplicate "projects" local node)
 		DirectoryNode projects = Assert.Single( tree!.Children );
@@ -123,7 +123,7 @@ public sealed class PathAndTreeCaseTests
 		Assert.Equal( "LocalSub", localSub.Name );
 		Assert.False( localSub.IsRemote );
 
-		EntryListResult list = await new EntryListService().LoadAsync( 3, @"root\Projects\Parts", false, false, CancellationToken.None );
+		EntryListResult list = await new QueryEntryList().LoadAsync( 3, @"root\Projects\Parts", false, false, CancellationToken.None );
 		EntryRow row = Assert.Single( list.Rows );
 		Assert.Equal( 10, row.Id );
 		Assert.Equal( FileStatus.Ok, row.Status );
@@ -141,7 +141,7 @@ public sealed class PathAndTreeCaseTests
 		File.WriteAllText( Path.Combine( pwa.Absolute, "dup.txt" ), "lower" );
 		File.WriteAllText( Path.Combine( pwa.Absolute, "Dup.txt" ), "upper" );
 
-		EntryListResult list = await new EntryListService().LoadAsync( null, "root", false, false, CancellationToken.None );
+		EntryListResult list = await new QueryEntryList().LoadAsync( null, "root", false, false, CancellationToken.None );
 		Assert.Equal( 2, list.LocalOnlyCount );
 		Assert.Equal( [ "Dup.txt", "dup.txt" ], list.Rows.Select( r => r.Name! ).Order( StringComparer.Ordinal ).ToArray() );
 	}

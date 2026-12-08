@@ -271,7 +271,7 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 		FileInfo file = new( targetPath );
 		if( !file.Exists )
 			return false;
-		string? expectedChecksum = DownloadOperations.ExpectedChecksum( version );
+		string? expectedChecksum = VersionFileService.ExpectedChecksum( version );
 		return expectedChecksum is null || !Checksums.Matches( file.FullName, expectedChecksum );
 	}
 
@@ -359,7 +359,7 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 				bool isOwner = version.IsEntryCheckedOutToCurrentUser
 					?? ( version.checkout_user?.id is int holder && holder == OdooDefaults.Instance?.OdooId );
 				if( !isOwner )
-					CheckoutOperations.SetLocalReadOnly( plan.To.FullName, true );
+					FileOps.SetReadOnly( plan.To.FullName, true );
 			}
 		}
 		else

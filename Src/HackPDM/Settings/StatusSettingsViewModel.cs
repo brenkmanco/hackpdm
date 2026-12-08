@@ -1,14 +1,16 @@
 using System;
 using System.Threading.Tasks;
 
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
 using HackPDM.Status;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -16,16 +18,33 @@ namespace HackPDM.Settings;
 
 /// <summary>Configures status log retention, auto-close behavior, download persistence, and log clearing.</summary>
 [Bindable]
-public sealed partial class StatusSettingsViewModel(
-	StatusDialogViewModel statusLog,
-	IDialogService dialogs,
-	LoginSession? session = null,
-	IPdmWorkflowService? workflow = null,
-	IPdmOperationLock? operationLock = null )
-	: OperationLockViewModelBase( operationLock ?? workflow?.OperationLock, attachImmediately: true )
+public sealed partial class StatusSettingsViewModel : ObservableObject, IDisposable
 {
-	[ObservableProperty] public partial string HistoryLengthText { get; set; } = StatusDialogViewModel.HistoryLength.ToString();
-	[ObservableProperty] public partial bool AutoClose { get; set; } = statusLog.AutoClose;
+	private readonly StatusDialogViewModel statusLog;
+	private readonly IDialogService dialogs;
+	private readonly LoginSession? session;
+	private readonly IPdmWorkflowService? workflow;
+	private readonly OperationLockGate _lockGate;
+
+	public StatusSettingsViewModel(
+		StatusDialogViewModel statusLog,
+		IDialogService dialogs,
+		LoginSession? session = null,
+		IPdmWorkflowService? workflow = null,
+		IPdmOperationLock? operationLock = null )
+	{
+		this.statusLog = statusLog;
+		this.dialogs = dialogs;
+		this.session = session;
+		this.workflow = workflow;
+		_lockGate = new OperationLockGate( operationLock ?? workflow?.OperationLock, OnOperationLockChanged );
+		HistoryLengthText = StatusDialogViewModel.HistoryLength.ToString();
+		AutoClose = statusLog.AutoClose;
+		Attach();
+	}
+
+	[ObservableProperty] public partial string HistoryLengthText { get; set; } = string.Empty;
+	[ObservableProperty] public partial bool AutoClose { get; set; }
 	[ObservableProperty] public partial bool PersistDownloadResume { get; set; } = HackDefaults.Instance.PersistDownloadResume;
 
 	[ObservableProperty]
@@ -34,20 +53,32 @@ public sealed partial class StatusSettingsViewModel(
 
 	[ObservableProperty] public partial string SavedDownloadStatusText { get; private set; } = string.Empty;
 
+	public bool IsOperationLocked => _lockGate.IsLocked;
 	private bool IsOperationActive => statusLog.IsInProcess || IsOperationLocked;
 
-	protected override void OnAttached()
+	public void Attach()
 	{
+		if( _lockGate.IsAttached )
+			return;
+		_lockGate.Attach();
 		statusLog.PropertyChanged += OnStatusLogPropertyChanged;
 		NotifyOperationCommands();
 		RefreshSavedDownloadState();
 	}
 
-	protected override void OnDetached()
-		=> statusLog.PropertyChanged -= OnStatusLogPropertyChanged;
-
-	protected override void OnOperationLockChanged()
+	public void Detach()
 	{
+		if( !_lockGate.IsAttached )
+			return;
+		_lockGate.Detach();
+		statusLog.PropertyChanged -= OnStatusLogPropertyChanged;
+	}
+
+	public void Dispose() => Detach();
+
+	private void OnOperationLockChanged()
+	{
+		OnPropertyChanged( nameof( IsOperationLocked ) );
 		NotifyOperationCommands();
 		if( !IsOperationActive )
 			RefreshSavedDownloadState();
@@ -67,7 +98,7 @@ public sealed partial class StatusSettingsViewModel(
 
 		UiDispatcher.RunOrPost( () =>
 		{
-			if( !_attached )
+			if( !_lockGate.IsAttached )
 				return;
 			NotifyOperationCommands();
 			if( !statusLog.IsInProcess )
@@ -90,7 +121,7 @@ public sealed partial class StatusSettingsViewModel(
 		}
 		bool autoClose = AutoClose;
 		bool persistDownloadResume = PersistDownloadResume;
-		var (acquired, lease) = await TryAcquireOperationLockAsync( dialogs, "Save Status Settings" );
+		(bool acquired, IDisposable? lease) = await _lockGate.TryAcquireAsync( dialogs, "Save Status Settings" );
 		if( !acquired )
 			return;
 		using( lease )
@@ -120,7 +151,7 @@ public sealed partial class StatusSettingsViewModel(
 	{
 		if( !await EnsureOperationIdleAsync( "Clear Saved Download", "Could not clear saved download state while an operation is in progress.", "Cannot clear saved download state while an operation is in progress." ) )
 			return;
-		var (acquired, lease) = await TryAcquireOperationLockAsync( dialogs, "Clear Saved Download" );
+		(bool acquired, IDisposable? lease) = await _lockGate.TryAcquireAsync( dialogs, "Clear Saved Download" );
 		if( !acquired )
 			return;
 		using( lease )
@@ -135,10 +166,10 @@ public sealed partial class StatusSettingsViewModel(
 	{
 		if( !IsOperationActive )
 			return true;
-		string msg = _operationLock is { IsLocked: true } opLock
+		string msg = _lockGate.Lock is { IsLocked: true } opLock
 			? opLock.FormatBusyMessage( actionName )
 			: ( dialogMessage ?? logMessage );
-		session?.LogWarning( ProfileStatusCategory.Settings, _operationLock is { IsLocked: true } ? msg : logMessage );
+		session?.LogWarning( ProfileStatusCategory.Settings, _lockGate.Lock is { IsLocked: true } ? msg : logMessage );
 		await dialogs.ShowMessageAsync( msg, "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
 		return false;
 	}
@@ -148,7 +179,7 @@ public sealed partial class StatusSettingsViewModel(
 		if( workflow is not null )
 			workflow.ClearResumableDownload();
 		else
-			DownloadResumeStore.Default.Clear();
+			OpDownloadResume.Default.Clear();
 	}
 
 	private void RefreshSavedDownloadState()
@@ -158,7 +189,7 @@ public sealed partial class StatusSettingsViewModel(
 	{
 		try
 		{
-			DownloadResumeState? saved = await Task.Run( DownloadResumeStore.Default.Load ).ConfigureAwait( false );
+			DownloadResumeState? saved = await Task.Run( OpDownloadResume.Default.Load ).ConfigureAwait( false );
 			bool hasSaved = saved is { HasRemainingWork: true };
 			string summary = hasSaved
 				? saved!.FormatSummary()

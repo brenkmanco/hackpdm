@@ -2,23 +2,24 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Credentials;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
 using HackPDM.Search;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
 namespace HackPDM.Settings;
 
 [Bindable]
-public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
+public sealed partial class OdooSettingsViewModel : ObservableObject, IDisposable
 {
 	private readonly IDialogService _dialogs;
 	private readonly LoginSession? _session;
@@ -26,6 +27,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 	private readonly SearchOdooViewModel _search;
 	private readonly Func<Task>? _accountChanged;
 	private readonly Action? _onAuthStateChanged;
+	private readonly OperationLockGate _lockGate;
 	private CancellationTokenSource? _loadCts;
 	private Task? _credentialsLoadTask;
 	private bool _loadingCredentials;
@@ -60,7 +62,6 @@ public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 		Func<Task>? accountChanged = null,
 		Action? onAuthStateChanged = null,
 		IPdmOperationLock? operationLock = null )
-		: base( operationLock, attachImmediately: false )
 	{
 		_dialogs = dialogs;
 		_session = session;
@@ -68,6 +69,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 		_search = search;
 		_accountChanged = accountChanged;
 		_onAuthStateChanged = onAuthStateChanged;
+		_lockGate = new OperationLockGate( operationLock, OnOperationLockChanged );
 		OdooDefaults defaults = OdooDefaults.Instance;
 		OdooAddress = defaults.OdooAddress ?? "";
 		OdooPort = defaults.OdooPort ?? "";
@@ -77,20 +79,29 @@ public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 		OdooUseHttps = defaults.OdooUseHttps;
 	}
 
+	public bool IsOperationLocked => _lockGate.IsLocked;
+
+	public void Attach() => _lockGate.Attach();
+
+	public void Detach() => _lockGate.Detach();
+
 	public Task LoadCredentialsAsync()
 	{
 		CancellationToken token = CtsHelper.Replace( ref _loadCts ).Token;
 		return _credentialsLoadTask = LoadCredentialsCoreAsync( token );
 	}
 
-	protected override void Dispose( bool disposing )
+	public void Dispose()
 	{
-		base.Dispose( disposing );
-		if( disposing )
-			CancelPendingLoads();
+		Detach();
+		CancelPendingLoads();
 	}
 
-	protected override void OnOperationLockChanged() => SubmitCommand.NotifyCanExecuteChanged();
+	private void OnOperationLockChanged()
+	{
+		OnPropertyChanged( nameof( IsOperationLocked ) );
+		SubmitCommand.NotifyCanExecuteChanged();
+	}
 
 	private bool CanSubmit() => !IsOperationLocked;
 
@@ -101,7 +112,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 		try
 		{
 			OdooDefaults defaults = OdooDefaults.Instance;
-			var (user, pass) = await Task.Run( () => ( defaults.OdooUser ?? string.Empty, defaults.OdooPass ?? string.Empty ), token );
+			(string user, string pass) = await Task.Run( () => ( defaults.OdooUser ?? string.Empty, defaults.OdooPass ?? string.Empty ), token );
 			if( token.IsCancellationRequested )
 				return;
 
@@ -132,11 +143,11 @@ public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 	[RelayCommand( CanExecute = nameof( CanSubmit ) )]
 	private async Task SubmitAsync()
 	{
-		if( !await EnsureNotOperationLockedAsync( _dialogs, "Save Odoo Settings" ) )
+		if( !await _lockGate.EnsureNotLockedAsync( _dialogs, "Save Odoo Settings" ) )
 			return;
 		try
 		{
-			EndpointValidationResult endpoint = OdooSettingsLogic.ValidateAndNormalizeEndpoint( OdooAddress, OdooPort, OdooUseHttps );
+			EndpointValidationResult endpoint = OdooSettingsRules.ValidateAndNormalizeEndpoint( OdooAddress, OdooPort, OdooUseHttps );
 			if( !endpoint.IsValid )
 			{
 				_session?.LogError( ProfileStatusCategory.Configuration, $"Odoo configuration error: {endpoint.ErrorMessage}" );
@@ -153,7 +164,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 			OdooPort = trimmedPort;
 			OdooUseHttps = useHttps;
 
-			if( OdooSettingsLogic.RequiresPlainHttpConfirmation( url, useHttps ) )
+			if( OdooSettingsRules.RequiresPlainHttpConfirmation( url, useHttps ) )
 			{
 				if( !await _dialogs.ConfirmAsync( "Without HTTPS your password is sent unencrypted. Save anyway?", "Unencrypted connection", MessageBoxIcon.Warning ) )
 				{
@@ -181,7 +192,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 			CredentialPersistenceAction credAction;
 			bool? credSaved;
 			string? credError;
-			var (acquired, lease) = await TryAcquireOperationLockAsync( _dialogs, "Save Odoo Settings" );
+			(bool acquired, IDisposable? lease) = await _lockGate.TryAcquireAsync( _dialogs, "Save Odoo Settings" );
 			if( !acquired )
 				return;
 			using( lease )
@@ -204,7 +215,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 						}
 					}
 
-					CredentialSavePlan credPlan = OdooSettingsLogic.ResolveCredentials(
+					CredentialSavePlan credPlan = OdooSettingsRules.ResolveCredentials(
 						uiUser,
 						uiPass,
 						userDirty,
@@ -216,7 +227,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockViewModelBase
 					if( credPlan.ErrorMessage is not null )
 						return (false, string.Empty, CredentialPersistenceAction.None, (bool?)null, credPlan.ErrorMessage);
 
-					bool isChanged = OdooSettingsLogic.HasConnectionChanged(
+					bool isChanged = OdooSettingsRules.HasConnectionChanged(
 						defaults.OdooUrl,
 						url,
 						defaults.OdooDb,

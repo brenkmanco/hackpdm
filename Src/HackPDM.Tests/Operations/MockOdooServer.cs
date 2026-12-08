@@ -273,11 +273,11 @@ internal sealed class ScopedOdooEnvironment : IDisposable
 	private readonly int _prevId;
 	private readonly OdooLookupCache _prevLookups;
 	private readonly string _prevTempPath;
-	private DownloadResumeStore? _resumeStore;
+	private OpDownloadResume? _resumeStore;
 
 	public string Vault { get; }
 	public string TempDir { get; }
-	public DownloadResumeStore ResumeStore => _resumeStore ??= new DownloadResumeStore( Path.Combine( _root, "download-resume.json" ) );
+	public OpDownloadResume ResumeStore => _resumeStore ??= new OpDownloadResume( Path.Combine( _root, "download-resume.json" ) );
 
 	public ScopedOdooEnvironment( string? baseUrl = null )
 	{

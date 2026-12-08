@@ -56,7 +56,7 @@ internal static class ViewModelAutomation
 		{
 			foreach( FrameworkElement fe in TargetedViewContainers( root ) )
 			{
-				if( ViewModelDiscoveryPolicy.GetViewModelProperty( fe.GetType() ) is { } prop
+				if( ViewModelRules.GetViewModelProperty( fe.GetType() ) is { } prop
 					&& TryGet( () => prop.GetValue( fe ) ) is INotifyPropertyChanged vm )
 					Add( vm, fe.GetType().Name, windowId );
 			}
@@ -78,7 +78,7 @@ internal static class ViewModelAutomation
 			if( current is FrameworkElement fe )
 				yield return fe;
 
-			if( ViewModelDiscoveryPolicy.ShouldSkipSubtreeByTypeHierarchy( current.GetType() ) )
+			if( ViewModelRules.ShouldSkipSubtreeByTypeHierarchy( current.GetType() ) )
 				continue;
 
 			object? innerContent = current switch

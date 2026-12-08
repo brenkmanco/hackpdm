@@ -4,11 +4,12 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
 using HackPDM.Core.Automation;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
 using HackPDM.Shell;
 
 using Microsoft.UI.Dispatching;

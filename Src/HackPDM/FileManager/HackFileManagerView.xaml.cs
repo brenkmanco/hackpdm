@@ -6,11 +6,14 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
+using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Infrastructure;
 using HackPDM.Settings;
+using HackPDM.Storage;
+using HackPDM.Windowing;
 
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -40,11 +43,11 @@ public sealed partial class HackFileManagerView : Page
 	private readonly ObservableCollection<TreeData> _treeItems = [];
 	private readonly CancellationTokenSource _leaveCts = new();
 
-	private WorkspaceLayoutManager? _layoutManager;
-	private EntryListColumnManager? _columnManager;
-	private GroupedEntryListController? _groupedController;
-	private FolderChangeBadgeOverlay? _badgeOverlay;
-	private DirectoryTreeViewController? _treeController;
+	private LayoutController? _layoutController;
+	private ColumnController? _columnController;
+	private EntryListController? _entryListController;
+	private FolderBadgeController? _badgeController;
+	private TreeController? _treeController;
 	private PreviewPipController? _previewController;
 
 	private bool _loaded;
@@ -67,7 +70,7 @@ public sealed partial class HackFileManagerView : Page
 
 	public Task? TreeSelectionTask => _treeController?.TreeSelectionTask;
 
-	internal int BadgesShown => _badgeOverlay?.BadgesShown ?? 0;
+	internal int BadgesShown => _badgeController?.BadgesShown ?? 0;
 
 	public HackFileManagerView()
 	{
@@ -79,8 +82,8 @@ public sealed partial class HackFileManagerView : Page
 
 	internal Task SelectEntriesForAutomationAsync( IReadOnlyList<EntryRow> rows )
 	{
-		if( _groupedController is not null )
-			return _groupedController.SelectEntriesForAutomationAsync( rows );
+		if( _entryListController is not null )
+			return _entryListController.SelectEntriesForAutomationAsync( rows );
 
 		ViewModel.SelectedEntries = rows;
 		return ViewModel.ShowEntryDetailsAsync( rows.Count == 1 ? rows[ 0 ] : null );
@@ -116,7 +119,7 @@ public sealed partial class HackFileManagerView : Page
 		if( _left )
 			return;
 
-		_columnManager?.SaveColumnSettings();
+		_columnController?.SaveColumnSettings();
 		ViewModel.FlushPendingSettingsSave();
 		UIStorage.SaveSafe();
 		_left = true;
@@ -128,10 +131,10 @@ public sealed partial class HackFileManagerView : Page
 		if( VersionTabs is not null )
 			VersionTabs.SelectionChanged -= VersionTabs_SelectionChanged;
 
-		_columnManager?.Detach();
-		_badgeOverlay?.StopAll();
+		_columnController?.Detach();
+		_badgeController?.StopAll();
 		_treeController?.Dispose();
-		_groupedController?.Dispose();
+		_entryListController?.Dispose();
 		_previewController?.Dispose();
 
 		try { _leaveCts.Cancel(); }
@@ -184,7 +187,7 @@ public sealed partial class HackFileManagerView : Page
 		EnsureControllers();
 
 		// F9: apply column settings after construction and yield before heavy layout/tree steps
-		_columnManager!.Attach( OdooEntryList!, EntryGroupBy, GroupByToolbarFlyout, ViewModel.GroupByCommand );
+		_columnController!.Attach( OdooEntryList!, EntryGroupBy, GroupByToolbarFlyout, ViewModel.GroupByCommand );
 
 		// S3-19: restore detail tab BEFORE attaching VersionTabs.SelectionChanged
 		if( VersionTabs is { } versionTabs )
@@ -206,13 +209,13 @@ public sealed partial class HackFileManagerView : Page
 		if( !await YieldIfActiveAsync() )
 			return;
 
-		_groupedController!.Initialize();
-		_groupedController.OnGroupingChanged();
+		_entryListController!.Initialize();
+		_entryListController.OnGroupingChanged();
 
 		if( !await YieldIfActiveAsync() )
 			return;
 
-		_layoutManager!.ApplyWorkspaceLayout();
+		_layoutController!.ApplyWorkspaceLayout();
 
 		if( !await YieldIfActiveAsync() )
 			return;
@@ -252,8 +255,8 @@ public sealed partial class HackFileManagerView : Page
 
 	private void EnsureLayoutAndPreviewControllers()
 	{
-		_layoutManager ??= new WorkspaceLayoutManager(
-			new WorkspaceLayoutControls
+		_layoutController ??= new LayoutController(
+			new LayoutControls
 			{
 				WorkspaceGrid = WorkspaceGrid,
 				FoldersPaneCard = FoldersPaneCard,
@@ -290,9 +293,9 @@ public sealed partial class HackFileManagerView : Page
 		EnsureInspectorLoaded();
 		EnsureLayoutAndPreviewControllers();
 
-		_columnManager ??= new EntryListColumnManager( () => _left, ViewModel.ScheduleSettingsSave );
-		_badgeOverlay ??= new FolderChangeBadgeOverlay();
-		_groupedController ??= new GroupedEntryListController(
+		_columnController ??= new ColumnController( () => _left, ViewModel.ScheduleSettingsSave );
+		_badgeController ??= new FolderBadgeController();
+		_entryListController ??= new EntryListController(
 			ViewModel,
 			OdooEntryList,
 			GroupedEntryList,
@@ -300,9 +303,9 @@ public sealed partial class HackFileManagerView : Page
 			_leaveCts,
 			() => _left,
 			OpenSelectedEntries );
-		_treeController ??= new DirectoryTreeViewController(
+		_treeController ??= new TreeController(
 			ViewModel,
-			new DirectoryTreeControls
+			new TreeControls
 			{
 				Tree = OdooDirectoryTree,
 				FilterBox = FolderFilterBox,
@@ -318,8 +321,8 @@ public sealed partial class HackFileManagerView : Page
 				CurrentFolderOriginText = CurrentFolderOriginText,
 				BreadcrumbPath = BreadcrumbPath,
 			},
-			_groupedController,
-			_badgeOverlay,
+			_entryListController,
+			_badgeController,
 			_leaveCts,
 			() => _left,
 			() =>
@@ -351,18 +354,18 @@ public sealed partial class HackFileManagerView : Page
 		OdooDirectoryTree.LostFocus += ( _, _ ) => _treeController?.HandleLostFocus();
 		OdooDirectoryBreadcrumb.ItemClicked += OdooDirectoryBreadcrumb_ItemClicked;
 
-		OdooEntryList.SelectionChanged += ( _, _ ) => _groupedController?.HandleFlatSelectionChanged();
-		OdooEntryList.SelectionBatchCompleted += ( _, _ ) => _groupedController?.SyncEntryListSelection();
-		OdooEntryList.Sorting += ( _, e ) => _groupedController?.HandleSorting( e );
+		OdooEntryList.SelectionChanged += ( _, _ ) => _entryListController?.HandleFlatSelectionChanged();
+		OdooEntryList.SelectionBatchCompleted += ( _, _ ) => _entryListController?.SyncEntryListSelection();
+		OdooEntryList.Sorting += ( _, e ) => _entryListController?.HandleSorting( e );
 		OnRowDoubleTapped( OdooEntryList, OpenSelectedEntries );
 		OdooEntryList.ContainerContentChanging += EntryTable_ContainerContentChanging;
 		ListTabs.SelectionChanged += ListTabs_SelectionChanged;
 		EnsureChangesTabWired();
 
-		GroupedEntryList.SelectionChanged += ( _, e ) => _groupedController?.HandleGroupedSelectionChanged( e );
-		GroupedEntryList.ItemClick += ( _, e ) => _groupedController?.HandleGroupedItemClick( e, DispatcherQueue );
-		GroupedEntryList.DoubleTapped += ( _, e ) => _groupedController?.HandleGroupedDoubleTapped( e );
-		GroupedEntryList.RightTapped += ( _, e ) => _groupedController?.HandleGroupedRightTapped( e );
+		GroupedEntryList.SelectionChanged += ( _, e ) => _entryListController?.HandleGroupedSelectionChanged( e );
+		GroupedEntryList.ItemClick += ( _, e ) => _entryListController?.HandleGroupedItemClick( e, DispatcherQueue );
+		GroupedEntryList.DoubleTapped += ( _, e ) => _entryListController?.HandleGroupedDoubleTapped( e );
+		GroupedEntryList.RightTapped += ( _, e ) => _entryListController?.HandleGroupedRightTapped( e );
 
 		WireTableSelection( OdooHistory, () => _previewController?.SyncHistorySelection() );
 		OnRowDoubleTapped( OdooHistory, () => ExecuteIfAllowed( ViewModel.DownloadHistoryWithDependenciesCommand ) );
@@ -397,7 +400,7 @@ public sealed partial class HackFileManagerView : Page
 		}
 	}
 
-	internal void CaptureLayoutState() => _columnManager?.SaveColumnSettings();
+	internal void CaptureLayoutState() => _columnController?.SaveColumnSettings();
 
 	private void OnRefreshRequested( FileManagerRefresh what )
 	{
@@ -413,13 +416,13 @@ public sealed partial class HackFileManagerView : Page
 	private Task OnLocateRequestedAsync( IReadOnlyList<string> segmentsBelowRoot, string? fileName, bool notifyOnFailure )
 		=> _treeController?.OnLocateRequestedAsync( segmentsBelowRoot, fileName, notifyOnFailure ) ?? Task.CompletedTask;
 
-	private void OnGroupingChanged() => _groupedController?.OnGroupingChanged();
-	private void OnLiveBatchApplying( bool applying ) => _groupedController?.OnLiveBatchApplying( applying );
-	private void OnRowsReplaced( IReadOnlyDictionary<EntryRow, EntryRow?> replacements ) => _groupedController?.OnRowsReplaced( replacements );
+	private void OnGroupingChanged() => _entryListController?.OnGroupingChanged();
+	private void OnLiveBatchApplying( bool applying ) => _entryListController?.OnLiveBatchApplying( applying );
+	private void OnRowsReplaced( IReadOnlyDictionary<EntryRow, EntryRow?> replacements ) => _entryListController?.OnRowsReplaced( replacements );
 	private static void OnGraphRequested() => AppComposition.Navigation.NavigateTo( NavigatePageMenu.DependencyGraph );
 
 	private void OnFolderChanged( string treePath, LocalChangeKind kind )
-		=> _badgeOverlay?.ShowBadge( OdooDirectoryTree, treePath, kind, _left );
+		=> _badgeController?.ShowBadge( OdooDirectoryTree, treePath, kind, _left );
 
 	private void OnViewModelPropertyChanged( object? sender, PropertyChangedEventArgs e )
 	{
@@ -436,7 +439,7 @@ public sealed partial class HackFileManagerView : Page
 		await _treeController.ReloadEntriesAsync();
 		if( _left )
 			return;
-		if( _groupedController?.IsUsingGroupedList == true )
+		if( _entryListController?.IsUsingGroupedList == true )
 		{
 			if( GroupedEntryList.SelectedItems.FirstSelected<EntryRow>() is { } groupedEntry )
 				GroupedEntryList.ScrollIntoView( groupedEntry );
@@ -580,9 +583,9 @@ public sealed partial class HackFileManagerView : Page
 			_ = ViewModel.LoadSelectedDetailTabAsync( selected );
 	}
 
-	private void ExpandAllGroups_Click( object sender, RoutedEventArgs e ) => _groupedController?.ExpandAllGroups();
-	private void CollapseAllGroups_Click( object sender, RoutedEventArgs e ) => _groupedController?.CollapseAllGroups();
-	private void GroupedSortColumn_Click( object sender, RoutedEventArgs e ) => _groupedController?.HandleGroupedSortColumnClick( sender );
+	private void ExpandAllGroups_Click( object sender, RoutedEventArgs e ) => _entryListController?.ExpandAllGroups();
+	private void CollapseAllGroups_Click( object sender, RoutedEventArgs e ) => _entryListController?.CollapseAllGroups();
+	private void GroupedSortColumn_Click( object sender, RoutedEventArgs e ) => _entryListController?.HandleGroupedSortColumnClick( sender );
 
 	private void OnThemeChanged()
 	{
@@ -654,7 +657,7 @@ public sealed partial class HackFileManagerView : Page
 		{
 			RowSizing.SetBaseFontSize( item, Math.Clamp( UIStorage.ColumnsInfo.FontSize, 10, 14 ) );
 			if( item.Content is Panel panel )
-				_badgeOverlay?.RemoveBadges( panel );
+				_badgeController?.RemoveBadges( panel );
 		}
 	}
 
@@ -694,7 +697,7 @@ public sealed partial class HackFileManagerView : Page
 		if( entry is null )
 			return;
 		ListTabs.SelectedItem = RootEntryList;
-		_groupedController?.SelectEntryRows( new[] { entry }, focus: true, scroll: true );
+		_entryListController?.SelectEntryRows( new[] { entry }, focus: true, scroll: true );
 	}
 
 	private void HackFileManagerView_KeyDown( object sender, KeyRoutedEventArgs e )
@@ -743,43 +746,43 @@ public sealed partial class HackFileManagerView : Page
 		_previewController?.TogglePip();
 	}
 
-	private void FoldersSplitter_DragDelta( double delta ) => _layoutManager?.FoldersSplitter_DragDelta( delta );
-	private void InspectorSplitter_DragDelta( double delta ) => _layoutManager?.InspectorSplitter_DragDelta( delta );
-	private void DetailsPreviewSplitter_DragDelta( double delta ) => _layoutManager?.DetailsPreviewSplitter_DragDelta( delta );
-	private void OnSplitterDragCompleted() => _layoutManager?.OnSplitterDragCompleted();
+	private void FoldersSplitter_DragDelta( double delta ) => _layoutController?.FoldersSplitter_DragDelta( delta );
+	private void InspectorSplitter_DragDelta( double delta ) => _layoutController?.InspectorSplitter_DragDelta( delta );
+	private void DetailsPreviewSplitter_DragDelta( double delta ) => _layoutController?.DetailsPreviewSplitter_DragDelta( delta );
+	private void OnSplitterDragCompleted() => _layoutController?.OnSplitterDragCompleted();
 
-	private void ToggleFolderPane_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ShowFoldersPane = ToggleFolderPaneButton.IsChecked == true );
+	private void ToggleFolderPane_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.ShowFoldersPane = ToggleFolderPaneButton.IsChecked == true );
 	private void ApplyPreset_Click( object sender, RoutedEventArgs e )
 	{
 		if( sender is FrameworkElement { Tag: string name } && Enum.TryParse( name, out WorkspaceLayoutPreset preset ) )
-			_layoutManager?.UpdateLayout( l => l.ApplyPreset( preset ) );
+			_layoutController?.UpdateLayout( l => l.ApplyPreset( preset ) );
 	}
-	private void MenuTogglePane_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => (l.ShowFoldersPane, l.ShowDetailsPane, l.ShowPreviewPane) = (MenuShowFolders.IsChecked, MenuShowDetails.IsChecked, MenuShowPreview.IsChecked) );
-	private void DockFoldersLeft_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => (l.FoldersDock, l.ShowFoldersPane) = (FolderDockSide.Left, true) );
-	private void DockFoldersRight_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => (l.FoldersDock, l.ShowFoldersPane) = (FolderDockSide.Right, true) );
-	private void HideFoldersPane_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ShowFoldersPane = false );
-	private void ToggleInspectorDock_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.DetailsDock = l.DetailsDock == DetailsDockPosition.Bottom ? DetailsDockPosition.Right : DetailsDockPosition.Bottom );
-	private void DockInspectorBottom_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => (l.DetailsDock, l.ShowDetailsPane) = (DetailsDockPosition.Bottom, true) );
-	private void DockInspectorRight_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => (l.DetailsDock, l.ShowDetailsPane) = (DetailsDockPosition.Right, true) );
-	private void SwapPreviewPlacement_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.PreviewPlacement = l.PreviewPlacement == PreviewDockPlacement.AfterDetails ? PreviewDockPlacement.BeforeDetails : PreviewDockPlacement.AfterDetails );
-	private void HideDetailsPane_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ShowDetailsPane = false );
-	private void HidePreviewPane_Click( object sender, RoutedEventArgs e ) => _layoutManager?.UpdateLayout( l => l.ShowPreviewPane = false );
+	private void MenuTogglePane_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => (l.ShowFoldersPane, l.ShowDetailsPane, l.ShowPreviewPane) = (MenuShowFolders.IsChecked, MenuShowDetails.IsChecked, MenuShowPreview.IsChecked) );
+	private void DockFoldersLeft_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => (l.FoldersDock, l.ShowFoldersPane) = (FolderDockSide.Left, true) );
+	private void DockFoldersRight_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => (l.FoldersDock, l.ShowFoldersPane) = (FolderDockSide.Right, true) );
+	private void HideFoldersPane_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.ShowFoldersPane = false );
+	private void ToggleInspectorDock_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.DetailsDock = l.DetailsDock == DetailsDockPosition.Bottom ? DetailsDockPosition.Right : DetailsDockPosition.Bottom );
+	private void DockInspectorBottom_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => (l.DetailsDock, l.ShowDetailsPane) = (DetailsDockPosition.Bottom, true) );
+	private void DockInspectorRight_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => (l.DetailsDock, l.ShowDetailsPane) = (DetailsDockPosition.Right, true) );
+	private void SwapPreviewPlacement_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.PreviewPlacement = l.PreviewPlacement == PreviewDockPlacement.AfterDetails ? PreviewDockPlacement.BeforeDetails : PreviewDockPlacement.AfterDetails );
+	private void HideDetailsPane_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.ShowDetailsPane = false );
+	private void HidePreviewPane_Click( object sender, RoutedEventArgs e ) => _layoutController?.UpdateLayout( l => l.ShowPreviewPane = false );
 
 	private void PaneGrip_PointerPressed( object sender, PointerRoutedEventArgs e )
 	{
 		if( sender is FrameworkElement { Tag: string paneTag } grip )
-			_layoutManager?.StartPaneDrag( paneTag, grip, e );
+			_layoutController?.StartPaneDrag( paneTag, grip, e );
 	}
-	private void PaneGrip_PointerMoved( object sender, PointerRoutedEventArgs e ) => _layoutManager?.OnPointerMoved( e );
-	private void PaneGrip_PointerCaptureLost( object sender, PointerRoutedEventArgs e ) => _layoutManager?.OnPointerCaptureLost();
-	private void PaneGrip_PointerReleased( object sender, PointerRoutedEventArgs e ) => _layoutManager?.OnPointerReleased( sender );
+	private void PaneGrip_PointerMoved( object sender, PointerRoutedEventArgs e ) => _layoutController?.OnPointerMoved( e );
+	private void PaneGrip_PointerCaptureLost( object sender, PointerRoutedEventArgs e ) => _layoutController?.OnPointerCaptureLost();
+	private void PaneGrip_PointerReleased( object sender, PointerRoutedEventArgs e ) => _layoutController?.OnPointerReleased( sender );
 
 	#region Accessors used by the smoke tests
 
 	public TreeView GetOdooDirectoryTree() => OdooDirectoryTree;
-	internal void ApplyLayoutPresetForTest( WorkspaceLayoutPreset preset ) => _layoutManager?.ApplyPresetForTest( preset );
+	internal void ApplyLayoutPresetForTest( WorkspaceLayoutPreset preset ) => _layoutController?.ApplyPresetForTest( preset );
 	public TableView GetOdooEntryList() => OdooEntryList;
-	internal void SelectEntriesForTest( params EntryRow[] rows ) => _groupedController?.SelectEntryRows( rows );
+	internal void SelectEntriesForTest( params EntryRow[] rows ) => _entryListController?.SelectEntryRows( rows );
 	internal void ShowTopTab( bool changes ) => ListTabs.SelectedItem = changes ? ChangesTab : RootEntryList;
 	internal TabViewItem HistoryTabItem
 	{

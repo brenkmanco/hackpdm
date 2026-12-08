@@ -13,32 +13,43 @@ namespace HackPDM.Core.SolidWorks;
 /// </summary>
 public sealed partial class SwFileReader : ISwDocumentReader
 {
-	private static SwStreamStore? OpenStore( string fileName, bool noInterrupt )
-	{
-		if( !SwDocumentTypes.IsSolidWorks( fileName ) )
-			return null;
-		try
-		{
-			SwStreamStore store = SwStreamStore.Open( fileName );
-			if( store.Format == SwStreamStore.ContainerFormat.Unknown )
-				throw new InvalidDataException( $"not a recognised SolidWorks file format: {fileName}" );
-			return store;
-		}
-		catch( Exception e ) when( noInterrupt && e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentOutOfRangeException )
-		{
-			return null;
-		}
-	}
+	private static ReadOnlySpan<byte> PngSignature => [ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A ];
 
-	#region References
+	/// <summary>One custom property read from a SolidWorks file.</summary>
+	/// <param name="Configuration">The configuration name, or "" for a file-level property.</param>
+	/// <param name="Name">The property name.</param>
+	/// <param name="Type">"text", "number", "date", "yesno", or "" when the type isn't recognised.</param>
+	/// <param name="Value">The value: string, decimal, DateTime or bool to match <paramref name="Type"/>; the raw text or value otherwise.</param>
+	public readonly record struct SwProperty( string Configuration, string Name, string Type, object Value );
 
 	/// <summary>Lists the direct file references of a SolidWorks document (excluding virtual components and self).</summary>
 	public List<string[]>? GetDependencies( string fileName, bool deep = false, bool noInterrupt = false )
+		=> OpenStore( fileName, noInterrupt ) is { } store
+			? [ .. GetReferences( store, Path.GetFileName( fileName ) ).Select( static path => new[] { SwReferenceResolver.FileName( path ), path } ) ]
+			: null;
+
+	/// <summary>Reads file-level and per-configuration custom properties straight from the file.</summary>
+	public List<Tuple<string, string, string, object>>? GetProperties( string fileName )
 	{
-		if( OpenStore( fileName, noInterrupt ) is not { } store )
+		if( OpenStore( fileName, noInterrupt: false ) is not { } store )
 			return null;
-		return [ .. GetReferences( store, Path.GetFileName( fileName ) ).Select( path => new[] { SwReferenceResolver.FileName( path ), path } ) ];
+		List<SwProperty> props = ReadProperties( store );
+		List<Tuple<string, string, string, object>> result = new( props.Count );
+		for( int i = 0; i < props.Count; i++ )
+		{
+			SwProperty p = props[ i ];
+			result.Add( Tuple.Create( p.Configuration, p.Name, p.Type, p.Value ) );
+		}
+		return result;
 	}
+
+	/// <summary>Reads the preview image saved in a SolidWorks file.</summary>
+	public byte[]? GetPreviewPng( string fileName )
+		=> OpenStore( fileName, noInterrupt: true ) is { } store ? GetPreviewPng( store ) : null;
+
+	/// <summary>Gets the "PreviewPNG" stream when it starts with the PNG signature.</summary>
+	public static byte[]? GetPreviewPng( SwStreamStore store )
+		=> store.Get( "PreviewPNG" ) is { } png && png.AsSpan().StartsWith( PngSignature ) ? png : null;
 
 	/// <summary>Extracts referenced document paths in stored order, skipping duplicates, virtual components, and self.</summary>
 	public static List<string> GetReferences( SwStreamStore store, string? ownFileName = null )
@@ -89,95 +100,6 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		return paths;
 	}
 
-	private const string Utf16CodeUnit = @"(?:[\x20-\x7E\xA0-\xFF]\x00|[\x00-\xFF][\x01-\xFD]|[\x00-\xFE]\xFE|[\x00-\xFD]\xFF)";
-	private const string SwUtf16Ext = @"\.\x00[sS]\x00[lL]\x00[dD]\x00(?:[pP]\x00[rR]\x00[tT]|[aA]\x00[sS]\x00[mM]|[dD]\x00[rR]\x00[wW])\x00";
-	private const string WindowsRootPrefix = @"(?:[A-Za-z]\x00:\x00[\\/]\x00|\\\x00\\\x00)";
-	private const string MfcUnicodePrefix = @"(?<=\xFF\xFE\xFF[\x01-\xFE])";
-	private const string AsciiUtf16Unit = @"[\x20-\x7E\xA0-\xFF]\x00";
-
-	[GeneratedRegex(
-		WindowsRootPrefix + Utf16CodeUnit + @"*?" + SwUtf16Ext +
-		@"|" + MfcUnicodePrefix + Utf16CodeUnit + @"+?" + SwUtf16Ext +
-		@"|" + AsciiUtf16Unit + @"+?" + SwUtf16Ext )]
-	private static partial Regex Utf16PathPattern();
-
-	[GeneratedRegex(
-		WindowsRootPrefix + Utf16CodeUnit + @"*?" + SwUtf16Ext +
-		@"|(?<=\x00\x00|\A)" + Utf16CodeUnit + @"+?" + SwUtf16Ext +
-		@"|" + AsciiUtf16Unit + @"+?" + SwUtf16Ext )]
-	private static partial Regex Utf16NullDelimitedPathPattern();
-
-	private static IEnumerable<string> Utf16Paths( byte[] stream, bool allowNullDelimitedUnicode )
-	{
-		// match on the bytes as Latin-1 so each byte is one char; decode UTF-16 directly from stream
-		string bytes = Encoding.Latin1.GetString( stream );
-		Regex pattern = allowNullDelimitedUnicode ? Utf16NullDelimitedPathPattern() : Utf16PathPattern();
-		foreach( Match m in pattern.Matches( bytes ) )
-			yield return Encoding.Unicode.GetString( stream, m.Index, m.Length );
-	}
-
-	private static XDocument? ParseXml( string? xml )
-	{
-		if( xml is null )
-			return null;
-		try { return XDocument.Parse( xml ); }
-		catch( System.Xml.XmlException ) { return null; }
-	}
-
-	private static IEnumerable<string> TreePaths( XDocument doc )
-	{
-		foreach( XElement file in doc.Descendants().Where( static e => e.Name.LocalName == "swFile" ) )
-		{
-			if( file.Attribute( "swPath" )?.Value is { Length: > 0 } path )
-				yield return path;
-		}
-	}
-
-	#endregion
-
-	#region Preview
-
-	private static ReadOnlySpan<byte> PngSignature => [ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A ];
-
-	/// <summary>Reads the preview image saved in a SolidWorks file.</summary>
-	public byte[]? GetPreviewPng( string fileName )
-		=> OpenStore( fileName, noInterrupt: true ) is { } store ? GetPreviewPng( store ) : null;
-
-	/// <summary>Gets the "PreviewPNG" stream when it starts with the PNG signature.</summary>
-	public static byte[]? GetPreviewPng( SwStreamStore store )
-		=> store.Get( "PreviewPNG" ) is { } png && png.AsSpan().StartsWith( PngSignature ) ? png : null;
-
-	#endregion
-	#region Properties
-
-	/// <summary>Reads file-level and per-configuration custom properties straight from the file.</summary>
-	public List<Tuple<string, string, string, object>>? GetProperties( string fileName )
-	{
-		if( OpenStore( fileName, noInterrupt: false ) is not { } store )
-			return null;
-		List<SwProperty> props = ReadProperties( store );
-		List<Tuple<string, string, string, object>> result = new( props.Count );
-		for( int i = 0; i < props.Count; i++ )
-		{
-			SwProperty p = props[ i ];
-			result.Add( Tuple.Create( p.Configuration, p.Name, p.Type, p.Value ) );
-		}
-		return result;
-	}
-
-	/// <summary>One custom property read from a SolidWorks file.</summary>
-	/// <param name="Configuration">The configuration name, or "" for a file-level property.</param>
-	/// <param name="Name">The property name.</param>
-	/// <param name="Type">"text", "number", "date", "yesno", or "" when the type isn't recognised.</param>
-	/// <param name="Value">The value: string, decimal, DateTime or bool to match <paramref name="Type"/>; the raw text or value otherwise.</param>
-	public readonly record struct SwProperty( string Configuration, string Name, string Type, object Value );
-
-	[GeneratedRegex( @"^docProps/Config-(\d+)-Properties\.xml$" )]
-	private static partial Regex ConfigXmlStream();
-
-	[GeneratedRegex( @"^Config-(\d+)-Properties$" )]
-	private static partial Regex ConfigOleStream();
-
 	/// <summary>Reads file-level custom properties followed by each configuration's in index order.</summary>
 	public static List<SwProperty> ReadProperties( SwStreamStore store )
 	{
@@ -185,9 +107,9 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 		// file level: 2015+ XML, else the OLE user-defined property set
 		if( store.GetText( "docProps/custom.xml" ) is { } customXml )
-			result.AddRange( FromXml( customXml, "" ) );
+			result.AddRange( MapXmlProperties( customXml, "" ) );
 		else if( store.Get( "\u0005DocumentSummaryInformation" ) is { } summary )
-			result.AddRange( FromPropertySet( summary, "" ) );
+			result.AddRange( MapOleProperties( summary, "" ) );
 
 		// configurations: "docProps/Config-N-Properties.xml" (2015+) or "Config-N-Properties" (OLE)
 		SortedDictionary<int, (string Name, bool Xml)> configStreams = [];
@@ -208,11 +130,11 @@ public sealed partial class SwFileReader : ISwDocumentReader
 			if( xml )
 			{
 				if( store.GetText( stream ) is { } text )
-					result.AddRange( FromXml( text, config ) );
+					result.AddRange( MapXmlProperties( text, config ) );
 			}
 			else if( store.Get( stream ) is { } bytes )
 			{
-				result.AddRange( FromPropertySet( bytes, config ) );
+				result.AddRange( MapOleProperties( bytes, config ) );
 			}
 		}
 		return result;
@@ -236,6 +158,25 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		return result;
 	}
 
+	// Open & read helpers
+
+	private static SwStreamStore? OpenStore( string fileName, bool noInterrupt )
+	{
+		if( !SwDocumentTypes.IsSolidWorks( fileName ) )
+			return null;
+		try
+		{
+			SwStreamStore store = SwStreamStore.Open( fileName );
+			if( store.Format == SwStreamStore.ContainerFormat.Unknown )
+				throw new InvalidDataException( $"not a recognised SolidWorks file format: {fileName}" );
+			return store;
+		}
+		catch( Exception e ) when( noInterrupt && e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentOutOfRangeException )
+		{
+			return null;
+		}
+	}
+
 	private static string? CutListName( SwStreamStore store, int index )
 		=> ParseXml( store.GetText( $"docProps/Config-{index}-Cutlist-Properties.xml" ) )?.Descendants()
 			.FirstOrDefault( static e => e.Name.LocalName == "Configuration" )?.Attribute( "Name" )?.Value is { Length: > 0 } n
@@ -248,7 +189,35 @@ public sealed partial class SwFileReader : ISwDocumentReader
 			.Select( static e => e.Elements().FirstOrDefault()?.Value )
 			.FirstOrDefault( static v => !string.IsNullOrEmpty( v ) );
 
-	private static IEnumerable<SwProperty> FromXml( string xml, string configuration )
+	private static IEnumerable<string> Utf16Paths( byte[] stream, bool allowNullDelimitedUnicode )
+	{
+		// match on the bytes as Latin-1 so each byte is one char; decode UTF-16 directly from stream
+		string bytes = Encoding.Latin1.GetString( stream );
+		Regex pattern = allowNullDelimitedUnicode ? Utf16NullDelimitedPathPattern() : Utf16PathPattern();
+		foreach( Match m in pattern.Matches( bytes ) )
+			yield return Encoding.Unicode.GetString( stream, m.Index, m.Length );
+	}
+
+	private static IEnumerable<string> TreePaths( XDocument doc )
+	{
+		foreach( XElement file in doc.Descendants().Where( static e => e.Name.LocalName == "swFile" ) )
+		{
+			if( file.Attribute( "swPath" )?.Value is { Length: > 0 } path )
+				yield return path;
+		}
+	}
+
+	private static XDocument? ParseXml( string? xml )
+	{
+		if( xml is null )
+			return null;
+		try { return XDocument.Parse( xml ); }
+		catch( System.Xml.XmlException ) { return null; }
+	}
+
+	// Pure mapping helpers
+
+	private static IEnumerable<SwProperty> MapXmlProperties( string xml, string configuration )
 	{
 		if( ParseXml( xml ) is not { } doc )
 			yield break;
@@ -266,12 +235,12 @@ public sealed partial class SwFileReader : ISwDocumentReader
 			XElement? value = evaluated ?? raw;
 			if( value is null )
 				continue;
-			(string type, object converted) = Convert( value.Name.LocalName, value.Value );
+			(string type, object converted) = MapXmlValue( value.Name.LocalName, value.Value );
 			yield return new( configuration, name, type, converted );
 		}
 	}
 
-	private static IEnumerable<SwProperty> FromPropertySet( byte[] stream, string configuration )
+	private static IEnumerable<SwProperty> MapOleProperties( byte[] stream, string configuration )
 	{
 		foreach( (string name, ushort varType, object? value) in OlePropertySet.ReadUserDefined( stream ) )
 		{
@@ -292,9 +261,23 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		}
 	}
 
+	private static (string Type, object Value) MapXmlValue( string vt, string text ) => vt switch
+	{
+		"lpstr" or "lpwstr" or "bstr" => ( "text", text ),
+		"bool" => ( "yesno", text.Trim().ToLowerInvariant() is "yes" or "true" or "1" or "-1" ),
+		"filetime" or "date" => DateTime.TryParse( text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime date )
+			? ( "date", date )
+			: ( "", text ),
+		"i1" or "i2" or "i4" or "i8" or "ui1" or "ui2" or "ui4" or "ui8" or "int" or "uint" or "r4" or "r8" or "decimal" or "cy"
+			=> decimal.TryParse( text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal number )
+				? ( "number", number )
+				: ( "", text ),
+		_ => ( "", text ),
+	};
+
 	private static bool TryToDecimal( object value, out decimal result )
 	{
-		if( value is double d && !double.IsFinite( d ) || value is float f && !float.IsFinite( f ) )
+		if( ( value is double d && !double.IsFinite( d ) ) || ( value is float f && !float.IsFinite( f ) ) )
 		{
 			result = 0;
 			return false;
@@ -311,26 +294,27 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		}
 	}
 
-	private static (string Type, object Value) Convert( string vt, string text )
-	{
-		switch( vt )
-		{
-			case "lpstr" or "lpwstr" or "bstr":
-				return ( "text", text );
-			case "bool":
-				return ( "yesno", text.Trim().ToLowerInvariant() is "yes" or "true" or "1" or "-1" );
-			case "filetime" or "date":
-				return DateTime.TryParse( text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime date )
-					? ( "date", date )
-					: ( "", text );
-			case "i1" or "i2" or "i4" or "i8" or "ui1" or "ui2" or "ui4" or "ui8" or "int" or "uint" or "r4" or "r8" or "decimal" or "cy":
-				return decimal.TryParse( text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal number )
-					? ( "number", number )
-					: ( "", text );
-			default:
-				return ( "", text );
-		}
-	}
+	private const string Utf16CodeUnit = @"(?:[\x20-\x7E\xA0-\xFF]\x00|[\x00-\xFF][\x01-\xFD]|[\x00-\xFE]\xFE|[\x00-\xFD]\xFF)";
+	private const string SwUtf16Ext = @"\.\x00[sS]\x00[lL]\x00[dD]\x00(?:[pP]\x00[rR]\x00[tT]|[aA]\x00[sS]\x00[mM]|[dD]\x00[rR]\x00[wW])\x00";
+	private const string WindowsRootPrefix = @"(?:[A-Za-z]\x00:\x00[\\/]\x00|\\\x00\\\x00)";
+	private const string MfcUnicodePrefix = @"(?<=\xFF\xFE\xFF[\x01-\xFE])";
+	private const string AsciiUtf16Unit = @"[\x20-\x7E\xA0-\xFF]\x00";
 
-	#endregion
+	[GeneratedRegex(
+		WindowsRootPrefix + Utf16CodeUnit + @"*?" + SwUtf16Ext +
+		@"|" + MfcUnicodePrefix + Utf16CodeUnit + @"+?" + SwUtf16Ext +
+		@"|" + AsciiUtf16Unit + @"+?" + SwUtf16Ext )]
+	private static partial Regex Utf16PathPattern();
+
+	[GeneratedRegex(
+		WindowsRootPrefix + Utf16CodeUnit + @"*?" + SwUtf16Ext +
+		@"|(?<=\x00\x00|\A)" + Utf16CodeUnit + @"+?" + SwUtf16Ext +
+		@"|" + AsciiUtf16Unit + @"+?" + SwUtf16Ext )]
+	private static partial Regex Utf16NullDelimitedPathPattern();
+
+	[GeneratedRegex( @"^docProps/Config-(\d+)-Properties\.xml$" )]
+	private static partial Regex ConfigXmlStream();
+
+	[GeneratedRegex( @"^Config-(\d+)-Properties$" )]
+	private static partial Regex ConfigOleStream();
 }

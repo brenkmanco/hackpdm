@@ -120,7 +120,7 @@ public class CoreAutomationCommandsTests
 		public Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan ) => Task.CompletedTask;
 	}
 
-	private sealed class FakeEntryListService : IEntryListService
+	private sealed class FakeEntryListService : IQueryEntryList
 	{
 		public Task<EntryListResult> LoadAsync( int? directoryId, string? treePath, bool includeDeleted, bool filterUnknownTypes, CancellationToken token )
 			=> Task.FromResult( new EntryListResult( [], 0, 0, 0 ) );

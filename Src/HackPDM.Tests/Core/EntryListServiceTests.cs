@@ -22,7 +22,7 @@ public class EntryListServiceTests
 		File.WriteAllText( Path.Combine( sub, "part.txt" ), "abc" );
 		File.WriteAllText( Path.Combine( sub, ".hidden.txt" ), "hidden" );
 
-		EntryListService service = new();
+		QueryEntryList service = new();
 		EntryListResult result = await service.LoadAsync(
 			directoryId: null,
 			treePath: @"root\LocalFolder",
@@ -49,7 +49,7 @@ public class EntryListServiceTests
 		using CancellationTokenSource cts = new();
 		await cts.CancelAsync();
 
-		EntryListService service = new();
+		QueryEntryList service = new();
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () =>
 			service.LoadAsync( null, @"root", false, false, null, cts.Token ) );
 	}

@@ -36,29 +36,29 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 		string dotEscapeTemp = Path.Combine( _tempRoot, "other", "..", "vault", "sub" );
 
 		// Equal paths
-		var (_, _, eqErrors) = HackSettingsLogic.ValidateFolders( vault, vault );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, eqErrors );
+		var (_, _, eqErrors) = HackSettingsRules.ValidateFolders( vault, vault );
+		Assert.Contains( HackSettingsRules.OverlapErrorMessage, eqErrors );
 
 		// Trailing separator equal
-		var (_, _, trailErrors) = HackSettingsLogic.ValidateFolders( vault, vaultTrailing );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, trailErrors );
+		var (_, _, trailErrors) = HackSettingsRules.ValidateFolders( vault, vaultTrailing );
+		Assert.Contains( HackSettingsRules.OverlapErrorMessage, trailErrors );
 
 		// Temp inside PWA
-		var (_, _, insideErrors) = HackSettingsLogic.ValidateFolders( vault, nestedTemp );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, insideErrors );
+		var (_, _, insideErrors) = HackSettingsRules.ValidateFolders( vault, nestedTemp );
+		Assert.Contains( HackSettingsRules.OverlapErrorMessage, insideErrors );
 
 		// PWA inside Temp (Temp is parent of PWA)
-		var (_, _, parentErrors) = HackSettingsLogic.ValidateFolders( vault, parentTemp );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, parentErrors );
+		var (_, _, parentErrors) = HackSettingsRules.ValidateFolders( vault, parentTemp );
+		Assert.Contains( HackSettingsRules.OverlapErrorMessage, parentErrors );
 
 		// Relative dot segments resolving inside PWA
-		var (_, _, dotErrors) = HackSettingsLogic.ValidateFolders( vault, dotEscapeTemp );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, dotErrors );
+		var (_, _, dotErrors) = HackSettingsRules.ValidateFolders( vault, dotEscapeTemp );
+		Assert.Contains( HackSettingsRules.OverlapErrorMessage, dotErrors );
 
 		// Root directory as Temp or PWA overlaps with anything under root
 		string root = Path.GetPathRoot( _tempRoot )!;
-		var (_, _, rootErrors) = HackSettingsLogic.ValidateFolders( vault, root );
-		Assert.Contains( HackSettingsLogic.OverlapErrorMessage, rootErrors );
+		var (_, _, rootErrors) = HackSettingsRules.ValidateFolders( vault, root );
+		Assert.Contains( HackSettingsRules.OverlapErrorMessage, rootErrors );
 	}
 
 	[Fact]
@@ -67,17 +67,17 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 		string vault = Path.Combine( _tempRoot, "vault" );
 		string sibling = Path.Combine( _tempRoot, "vault2" );
 
-		var (_, _, errors) = HackSettingsLogic.ValidateFolders( vault, sibling );
+		var (_, _, errors) = HackSettingsRules.ValidateFolders( vault, sibling );
 		Assert.Empty( errors );
 	}
 
 	[Fact]
 	public void ValidateFolders_RejectsRelativeOrEmptyPaths()
 	{
-		var (_, _, relErrors) = HackSettingsLogic.ValidateFolders( "relative/vault", Path.Combine( _tempRoot, "temp" ) );
+		var (_, _, relErrors) = HackSettingsRules.ValidateFolders( "relative/vault", Path.Combine( _tempRoot, "temp" ) );
 		Assert.Contains( "invalid pwa directory path", relErrors );
 
-		var (_, _, emptyErrors) = HackSettingsLogic.ValidateFolders( Path.Combine( _tempRoot, "vault" ), "   " );
+		var (_, _, emptyErrors) = HackSettingsRules.ValidateFolders( Path.Combine( _tempRoot, "vault" ), "   " );
 		Assert.Contains( "invalid temporary directory path", emptyErrors );
 	}
 
@@ -88,10 +88,10 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 		string withTrailing = baseDir + Path.DirectorySeparatorChar;
 		string differentCase = Path.Combine( _tempRoot, "myvault" );
 
-		Assert.False( HackSettingsLogic.HasVaultPathChanged( baseDir, withTrailing ) );
-		Assert.True( HackSettingsLogic.HasVaultPathChanged( "", baseDir ) );
+		Assert.False( HackSettingsRules.HasVaultPathChanged( baseDir, withTrailing ) );
+		Assert.True( HackSettingsRules.HasVaultPathChanged( "", baseDir ) );
 
-		bool caseChanged = HackSettingsLogic.HasVaultPathChanged( baseDir, differentCase );
+		bool caseChanged = HackSettingsRules.HasVaultPathChanged( baseDir, differentCase );
 		if( OperatingSystem.IsWindows() )
 			Assert.False( caseChanged );
 		else
@@ -115,8 +115,8 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 			return;
 		}
 
-		Assert.True( HackSettingsLogic.ArePathsOverlapping( realVault, linkTemp ) );
-		Assert.True( HackSettingsLogic.ArePathsOverlapping( realVault, Path.Combine( linkTemp, "sub" ) ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkTemp ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, Path.Combine( linkTemp, "sub" ) ) );
 	}
 
 	[Fact]
@@ -143,9 +143,9 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 			string linkedVault = Path.Combine( linkParent, "vault" );
 			string linkedMissingChild = Path.Combine( linkedVault, "sub2" );
 
-			Assert.True( HackSettingsLogic.ArePathsOverlapping( realVault, linkedVault ) );
-			Assert.True( HackSettingsLogic.ArePathsOverlapping( realVault, linkedMissingChild ) );
-			Assert.True( HackSettingsLogic.ArePathsOverlapping( linkedVault, realVault ) );
+			Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkedVault ) );
+			Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkedMissingChild ) );
+			Assert.True( HackSettingsRules.ArePathsOverlapping( linkedVault, realVault ) );
 		}
 		finally
 		{

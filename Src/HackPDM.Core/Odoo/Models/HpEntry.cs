@@ -43,7 +43,7 @@ public sealed class HpEntry : HpRecord<HpEntry>, IOdooModel<HpEntry>
 
 	public string? windows_complete_name
 	{
-		get => _windowsCompleteName ??= LocalFile is { } local ? CommitOperations.ServerWindowsName( local ) : null;
+		get => _windowsCompleteName ??= LocalFile is { } local ? PwaPaths.ServerWindowsName( local ) : null;
 		set => _windowsCompleteName = value;
 	}
 

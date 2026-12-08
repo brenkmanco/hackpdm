@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 
 using HackPDM.Core.Configuration;
@@ -7,10 +8,103 @@ using HackPDM.Core.Services;
 
 namespace HackPDM.Core.Pdm;
 
-/// <summary>Single-version downloads, previews, local lookup, and file moves.</summary>
+internal sealed class DeltaProgressCoalescer( Action<int, int>? target, int itemThreshold = 16, long intervalMs = 80 )
+{
+	private readonly Lock _gate = new();
+	private int _processed;
+	private int _skipped;
+	private long _lastFlushTick = Environment.TickCount64;
+
+	public void Report( int processed, int skipped = 0 )
+	{
+		if( target is null || ( processed == 0 && skipped == 0 ) )
+			return;
+		int flushProcessed = 0;
+		int flushSkipped = 0;
+		lock( _gate )
+		{
+			_processed += processed;
+			_skipped += skipped;
+			if( _processed + _skipped >= itemThreshold || Environment.TickCount64 - _lastFlushTick >= intervalMs )
+				DrainLocked( out flushProcessed, out flushSkipped );
+		}
+		EmitIfNonZero( flushProcessed, flushSkipped );
+	}
+
+	public void Flush()
+	{
+		if( target is null )
+			return;
+		int flushProcessed;
+		int flushSkipped;
+		lock( _gate )
+			DrainLocked( out flushProcessed, out flushSkipped );
+		EmitIfNonZero( flushProcessed, flushSkipped );
+	}
+
+	private void DrainLocked( out int processed, out int skipped )
+	{
+		processed = _processed;
+		skipped = _skipped;
+		_processed = 0;
+		_skipped = 0;
+		_lastFlushTick = Environment.TickCount64;
+	}
+
+	private void EmitIfNonZero( int processed, int skipped )
+	{
+		if( processed != 0 || skipped != 0 )
+			target!( processed, skipped );
+	}
+}
+
+/// <summary>Single-version downloads, previews, local lookup, and shared transfer/checkout primitives.</summary>
 public static class VersionFileService
 {
 	private const string FileContents = nameof( HpVersion.file_contents );
+	private const int VaultChecksumLookupChunkSize = 500;
+	private const int VaultChecksumLookupTimeoutMs = 60_000;
+	private const int UnCheckoutBatchSize = 500;
+	private static readonly string[] ContentFields =
+	[
+		nameof( HpVersion.file_contents ),
+		nameof( HpVersion.dir_id ),
+		nameof( HpVersion.name ),
+		nameof( HpVersion.checksum ),
+		nameof( HpVersion.file_modify_stamp ),
+		nameof( HpVersion.file_size ),
+		nameof( HpVersion.checkout_user ),
+		nameof( HpVersion.windows_complete_name ),
+	];
+	private static readonly string[] LargeFileFields = [ .. ContentFields.Where( f => f != nameof( HpVersion.file_contents ) ) ];
+	private static readonly string[] VersionChecksumFields =
+	[
+		nameof( HpVersion.id ),
+		nameof( HpVersion.name ),
+		nameof( HpVersion.checksum ),
+		nameof( HpVersion.file_size ),
+		nameof( HpVersion.windows_complete_name ),
+		nameof( HpVersion.file_modify_stamp ),
+		nameof( HpVersion.checkout_user ),
+	];
+	private static readonly Dictionary<string, object?> ClearCheckoutValues = new()
+	{
+		[ nameof( HpEntry.checkout_user ) ] = null,
+		[ nameof( HpEntry.checkout_date ) ] = null,
+		[ nameof( HpEntry.checkout_node ) ] = null,
+		[ nameof( HpEntry.is_checked_out ) ] = false,
+	};
+
+	internal static bool IsEmptyInlineVersion( HpVersion version )
+		=> version.file_size == 0 && ( string.IsNullOrEmpty( version.checksum ) || version.checksum == "False" );
+
+	internal static string? ExpectedChecksum( HpVersion version )
+		=> IsEmptyInlineVersion( version )
+			? Checksums.EmptySha1
+			: ( !string.IsNullOrEmpty( version.checksum ) && version.checksum != "False" ? version.checksum : null );
+
+	internal static string DisplayPath( HpVersion version )
+		=> Path.Combine( version.WinPathway ?? "", version.name ?? $"version {version.id}" );
 
 	public static async Task<byte[]?> DownloadContentsAsync( this HpVersion version, CancellationToken token = default )
 	{
@@ -64,7 +158,7 @@ public static class VersionFileService
 
 		if( decodedBytes is null )
 			return null;
-		if( DownloadOperations.ExpectedChecksum( version ) is { } expected )
+		if( ExpectedChecksum( version ) is { } expected )
 		{
 			string actual = Checksums.OfBytes( decodedBytes );
 			if( !string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase ) )
@@ -175,7 +269,7 @@ public static class VersionFileService
 
 					if( File.Exists( localPath ) )
 					{
-						string? expectedChecksum = DownloadOperations.ExpectedChecksum( version );
+						string? expectedChecksum = ExpectedChecksum( version );
 						string? localChecksum = Checksums.OfFile( localPath );
 						if( expectedChecksum is { Length: > 0 } && string.Equals( localChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) )
 						{
@@ -218,7 +312,7 @@ public static class VersionFileService
 				try
 				{
 					using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-					known = await DownloadOperations.FetchVaultChecksumsForPathsAsync(
+					known = await FetchVaultChecksumsForPathsAsync(
 						conflictList.Select( static c => ( c.Version, c.LocalChecksum, c.Version.windows_complete_name ?? PwaPaths.ToServerName( c.LocalPath ) ) ).ToList(),
 						token,
 						log ).ConfigureAwait( false );
@@ -266,21 +360,33 @@ public static class VersionFileService
 				int concurrency = Math.Clamp( OdooDefaults.Instance?.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 1, 4 );
 				if( remoteReady.Count > 0 )
 				{
-					DownloadOperations.DownloadSummary summary = new();
-					await DownloadOperations.DownloadAdaptiveAsync(
+					HashSet<int> failedIdSet = [];
+					Lock failedGate = new();
+					await DownloadAdaptiveCoreAsync(
 						remoteReady,
 						token,
-						summary,
-						maxBatchCount: Math.Clamp( OdooDefaults.Instance?.DownloadBatchSize ?? OdooLookupCache.DefaultBatchSize, 1, AdaptiveTransferController.MaxAdaptiveBatchCount ),
+						onSucceeded: ( ver, bytes ) =>
+						{
+							if( ver.id is int id and > 0 )
+								onVersionCompleted?.Invoke( id, bytes );
+						},
+						onFailed: ( ver, _ ) =>
+						{
+							if( ver.id is int id and > 0 )
+							{
+								lock( failedGate )
+									failedIdSet.Add( id );
+							}
+						},
+						maxBatchCount: Math.Clamp( OdooDefaults.Instance?.DownloadBatchSize ?? OdooLookupCache.DefaultBatchSize, 1, TransferThrottle.MaxAdaptiveBatchCount ),
 						maxConcurrency: concurrency,
+						maxAttempts: ContentTransfer.MaxAttempts,
 						log: log,
 						onProgress: onProgress,
 						onBytesDownloaded: onBytesDownloaded,
-						pause: pause,
-						onVersionCompleted: onVersionCompleted ).ConfigureAwait( false );
-					if( !summary.FailedIds.IsEmpty )
+						pause: pause ).ConfigureAwait( false );
+					if( failedIdSet.Count > 0 )
 					{
-						HashSet<int> failedIdSet = [ .. summary.FailedIds ];
 						for( int i = 0; i < remoteReady.Count; i++ )
 						{
 							if( remoteReady[ i ].id is int id && failedIdSet.Contains( id ) )
@@ -333,5 +439,459 @@ public static class VersionFileService
 		hack.SetModifiedDate( version.file_modify_stamp ?? default );
 		hack.FileSize = version.file_size;
 		return hack;
+	}
+
+	internal static async Task<HashSet<string>> FetchVaultChecksumsForPathsAsync(
+		List<(HpVersion Version, string LocalChecksum, string? ServerPath)> candidates,
+		CancellationToken cToken,
+		Action<StatusMessage, string>? log )
+	{
+		HashSet<string> known = new( StringComparer.OrdinalIgnoreCase );
+		string[] paths = [ .. candidates.Select( c => c.ServerPath ).OfType<string>().Distinct( StringComparer.OrdinalIgnoreCase ) ];
+		if( paths.Length == 0 )
+			return known;
+
+		HpVersion[][] pages = await OdooRpc.FetchChunksAsync(
+			paths,
+			VaultChecksumLookupChunkSize,
+			pause: null,
+			async ( chunk, ct ) =>
+			{
+				Result<HpVersion[]> versions = await Repository<HpVersion>.SearchReadAsync(
+					OdooDomain.Where( $"{nameof( HpVersion.entry_id )}.{nameof( HpEntry.windows_complete_name )}", Operators.In, chunk ),
+					FieldSelection.Only( nameof( HpVersion.checksum ), nameof( HpVersion.windows_complete_name ), nameof( HpVersion.file_size ) ),
+					timeoutMs: VaultChecksumLookupTimeoutMs,
+					token: ct ).ConfigureAwait( false );
+				if( !versions.Ok || versions.Value is null )
+				{
+					string reason = versions.Error ?? "no data returned";
+					log?.Invoke( StatusMessage.ERROR, $"Could not verify vault version history for {chunk.Count} local file(s): {reason}" );
+					throw new OdooException( $"Could not verify vault version history: {reason}" );
+				}
+				return versions.Value;
+			},
+			cToken ).ConfigureAwait( false );
+
+		for( int p = 0; p < pages.Length; p++ )
+		{
+			foreach( HpVersion v in pages[ p ] )
+			{
+				if( v.windows_complete_name is not { Length: > 0 } path )
+					continue;
+				if( v.checksum is { Length: > 0 } checksum )
+					known.Add( $"{path}\0{checksum}" );
+				else if( v.file_size == 0 )
+					known.Add( $"{path}\0{Checksums.EmptySha1}" );
+			}
+		}
+		return known;
+	}
+
+	internal static async Task DownloadAdaptiveCoreAsync(
+		IReadOnlyList<HpVersion> versions,
+		CancellationToken cToken,
+		Action<HpVersion, long>? onSucceeded = null,
+		Action<HpVersion, string>? onFailed = null,
+		int maxBatchCount = TransferThrottle.MaxAdaptiveBatchCount,
+		int maxConcurrency = 2,
+		int maxAttempts = 3,
+		Action<StatusMessage, string>? log = null,
+		Action<int, int>? onProgress = null,
+		Action<long>? onBytesDownloaded = null,
+		TransferThrottle? controller = null,
+		OperationPauseController? pause = null )
+	{
+		if( versions.Count == 0 )
+			return;
+
+		controller ??= new TransferThrottle( maxBatchCount );
+		InterleavedDownloadQueue queue = new( versions );
+		DeltaProgressCoalescer progress = new( onProgress );
+
+		int effectiveConcurrency = TransferThrottle.EffectiveConcurrency( maxConcurrency );
+		if( effectiveConcurrency < Math.Max( 1, maxConcurrency ) )
+			log?.Invoke( StatusMessage.INFO, $"Memory pressure detected; throttling concurrent downloads from {maxConcurrency} to {effectiveConcurrency}." );
+
+		long lastLogTick = 0;
+		using SemaphoreSlim highMemoryGate = new( 1, 1 );
+		int workerCount = Math.Min( effectiveConcurrency, versions.Count );
+		Task[] workers = new Task[ workerCount ];
+		for( int i = 0; i < workerCount; i++ )
+		{
+			workers[ i ] = Task.Run( async () =>
+			{
+				while( true )
+				{
+					await OperationPauseController.WaitIfPausedAsync( pause, cToken ).ConfigureAwait( false );
+					if( !queue.TryDequeue( controller, out List<HpVersion> batch, out _ ) )
+						break;
+
+					cToken.ThrowIfCancellationRequested();
+					bool serialized = false;
+					if( TransferThrottle.IsMemoryPressureHigh() )
+					{
+						await highMemoryGate.WaitAsync( cToken ).ConfigureAwait( false );
+						serialized = true;
+					}
+					try
+					{
+						if( log is not null )
+						{
+							long now = Environment.TickCount64;
+							if( versions.Count <= 20 || now - Volatile.Read( ref lastLogTick ) >= 100 )
+							{
+								Volatile.Write( ref lastLogTick, now );
+								string msg = batch.Count == 1
+									? $"Downloading {DisplayPath( batch[ 0 ] )}"
+									: $"Downloading batch of {batch.Count} file(s)...";
+								log( StatusMessage.PROCESSING, msg );
+							}
+						}
+						await DownloadAndWriteBatchAsync( batch, cToken, maxAttempts, log, progress, onBytesDownloaded, controller, pause, onSucceeded, onFailed ).ConfigureAwait( false );
+					}
+					finally
+					{
+						if( serialized )
+							highMemoryGate.Release();
+					}
+				}
+			}, cToken );
+		}
+
+		try
+		{
+			await Task.WhenAll( workers ).ConfigureAwait( false );
+		}
+		finally
+		{
+			progress.Flush();
+		}
+	}
+
+	private static async Task DownloadAndWriteBatchAsync(
+		List<HpVersion> versions,
+		CancellationToken cToken,
+		int maxAttempts,
+		Action<StatusMessage, string>? log,
+		DeltaProgressCoalescer progress,
+		Action<long>? onBytesDownloaded,
+		TransferThrottle? controller,
+		OperationPauseController? pause,
+		Action<HpVersion, long>? onSucceeded,
+		Action<HpVersion, string>? onFailed )
+	{
+		Dictionary<int, HpVersion> pending = new( versions.Count );
+		for( int i = 0; i < versions.Count; i++ )
+		{
+			HpVersion v = versions[ i ];
+			if( v.id is int id and > 0 )
+				pending.TryAdd( id, v );
+		}
+		Dictionary<int, string> lastError = [];
+
+		List<HpVersion>? largeVersions = null;
+		foreach( HpVersion v in pending.Values )
+		{
+			if( ContentTransfer.IsLarge( v.file_size ) )
+				( largeVersions ??= [] ).Add( v );
+		}
+		if( largeVersions is not null )
+		{
+			foreach( HpVersion large in largeVersions )
+			{
+				await OperationPauseController.WaitIfPausedAsync( pause, cToken ).ConfigureAwait( false );
+				cToken.ThrowIfCancellationRequested();
+				pending.Remove( large.id!.Value );
+				if( await DownloadLargeAsync( large, cToken, onBytesDownloaded, controller, pause ).ConfigureAwait( false ) is { } error )
+				{
+					Fail( large, error );
+				}
+				else
+				{
+					onSucceeded?.Invoke( large, large.file_size ?? 0 );
+					progress.Report( 1, 0 );
+				}
+			}
+		}
+
+		for( int attempt = 1; attempt <= maxAttempts && pending.Count > 0; attempt++ )
+		{
+			cToken.ThrowIfCancellationRequested();
+			if( attempt > 1 )
+				log?.Invoke( StatusMessage.INFO, $"Retrying {pending.Count} file(s) individually (attempt {attempt} of {maxAttempts})" );
+
+			List<List<HpVersion>> groups = attempt == 1
+				? [ [ .. pending.Values ] ]
+				: [ .. pending.Values.Select( static v => new List<HpVersion> { v } ) ];
+
+			foreach( List<HpVersion> group in groups )
+			{
+				await OperationPauseController.WaitIfPausedAsync( pause, cToken ).ConfigureAwait( false );
+				cToken.ThrowIfCancellationRequested();
+
+				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
+				long bytes = 0;
+				for( int i = 0; i < group.Count; i++ )
+					bytes += group[ i ].file_size ?? 0;
+				int timeout = ContentTransfer.TimeoutMs( bytes, attempt );
+
+				long rpcStart = Stopwatch.GetTimestamp();
+				Result<HpVersion[]> read = await Repository<HpVersion>.ReadAsync(
+					group.Ids(),
+					FieldSelection.Only( ContentFields ),
+					timeout,
+					token: cToken ).ConfigureAwait( false );
+				TimeSpan rpcElapsed = Stopwatch.GetElapsedTime( rpcStart );
+				string rpcError = read.Error ?? "no data returned";
+				HpVersion[] readRecords = read.ValueOr( [] );
+				Dictionary<int, HpVersion> byId = new( readRecords.Length );
+				long receivedBatchBytes = 0;
+				int receivedBatchFiles = 0;
+				for( int i = 0; i < readRecords.Length; i++ )
+				{
+					HpVersion rec = readRecords[ i ];
+					if( rec?.id is int recId and > 0 )
+					{
+						byId[ recId ] = rec;
+						receivedBatchFiles++;
+						receivedBatchBytes += rec.file_contents?.Length ?? Math.Max( 0, rec.file_size ?? 0 );
+					}
+				}
+				if( read.Ok && receivedBatchFiles > 0 )
+					controller?.RecordRpcSample( receivedBatchBytes, receivedBatchFiles, rpcElapsed );
+
+				foreach( HpVersion requested in group )
+				{
+					int id = requested.id!.Value;
+					if( !byId.Remove( id, out HpVersion? got )
+						|| ( got.file_contents is not { Length: > 0 } && ( got.file_size ?? requested.file_size ) is not 0 ) )
+					{
+						lastError[ id ] = !read.Ok
+							? $"{rpcError} ({ByteSize.Format( bytes )} request, {timeout / 1000}s timeout)"
+							: "contents missing from the server response";
+						continue;
+					}
+
+					long downloadedSize = got.file_contents?.Length ?? ( got.file_size ?? 0 );
+					if( downloadedSize > 0 )
+						onBytesDownloaded?.Invoke( downloadedSize );
+
+					string? expectedChecksum = ExpectedChecksum( got ) ?? ExpectedChecksum( requested );
+					if( expectedChecksum is not null )
+					{
+						string actualChecksum = Checksums.OfBytes( got.file_contents ?? [] );
+						if( !string.Equals( actualChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) )
+						{
+							got.file_contents = null;
+							lastError[ id ] = "the downloaded file does not match the vault's checksum";
+							continue;
+						}
+					}
+
+					got.name ??= requested.name;
+					got.WinPathway ??= requested.WinPathway;
+					got.windows_complete_name ??= requested.windows_complete_name;
+					got.IsEntryCheckedOutToCurrentUser ??= requested.IsEntryCheckedOutToCurrentUser;
+					bool safePath = got.windows_complete_name is not { Length: > 0 } wcn || PwaPaths.ToAbsolute( wcn ) is not null;
+					bool wroteOk = safePath && await LocalFileWriter.WriteAsync( got.ToHackFile() ).ConfigureAwait( false );
+					got.file_contents = null;
+
+					if( !wroteOk )
+					{
+						pending.Remove( id );
+						Fail( requested, "could not write the file locally" );
+						continue;
+					}
+
+					pending.Remove( id );
+					onSucceeded?.Invoke( requested, downloadedSize );
+					progress.Report( 1, 0 );
+				}
+			}
+		}
+
+		foreach( HpVersion version in pending.Values )
+			Fail( version, lastError.GetValueOrDefault( version.id ?? 0, "unknown error" ) );
+
+		void Fail( HpVersion version, string reason )
+		{
+			onFailed?.Invoke( version, reason );
+			log?.Invoke( StatusMessage.ERROR, $"Failed to download {DisplayPath( version )} after {maxAttempts} attempt(s): {reason}" );
+			progress.Report( 1, 0 );
+		}
+	}
+
+	private static async Task<string?> DownloadLargeAsync(
+		HpVersion requested,
+		CancellationToken cToken,
+		Action<long>? onBytesDownloaded,
+		TransferThrottle? controller,
+		OperationPauseController? pause )
+	{
+		Result<HpVersion[]> read;
+		using( OperationPauseController.EnterScope( pause ) )
+		{
+			read = await Repository<HpVersion>.ReadAsync(
+				[ requested.id!.Value ],
+				FieldSelection.Only( LargeFileFields ),
+				OdooRpc.LongTimeout,
+				token: cToken ).ConfigureAwait( false );
+		}
+		if( read.Value is not [ { } version, .. ] )
+			return read.Error ?? "the version could not be read";
+		version.IsEntryCheckedOutToCurrentUser ??= requested.IsEntryCheckedOutToCurrentUser;
+		if( version.windows_complete_name is { Length: > 0 } wcn && PwaPaths.ToAbsolute( wcn ) is null )
+			return "the version path is invalid or points outside the vault";
+		Result<string> temp = await ContentTransfer.DownloadToTempFileAsync( version, cToken, onBytesDownloaded, controller, pause ).ConfigureAwait( false );
+		if( !temp.Ok )
+			return temp.Error;
+		using( OperationPauseController.EnterScope( pause ) )
+		{
+			if( await LocalFileWriter.WriteFromFileAsync( version.ToHackFile( contentsInFile: true ), temp.Value! ).ConfigureAwait( false ) )
+				return null;
+		}
+		AtomicFileStore.TryDelete( temp.Value );
+		return "could not write the file locally";
+	}
+
+	internal static async Task<(int ReleasedCount, int KeptModifiedCount)> ReleaseCheckoutsAsync(
+		HpEntry[] entries,
+		int currentUserId,
+		Action<StatusMessage, string>? log = null,
+		Action<int, int>? progress = null,
+		bool verifyLocalChanges = true,
+		bool revertLocalChanges = false,
+		CancellationToken token = default )
+	{
+		List<HpEntry> eligible = [ .. entries.Where( entry => entry.CanUnCheckOut( currentUserId ) ) ];
+		log?.Invoke( StatusMessage.INFO, $"{eligible.Count} uncheck outs" );
+		if( eligible.Count == 0 )
+			return ( 0, 0 );
+
+		Dictionary<int, HpVersion> latestVersionsById = ( verifyLocalChanges || revertLocalChanges )
+			? await FetchLatestVersionsForExistingLocalsAsync( eligible, token ).ConfigureAwait( false )
+			: [];
+
+		int releasedCount = 0;
+		int keptModifiedCount = 0;
+		int processed = 0;
+		for( int offset = 0; offset < eligible.Count; offset += UnCheckoutBatchSize )
+		{
+			token.ThrowIfCancellationRequested();
+			HpEntry[] chunk = OdooRpc.SliceChunk( eligible, offset, UnCheckoutBatchSize );
+			List<HpEntry> valid = new( chunk.Length );
+			List<int> ids = new( chunk.Length );
+			for( int i = 0; i < chunk.Length; i++ )
+			{
+				HpEntry entry = chunk[ i ];
+				if( entry.id is int id and not 0 )
+				{
+					valid.Add( entry );
+					ids.Add( id );
+				}
+			}
+
+			if( ids.Count > 0 )
+			{
+				log?.Invoke( StatusMessage.PROCESSING, $"Unchecking out {ids.Count} entry(ies)..." );
+				Result<bool> written = await OdooRpc.WriteAsync( HpEntry.ModelName, ids, ClearCheckoutValues, OdooRpc.BulkTimeout, token ).ConfigureAwait( false );
+				bool ok = written.ValueOr( false );
+				foreach( HpEntry entry in valid )
+				{
+					entry.LastError = written.Error;
+					if( ok )
+					{
+						releasedCount++;
+						entry.checkout_user = null;
+						entry.checkout_date = null;
+						entry.checkout_node = null;
+						entry.is_checked_out = false;
+
+						if( await HandlePostUnCheckoutLocalFileAsync( entry, latestVersionsById, revertLocalChanges, log, token ).ConfigureAwait( false ) )
+							keptModifiedCount++;
+					}
+					else
+					{
+						log?.Invoke( StatusMessage.ERROR, $"Could not undo the check out of {entry.name}: {written.Error ?? "refused by the server"}" );
+					}
+				}
+			}
+
+			processed += chunk.Length;
+			progress?.Invoke( processed, eligible.Count );
+		}
+
+		return ( releasedCount, keptModifiedCount );
+	}
+
+	internal static async Task<Dictionary<int, HpVersion>> FetchLatestVersionsForExistingLocalsAsync( IReadOnlyList<HpEntry> entries, CancellationToken token )
+	{
+		Dictionary<int, HpVersion> map = [];
+		List<int> versionIds = [];
+		HashSet<int> seenIds = [];
+		for( int i = 0; i < entries.Count; i++ )
+		{
+			HpEntry entry = entries[ i ];
+			if( entry.latest_version_id?.id is not int vid || vid <= 0 || !seenIds.Add( vid ) )
+				continue;
+			string? localPath = string.IsNullOrEmpty( entry.windows_complete_name ) ? null : PwaPaths.ToAbsolute( entry.windows_complete_name );
+			if( localPath is not null && File.Exists( localPath ) )
+				versionIds.Add( vid );
+		}
+		if( versionIds.Count == 0 )
+			return map;
+
+		HpVersion[]?[] pages = await OdooRpc.FetchChunksAsync(
+			versionIds,
+			UnCheckoutBatchSize,
+			pause: null,
+			async ( chunk, ct ) => await HpVersion.GetRecordsByIdsAsync( chunk, includedFields: VersionChecksumFields, token: ct ).ConfigureAwait( false ),
+			token ).ConfigureAwait( false );
+		foreach( HpVersion v in OdooRpc.Flatten( pages ) )
+		{
+			if( v.id is int vid and > 0 )
+				map[ vid ] = v;
+		}
+		return map;
+	}
+
+	private static async Task<bool> HandlePostUnCheckoutLocalFileAsync(
+		HpEntry entry,
+		Dictionary<int, HpVersion> latestVersionsById,
+		bool revertLocalChanges,
+		Action<StatusMessage, string>? log,
+		CancellationToken token )
+	{
+		string? localPath = string.IsNullOrEmpty( entry.windows_complete_name ) ? null : PwaPaths.ToAbsolute( entry.windows_complete_name );
+		if( localPath is null || !File.Exists( localPath ) )
+			return false;
+
+		if( entry.latest_version_id?.id is int vid
+			&& latestVersionsById.TryGetValue( vid, out HpVersion? latestVer )
+			&& ExpectedChecksum( latestVer ) is { } expectedChecksum )
+		{
+			string? localChecksum = Checksums.OfFile( localPath );
+			if( localChecksum is not null && !string.Equals( localChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) )
+			{
+				if( revertLocalChanges )
+				{
+					latestVer.IsEntryCheckedOutToCurrentUser = false;
+					if( await latestVer.DownloadFileAsync( token ).ConfigureAwait( false ) )
+					{
+						FileOps.SetReadOnly( localPath, true );
+						return false;
+					}
+				}
+
+				FileOps.SetReadOnly( localPath, false );
+				log?.Invoke( StatusMessage.WARNING, revertLocalChanges
+					? $"Kept uncommitted local changes to {entry.name} writable after failing to revert."
+					: $"Kept uncommitted local changes to {entry.name} writable after releasing checkout." );
+				return true;
+			}
+		}
+
+		FileOps.SetReadOnly( localPath, true );
+		return false;
 	}
 }

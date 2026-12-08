@@ -18,7 +18,7 @@ public sealed class AdaptiveTransferTests
 	[Fact]
 	public void Controller_StartsAtAtMost50FilesAnd5MiB()
 	{
-		AdaptiveTransferController controller = new(
+		TransferThrottle controller = new(
 			maxBatchCount: 100,
 			effectiveRamBatchBytes: () => 16 * MiB );
 
@@ -30,7 +30,7 @@ public sealed class AdaptiveTransferTests
 	[Fact]
 	public void Controller_ScalesUpOnFastRpcs_AndCapsChunksAtServerLimit()
 	{
-		AdaptiveTransferController controller = new(
+		TransferThrottle controller = new(
 			maxBatchCount: 50,
 			effectiveRamBatchBytes: () => 16 * MiB );
 
@@ -39,7 +39,7 @@ public sealed class AdaptiveTransferTests
 			controller.RecordRpcSample( 5 * MiB, fileCount: 3, TimeSpan.FromMilliseconds( 250 ) );
 
 		Assert.Equal( 16 * MiB, controller.CurrentBatchBytes );
-		Assert.Equal( AdaptiveTransferController.MaxServerChunkBytes, controller.GetChunkBytes() );
+		Assert.Equal( TransferThrottle.MaxServerChunkBytes, controller.GetChunkBytes() );
 		// Explicit lower chunk limit (e.g. test override) is always respected.
 		Assert.Equal( 100 * 1024, controller.GetChunkBytes( explicitChunkLimit: 100 * 1024 ) );
 	}
@@ -47,7 +47,7 @@ public sealed class AdaptiveTransferTests
 	[Fact]
 	public void Controller_ScalesDownBothBatchesAndChunksOnSlowRpcs()
 	{
-		AdaptiveTransferController controller = new(
+		TransferThrottle controller = new(
 			maxBatchCount: 50,
 			effectiveRamBatchBytes: () => 16 * MiB );
 
@@ -62,7 +62,7 @@ public sealed class AdaptiveTransferTests
 	[Fact]
 	public void Controller_SmallFileCountBoundSlowdown_ReducesBatchCountWithoutPoisoningChunkSize()
 	{
-		AdaptiveTransferController controller = new(
+		TransferThrottle controller = new(
 			maxBatchCount: 50,
 			effectiveRamBatchBytes: () => 16 * MiB );
 
@@ -82,7 +82,7 @@ public sealed class AdaptiveTransferTests
 	public void Controller_RespectsLiveRamPressureCeiling()
 	{
 		long simulatedRamCap = 16 * MiB;
-		AdaptiveTransferController controller = new(
+		TransferThrottle controller = new(
 			maxBatchCount: 50,
 			effectiveRamBatchBytes: () => simulatedRamCap );
 
@@ -111,7 +111,7 @@ public sealed class AdaptiveTransferTests
 			Version( 8, 50 * KiB ), // small inline
 		];
 
-		AdaptiveTransferController controller = new( maxBatchCount: 50, effectiveRamBatchBytes: () => 16 * MiB );
+		TransferThrottle controller = new( maxBatchCount: 50, effectiveRamBatchBytes: () => 16 * MiB );
 		InterleavedDownloadQueue queue = new( versions );
 
 		// Slot 0: largest >4 MiB file alone

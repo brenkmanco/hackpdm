@@ -3,17 +3,21 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
+using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
 using HackPDM.FileManager;
+using HackPDM.Infrastructure;
 using HackPDM.Login;
 using HackPDM.Search;
 using HackPDM.Settings;
 using HackPDM.Shell;
 using HackPDM.Status;
+using HackPDM.Storage;
 using HackPDM.Themes;
 
 using Microsoft.UI.Dispatching;
@@ -46,7 +50,7 @@ public static class AppComposition
 		}
 	}
 	public static IEntryFileService EntryFiles => field ??= new EntryFileService( OperationLock );
-	public static IEntryDetailsService EntryDetails => field ??= new EntryDetailsService( OperationLock );
+	public static IQueryEntryDetails EntryDetails => field ??= new QueryEntryDetails( OperationLock );
 	public static LoginSession Session => field ??= CreateSession();
 	public static FileManagerState FileManagerState => field ??= new();
 	public static LocalFileWatcher LocalFiles
@@ -68,7 +72,7 @@ public static class AppComposition
 	}
 
 	public static SearchOdooViewModel SearchOdoo => field ??= new(
-		new EntrySearchService(),
+		new QuerySearch(),
 		Workflow,
 		EntryFiles,
 		Dialogs,
@@ -129,8 +133,8 @@ public static class AppComposition
 		EntryDetails,
 		Dialogs,
 		Reporter,
-		new DirectoryTreeService(),
-		new EntryListService(),
+		new QueryTree(),
+		new QueryEntryList(),
 		LocalFiles,
 		FilePickers );
 
@@ -199,7 +203,7 @@ public static class AppComposition
 				if( _workflow is { } wf )
 					wf.ClearResumableDownload();
 				else
-					DownloadResumeStore.Default.Clear();
+					OpDownloadResume.Default.Clear();
 			},
 			() => _workflow is { } wf ? wf.GetResumableDownload() : PdmWorkflowService.GetStoredResumableDownload(),
 			OperationLock );

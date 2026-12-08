@@ -1,4 +1,4 @@
-using HackPDM.Common;
+using HackPDM.Windowing;
 
 namespace HackPDM.Tests.Client;
 
@@ -22,7 +22,7 @@ public sealed class M3_1WindowPresetTests
 			IsMaximized = true,
 		};
 
-		ResolvedPresetSpec spec = WindowPresetPolicy.BuildPreset( WindowPresetKeys.ProfileManager, saved, fallback, isWindows: false );
+		ResolvedPresetSpec spec = WindowPresetRules.BuildPreset( WindowPresetKeys.ProfileManager, saved, fallback, isWindows: false );
 
 		Assert.Equal( "Custom Title", spec.Title );
 		Assert.False( spec.HasSavedSize );
@@ -45,10 +45,10 @@ public sealed class M3_1WindowPresetTests
 		};
 
 		// Drawer grew window from 1000x600 to 1120x720 (programmatic size)
-		bool matchesProgrammatic = WindowPresetPolicy.MatchesProgrammaticSize( ( 1120, 720 ), 1120, 720 );
+		bool matchesProgrammatic = WindowPresetRules.MatchesProgrammaticSize( ( 1120, 720 ), 1120, 720 );
 		Assert.True( matchesProgrammatic );
 
-		WindowPresetPolicy.ApplyCapturedBounds(
+		WindowPresetRules.ApplyCapturedBounds(
 			cfg,
 			WindowPresetKeys.ProfileManager,
 			posX: 120,
@@ -76,7 +76,7 @@ public sealed class M3_1WindowPresetTests
 			HasSavedSize = false,
 		};
 
-		WindowPresetPolicy.ApplyCapturedBounds(
+		WindowPresetRules.ApplyCapturedBounds(
 			cfg,
 			WindowPresetKeys.ProfileManager,
 			posX: 80,
@@ -103,7 +103,7 @@ public sealed class M3_1WindowPresetTests
 			HasSavedSize = false,
 		};
 
-		WindowPresetPolicy.ApplyCapturedBounds(
+		WindowPresetRules.ApplyCapturedBounds(
 			cfg,
 			WindowPresetKeys.ProfileManager,
 			posX: 25,
@@ -124,7 +124,7 @@ public sealed class M3_1WindowPresetTests
 	[Fact]
 	public void ClampToWorkArea_ClampsOversizedBoundsIntoDisplayWorkArea()
 	{
-		ResolvedWindowBounds clamped = WindowPresetPolicy.ClampToWorkArea(
+		ResolvedWindowBounds clamped = WindowPresetRules.ClampToWorkArea(
 			currentX: 100,
 			currentY: 100,
 			desiredX: 1800,
@@ -146,15 +146,15 @@ public sealed class M3_1WindowPresetTests
 	[Fact]
 	public void MinimumDimensionsFor_ReflectsPlatformForStatusMinimal()
 	{
-		Assert.Equal( ( 560, 140 ), WindowPresetPolicy.MinimumDimensionsFor( WindowPresetKeys.StatusDialogViewMinimal, isWindows: true ) );
-		Assert.Equal( ( 560, 320 ), WindowPresetPolicy.MinimumDimensionsFor( WindowPresetKeys.StatusDialogViewMinimal, isWindows: false ) );
+		Assert.Equal( ( 560, 140 ), WindowPresetRules.MinimumDimensionsFor( WindowPresetKeys.StatusDialogViewMinimal, isWindows: true ) );
+		Assert.Equal( ( 560, 320 ), WindowPresetRules.MinimumDimensionsFor( WindowPresetKeys.StatusDialogViewMinimal, isWindows: false ) );
 	}
 
 	[Fact]
 	public void DipAndPhysicalConversions_ScaleCorrectly()
 	{
-		int physical = WindowPresetPolicy.DipToPhysical( 500, 1.5 );
+		int physical = WindowPresetRules.DipToPhysical( 500, 1.5 );
 		Assert.Equal( 750, physical );
-		Assert.Equal( 500, WindowPresetPolicy.PhysicalToDip( physical, 1.5 ) );
+		Assert.Equal( 500, WindowPresetRules.PhysicalToDip( physical, 1.5 ) );
 	}
 }

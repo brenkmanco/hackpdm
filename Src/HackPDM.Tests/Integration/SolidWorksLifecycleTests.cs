@@ -25,7 +25,7 @@ public sealed class SolidWorksLifecycleTests : LiveVaultTests, IAsyncLifetime
 	private readonly ITestOutputHelper _output;
 	private readonly string _root = Path.Combine( Path.GetTempPath(), $"hackpdm-sw-{Guid.NewGuid():N}" );
 	private readonly string _folder = $"SW{Guid.NewGuid():N}"[ ..14 ];
-	private readonly EntryListService _list = new();
+	private readonly QueryEntryList _list = new();
 	private readonly StringBuilder _steps = new();
 	private int _me;
 

@@ -93,6 +93,59 @@ internal static class GraphCoordinateAssigner
 		return y;
 	}
 
+	/// <summary>
+	/// Sweeps inward toward the roots and centers multi-branch real hubs between their extremal neighbors,
+	/// strictly clamped inside neighbor separation bounds so zero overlaps are guaranteed.
+	/// </summary>
+	private static void CenterHubsSafely(
+		List<int>[] columns,
+		double[] y,
+		List<bool> isDummy,
+		List<List<int>> leftAdj,
+		List<List<int>> rightAdj,
+		GraphDirection direction,
+		int rootLocalCol,
+		Func<int, int, double> sep )
+	{
+		if( columns.Length <= 1 )
+			return;
+
+		void CenterColumn( int c, bool useRight, bool useLeft )
+		{
+			List<int> col = columns[ c ];
+			for( int i = 0; i < col.Count; i++ )
+			{
+				int v = col[ i ];
+				if( isDummy[ v ] )
+					continue;
+
+				double? rightMid = useRight && rightAdj[ v ].Count > 0 ? ExtremalMidpoint( rightAdj[ v ], y ) : null;
+				double? leftMid = useLeft && leftAdj[ v ].Count > 0 ? ExtremalMidpoint( leftAdj[ v ], y ) : null;
+				if( ( rightMid ?? leftMid ) is not { } fallback )
+					continue;
+				double target = rightMid is { } rm && leftMid is { } lm ? ( rm + lm ) / 2.0 : fallback;
+
+				double lo = i > 0 ? y[ col[ i - 1 ] ] + sep( col[ i - 1 ], v ) : double.NegativeInfinity;
+				double hi = i + 1 < col.Count ? y[ col[ i + 1 ] ] - sep( v, col[ i + 1 ] ) : double.PositiveInfinity;
+				if( lo <= hi )
+					y[ v ] = Math.Clamp( target, lo, hi );
+			}
+		}
+
+		// Sweep inward from outer columns toward the root column, then center the root column once
+		int mid = direction switch
+		{
+			GraphDirection.Parents => columns.Length - 1,
+			GraphDirection.Children => 0,
+			_ => Math.Clamp( rootLocalCol, 0, columns.Length - 1 ),
+		};
+		for( int c = columns.Length - 2; c > mid; c-- )
+			CenterColumn( c, useRight: true, useLeft: false );
+		for( int c = 1; c < mid; c++ )
+			CenterColumn( c, useRight: false, useLeft: true );
+		CenterColumn( mid, useRight: mid + 1 < columns.Length, useLeft: mid > 0 );
+	}
+
 	private static HashSet<(int Left, int Right)> MarkType1Conflicts(
 		List<int>[] columns,
 		List<bool> isDummy,
@@ -365,59 +418,6 @@ internal static class GraphCoordinateAssigner
 			}
 		}
 		return order;
-	}
-
-	/// <summary>
-	/// Sweeps inward toward the roots and centers multi-branch real hubs between their extremal neighbors,
-	/// strictly clamped inside neighbor separation bounds so zero overlaps are guaranteed.
-	/// </summary>
-	private static void CenterHubsSafely(
-		List<int>[] columns,
-		double[] y,
-		List<bool> isDummy,
-		List<List<int>> leftAdj,
-		List<List<int>> rightAdj,
-		GraphDirection direction,
-		int rootLocalCol,
-		Func<int, int, double> sep )
-	{
-		if( columns.Length <= 1 )
-			return;
-
-		void CenterColumn( int c, bool useRight, bool useLeft )
-		{
-			List<int> col = columns[ c ];
-			for( int i = 0; i < col.Count; i++ )
-			{
-				int v = col[ i ];
-				if( isDummy[ v ] )
-					continue;
-
-				double? rightMid = useRight && rightAdj[ v ].Count > 0 ? ExtremalMidpoint( rightAdj[ v ], y ) : null;
-				double? leftMid = useLeft && leftAdj[ v ].Count > 0 ? ExtremalMidpoint( leftAdj[ v ], y ) : null;
-				if( ( rightMid ?? leftMid ) is not { } fallback )
-					continue;
-				double target = rightMid is { } rm && leftMid is { } lm ? ( rm + lm ) / 2.0 : fallback;
-
-				double lo = i > 0 ? y[ col[ i - 1 ] ] + sep( col[ i - 1 ], v ) : double.NegativeInfinity;
-				double hi = i + 1 < col.Count ? y[ col[ i + 1 ] ] - sep( v, col[ i + 1 ] ) : double.PositiveInfinity;
-				if( lo <= hi )
-					y[ v ] = Math.Clamp( target, lo, hi );
-			}
-		}
-
-		// Sweep inward from outer columns toward the root column, then center the root column once
-		int mid = direction switch
-		{
-			GraphDirection.Parents => columns.Length - 1,
-			GraphDirection.Children => 0,
-			_ => Math.Clamp( rootLocalCol, 0, columns.Length - 1 ),
-		};
-		for( int c = columns.Length - 2; c > mid; c-- )
-			CenterColumn( c, useRight: true, useLeft: false );
-		for( int c = 1; c < mid; c++ )
-			CenterColumn( c, useRight: false, useLeft: true );
-		CenterColumn( mid, useRight: mid + 1 < columns.Length, useLeft: mid > 0 );
 	}
 
 	private static double ExtremalMidpoint( List<int> neighbors, double[] y )

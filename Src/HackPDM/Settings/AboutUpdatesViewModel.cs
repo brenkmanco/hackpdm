@@ -4,15 +4,15 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Infrastructure;
 using HackPDM.Login;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -20,7 +20,7 @@ namespace HackPDM.Settings;
 
 /// <summary>View model for <see cref="AboutUpdatesView"/>: version metadata, update checks/install, and diagnostics links.</summary>
 [Bindable]
-public sealed partial class AboutUpdatesViewModel : OperationLockViewModelBase
+public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposable
 {
 	private sealed class UpdateCoordinator
 	{
@@ -30,7 +30,7 @@ public sealed partial class AboutUpdatesViewModel : OperationLockViewModelBase
 		public bool IsUpdating { get; private set; }
 		public UpdateInfo? AvailableUpdate { get; private set; }
 		public string UpdateStatusText { get; private set; } = "Click Check for Updates to query your Odoo server and GitHub Releases.";
-		public string ReleaseNotesUrl { get; private set; } = UpdatePolicyLogic.DefaultReleaseNotesUrl;
+		public string ReleaseNotesUrl { get; private set; } = UpdateRules.DefaultReleaseNotesUrl;
 		public string? ServerPolicyOverride { get; private set; }
 
 		public event Action? StateChanged;
@@ -159,12 +159,16 @@ public sealed partial class AboutUpdatesViewModel : OperationLockViewModelBase
 
 	private static readonly UpdateCoordinator Coordinator = new();
 
-	private string _releaseNotesUrl = UpdatePolicyLogic.DefaultReleaseNotesUrl;
+	private readonly OperationLockGate _lockGate;
+	private string _releaseNotesUrl = UpdateRules.DefaultReleaseNotesUrl;
 
 	public AboutUpdatesViewModel( IPdmOperationLock? operationLock = null )
-		: base( operationLock, attachImmediately: true )
 	{
+		_lockGate = new OperationLockGate( operationLock, OnOperationLockChanged );
+		Attach();
 	}
+
+	public bool IsOperationLocked => _lockGate.IsLocked;
 
 	public string VersionText { get; } = $"Version {ClientUpdate.CurrentText}";
 	public string RuntimeText { get; } = $"{RuntimeInformation.FrameworkDescription}  •  {RuntimeInformation.OSDescription.Trim()}";
@@ -187,18 +191,31 @@ public sealed partial class AboutUpdatesViewModel : OperationLockViewModelBase
 	private bool CanCheckUpdates() => !IsUpdating;
 	private bool CanInstallUpdate() => !IsUpdating && !IsOperationLocked && AvailableUpdate is not null;
 
-	protected override void OnAttached()
+	public void Attach()
 	{
+		if( _lockGate.IsAttached )
+			return;
+		_lockGate.Attach();
 		Coordinator.StateChanged += OnCoordinatorStateChanged;
 		SyncFromCoordinator();
 		RefreshServerPolicy();
 	}
 
-	protected override void OnDetached()
-		=> Coordinator.StateChanged -= OnCoordinatorStateChanged;
+	public void Detach()
+	{
+		if( !_lockGate.IsAttached )
+			return;
+		_lockGate.Detach();
+		Coordinator.StateChanged -= OnCoordinatorStateChanged;
+	}
 
-	protected override void OnOperationLockChanged()
-		=> InstallUpdateCommand.NotifyCanExecuteChanged();
+	public void Dispose() => Detach();
+
+	private void OnOperationLockChanged()
+	{
+		OnPropertyChanged( nameof( IsOperationLocked ) );
+		InstallUpdateCommand.NotifyCanExecuteChanged();
+	}
 
 	public void RefreshServerPolicy() => ServerPolicyText = FormatServerPolicy();
 
@@ -219,7 +236,7 @@ public sealed partial class AboutUpdatesViewModel : OperationLockViewModelBase
 
 	private void OnCoordinatorStateChanged()
 	{
-		if( _attached )
+		if( _lockGate.IsAttached )
 			SyncFromCoordinator();
 	}
 
@@ -240,7 +257,7 @@ public sealed partial class AboutUpdatesViewModel : OperationLockViewModelBase
 	[RelayCommand( CanExecute = nameof( CanInstallUpdate ) )]
 	private async Task InstallUpdateAsync()
 	{
-		var (acquired, lease) = await TryAcquireOperationLockAsync( AppComposition.Dialogs, "Install Update" );
+		(bool acquired, IDisposable? lease) = await _lockGate.TryAcquireAsync( AppComposition.Dialogs, "Install Update" );
 		if( !acquired )
 			return;
 		using( lease )

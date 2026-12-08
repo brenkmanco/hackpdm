@@ -8,9 +8,9 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
 using HackPDM.Core.Automation;
 using HackPDM.Core.Services;
+using HackPDM.Infrastructure;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;

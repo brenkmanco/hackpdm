@@ -85,8 +85,8 @@ public sealed class PauseAndDownloadResumeTests
 		HackDefaults.Instance.PersistDownloadResume = true;
 		Assert.True( HackDefaults.Instance.PersistDownloadResume );
 
-		DownloadResumeStore store = env.ResumeStore;
-		string accountKey = DownloadResumeStore.BuildAccountKey( "http://127.0.0.1:8069", "testdb", "alice", env.Vault );
+		OpDownloadResume store = env.ResumeStore;
+		string accountKey = OpDownloadResume.BuildAccountKey( "http://127.0.0.1:8069", "testdb", "alice", env.Vault );
 
 		DownloadResumeState state = new()
 		{
@@ -109,7 +109,7 @@ public sealed class PauseAndDownloadResumeTests
 		Assert.Equal( [ 102, 103, 104 ], loaded!.RemainingVersionIds );
 		Assert.Equal( 1, loaded.CompletedCount );
 
-		string otherAccount = DownloadResumeStore.BuildAccountKey( "http://other-host:8069", "testdb", "alice", env.Vault );
+		string otherAccount = OpDownloadResume.BuildAccountKey( "http://other-host:8069", "testdb", "alice", env.Vault );
 		Assert.Null( store.LoadForAccount( otherAccount ) );
 
 		// Empty remaining work returns null for account resume lookup
@@ -208,8 +208,8 @@ public sealed class PauseAndDownloadResumeTests
 			windows_complete_name = $@"root\f{kvp.Key}.txt",
 		} ) ];
 
-		DownloadOperations.DownloadSummary summary = new();
-		Task adaptiveTask = DownloadOperations.DownloadAdaptiveAsync(
+		OpDownload.DownloadSummary summary = new();
+		Task adaptiveTask = OpDownload.DownloadAdaptiveAsync(
 			versions,
 			CancellationToken.None,
 			summary,
@@ -559,10 +559,10 @@ public sealed class PauseAndDownloadResumeTests
 			} )
 		];
 
-		DownloadOperations.DownloadSummary s1 = new();
-		DownloadOperations.DownloadSummary s2 = new();
-		List<HpVersion> filtered1 = await DownloadOperations.FilterVersionsToDownloadAsync( versions, CancellationToken.None, s1 );
-		List<HpVersion> filtered2 = await DownloadOperations.FilterVersionsToDownloadAsync( versions, CancellationToken.None, s2 );
+		OpDownload.DownloadSummary s1 = new();
+		OpDownload.DownloadSummary s2 = new();
+		List<HpVersion> filtered1 = await OpDownload.FilterVersionsToDownloadAsync( versions, CancellationToken.None, s1 );
+		List<HpVersion> filtered2 = await OpDownload.FilterVersionsToDownloadAsync( versions, CancellationToken.None, s2 );
 
 		Assert.Equal( versions.Select( v => v.id ), filtered1.Select( v => v.id ) );
 		Assert.Equal( filtered1.Select( v => v.id ), filtered2.Select( v => v.id ) );
@@ -571,8 +571,8 @@ public sealed class PauseAndDownloadResumeTests
 		HpVersion[] reversed = [ .. versions.Reverse() ];
 		InterleavedDownloadQueue q1 = new( versions );
 		InterleavedDownloadQueue q2 = new( reversed );
-		AdaptiveTransferController c1 = new( maxBatchCount: 4 );
-		AdaptiveTransferController c2 = new( maxBatchCount: 4 );
+		TransferThrottle c1 = new( maxBatchCount: 4 );
+		TransferThrottle c2 = new( maxBatchCount: 4 );
 
 		List<int?> order1 = [];
 		List<int?> order2 = [];

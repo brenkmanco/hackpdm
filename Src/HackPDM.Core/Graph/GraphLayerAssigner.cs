@@ -43,6 +43,50 @@ internal static class GraphLayerAssigner
 		return layer;
 	}
 
+	public static List<List<int>> PartitionComponents(
+		Dictionary<int, GraphNode> nodes,
+		List<GraphEdge> edges,
+		Dictionary<int, int> rootOrder )
+	{
+		Dictionary<int, List<int>> undirected = new( nodes.Count );
+		foreach( int id in nodes.Keys )
+			undirected[ id ] = [];
+		foreach( GraphEdge e in edges )
+		{
+			undirected[ e.Parent ].Add( e.Child );
+			undirected[ e.Child ].Add( e.Parent );
+		}
+
+		HashSet<int> visited = new( nodes.Count );
+		List<List<int>> components = [];
+		foreach( int start in nodes.Keys.OrderBy( id => rootOrder.GetValueOrDefault( id, int.MaxValue ) ).ThenBy( id => id ) )
+		{
+			if( !visited.Add( start ) )
+				continue;
+			List<int> comp = [];
+			Queue<int> q = new();
+			q.Enqueue( start );
+			while( q.TryDequeue( out int u ) )
+			{
+				comp.Add( u );
+				foreach( int v in undirected[ u ] )
+					if( visited.Add( v ) )
+						q.Enqueue( v );
+			}
+			components.Add( comp );
+		}
+
+		// Multi-node components first (by earliest root, then size desc, then min id), then singletons
+		return
+		[
+			.. components
+				.OrderBy( c => c.Count == 1 ? 1 : 0 )
+				.ThenBy( c => c.Min( id => rootOrder.GetValueOrDefault( id, int.MaxValue ) ) )
+				.ThenByDescending( c => c.Count )
+				.ThenBy( c => c.Min() ),
+		];
+	}
+
 	private static HashSet<int> Reach( List<int> roots, ILookup<int, int> next )
 	{
 		HashSet<int> seen = [ .. roots ];
@@ -175,49 +219,5 @@ internal static class GraphLayerAssigner
 					queue.Enqueue( v );
 			}
 		}
-	}
-
-	public static List<List<int>> PartitionComponents(
-		Dictionary<int, GraphNode> nodes,
-		List<GraphEdge> edges,
-		Dictionary<int, int> rootOrder )
-	{
-		Dictionary<int, List<int>> undirected = new( nodes.Count );
-		foreach( int id in nodes.Keys )
-			undirected[ id ] = [];
-		foreach( GraphEdge e in edges )
-		{
-			undirected[ e.Parent ].Add( e.Child );
-			undirected[ e.Child ].Add( e.Parent );
-		}
-
-		HashSet<int> visited = new( nodes.Count );
-		List<List<int>> components = [];
-		foreach( int start in nodes.Keys.OrderBy( id => rootOrder.GetValueOrDefault( id, int.MaxValue ) ).ThenBy( id => id ) )
-		{
-			if( !visited.Add( start ) )
-				continue;
-			List<int> comp = [];
-			Queue<int> q = new();
-			q.Enqueue( start );
-			while( q.TryDequeue( out int u ) )
-			{
-				comp.Add( u );
-				foreach( int v in undirected[ u ] )
-					if( visited.Add( v ) )
-						q.Enqueue( v );
-			}
-			components.Add( comp );
-		}
-
-		// Multi-node components first (by earliest root, then size desc, then min id), then singletons
-		return
-		[
-			.. components
-				.OrderBy( c => c.Count == 1 ? 1 : 0 )
-				.ThenBy( c => c.Min( id => rootOrder.GetValueOrDefault( id, int.MaxValue ) ) )
-				.ThenByDescending( c => c.Count )
-				.ThenBy( c => c.Min() ),
-		];
 	}
 }

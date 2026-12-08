@@ -248,8 +248,8 @@ public sealed class M4_1CoreHardeningTests
 
 		Assert.Null( await ver.DownloadContentsAsync() );
 
-		DownloadOperations.DownloadSummary summary = new();
-		await DownloadOperations.DownloadAdaptiveAsync( [ ver ], CancellationToken.None, summary );
+		OpDownload.DownloadSummary summary = new();
+		await OpDownload.DownloadAdaptiveAsync( [ ver ], CancellationToken.None, summary );
 		Assert.Equal( 0, summary.Downloaded );
 		Assert.Single( summary.Failed );
 		Assert.Contains( "checksum", summary.Failed.First(), StringComparison.OrdinalIgnoreCase );
@@ -388,7 +388,7 @@ public sealed class M4_1CoreHardeningTests
 			},
 		};
 
-		EntrySearchService search = new();
+		QuerySearch search = new();
 
 		// Invalid number / yesno / date inputs fail cleanly before issuing RPCs
 		Result<List<SearchRow>> badNum = await search.SearchWithStatusAsync( new EntrySearchQuery( "", "ilike", false, false, false, 50, [ new SearchPropertiesRow { ID = 7, Comparer = Operators.Equal, Value = "not-a-number" } ] ) );
@@ -440,7 +440,7 @@ public sealed class M4_1CoreHardeningTests
 		} );
 
 		using ScopedOdooEnvironment env = new( server.BaseUrl );
-		EntrySearchService search = new();
+		QuerySearch search = new();
 
 		Result<List<SearchRow>> failed = await search.SearchWithStatusAsync( new EntrySearchQuery( "x", "ilike", false, false, false, 50, [] ) );
 		Assert.False( failed.Ok );
@@ -468,7 +468,7 @@ public sealed class M4_1CoreHardeningTests
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () => fileSvc.OpenLatestRemoteAsync( 1, cts.Token ) );
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () => fileSvc.OpenEntriesAsync( [ new EntryRow { Id = 1, Name = "a.txt", Status = FileStatus.Ro } ], EntryOpenMode.LatestRemote, cts.Token ) );
 
-		EntryListService listSvc = new();
+		QueryEntryList listSvc = new();
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () => listSvc.RefreshRowAsync( null, Path.Combine( env.Vault, "a.txt" ), false, cts.Token ) );
 	}
 
@@ -495,7 +495,7 @@ public sealed class M4_1CoreHardeningTests
 		using ScopedOdooEnvironment env = new( server.BaseUrl );
 		Assert.Empty( Directory.GetFiles( env.Vault ) );
 
-		EntrySearchService search = new();
+		QuerySearch search = new();
 		AutomationRegistry registry = new() { IsLoggedIn = static () => true };
 		CoreAutomationCommands.Register( registry, new CoreAutomationServices
 		{

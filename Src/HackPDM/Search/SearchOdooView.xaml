@@ -5,7 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:tv="using:WinUI.TableView"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:common="using:HackPDM.Common"
+    xmlns:controls="using:HackPDM.Controls"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:rep="using:HackPDM.Core.Services"
     Background="{ThemeResource BackgroundBrush}"
@@ -196,7 +196,7 @@
                 BorderThickness="{StaticResource HackPanelBorderThickness}"
                 CornerRadius="{StaticResource HackPanelCornerRadius}"
                 Style="{StaticResource HackPaneOutlinedStyle}">
-                <common:EntryTableView
+                <controls:EntryTableView
                     x:Name="OdooSearchPropList"
                     Loaded="FullSearchTable_Loaded"
                     Height="110"
@@ -213,7 +213,7 @@
                         <tv:TableViewTemplateColumn Width="1*" CellTemplate="{StaticResource PropComparerCellTemplate}" Header="Comparer" SortMemberPath="Comparer" />
                         <tv:TableViewTemplateColumn Width="2*" CellTemplate="{StaticResource PropValueCellTemplate}" Header="Value" SortMemberPath="Value" />
                     </tv:TableView.Columns>
-                </common:EntryTableView>
+                </controls:EntryTableView>
             </Border>
 
             <!--  Search Results Card  -->
@@ -225,7 +225,7 @@
                 BorderThickness="{StaticResource HackPanelBorderThickness}"
                 CornerRadius="{StaticResource HackPanelCornerRadius}"
                 Style="{StaticResource HackPaneOutlinedStyle}">
-                <common:EntryTableView
+                <controls:EntryTableView
                     x:Name="OdooSearchResults"
                     Loaded="FullSearchTable_Loaded"
                     AutoGenerateColumns="False"
@@ -253,7 +253,7 @@
                             <MenuFlyoutItem Command="{x:Bind ViewModel.OpenCommand}" Text="Open" />
                         </MenuFlyout>
                     </tv:TableView.ContextFlyout>
-                </common:EntryTableView>
+                </controls:EntryTableView>
             </Border>
 
             <Grid Grid.Row="3" Margin="0,4,0,0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">

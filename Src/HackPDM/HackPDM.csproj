@@ -109,7 +109,7 @@
     </ItemGroup>
     <WriteLinesToFile
       File="$(_AssetMapFile)"
-      Lines="// &lt;auto-generated /&gt; by the GenerateAssetMap target in HackPDM.csproj;namespace HackPDM.Common%3B;public static partial class Assets;{;	private static readonly (string Key, string Path)[] BundledImages =;	[;@(_AssetMapLine);	]%3B;}"
+      Lines="// &lt;auto-generated /&gt; by the GenerateAssetMap target in HackPDM.csproj;namespace HackPDM.Infrastructure%3B;public static partial class Assets;{;	private static readonly (string Key, string Path)[] BundledImages =;	[;@(_AssetMapLine);	]%3B;}"
       Overwrite="true"
       WriteOnlyWhenDifferent="true" />
     <ItemGroup>

@@ -15,7 +15,7 @@ public class EntrySearchDomainTests
 		=> new( fileName, comparer, mine, deleted, localOnly, MaxResults: 100, Properties: [] );
 
 	private static async Task<object?[]> DomainOf( EntrySearchQuery query )
-		=> [ .. ( await EntrySearchService.BuildDomainWithStatusAsync( query ) ).Domain.ToRpc() ];
+		=> [ .. ( await QuerySearch.BuildDomainWithStatusAsync( query ) ).Domain.ToRpc() ];
 
 	[Fact]
 	public async Task EmptyQuery_ExcludesDeletedEntriesAndDirectories()
@@ -58,14 +58,14 @@ public class EntrySearchDomainTests
 	public void TreeSegmentsBelowRoot_Remote_SplitsCompleteName()
 	{
 		var row = new SearchRow { Id = 42, Name = "bracket.txt", Directory = "root / Projects / Parts" };
-		Assert.Equal( [ "Projects", "Parts" ], new EntrySearchService().TreeSegmentsBelowRoot( row ) );
+		Assert.Equal( [ "Projects", "Parts" ], new QuerySearch().TreeSegmentsBelowRoot( row ) );
 	}
 
 	[Fact]
 	public void TreeSegmentsBelowRoot_Local_IsRelativeToWorkingFolder()
 	{
 		using var pwa = new PwaScope();
-		var service = new EntrySearchService();
+		var service = new QuerySearch();
 		Assert.Equal( [ "Projects", "Parts" ], service.TreeSegmentsBelowRoot( new SearchRow { Directory = Path.Combine( pwa.Absolute, "Projects", "Parts" ) } ) );
 		Assert.Empty( service.TreeSegmentsBelowRoot( new SearchRow { Directory = pwa.Absolute } ) );
 	}
@@ -73,7 +73,7 @@ public class EntrySearchDomainTests
 	[Fact]
 	public void TreeSegmentsBelowRoot_RemoteSlashAndBackslash_MatchesPwaPaths()
 	{
-		var service = new EntrySearchService();
+		var service = new QuerySearch();
 		foreach( string remotePath in new[] { "root / Sub / Nested", "root/Sub/Nested", @"root\Sub\Nested", "root", "" } )
 		{
 			SearchRow row = new() { Id = 77, Name = "part.sldprt", Directory = remotePath };
@@ -96,14 +96,14 @@ public class EntrySearchDomainTests
 		};
 
 		// Date normalization to ISO yyyy-MM-dd HH:mm:ss
-		Assert.True( EntrySearchService.TryBuildPropertyFilterTerm(
+		Assert.True( QuerySearch.TryBuildPropertyFilterTerm(
 			new SearchPropertiesRow { ID = 3, Value = " 12/31/2026 " },
 			out string dateField, out object? dateVal, out string? dateErr ) );
 		Assert.Equal( nameof( HpVersionProperty.date_value ), dateField );
 		Assert.Equal( "2026-12-31 00:00:00", dateVal );
 		Assert.Null( dateErr );
 
-		Assert.True( EntrySearchService.TryBuildPropertyFilterTerm(
+		Assert.True( QuerySearch.TryBuildPropertyFilterTerm(
 			new SearchPropertiesRow { ID = 3, Value = "2026-07-04 15:30:45" },
 			out _, out object? dtVal, out _ ) );
 		Assert.Equal( "2026-07-04 15:30:45", dtVal );
@@ -111,7 +111,7 @@ public class EntrySearchDomainTests
 		// Invalid date rejected
 		foreach( string? badDate in new[] { null, "", "   ", "31/12/2026", "not-a-date" } )
 		{
-			Assert.False( EntrySearchService.TryBuildPropertyFilterTerm(
+			Assert.False( QuerySearch.TryBuildPropertyFilterTerm(
 				new SearchPropertiesRow { ID = 3, Value = badDate },
 				out _, out object? val, out string? err ) );
 			Assert.Null( val );
@@ -119,10 +119,10 @@ public class EntrySearchDomainTests
 		}
 
 		// Invalid number & yesno rejected
-		Assert.False( EntrySearchService.TryBuildPropertyFilterTerm(
+		Assert.False( QuerySearch.TryBuildPropertyFilterTerm(
 			new SearchPropertiesRow { ID = 1, Value = "NaN" }, out _, out _, out string? numErr ) );
 		Assert.Contains( "valid number", numErr );
-		Assert.False( EntrySearchService.TryBuildPropertyFilterTerm(
+		Assert.False( QuerySearch.TryBuildPropertyFilterTerm(
 			new SearchPropertiesRow { ID = 2, Value = "perhaps" }, out _, out _, out string? boolErr ) );
 		Assert.Contains( "true/false", boolErr );
 	}

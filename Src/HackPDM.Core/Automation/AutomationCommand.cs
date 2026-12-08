@@ -174,10 +174,7 @@ public sealed class AutomationArgs
 
 	public JsonElement Raw => _root;
 
-	public bool Has( string name )
-		=> _root.ValueKind == JsonValueKind.Object
-			&& _root.TryGetProperty( name, out JsonElement v )
-			&& v.ValueKind is not ( JsonValueKind.Null or JsonValueKind.Undefined );
+	public bool Has( string name ) => TryGet( name, out _ );
 
 	public bool TryGet( string name, out JsonElement value )
 	{

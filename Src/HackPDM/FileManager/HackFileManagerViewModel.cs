@@ -5,14 +5,18 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
+using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
+using HackPDM.Storage;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -31,9 +35,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private readonly FileManagerState _state;
 	private readonly IPdmWorkflowService _workflow;
 	private readonly IEntryFileService _files;
-	private readonly IEntryDetailsService _details;
-	private readonly IDirectoryTreeService _directoryTree;
-	private readonly IEntryListService _entryList;
+	private readonly IQueryEntryDetails _details;
+	private readonly IQueryTree _directoryTree;
+	private readonly IQueryEntryList _entryList;
 	private readonly ILocalFileWatcher _localFiles;
 	private readonly IFilePickerService? _pickers;
 	private readonly Lock _treeLock = new();
@@ -42,10 +46,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private readonly bool _restoring;
 	private readonly string? _selectionFolder;
 
-	private readonly FileWatcherCoordinator _watcherCoordinator;
-	private readonly EntryDetailTabController _detailController;
-	private readonly EntryPreviewController _previewController;
-	private readonly FileManagerPdmCommandHandler _commandHandler;
+	private readonly WatcherController _watcherController;
+	private readonly DetailTabController _detailController;
+	private readonly PreviewController _previewController;
+	private readonly PdmCommandController _commandController;
 
 	private CancellationTokenSource? _treeLoadCancellation;
 	private CancellationTokenSource? _sortCancellation;
@@ -71,11 +75,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		FileManagerState state,
 		IPdmWorkflowService workflow,
 		IEntryFileService files,
-		IEntryDetailsService details,
+		IQueryEntryDetails details,
 		IDialogService dialogs,
 		IOperationReporter reporter,
-		IDirectoryTreeService directoryTree,
-		IEntryListService entryList,
+		IQueryTree directoryTree,
+		IQueryEntryList entryList,
 		ILocalFileWatcher localFiles,
 		IFilePickerService? pickers = null ) : base( dialogs, reporter )
 	{
@@ -94,7 +98,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			Timeout.Infinite,
 			Timeout.Infinite );
 
-		_detailController = new EntryDetailTabController(
+		_detailController = new DetailTabController(
 			details,
 			_pageCancellation,
 			OHistories,
@@ -107,7 +111,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			setIsDetailsLoading: v => IsDetailsLoading = v,
 			clearSelectedHistory: () => SelectedHistory = null );
 
-		_previewController = new EntryPreviewController(
+		_previewController = new PreviewController(
 			details,
 			dialogs,
 			reporter,
@@ -118,7 +122,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			setPreview: v => Preview = v,
 			setIsPreviewLoading: v => IsPreviewLoading = v );
 
-		_watcherCoordinator = new FileWatcherCoordinator(
+		_watcherController = new WatcherController(
 			state,
 			entryList,
 			localFiles,
@@ -147,7 +151,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			onRowsReplaced: replacements => RowsReplaced?.Invoke( replacements ),
 			onGroupingChanged: () => GroupingChanged?.Invoke() );
 
-		_commandHandler = new FileManagerPdmCommandHandler(
+		_commandController = new PdmCommandController(
 			state,
 			workflow,
 			files,
@@ -159,7 +163,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			guardAsync: GuardAsync,
 			runSerializedOperationAsync: RunSerializedOperationAsync,
 			refresh: Refresh,
-			applyLocalChangesAsync: _watcherCoordinator.ApplyLocalChangesAsync,
+			applyLocalChangesAsync: _watcherController.ApplyLocalChangesAsync,
 			refreshResumableDownload: RefreshResumableDownload,
 			requestGraph: () => GraphRequested?.Invoke() );
 
@@ -469,7 +473,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			}
 			_state.SelectedEntryNames = names;
 		}
-		SelectionLabel = EntryListPresentationLogic.FormatSelectionLabel( value );
+		SelectionLabel = EntryListRules.FormatSelectionLabel( value );
 	}
 
 	private string? SelectedLocalDirectory => _files.ResolveLocalDirectory( LastSelectedNodePath );
@@ -480,7 +484,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	public Task WaitForListLoadedAsync( CancellationToken token = default )
 		=> IsListLoaded ? Task.CompletedTask : _listLoadedTcs.Task.WaitAsync( token );
 
-	internal Task<(DirectoryTreePlanNode? Plan, int ShownCount, int TotalCount)> BuildTreePlanAsync(
+	internal Task<(TreePlanNode? Plan, int ShownCount, int TotalCount)> BuildTreePlanAsync(
 		DirectoryNode root,
 		string query,
 		CancellationToken token = default )
@@ -493,7 +497,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 				expandedSnapshot = _state.ExpandedPaths.Count > 0
 					? new HashSet<string>( _state.ExpandedPaths, StringComparer.OrdinalIgnoreCase )
 					: new HashSet<string>( StringComparer.OrdinalIgnoreCase );
-				return DirectoryTreePlan.FilterAndBuildPlan( root, query, expandedSnapshot, token );
+				return TreeRules.FilterAndBuildPlan( root, query, expandedSnapshot, token );
 			}
 		}, token );
 
@@ -506,7 +510,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			_state.LocateWithOptionsRequested += ForwardLocateAsync;
 			_workflow.ResumableDownloadChanged += OnWorkflowResumableDownloadChanged;
 			AppComposition.StatusLog.OperationCompleted += OnStatusOperationCompleted;
-			_watcherCoordinator.StartWatchingAsync( PwaPaths.Vault );
+			_watcherController.StartWatchingAsync( PwaPaths.Vault );
 		}
 		RefreshResumableDownload();
 		return _state.TakePendingLocateWithOptions();
@@ -602,7 +606,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
 		_detailController.Dispose();
 		_previewController.Dispose();
-		_watcherCoordinator.Dispose();
+		_watcherController.Dispose();
 		GC.SuppressFinalize( this );
 	}
 
@@ -639,7 +643,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	{
 		IReadOnlyList<string> names = _selectionToRestore;
 		_selectionToRestore = [];
-		return EntryListPresentationLogic.MatchSelectionToRestore( names, _selectionFolder, LastSelectedNodePath, Entries );
+		return EntryListRules.MatchSelectionToRestore( names, _selectionFolder, LastSelectedNodePath, Entries );
 	}
 
 	internal Task NotifyLocateFailedAsync( string message )
@@ -751,7 +755,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		IsListLoaded = false;
 		CtsHelper.CancelAndDispose( ref _sortCancellation );
 		int generation = Interlocked.Increment( ref _entriesLoadGeneration );
-		_watcherCoordinator.ClearPendingDuringLoad();
+		_watcherController.ClearPendingDuringLoad();
 		ClearLoadError();
 
 		if( SelectedDirectory is { } target && !_state.TryGetEntries( target.TreePath, ShowInactive, out _ ) )
@@ -811,7 +815,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 
 					(string Field, bool Descending)? sort = _state.Sort;
 					PreparedEntriesPresentation prepared = await Task.Run(
-						() => EntryListPresentationLogic.PreparePresentation( result, sort ),
+						() => EntryListRules.PreparePresentation( result, sort ),
 						linkedToken );
 					linkedToken.ThrowIfCancellationRequested();
 					if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
@@ -856,11 +860,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 				if( !wasCancelled )
 				{
 					IsListLoaded = true;
-					_watcherCoordinator.ReplayPendingDuringLoadIfAny();
+					_watcherController.ReplayPendingDuringLoadIfAny();
 				}
 				else if( currentGeneration )
 				{
-					_watcherCoordinator.ClearPendingDuringLoad();
+					_watcherController.ClearPendingDuringLoad();
 				}
 			}
 		}
@@ -974,7 +978,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		int remotePendingCount,
 		int modifiedCount )
 	{
-		EntryLabelsSnapshot labels = EntryListPresentationLogic.FormatLabels( result, localPendingCount, remotePendingCount, modifiedCount );
+		EntryLabelsSnapshot labels = EntryListRules.FormatLabels( result, localPendingCount, remotePendingCount, modifiedCount );
 		EntriesLabel = labels.EntriesLabel;
 		EntriesLabelLocal = labels.EntriesLabelLocal;
 		EntriesLabelRemote = labels.EntriesLabelRemote;
@@ -1007,7 +1011,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	}
 
 	public Task ApplyLocalChangesAsync( IReadOnlyList<LocalFileChange> batch )
-		=> _watcherCoordinator.ApplyLocalChangesAsync( batch );
+		=> _watcherController.ApplyLocalChangesAsync( batch );
 
 	public void ClearDetails()
 	{
@@ -1069,7 +1073,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		List<EntryRow> snapshot = [ .. Entries ];
 		try
 		{
-			List<EntryRow> sorted = await Task.Run( () => EntryListPresentationLogic.SortRows( snapshot, key!, descending ), token );
+			List<EntryRow> sorted = await Task.Run( () => EntryListRules.SortRows( snapshot, key!, descending ), token );
 			if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
 				return;
 
@@ -1151,99 +1155,99 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		LocalDeleteDirectoryCommand.NotifyCanExecuteChanged();
 	}
 
-	private bool CanRunRemoteDirectoryOp() => FileManagerActionPolicy.CanRunRemoteDirectoryOp( SelectedDirectory, IsOperationBusy );
-	private bool CanCommitDirectory() => FileManagerActionPolicy.CanCommitDirectory( SelectedDirectory, IsOperationBusy );
-	private bool CanOpenDirectory() => FileManagerActionPolicy.CanOpenDirectory( SelectedDirectory, IsOperationBusy );
-	private bool CanLocalDeleteDirectory() => FileManagerActionPolicy.CanLocalDeleteDirectory( SelectedDirectory, IsOperationBusy );
+	private bool CanRunRemoteDirectoryOp() => ActionRules.CanRunRemoteDirectoryOp( SelectedDirectory, IsOperationBusy );
+	private bool CanCommitDirectory() => ActionRules.CanCommitDirectory( SelectedDirectory, IsOperationBusy );
+	private bool CanOpenDirectory() => ActionRules.CanOpenDirectory( SelectedDirectory, IsOperationBusy );
+	private bool CanLocalDeleteDirectory() => ActionRules.CanLocalDeleteDirectory( SelectedDirectory, IsOperationBusy );
 
-	private bool CanGetLatestSelected() => FileManagerActionPolicy.CanGetLatestSelected( SelectedEntries, IsOperationBusy );
-	private bool CanCheckoutSelected() => FileManagerActionPolicy.CanCheckoutSelected( SelectedEntries, IsOperationBusy );
-	private bool CanUndoCheckoutSelected() => FileManagerActionPolicy.CanUndoCheckoutSelected( SelectedEntries, OdooDefaults.Instance.OdooId, IsOperationBusy );
-	private bool CanCommitSelected() => FileManagerActionPolicy.CanCommitSelected( SelectedEntries, IsOperationBusy );
-	private bool CanLogicalDeleteSelected() => FileManagerActionPolicy.CanLogicalDeleteSelected( SelectedEntries, IsOperationBusy );
-	private bool CanOpenSelected() => FileManagerActionPolicy.CanOpenSelected( SelectedEntries, IsOperationBusy );
-	private bool CanOpenSelectedLatestRemote() => FileManagerActionPolicy.CanOpenSelectedLatestRemote( SelectedEntries, IsOperationBusy );
-	private bool CanOpenSelectedLatestLocal() => FileManagerActionPolicy.CanOpenSelectedLatestLocal( SelectedEntries, IsOperationBusy );
-	private bool CanShowInGraph() => FileManagerActionPolicy.CanShowInGraph( SelectedEntries );
-	private bool CanOpenSelectedFolders() => FileManagerActionPolicy.CanOpenSelectedFolders( SelectedEntries, IsOperationBusy );
-	private bool CanLocalDeleteSelected() => FileManagerActionPolicy.CanLocalDeleteSelected( SelectedEntries, IsOperationBusy );
-	private bool CanPermanentDeleteSelected() => FileManagerActionPolicy.CanPermanentDeleteSelected( SelectedEntries, IsOperationBusy );
-	private bool CanUploadPreview() => FileManagerActionPolicy.CanUploadPreview( SelectedEntries, SelectedHistory?.Version, IsOperationBusy );
-	private bool CanResumeSavedDownload() => FileManagerActionPolicy.CanResumeSavedDownload( HasResumableDownload, IsOperationBusy );
-	private bool CanClearSavedDownload() => FileManagerActionPolicy.CanClearSavedDownload( HasResumableDownload, IsOperationBusy );
-	private bool CanRunHistoryAction() => FileManagerActionPolicy.CanRunHistoryAction( IsOperationBusy );
-
-	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task GetLatestDirectoryAsync() => _commandHandler.RunOnDirectoryAsync( SelectedDirectory, "Getting the latest of", true, _workflow.GetLatestAsync );
+	private bool CanGetLatestSelected() => ActionRules.CanGetLatestSelected( SelectedEntries, IsOperationBusy );
+	private bool CanCheckoutSelected() => ActionRules.CanCheckoutSelected( SelectedEntries, IsOperationBusy );
+	private bool CanUndoCheckoutSelected() => ActionRules.CanUndoCheckoutSelected( SelectedEntries, OdooDefaults.Instance.OdooId, IsOperationBusy );
+	private bool CanCommitSelected() => ActionRules.CanCommitSelected( SelectedEntries, IsOperationBusy );
+	private bool CanLogicalDeleteSelected() => ActionRules.CanLogicalDeleteSelected( SelectedEntries, IsOperationBusy );
+	private bool CanOpenSelected() => ActionRules.CanOpenSelected( SelectedEntries, IsOperationBusy );
+	private bool CanOpenSelectedLatestRemote() => ActionRules.CanOpenSelectedLatestRemote( SelectedEntries, IsOperationBusy );
+	private bool CanOpenSelectedLatestLocal() => ActionRules.CanOpenSelectedLatestLocal( SelectedEntries, IsOperationBusy );
+	private bool CanShowInGraph() => ActionRules.CanShowInGraph( SelectedEntries );
+	private bool CanOpenSelectedFolders() => ActionRules.CanOpenSelectedFolders( SelectedEntries, IsOperationBusy );
+	private bool CanLocalDeleteSelected() => ActionRules.CanLocalDeleteSelected( SelectedEntries, IsOperationBusy );
+	private bool CanPermanentDeleteSelected() => ActionRules.CanPermanentDeleteSelected( SelectedEntries, IsOperationBusy );
+	private bool CanUploadPreview() => ActionRules.CanUploadPreview( SelectedEntries, SelectedHistory?.Version, IsOperationBusy );
+	private bool CanResumeSavedDownload() => ActionRules.CanResumeSavedDownload( HasResumableDownload, IsOperationBusy );
+	private bool CanClearSavedDownload() => ActionRules.CanClearSavedDownload( HasResumableDownload, IsOperationBusy );
+	private bool CanRunHistoryAction() => ActionRules.CanRunHistoryAction( IsOperationBusy );
 
 	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task GetLatestDirectoryTopAsync() => _commandHandler.RunOnDirectoryAsync( SelectedDirectory, "Getting the latest of", false, _workflow.GetLatestAsync );
+	private Task GetLatestDirectoryAsync() => _commandController.RunOnDirectoryAsync( SelectedDirectory, "Getting the latest of", true, _workflow.GetLatestAsync );
 
 	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task CheckoutDirectoryAsync() => _commandHandler.CheckoutDirectoryAsync( SelectedDirectory );
+	private Task GetLatestDirectoryTopAsync() => _commandController.RunOnDirectoryAsync( SelectedDirectory, "Getting the latest of", false, _workflow.GetLatestAsync );
 
 	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task UndoCheckoutDirectoryAsync() => _commandHandler.UndoCheckoutDirectoryAsync( SelectedDirectory );
+	private Task CheckoutDirectoryAsync() => _commandController.CheckoutDirectoryAsync( SelectedDirectory );
 
 	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task LogicalDeleteDirectoryAsync() => _commandHandler.LogicalDeleteDirectoryAsync( SelectedDirectory );
+	private Task UndoCheckoutDirectoryAsync() => _commandController.UndoCheckoutDirectoryAsync( SelectedDirectory );
 
 	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task RestoreDirectoryAsync() => _commandHandler.RestoreDirectoryAsync( SelectedDirectory, withSubdirectories: false );
+	private Task LogicalDeleteDirectoryAsync() => _commandController.LogicalDeleteDirectoryAsync( SelectedDirectory );
 
 	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task RestoreDirectoryRecursiveAsync() => _commandHandler.RestoreDirectoryAsync( SelectedDirectory, withSubdirectories: true );
+	private Task RestoreDirectoryAsync() => _commandController.RestoreDirectoryAsync( SelectedDirectory, withSubdirectories: false );
+
+	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
+	private Task RestoreDirectoryRecursiveAsync() => _commandController.RestoreDirectoryAsync( SelectedDirectory, withSubdirectories: true );
 
 	[RelayCommand( CanExecute = nameof( CanCommitDirectory ) )]
-	private Task CommitDirectoryAsync() => _commandHandler.CommitDirectoryAsync( SelectedDirectory, SelectedLocalDirectory );
+	private Task CommitDirectoryAsync() => _commandController.CommitDirectoryAsync( SelectedDirectory, SelectedLocalDirectory );
 
 	[RelayCommand( CanExecute = nameof( CanOpenDirectory ) )]
-	private Task OpenDirectoryAsync() => _commandHandler.OpenDirectoryAsync( SelectedLocalDirectory );
+	private Task OpenDirectoryAsync() => _commandController.OpenDirectoryAsync( SelectedLocalDirectory );
 
 	[RelayCommand( CanExecute = nameof( CanLocalDeleteDirectory ) )]
-	private Task LocalDeleteDirectoryAsync() => _commandHandler.LocalDeleteDirectoryAsync( SelectedDirectory, SelectedLocalDirectory );
+	private Task LocalDeleteDirectoryAsync() => _commandController.LocalDeleteDirectoryAsync( SelectedDirectory, SelectedLocalDirectory );
 
 	[RelayCommand( CanExecute = nameof( CanGetLatestSelected ) )]
-	private Task GetLatestSelectedAsync() => _commandHandler.GetLatestSelectedAsync( SelectedEntries );
+	private Task GetLatestSelectedAsync() => _commandController.GetLatestSelectedAsync( SelectedEntries );
 
 	[RelayCommand( CanExecute = nameof( CanCheckoutSelected ) )]
-	private Task CheckoutSelectedAsync() => _commandHandler.CheckoutSelectedAsync( SelectedEntries );
+	private Task CheckoutSelectedAsync() => _commandController.CheckoutSelectedAsync( SelectedEntries );
 
 	[RelayCommand( CanExecute = nameof( CanUndoCheckoutSelected ) )]
-	private Task UndoCheckoutSelectedAsync() => _commandHandler.UndoCheckoutSelectedAsync( SelectedEntries );
+	private Task UndoCheckoutSelectedAsync() => _commandController.UndoCheckoutSelectedAsync( SelectedEntries );
 
 	[RelayCommand( CanExecute = nameof( CanLogicalDeleteSelected ) )]
-	private Task LogicalDeleteSelectedAsync() => _commandHandler.LogicalDeleteSelectedAsync( SelectedEntries );
+	private Task LogicalDeleteSelectedAsync() => _commandController.LogicalDeleteSelectedAsync( SelectedEntries );
 
 	[RelayCommand( CanExecute = nameof( CanCommitSelected ) )]
-	private Task CommitSelectedAsync() => _commandHandler.CommitSelectedAsync( SelectedEntries );
+	private Task CommitSelectedAsync() => _commandController.CommitSelectedAsync( SelectedEntries );
 
 	[RelayCommand( CanExecute = nameof( CanResumeSavedDownload ) )]
-	private Task ResumeSavedDownloadAsync() => _commandHandler.ResumeSavedDownloadAsync();
+	private Task ResumeSavedDownloadAsync() => _commandController.ResumeSavedDownloadAsync();
 
 	[RelayCommand( CanExecute = nameof( CanClearSavedDownload ) )]
-	private Task ClearSavedDownloadAsync() => _commandHandler.ClearSavedDownloadAsync();
+	private Task ClearSavedDownloadAsync() => _commandController.ClearSavedDownloadAsync();
 
 	[RelayCommand( CanExecute = nameof( CanOpenSelected ) )]
-	private Task OpenSelectedAsync() => _commandHandler.OpenSelectedAsync( SelectedEntries, EntryOpenMode.Open );
+	private Task OpenSelectedAsync() => _commandController.OpenSelectedAsync( SelectedEntries, EntryOpenMode.Open );
 
 	[RelayCommand( CanExecute = nameof( CanOpenSelectedLatestRemote ) )]
-	private Task OpenSelectedLatestRemoteAsync() => _commandHandler.OpenSelectedAsync( SelectedEntries, EntryOpenMode.LatestRemote );
+	private Task OpenSelectedLatestRemoteAsync() => _commandController.OpenSelectedAsync( SelectedEntries, EntryOpenMode.LatestRemote );
 
 	[RelayCommand( CanExecute = nameof( CanOpenSelectedLatestLocal ) )]
-	private Task OpenSelectedLatestLocalAsync() => _commandHandler.OpenSelectedAsync( SelectedEntries, EntryOpenMode.LatestLocal );
+	private Task OpenSelectedLatestLocalAsync() => _commandController.OpenSelectedAsync( SelectedEntries, EntryOpenMode.LatestLocal );
 
 	[RelayCommand( CanExecute = nameof( CanShowInGraph ) )]
-	private Task ShowSelectedInGraphAsync() => _commandHandler.ShowSelectedInGraphAsync( SelectedEntries );
+	private Task ShowSelectedInGraphAsync() => _commandController.ShowSelectedInGraphAsync( SelectedEntries );
 
 	[RelayCommand( CanExecute = nameof( CanOpenSelectedFolders ) )]
-	private Task OpenSelectedFoldersAsync() => _commandHandler.OpenSelectedFoldersAsync( SelectedEntries );
+	private Task OpenSelectedFoldersAsync() => _commandController.OpenSelectedFoldersAsync( SelectedEntries );
 
 	[RelayCommand( CanExecute = nameof( CanLocalDeleteSelected ) )]
-	private Task LocalDeleteSelectedAsync() => _commandHandler.LocalDeleteSelectedAsync( SelectedLocalDirectory, SelectedEntries );
+	private Task LocalDeleteSelectedAsync() => _commandController.LocalDeleteSelectedAsync( SelectedLocalDirectory, SelectedEntries );
 
 	[RelayCommand( CanExecute = nameof( CanPermanentDeleteSelected ) )]
-	private Task PermanentDeleteSelectedAsync() => _commandHandler.PermanentDeleteSelectedAsync( SelectedEntries );
+	private Task PermanentDeleteSelectedAsync() => _commandController.PermanentDeleteSelectedAsync( SelectedEntries );
 
 	[RelayCommand( CanExecute = nameof( CanUploadPreview ) )]
 	private Task UploadPreviewImageAsync() => GuardAsync( "Upload preview image", () =>
@@ -1253,26 +1257,26 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	} );
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task DownloadHistoryAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, _commandHandler.DownloadHistoryAsync );
+	private Task DownloadHistoryAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, _commandController.DownloadHistoryAsync );
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task DownloadHistoryToTempAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, _commandHandler.DownloadHistoryToTempAsync );
+	private Task DownloadHistoryToTempAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, _commandController.DownloadHistoryToTempAsync );
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task DownloadHistoryOverwriteAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, _commandHandler.DownloadHistoryOverwriteAsync );
+	private Task DownloadHistoryOverwriteAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, _commandController.DownloadHistoryOverwriteAsync );
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task OpenHistoryFromTempAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, _commandHandler.OpenHistoryFromTempAsync );
+	private Task OpenHistoryFromTempAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, _commandController.OpenHistoryFromTempAsync );
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task OpenHistoryOverwriteAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, _commandHandler.OpenHistoryOverwriteAsync );
+	private Task OpenHistoryOverwriteAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, _commandController.OpenHistoryOverwriteAsync );
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task MoveHistoryToTempAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, v => _commandHandler.MoveHistoryAsync( v, toTemp: true ) );
+	private Task MoveHistoryToTempAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, v => _commandController.MoveHistoryAsync( v, toTemp: true ) );
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task MoveHistoryToWorkingAsync() => _commandHandler.WithHistoryVersionAsync( SelectedHistory, v => _commandHandler.MoveHistoryAsync( v, toTemp: false ) );
+	private Task MoveHistoryToWorkingAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, v => _commandController.MoveHistoryAsync( v, toTemp: false ) );
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task DownloadHistoryWithDependenciesAsync() => _commandHandler.DownloadHistoryWithDependenciesAsync( SelectedHistory );
+	private Task DownloadHistoryWithDependenciesAsync() => _commandController.DownloadHistoryWithDependenciesAsync( SelectedHistory );
 }

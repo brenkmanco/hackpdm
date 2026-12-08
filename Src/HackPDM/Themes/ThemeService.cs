@@ -4,10 +4,12 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
+using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Graph;
 using HackPDM.Core.Theming;
+using HackPDM.Infrastructure;
+using HackPDM.Storage;
 
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -55,7 +57,7 @@ public sealed class ThemeService
 
 	public ThemeService()
 	{
-		_settings = ThemeLogic.CloneSettings( UIStorage.GlobalData.Theme );
+		_settings = ThemeRules.CloneSettings( UIStorage.GlobalData.Theme );
 		var (palette, form) = StartupTheme( _settings );
 		if( !_settings.FollowsSystem )
 		{
@@ -63,7 +65,7 @@ public sealed class ThemeService
 			_settings.Mode = ThemePresets.Palette( palette ).IsDark ? AppThemeMode.Dark : AppThemeMode.Light;
 		}
 		_settings.Form = form;
-		_savedSettings = ThemeLogic.CloneSettings( _settings );
+		_savedSettings = ThemeRules.CloneSettings( _settings );
 		_startupForm = form;
 		_applied = ThemePresets.Palette( palette ).Scheme;
 		DropUnknownOverrides();
@@ -106,15 +108,15 @@ public sealed class ThemeService
 	public PaletteName Palette => _settings.ResolvePalette( SystemIsDark );
 	public bool FollowsSystem => _settings.FollowsSystem;
 	public FormName Form => _settings.Form;
-	public bool StyleNeedsRestart => ThemeLogic.StyleNeedsRestart( _settings.Form, _startupForm );
+	public bool StyleNeedsRestart => ThemeRules.StyleNeedsRestart( _settings.Form, _startupForm );
 	public GraphTheme GraphTheme => GraphThemes.From( Palette, Form, _applied );
 	public bool ShowTreeBranchLines => _settings.ShowTreeBranchLines;
 	/// <summary>Settings → Accessibility → High-contrast text (stored with the accessibility settings, not the theme).</summary>
 	public bool HighContrastText => UIStorage.GlobalData.Accessibility.HighContrastText;
 	public bool IsDarkActive => ThemePresets.Palette( Palette ).IsDark;
 	/// <summary>The chosen theme is light while the app started dark, or the other way round: a restart finishes the switch.</summary>
-	public bool NeedsRestart => ThemeLogic.NeedsRestart( Palette, _startupDark );
-	public bool HasUnsavedChanges => !ThemeLogic.SettingsEqual( _settings, _savedSettings );
+	public bool NeedsRestart => ThemeRules.NeedsRestart( Palette, _startupDark );
+	public bool HasUnsavedChanges => !ThemeRules.SettingsEqual( _settings, _savedSettings );
 	public string SavePath => AppSettingsStore.FilePath;
 
 	public event Action? ThemeChanged;
@@ -230,11 +232,11 @@ public sealed class ThemeService
 
 	/// <summary>A preset's scheme with saved overrides applied; unknown roles and unreadable colors are ignored.</summary>
 	public static IReadOnlyDictionary<string, uint> EffectiveScheme( AppPalette palette, IReadOnlyDictionary<string, string>? overrides )
-		=> ThemeLogic.EffectiveScheme( palette, overrides );
+		=> ThemeRules.EffectiveScheme( palette, overrides );
 
 	/// <summary>The scheme as drawn: <see cref="EffectiveScheme"/>, with stronger text when High-contrast text is on.</summary>
 	private static IReadOnlyDictionary<string, uint> DisplayScheme( AppPalette palette, IReadOnlyDictionary<string, string>? overrides, bool highContrastText )
-		=> ThemeLogic.DisplayScheme( palette, overrides, highContrastText );
+		=> ThemeRules.DisplayScheme( palette, overrides, highContrastText );
 
 	/// <summary>
 	/// Hands distinct Light/Dark schemes to Uno Material as its color override (so its derived and state colors follow
@@ -449,7 +451,7 @@ public sealed class ThemeService
 		UIStorage.SaveSafe();
 	}
 
-	private bool PresetApplies => ThemeLogic.PresetApplies( Palette, _startupDark );
+	private bool PresetApplies => ThemeRules.PresetApplies( Palette, _startupDark );
 
 	private void UpdatePanelBrush()
 	{
@@ -506,7 +508,7 @@ public sealed class ThemeService
 	/// <summary>The current color of a Material role (with any override), or null for an unknown role.</summary>
 	public ArgbColor? GetColor( string key )
 		=> MaterialRoles.IsRole( key )
-			? ArgbColor.FromPacked( ThemeLogic.EffectiveScheme( ThemePresets.Palette( Palette ), _settings.OverridesFor( IsDarkActive ) )[ key ] )
+			? ArgbColor.FromPacked( ThemeRules.EffectiveScheme( ThemePresets.Palette( Palette ), _settings.OverridesFor( IsDarkActive ) )[ key ] )
 			: null;
 
 	public bool IsOverridden( string key ) => _settings.OverridesFor( IsDarkActive ).ContainsKey( key );
@@ -547,7 +549,7 @@ public sealed class ThemeService
 	public void Revert()
 	{
 		CancelDeferredThemeChanged();
-		_settings = ThemeLogic.CloneSettings( _savedSettings );
+		_settings = ThemeRules.CloneSettings( _savedSettings );
 		ApplyScheme();
 		UpdatePanelBrush();
 		UpdateTableRowHighlightBrushes();
@@ -582,8 +584,8 @@ public sealed class ThemeService
 	private ThemeSettings PrepareSaveSnapshot()
 	{
 		FlushDeferredThemeChanged();
-		ThemeSettings snapshot = ThemeLogic.CloneSettings( _settings );
-		UIStorage.GlobalData.Theme = ThemeLogic.CloneSettings( snapshot );
+		ThemeSettings snapshot = ThemeRules.CloneSettings( _settings );
+		UIStorage.GlobalData.Theme = ThemeRules.CloneSettings( snapshot );
 		return snapshot;
 	}
 
@@ -810,9 +812,9 @@ public sealed class ThemeService
 	/// <summary>Removes saved overrides that are not Material roles (from before the presets became Material schemes).</summary>
 	private void DropUnknownOverrides()
 	{
-		int dropped = ThemeLogic.DropUnknownOverrides( _settings );
-		_ = ThemeLogic.DropUnknownOverrides( _savedSettings );
-		_ = ThemeLogic.DropUnknownOverrides( UIStorage.GlobalData.Theme );
+		int dropped = ThemeRules.DropUnknownOverrides( _settings );
+		_ = ThemeRules.DropUnknownOverrides( _savedSettings );
+		_ = ThemeRules.DropUnknownOverrides( UIStorage.GlobalData.Theme );
 		if( dropped > 0 )
 			HackLogger.Info( nameof( ThemeService ), $"Reset {dropped} saved theme color(s) from the old Windows-style color list; the Theme Editor now edits Material colors." );
 	}

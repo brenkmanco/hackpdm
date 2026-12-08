@@ -17,23 +17,6 @@ public static class ConfigHeaderReader
 		VerField10 = 3928, VerField11 = 11142, VerField12 = 12155, VerField13 = 12216;
 	private const string VersionPrefix = "_MO_VERSION_";
 
-	/// <summary>Reads the document version from the name of its "_MO_VERSION_N/..." streams.</summary>
-	/// <param name="store">The document's streams.</param>
-	/// <returns>The first N found, or null when there is no such stream.</returns>
-	public static int? DocumentVersion( SwStreamStore store )
-	{
-		foreach( string name in store.Names )
-		{
-			if( !name.StartsWith( VersionPrefix, StringComparison.Ordinal ) )
-				continue;
-			int slash = name.IndexOf( '/', VersionPrefix.Length );
-			if( slash > VersionPrefix.Length
-				&& int.TryParse( name.AsSpan( VersionPrefix.Length, slash - VersionPrefix.Length ), NumberStyles.None, CultureInfo.InvariantCulture, out int v ) )
-				return v;
-		}
-		return null;
-	}
-
 	/// <summary>Reads configuration names from "Contents/CMgrHdr2" (or "Contents/CMgrHdr").</summary>
 	/// <param name="store">The document's streams.</param>
 	/// <returns>
@@ -58,6 +41,23 @@ public static class ConfigHeaderReader
 		return names;
 	}
 
+	/// <summary>Reads the document version from the name of its "_MO_VERSION_N/..." streams.</summary>
+	/// <param name="store">The document's streams.</param>
+	/// <returns>The first N found, or null when there is no such stream.</returns>
+	public static int? DocumentVersion( SwStreamStore store )
+	{
+		foreach( string name in store.Names )
+		{
+			if( !name.StartsWith( VersionPrefix, StringComparison.Ordinal ) )
+				continue;
+			int slash = name.IndexOf( '/', VersionPrefix.Length );
+			if( slash > VersionPrefix.Length
+				&& int.TryParse( name.AsSpan( VersionPrefix.Length, slash - VersionPrefix.Length ), NumberStyles.None, CultureInfo.InvariantCulture, out int v ) )
+				return v;
+		}
+		return null;
+	}
+
 	private static void Parse( ref Reader r, int version, Dictionary<int, string> names )
 	{
 		r.ReadObjectTag();           // dmConfigMgrHeader_c
@@ -68,14 +68,28 @@ public static class ConfigHeaderReader
 			r.U32();
 			string name = r.CString();
 			int id = (int)r.U32();
-			if( version >= VerField4 ) r.U32();
-			if( version >= VerParent ) { r.CString(); r.U32(); }
-			if( version >= VerField7 ) r.U32();
-			if( version >= VerAltName ) { r.CString(); r.CString(); }
-			if( version >= VerField10 ) r.U32();
-			if( version >= VerField11 ) r.U32();
-			if( version >= VerField12 ) r.U32();
-			if( version >= VerField13 ) r.U32();
+			if( version >= VerField4 )
+				r.U32();
+			if( version >= VerParent )
+			{
+				r.CString();
+				r.U32();
+			}
+			if( version >= VerField7 )
+				r.U32();
+			if( version >= VerAltName )
+			{
+				r.CString();
+				r.CString();
+			}
+			if( version >= VerField10 )
+				r.U32();
+			if( version >= VerField11 )
+				r.U32();
+			if( version >= VerField12 )
+				r.U32();
+			if( version >= VerField13 )
+				r.U32();
 			if( name.Length > 0 )
 				names.TryAdd( id, name );
 		}

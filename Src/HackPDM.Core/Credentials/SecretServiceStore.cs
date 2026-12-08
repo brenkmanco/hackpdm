@@ -131,31 +131,6 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 		}
 	}
 
-	private static void FreeUtf8( IntPtr ptr, int clearByteCount = 0 )
-	{
-		if( ptr == IntPtr.Zero )
-			return;
-		if( clearByteCount > 0 )
-			NativeMemory.Clear( (void*)ptr, (nuint)clearByteCount );
-		Marshal.FreeCoTaskMem( ptr );
-	}
-
-	private static readonly string[] TransientMarkers = [ "cancel", "locked", "dismiss", "denied", "timeout", "timed out" ];
-	private static readonly string[] UnavailableMarkers =
-	[
-		"was not provided by any .service files", "ServiceUnknown", "NameHasNoOwner", "No such service",
-		"autolaunch", "dbus-launch", "dbus-daemon", "DBUS_SESSION_BUS_ADDRESS",
-		"No session bus", "Cannot connect to", "Failed to connect to socket", "Connection refused",
-	];
-
-	private static bool ContainsAny( string text, string[] markers )
-		=> Array.Exists( markers, marker => text.Contains( marker, StringComparison.OrdinalIgnoreCase ) );
-
-	internal static bool IsServiceUnavailableError( string? message )
-		=> !string.IsNullOrWhiteSpace( message )
-			&& !ContainsAny( message, TransientMarkers )
-			&& ContainsAny( message, UnavailableMarkers );
-
 	// under Gate
 	private static bool EnsureLoaded()
 	{
@@ -203,6 +178,31 @@ internal sealed unsafe partial class SecretServiceStore : ICredentialStore
 		Marshal.WriteInt32( schema, attributesOffset + 8, 0 ); // SECRET_SCHEMA_ATTRIBUTE_STRING
 		// the next attribute's name stays NULL, which ends the list
 		return schema;
+	}
+
+	private static readonly string[] TransientMarkers = [ "cancel", "locked", "dismiss", "denied", "timeout", "timed out" ];
+	private static readonly string[] UnavailableMarkers =
+	[
+		"was not provided by any .service files", "ServiceUnknown", "NameHasNoOwner", "No such service",
+		"autolaunch", "dbus-launch", "dbus-daemon", "DBUS_SESSION_BUS_ADDRESS",
+		"No session bus", "Cannot connect to", "Failed to connect to socket", "Connection refused",
+	];
+
+	internal static bool IsServiceUnavailableError( string? message )
+		=> !string.IsNullOrWhiteSpace( message )
+			&& !ContainsAny( message, TransientMarkers )
+			&& ContainsAny( message, UnavailableMarkers );
+
+	private static bool ContainsAny( string text, string[] markers )
+		=> Array.Exists( markers, marker => text.Contains( marker, StringComparison.OrdinalIgnoreCase ) );
+
+	private static void FreeUtf8( IntPtr ptr, int clearByteCount = 0 )
+	{
+		if( ptr == IntPtr.Zero )
+			return;
+		if( clearByteCount > 0 )
+			NativeMemory.Clear( (void*)ptr, (nuint)clearByteCount );
+		Marshal.FreeCoTaskMem( ptr );
 	}
 
 	[LibraryImport( LibSecret )]

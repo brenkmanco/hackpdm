@@ -5,12 +5,14 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
+using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Graph;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.FileManager;
+using HackPDM.Infrastructure;
+using HackPDM.Storage;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -310,7 +312,7 @@ public sealed partial class DependencyGraphView : Page
 			return;
 
 		CancellationToken token = _leaveCts.Token;
-		DirectoryTreePlanNode plan = await Task.Run( () => DirectoryTreePlan.BuildPlan( root, token: token ), token );
+		TreePlanNode plan = await Task.Run( () => TreeRules.BuildPlan( root, token: token ), token );
 		if( _left || token.IsCancellationRequested )
 			return;
 		await DirectoryTreeBuilder.BuildSlicedAsync( FolderTree, plan, sliceBudgetMs: 4, token );
@@ -500,7 +502,7 @@ public sealed partial class DependencyGraphView : Page
 			GraphTheme theme = AppComposition.Theme.GraphTheme;
 			GraphTheme prev = Graph.Theme;
 			long expectedGen = ViewModel.BeginThemeUpdate( theme );
-			GraphThemeTransition transition = GraphViewLogic.EvaluateThemeTransition(
+			GraphThemeTransition transition = GraphViewRules.EvaluateThemeTransition(
 				prev,
 				theme,
 				ViewModel.ShownGraph.Nodes.Count,
@@ -522,7 +524,7 @@ public sealed partial class DependencyGraphView : Page
 				case GraphThemeTransitionKind.ArrangeAsync:
 				{
 					GraphLayoutResult? arranged = await ViewModel.ArrangeForThemeAsync( prev, theme, Graph.Layout );
-					if( !GraphViewLogic.CanCommitThemeArrangement(
+					if( !GraphViewRules.CanCommitThemeArrangement(
 						_left,
 						isCancelled: false,
 						arranged,

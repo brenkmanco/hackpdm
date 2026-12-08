@@ -14,14 +14,23 @@ namespace HackPDM.Core.Pdm;
 public static class ContentTransfer
 {
 	private const string UploadModel = "hp.upload";
+	private const int MinTimeoutMs = 90_000;
+	private const int MaxTimeoutMs = 30 * 60_000;
 	public const int DefaultChunkBytes = 4 * 1024 * 1024;
 
 	public static long InlineLimitBytes { get; set; } = 4L * 1024 * 1024;
+	public static long MinThroughputBytesPerSecond { get; set; } = 256 * 1024;
 	public static int ChunkBytes { get; set; } = DefaultChunkBytes;
 	public static int MaxAttempts { get; set; } = 3;
 
 	public static bool IsLarge( long? size ) => size > InlineLimitBytes;
-	public static int TimeoutMs( long bytes, int attempt = 1 ) => DownloadOperations.ContentsTimeoutMs( bytes, attempt );
+
+	public static int TimeoutMs( long bytes, int attempt = 1 )
+	{
+		double wireBytes = bytes * 4.0 / 3.0;
+		double ms = ( 30_000 + wireBytes / MinThroughputBytesPerSecond * 1000 ) * Math.Max( 1, attempt );
+		return (int)Math.Clamp( ms, MinTimeoutMs, MaxTimeoutMs );
+	}
 
 	public static async Task<Result<int>> UploadFileAsync(
 		string path,
@@ -154,7 +163,7 @@ public static class ContentTransfer
 		Stream destination,
 		CancellationToken token = default,
 		Action<long>? onBytes = null,
-		AdaptiveTransferController? controller = null,
+		TransferThrottle? controller = null,
 		OperationPauseController? pause = null )
 	{
 		using IncrementalHash sha1 = IncrementalHash.CreateHash( HashAlgorithmName.SHA1 );
@@ -244,7 +253,7 @@ public static class ContentTransfer
 		HpVersion version,
 		CancellationToken token = default,
 		Action<long>? onBytes = null,
-		AdaptiveTransferController? controller = null,
+		TransferThrottle? controller = null,
 		OperationPauseController? pause = null )
 	{
 		int capacity = (int)Math.Clamp( version.file_size ?? 0, 0, int.MaxValue );
@@ -261,7 +270,7 @@ public static class ContentTransfer
 		HpVersion version,
 		CancellationToken token = default,
 		Action<long>? onBytes = null,
-		AdaptiveTransferController? controller = null,
+		TransferThrottle? controller = null,
 		OperationPauseController? pause = null )
 	{
 		string temp = Path.Combine( Path.GetTempPath(), $"hackpdm-{Guid.NewGuid():N}.part" );

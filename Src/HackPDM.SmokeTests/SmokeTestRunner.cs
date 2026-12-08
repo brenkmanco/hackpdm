@@ -7,21 +7,25 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Common;
+using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Graph;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Core.Theming;
+using HackPDM.Dialogs;
 using HackPDM.FileManager;
 using HackPDM.Graph;
+using HackPDM.Infrastructure;
 using HackPDM.Login;
 using HackPDM.Search;
 using HackPDM.Settings;
 using HackPDM.Shell;
 using HackPDM.Status;
+using HackPDM.Storage;
 using HackPDM.Themes;
+using HackPDM.Windowing;
 
 using Microsoft.UI.Xaml;
 

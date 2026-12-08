@@ -6,6 +6,7 @@ using HackPDM.Core.Graph;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
 
 namespace HackPDM.Core.Automation;
@@ -263,72 +264,6 @@ public static partial class CoreAutomationCommands
 			} );
 	}
 
-	private static EntryRow EntryFor( AutomationArgs a )
-		=> new() { Id = a.RequiredInt( "entry_id" ), LatestId = a.Int( "latest_version_id" ) };
-
-	private static async Task<(DirectoryNode Tree, DirectoryNode Node, string[] Segments)> LoadTreeNodeAsync( AutomationArgs a, CoreAutomationServices services, CancellationToken token )
-	{
-		DirectoryNode tree = await services.DirectoryTree.LoadAsync( null, token ).ConfigureAwait( false )
-			?? throw new AutomationException( AutomationErrorCodes.ServerError, "could not load the directory tree" );
-		string[] segments = SplitPath( a.String( "path" ) );
-		DirectoryNode node = segments.Length == 0 ? tree : tree.FindBySegments( segments )
-			?? throw new AutomationException( AutomationErrorCodes.NotFound, $"folder '{a.String( "path" )}' not found" );
-		return ( tree, node, segments );
-	}
-
-	private static async Task<(int? DirectoryId, string TreePath)> ResolveDirectoryAsync( AutomationArgs a, CoreAutomationServices services, CancellationToken token )
-	{
-		if( a.Int( "directory_id" ) is int id )
-		{
-			DirectoryNode? tree = await services.DirectoryTree.LoadAsync( null, token ).ConfigureAwait( false );
-			string rootName = tree?.Name ?? OdooDefaults.Instance.HpDirectoryRoot?.name ?? "root";
-			string? path = tree is null ? null : FindPath( tree, id, rootName );
-			return ( id, path ?? rootName );
-		}
-		(DirectoryNode loadedTree, DirectoryNode node, string[] segments) = await LoadTreeNodeAsync( a, services, token ).ConfigureAwait( false );
-		string root = loadedTree.Name ?? OdooDefaults.Instance.HpDirectoryRoot?.name ?? "root";
-		string treePath = segments.Length == 0 ? root : root + "\\" + string.Join( '\\', segments );
-		return ( node.DirectoryId == 0 ? null : node.DirectoryId, treePath );
-	}
-
-	private static string? FindPath( DirectoryNode node, int id, string path )
-	{
-		if( node.DirectoryId == id )
-			return path;
-		foreach( DirectoryNode child in node.Children )
-		{
-			if( FindPath( child, id, path + "\\" + child.Name ) is { } found )
-				return found;
-		}
-		return null;
-	}
-
-	private static string[] SplitPath( string? path )
-		=> string.IsNullOrWhiteSpace( path ) ? [] : path.Split( [ '/', '\\' ], StringSplitOptions.RemoveEmptyEntries );
-
-	private static JsonObject TreeToJson( DirectoryNode node, string path, int depth )
-	{
-		JsonObject json = new()
-		{
-			[ "name" ] = node.Name,
-			[ "path" ] = path,
-			[ "directoryId" ] = node.DirectoryId,
-			[ "existsLocally" ] = node.ExistsLocally,
-			[ "childCount" ] = node.Children.Count,
-		};
-		if( depth > 0 && node.Children.Count > 0 )
-			json[ "children" ] = new JsonArray( [ .. node.Children.Select( c => (JsonNode)TreeToJson( c, path.Length == 0 ? c.Name : path + "/" + c.Name, depth - 1 ) ) ] );
-		return json;
-	}
-
-	private static string SniffImageType( byte[] b )
-		=> b.Length >= 4 && b[ 0 ] == 0x89 && b[ 1 ] == 0x50 ? "image/png"
-			: b.Length >= 3 && b[ 0 ] == 0xFF && b[ 1 ] == 0xD8 ? "image/jpeg"
-			: b.Length >= 2 && b[ 0 ] == 0x42 && b[ 1 ] == 0x4D ? "image/bmp"
-			: b.Length >= 3 && b[ 0 ] == 0x47 && b[ 1 ] == 0x49 ? "image/gif"
-			: b.Length >= 12 && b[ 8 ] == 0x57 && b[ 9 ] == 0x45 ? "image/webp"
-			: "application/octet-stream";
-
 	// ------------------------------------------------------------------ search & graph
 
 	private static void RegisterSearchAndGraph( AutomationRegistry r, CoreAutomationServices services )
@@ -511,9 +446,77 @@ public static partial class CoreAutomationCommands
 						tail.Enqueue( line );
 					}
 				}
-				return new { file = latest.FullName, lines = tail.ToArray() };
+				return new { file = (string?)latest.FullName, lines = tail.ToArray() };
 			} );
 	}
+
+	// ------------------------------------------------------------------ helpers
+
+	private static EntryRow EntryFor( AutomationArgs a )
+		=> new() { Id = a.RequiredInt( "entry_id" ), LatestId = a.Int( "latest_version_id" ) };
+
+	private static async Task<(DirectoryNode Tree, DirectoryNode Node, string[] Segments)> LoadTreeNodeAsync( AutomationArgs a, CoreAutomationServices services, CancellationToken token )
+	{
+		DirectoryNode tree = await services.DirectoryTree.LoadAsync( null, token ).ConfigureAwait( false )
+			?? throw new AutomationException( AutomationErrorCodes.ServerError, "could not load the directory tree" );
+		string[] segments = SplitPath( a.String( "path" ) );
+		DirectoryNode node = segments.Length == 0 ? tree : tree.FindBySegments( segments )
+			?? throw new AutomationException( AutomationErrorCodes.NotFound, $"folder '{a.String( "path" )}' not found" );
+		return ( tree, node, segments );
+	}
+
+	private static async Task<(int? DirectoryId, string TreePath)> ResolveDirectoryAsync( AutomationArgs a, CoreAutomationServices services, CancellationToken token )
+	{
+		if( a.Int( "directory_id" ) is int id )
+		{
+			DirectoryNode? tree = await services.DirectoryTree.LoadAsync( null, token ).ConfigureAwait( false );
+			string rootName = tree?.Name ?? OdooDefaults.Instance.HpDirectoryRoot?.name ?? "root";
+			string? path = tree is null ? null : FindPath( tree, id, rootName );
+			return ( id, path ?? rootName );
+		}
+		(DirectoryNode loadedTree, DirectoryNode node, string[] segments) = await LoadTreeNodeAsync( a, services, token ).ConfigureAwait( false );
+		string root = loadedTree.Name ?? OdooDefaults.Instance.HpDirectoryRoot?.name ?? "root";
+		string treePath = segments.Length == 0 ? root : root + "\\" + string.Join( '\\', segments );
+		return ( node.DirectoryId == 0 ? null : node.DirectoryId, treePath );
+	}
+
+	private static string? FindPath( DirectoryNode node, int id, string path )
+	{
+		if( node.DirectoryId == id )
+			return path;
+		foreach( DirectoryNode child in node.Children )
+		{
+			if( FindPath( child, id, path + "\\" + child.Name ) is { } found )
+				return found;
+		}
+		return null;
+	}
+
+	private static string[] SplitPath( string? path )
+		=> string.IsNullOrWhiteSpace( path ) ? [] : path.Split( [ '/', '\\' ], StringSplitOptions.RemoveEmptyEntries );
+
+	private static JsonObject TreeToJson( DirectoryNode node, string path, int depth )
+	{
+		JsonObject json = new()
+		{
+			[ "name" ] = node.Name,
+			[ "path" ] = path,
+			[ "directoryId" ] = node.DirectoryId,
+			[ "existsLocally" ] = node.ExistsLocally,
+			[ "childCount" ] = node.Children.Count,
+		};
+		if( depth > 0 && node.Children.Count > 0 )
+			json[ "children" ] = new JsonArray( [ .. node.Children.Select( c => (JsonNode)TreeToJson( c, path.Length == 0 ? c.Name : path + "/" + c.Name, depth - 1 ) ) ] );
+		return json;
+	}
+
+	private static string SniffImageType( byte[] b )
+		=> b.Length >= 4 && b[ 0 ] == 0x89 && b[ 1 ] == 0x50 ? "image/png"
+			: b.Length >= 3 && b[ 0 ] == 0xFF && b[ 1 ] == 0xD8 ? "image/jpeg"
+			: b.Length >= 2 && b[ 0 ] == 0x42 && b[ 1 ] == 0x4D ? "image/bmp"
+			: b.Length >= 3 && b[ 0 ] == 0x47 && b[ 1 ] == 0x49 ? "image/gif"
+			: b.Length >= 12 && b[ 8 ] == 0x57 && b[ 9 ] == 0x45 ? "image/webp"
+			: "application/octet-stream";
 
 	private static List<SearchPropertiesRow> ParseSearchProperties( AutomationArgs a, CoreAutomationServices services )
 	{

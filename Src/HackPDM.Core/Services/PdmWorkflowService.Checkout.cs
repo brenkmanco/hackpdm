@@ -1,6 +1,8 @@
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
+using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Queries;
 
 namespace HackPDM.Core.Services;
 
@@ -64,7 +66,7 @@ public sealed partial class PdmWorkflowService
 		int[] selected = [ .. entryIds.Distinct() ];
 		HashSet<int> selectedSet = [ .. selected ];
 		IReadOnlyList<int> dependencyIds = includeDependencies
-			? [ .. ( await PdmDependencyQueries.ExpandWithDependenciesAsync( selected, Log, token ).ConfigureAwait( false ) ).Where( id => !selectedSet.Contains( id ) ) ]
+			? [ .. ( await QueryDependencies.ExpandWithDependenciesAsync( selected, Log, token ).ConfigureAwait( false ) ).Where( id => !selectedSet.Contains( id ) ) ]
 			: [];
 
 		if( checkout )
@@ -72,7 +74,7 @@ public sealed partial class PdmWorkflowService
 
 		int[] allIds = [ .. selected, .. dependencyIds ];
 		int me = OdooDefaults.Instance.OdooId;
-		Result<List<HpEntry>> entriesResult = await PdmDependencyQueries.SearchEntriesByIdChunksAsync(
+		Result<List<HpEntry>> entriesResult = await QueryDependencies.SearchEntriesByIdChunksAsync(
 			allIds,
 			OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.Equal, me ),
 			new( Excluded: HeavyEntryFields ),
@@ -80,46 +82,7 @@ public sealed partial class PdmWorkflowService
 		if( !entriesResult.Ok || entriesResult.Value is not { Count: > 0 } entries )
 			return new CheckoutPlan( selected, dependencyIds, [] );
 
-		List<int> versionIds = [];
-		List<(HpEntry Entry, string LocalPath, int VersionId)> candidates = [];
-		foreach( HpEntry entry in entries )
-		{
-			if( entry.latest_version_id?.id is not int vid || vid <= 0 )
-				continue;
-			string? localPath = string.IsNullOrEmpty( entry.windows_complete_name ) ? null : PwaPaths.ToAbsolute( entry.windows_complete_name );
-			if( localPath is not null && File.Exists( localPath ) )
-			{
-				versionIds.Add( vid );
-				candidates.Add( ( entry, localPath, vid ) );
-			}
-		}
-
-		List<string> modifiedPaths = [];
-		if( versionIds.Count > 0 )
-		{
-			HpVersion[] versions = await PdmDependencyQueries.FetchVersionsByIdsChunkedAsync(
-				versionIds,
-				[ nameof( HpVersion.id ), nameof( HpVersion.checksum ), nameof( HpVersion.file_size ) ],
-				pause: null,
-				token ).ConfigureAwait( false );
-			Dictionary<int, HpVersion> byVid = new( versions.Length );
-			foreach( HpVersion v in versions )
-			{
-				if( v.id is int vid and > 0 )
-					byVid[ vid ] = v;
-			}
-			foreach( var (_, localPath, vid) in candidates )
-			{
-				if( byVid.TryGetValue( vid, out HpVersion? ver )
-					&& DownloadOperations.ExpectedChecksum( ver ) is { } expected
-					&& Checksums.OfFile( localPath ) is { } actual
-					&& !string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase ) )
-				{
-					modifiedPaths.Add( localPath );
-				}
-			}
-		}
-
+		List<string> modifiedPaths = await OpCheckout.FindModifiedLocalPathsAsync( entries, token ).ConfigureAwait( false );
 		return new CheckoutPlan( selected, dependencyIds, modifiedPaths );
 	}
 
@@ -137,79 +100,17 @@ public sealed partial class PdmWorkflowService
 			return Task.CompletedTask;
 
 		string opTitle = checkout ? "Checkout Files" : "UnCheckout Files";
-		return RunWorkflowAsync(
-			opName,
-			opTitle,
-			async ( token, _ ) =>
-			{
-				int me = OdooDefaults.Instance.OdooId;
-				IReadOnlyList<int> ids = preExpandedIds
-					?? ( includeDependencies
-						? await PdmDependencyQueries.ExpandWithDependenciesAsync( entryIds, Log, token ).ConfigureAwait( false )
-						: entryIds );
-				Result<List<HpEntry>> entriesResult = await PdmDependencyQueries.SearchEntriesByIdChunksAsync(
-					ids,
-					checkout ? null : OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.Equal, me ),
-					new( Excluded: HeavyEntryFields ),
-					token ).ConfigureAwait( false );
-				if( !entriesResult.Ok )
-				{
-					string message = $"Could not fetch entries to {( checkout ? "check out" : "undo check out of" )}: {entriesResult.Error}";
-					Log( StatusMessage.ERROR, message );
-					await reporter.NotifyAsync( message, opTitle ).ConfigureAwait( false );
-					return;
-				}
-
-				if( !checkout )
-				{
-					Result<List<HpEntry>> othersResult = await PdmDependencyQueries.SearchEntriesByIdChunksAsync(
-						ids,
-						OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.NotEqual, me ).And( nameof( HpEntry.checkout_user ), Operators.NotEqual, false ),
-						FieldSelection.Only( nameof( HpEntry.id ), nameof( HpEntry.name ), nameof( HpEntry.checkout_user ) ),
-						token ).ConfigureAwait( false );
-					if( !othersResult.Ok )
-					{
-						string message = $"Could not check who has entries checked out: {othersResult.Error}";
-						Log( StatusMessage.ERROR, message );
-						await reporter.NotifyAsync( message, opTitle ).ConfigureAwait( false );
-						return;
-					}
-					foreach( HpEntry other in othersResult.Value! )
-						Log( StatusMessage.ERROR, $"Cannot undo the check out of {other.name}: it is checked out to {other.checkout_user?.name ?? "another user"}" );
-				}
-				if( entriesResult.Value is not { Count: > 0 } entries )
-					return;
-
-				reporter.SetTotal( entries.Count );
-				HpEntry[] entryArray = [ .. entries ];
-				string completionNotice = "Completed!";
-				if( checkout )
-				{
-					await CheckoutOperations.CheckOutEntriesAsync( entryArray, Log, OnCheckoutProgress, token ).ConfigureAwait( false );
-				}
-				else
-				{
-					UnCheckoutSummary uncheckoutSummary = await CheckoutOperations.UnCheckOutEntriesDetailedAsync(
-						entryArray,
-						me,
-						Log,
-						OnCheckoutProgress,
-						verifyLocalChanges: true,
-						revertLocalChanges: revertLocalChanges,
-						token: token ).ConfigureAwait( false );
-					if( uncheckoutSummary.KeptModifiedCount > 0 )
-						completionNotice = $"Completed! ({uncheckoutSummary.KeptModifiedCount} file(s) with local edits kept writable.)";
-				}
-				reporter.Complete();
-				await reporter.NotifyAsync( completionNotice ).ConfigureAwait( false );
-			},
-			suspendWatcher: true,
-			onCancelledAsync: ext => ext.IsCancellationRequested
-				? Task.CompletedTask
-				: reporter.NotifyAsync( checkout ? "Cancelled Checkout" : "Cancelled UnCheckout" ),
-			externalToken: externalToken );
+		return OpRunner.RunAsync(
+			OpCheckout.Workflow,
+			new OpCheckout.WorkflowRequest( entryIds, checkout, includeDependencies, revertLocalChanges, preExpandedIds, opTitle ),
+			CreateOpContext(),
+			new OpRunOptions(
+				OperationName: opName,
+				Caption: opTitle,
+				SuspendWatcher: true,
+				OnCancelledAsync: ext => ext.IsCancellationRequested
+					? Task.CompletedTask
+					: reporter.NotifyAsync( checkout ? "Cancelled Checkout" : "Cancelled UnCheckout" ) ),
+			externalToken );
 	}
-
-	private void OnCheckoutProgress( int processed, int total )
-		=> reporter.SetProcessed( processed );
 }

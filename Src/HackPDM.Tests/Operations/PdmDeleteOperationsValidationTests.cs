@@ -14,7 +14,7 @@ public class DeleteOperationsValidationTests
 {
     public static TheoryData<string> Operations =>
     [
-        nameof(DeleteOperations.PermanentDeleteEntry),
+        nameof(OpDelete.PermanentDeleteEntry),
         "LogicalDeleteEntries",
         "LogicalUnDeleteEntries",
     ];
@@ -25,9 +25,9 @@ public class DeleteOperationsValidationTests
         HpEntry[]? entries = useNull ? null : [];
         return operation switch
         {
-            nameof(DeleteOperations.PermanentDeleteEntry) => await DeleteOperations.PermanentDeleteEntry(ids, logger),
-            "LogicalDeleteEntries" => await DeleteOperations.SetDeletedAsync(entries, true, logger),
-            "LogicalUnDeleteEntries" => await DeleteOperations.SetDeletedAsync(entries, false, logger),
+            nameof(OpDelete.PermanentDeleteEntry) => await OpDelete.PermanentDeleteEntry(ids, logger),
+            "LogicalDeleteEntries" => await OpDelete.SetDeletedAsync(entries, true, logger),
+            "LogicalUnDeleteEntries" => await OpDelete.SetDeletedAsync(entries, false, logger),
             _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
         };
     }
@@ -63,7 +63,7 @@ public sealed class PdmDeleteOperationsValidationTests
         using ScopedOdooEnvironment env = new(server.BaseUrl);
         MockStatusLogger logger = new();
 
-        bool result = await DeleteOperations.PermanentDeleteEntry([101, 102], logger);
+        bool result = await OpDelete.PermanentDeleteEntry([101, 102], logger);
 
         Assert.False(result);
         Assert.True(logger.HasMessageContaining("Admin rights required"));
@@ -89,7 +89,7 @@ public sealed class PdmDeleteOperationsValidationTests
         HpEntry okEntry = new() { id = 201, name = "ok.txt", deleted = true };
         HpEntry badEntry = new() { id = 202, name = "orphaned.txt", deleted = true };
 
-        bool result = await DeleteOperations.SetDeletedAsync([okEntry, badEntry], deleted: false, logger);
+        bool result = await OpDelete.SetDeletedAsync([okEntry, badEntry], deleted: false, logger);
 
         Assert.False(result);
         Assert.False(okEntry.deleted);
@@ -106,7 +106,7 @@ public sealed class PdmDeleteOperationsValidationTests
         using ScopedOdooEnvironment env = new(server.BaseUrl);
         MockStatusLogger logger = new();
 
-        bool result = await DeleteOperations.SetDeletedAsync([new HpEntry { id = 0, name = "local.txt" }, new HpEntry { id = null, name = "untracked.txt" }], deleted: true, logger);
+        bool result = await OpDelete.SetDeletedAsync([new HpEntry { id = 0, name = "local.txt" }, new HpEntry { id = null, name = "untracked.txt" }], deleted: true, logger);
 
         Assert.True(result);
         Assert.Empty(server.Calls);
@@ -130,6 +130,6 @@ public sealed class PdmDeleteOperationsValidationTests
         HpEntry[] entries = [new HpEntry { id = 1, name = "a.txt" }, new HpEntry { id = 2, name = "b.txt" }];
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            DeleteOperations.SetDeletedAsync(entries, deleted: true, token: cts.Token));
+            OpDelete.SetDeletedAsync(entries, deleted: true, token: cts.Token));
     }
 }

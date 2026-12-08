@@ -128,7 +128,7 @@ public static unsafe partial class CrossPlatformCredentialManager
 			return null;
 		lock( FallbackGate )
 		{
-			return ReadFile( customFilePath ?? FallbackFile ) is { } dict && dict.TryGetValue( target, out var entry )
+			return TryLoadFile( customFilePath ?? FallbackFile ) is { } dict && dict.TryGetValue( target, out var entry )
 				? (entry.UserName, entry.Password)
 				: null;
 		}
@@ -141,9 +141,9 @@ public static unsafe partial class CrossPlatformCredentialManager
 		string filePath = customFilePath ?? FallbackFile;
 		lock( FallbackGate )
 		{
-			var dict = ReadFile( filePath ) ?? [];
+			var dict = TryLoadFile( filePath ) ?? [];
 			dict[ target ] = new CredentialEntry( username, password );
-			WriteFile( filePath, dict );
+			SaveFile( filePath, dict );
 		}
 	}
 
@@ -154,16 +154,16 @@ public static unsafe partial class CrossPlatformCredentialManager
 		string filePath = customFilePath ?? FallbackFile;
 		lock( FallbackGate )
 		{
-			if( ReadFile( filePath ) is not { } dict || !dict.Remove( target ) )
+			if( TryLoadFile( filePath ) is not { } dict || !dict.Remove( target ) )
 				return;
 			if( dict.Count == 0 )
 				AtomicFileStore.TryDelete( filePath );
 			else
-				WriteFile( filePath, dict );
+				SaveFile( filePath, dict );
 		}
 	}
 
-	private static Dictionary<string, CredentialEntry>? ReadFile( string filePath )
+	private static Dictionary<string, CredentialEntry>? TryLoadFile( string filePath )
 	{
 		try
 		{
@@ -181,7 +181,7 @@ public static unsafe partial class CrossPlatformCredentialManager
 		}
 	}
 
-	private static void WriteFile( string filePath, Dictionary<string, CredentialEntry> dict )
+	private static void SaveFile( string filePath, Dictionary<string, CredentialEntry> dict )
 	{
 		try
 		{
@@ -261,16 +261,6 @@ public static unsafe partial class CrossPlatformCredentialManager
 		}
 	}
 
-	[LibraryImport( "advapi32.dll", StringMarshalling = StringMarshalling.Utf16 )]
-	private static partial uint SetNamedSecurityInfoW(
-		string pObjectName,
-		uint objectType,
-		uint securityInfo,
-		IntPtr psidOwner,
-		IntPtr psidGroup,
-		IntPtr pDacl,
-		IntPtr pSacl );
-
 	// obscures the fallback file only: the key is derived from a constant, so anyone with the program can read it
 	internal static readonly byte[] Entropy = Encoding.UTF8.GetBytes( "HackPDM-Secure-Key-Entropy-v1" );
 	private static readonly byte[] AesKey = SHA256.HashData( Entropy );
@@ -291,6 +281,16 @@ public static unsafe partial class CrossPlatformCredentialManager
 		int ivLength = aes.BlockSize / 8;
 		return Encoding.UTF8.GetString( aes.DecryptCbc( encrypted.AsSpan( ivLength ), encrypted.AsSpan( 0, ivLength ) ) );
 	}
+
+	[LibraryImport( "advapi32.dll", StringMarshalling = StringMarshalling.Utf16 )]
+	private static partial uint SetNamedSecurityInfoW(
+		string pObjectName,
+		uint objectType,
+		uint securityInfo,
+		IntPtr psidOwner,
+		IntPtr psidGroup,
+		IntPtr pDacl,
+		IntPtr pSacl );
 }
 
 /// <summary>

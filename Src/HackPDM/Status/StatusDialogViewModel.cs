@@ -3,14 +3,16 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
+using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -575,7 +577,7 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 
 	public void CompleteProgress( long? expectedToken = null, bool wasCancelled = false, bool hasErrors = false )
 	{
-		(bool applied, bool wasInProcess, long? completedToken, bool stopTimer) = _progress.CompleteProgress( expectedToken, wasCancelled, hasErrors );
+		(bool applied, bool wasInProcess, long completedToken, bool stopTimer) = _progress.CompleteProgress( expectedToken, wasCancelled, hasErrors );
 		if( !applied )
 			return;
 		StopRateTimerIf( stopTimer );

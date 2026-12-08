@@ -93,99 +93,7 @@ public static class GraphFilter
 		return FilterGraph( graph, keep );
 	}
 
-	// ------------------------------------------------------------------ helpers
-
-	private static DependencyGraph FilterGraph( DependencyGraph graph, HashSet<int> keep, HashSet<GraphEdge>? allowedEdges = null )
-	{
-		List<GraphNode> nodes = new( keep.Count );
-		for( int i = 0; i < graph.Nodes.Count; i++ )
-		{
-			if( keep.Contains( graph.Nodes[ i ].Id ) )
-				nodes.Add( graph.Nodes[ i ] );
-		}
-		List<GraphEdge> edges = [];
-		for( int i = 0; i < graph.Edges.Count; i++ )
-		{
-			GraphEdge e = graph.Edges[ i ];
-			if( keep.Contains( e.Parent ) && keep.Contains( e.Child ) && ( allowedEdges is null || allowedEdges.Contains( e ) ) )
-				edges.Add( e );
-		}
-		return graph with { Nodes = nodes, Edges = edges };
-	}
-
-	private static Dictionary<int, GraphNode> Index( DependencyGraph graph )
-	{
-		Dictionary<int, GraphNode> byId = new( graph.Nodes.Count );
-		for( int i = 0; i < graph.Nodes.Count; i++ )
-			byId[ graph.Nodes[ i ].Id ] = graph.Nodes[ i ];
-		return byId;
-	}
-
-	/// <summary>The outward adjacency per side (neighbors sorted by name), and whether outward follows parent → child.</summary>
-	private static IEnumerable<(Dictionary<int, List<int>> Outward, bool Forward)> Sides( DependencyGraph graph, GraphDirection direction, Dictionary<int, GraphNode> byId )
-	{
-		if( direction is GraphDirection.Children or GraphDirection.Both )
-			yield return (Adjacency( graph, byId, forward: true ), true);
-		if( direction is GraphDirection.Parents or GraphDirection.Both )
-			yield return (Adjacency( graph, byId, forward: false ), false);
-	}
-
-	private static void AddAdj( Dictionary<int, List<int>> map, int key, int value, bool dedup = false )
-	{
-		if( !map.TryGetValue( key, out List<int>? list ) )
-			map[ key ] = list = [];
-		if( !dedup || !list.Contains( value ) )
-			list.Add( value );
-	}
-
-	private static Dictionary<int, List<int>> Adjacency( DependencyGraph graph, Dictionary<int, GraphNode> byId, bool forward )
-	{
-		Dictionary<int, List<int>> adj = [];
-		for( int i = 0; i < graph.Edges.Count; i++ )
-		{
-			GraphEdge e = graph.Edges[ i ];
-			if( e.Parent == e.Child || !byId.ContainsKey( e.Parent ) || !byId.ContainsKey( e.Child ) )
-				continue;
-			AddAdj( adj, forward ? e.Parent : e.Child, forward ? e.Child : e.Parent, dedup: true );
-		}
-		foreach( List<int> list in adj.Values )
-			list.Sort( ( a, b ) =>
-			{
-				int byName = StringComparer.OrdinalIgnoreCase.Compare( byId[ a ].Name, byId[ b ].Name );
-				return byName != 0 ? byName : a.CompareTo( b );
-			} );
-		return adj;
-	}
-
-	private static Dictionary<int, List<int>> Reverse( Dictionary<int, List<int>> adj )
-	{
-		Dictionary<int, List<int>> rev = [];
-		foreach( (int from, List<int> tos) in adj )
-		{
-			foreach( int to in tos )
-				AddAdj( rev, to, from );
-		}
-		return rev;
-	}
-
-	private static HashSet<int> Reach( IEnumerable<int> starts, Dictionary<int, List<int>> adj )
-	{
-		HashSet<int> seen = [];
-		Stack<int> stack = new();
-		foreach( int s in starts )
-			if( seen.Add( s ) )
-				stack.Push( s );
-		while( stack.Count > 0 )
-		{
-			int id = stack.Pop();
-			if( !adj.TryGetValue( id, out List<int>? next ) )
-				continue;
-			foreach( int n in next )
-				if( seen.Add( n ) )
-					stack.Push( n );
-		}
-		return seen;
-	}
+	// ------------------------------------------------------------------ phase steps
 
 	/// <summary>
 	/// Walks one side breadth first from the roots, building a spanning tree (each file hangs under the file
@@ -285,5 +193,99 @@ public static class GraphFilter
 					stack.Push( (k, kOff) );
 			}
 		}
+	}
+
+	private static DependencyGraph FilterGraph( DependencyGraph graph, HashSet<int> keep, HashSet<GraphEdge>? allowedEdges = null )
+	{
+		List<GraphNode> nodes = new( keep.Count );
+		for( int i = 0; i < graph.Nodes.Count; i++ )
+		{
+			if( keep.Contains( graph.Nodes[ i ].Id ) )
+				nodes.Add( graph.Nodes[ i ] );
+		}
+		List<GraphEdge> edges = [];
+		for( int i = 0; i < graph.Edges.Count; i++ )
+		{
+			GraphEdge e = graph.Edges[ i ];
+			if( keep.Contains( e.Parent ) && keep.Contains( e.Child ) && ( allowedEdges is null || allowedEdges.Contains( e ) ) )
+				edges.Add( e );
+		}
+		return graph with { Nodes = nodes, Edges = edges };
+	}
+
+	// ------------------------------------------------------------------ helpers
+
+	private static Dictionary<int, GraphNode> Index( DependencyGraph graph )
+	{
+		Dictionary<int, GraphNode> byId = new( graph.Nodes.Count );
+		for( int i = 0; i < graph.Nodes.Count; i++ )
+			byId[ graph.Nodes[ i ].Id ] = graph.Nodes[ i ];
+		return byId;
+	}
+
+	/// <summary>The outward adjacency per side (neighbors sorted by name), and whether outward follows parent → child.</summary>
+	private static IEnumerable<(Dictionary<int, List<int>> Outward, bool Forward)> Sides( DependencyGraph graph, GraphDirection direction, Dictionary<int, GraphNode> byId )
+	{
+		if( direction is GraphDirection.Children or GraphDirection.Both )
+			yield return (Adjacency( graph, byId, forward: true ), true);
+		if( direction is GraphDirection.Parents or GraphDirection.Both )
+			yield return (Adjacency( graph, byId, forward: false ), false);
+	}
+
+	private static void AddAdj( Dictionary<int, List<int>> map, int key, int value, bool dedup = false )
+	{
+		if( !map.TryGetValue( key, out List<int>? list ) )
+			map[ key ] = list = [];
+		if( !dedup || !list.Contains( value ) )
+			list.Add( value );
+	}
+
+	private static Dictionary<int, List<int>> Adjacency( DependencyGraph graph, Dictionary<int, GraphNode> byId, bool forward )
+	{
+		Dictionary<int, List<int>> adj = [];
+		for( int i = 0; i < graph.Edges.Count; i++ )
+		{
+			GraphEdge e = graph.Edges[ i ];
+			if( e.Parent == e.Child || !byId.ContainsKey( e.Parent ) || !byId.ContainsKey( e.Child ) )
+				continue;
+			AddAdj( adj, forward ? e.Parent : e.Child, forward ? e.Child : e.Parent, dedup: true );
+		}
+		foreach( List<int> list in adj.Values )
+			list.Sort( ( a, b ) =>
+			{
+				int byName = StringComparer.OrdinalIgnoreCase.Compare( byId[ a ].Name, byId[ b ].Name );
+				return byName != 0 ? byName : a.CompareTo( b );
+			} );
+		return adj;
+	}
+
+	private static Dictionary<int, List<int>> Reverse( Dictionary<int, List<int>> adj )
+	{
+		Dictionary<int, List<int>> rev = [];
+		foreach( (int from, List<int> tos) in adj )
+		{
+			foreach( int to in tos )
+				AddAdj( rev, to, from );
+		}
+		return rev;
+	}
+
+	private static HashSet<int> Reach( IEnumerable<int> starts, Dictionary<int, List<int>> adj )
+	{
+		HashSet<int> seen = [];
+		Stack<int> stack = new();
+		foreach( int s in starts )
+			if( seen.Add( s ) )
+				stack.Push( s );
+		while( stack.Count > 0 )
+		{
+			int id = stack.Pop();
+			if( !adj.TryGetValue( id, out List<int>? next ) )
+				continue;
+			foreach( int n in next )
+				if( seen.Add( n ) )
+					stack.Push( n );
+		}
+		return seen;
 	}
 }

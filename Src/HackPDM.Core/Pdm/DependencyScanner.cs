@@ -56,7 +56,7 @@ public static class DependencyScanner
 		foreach( string path in paths )
 		{
 			token.ThrowIfCancellationRequested();
-			if( CommitOperations.IsFilteredName( Path.GetFileName( path ) ) )
+			if( EntryStatusResolver.IsFilteredName( Path.GetFileName( path ) ) )
 				continue;
 			string canonical = TryFullPath( path );
 			if( !fileCache.TryGetValue( canonical, out HackFile? hack ) )

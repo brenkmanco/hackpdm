@@ -1,9 +1,9 @@
 using System;
 using System.Threading;
 
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Theming;
+using HackPDM.Infrastructure;
 
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;

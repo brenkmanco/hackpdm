@@ -16,11 +16,11 @@ public class DownloadBatchingTests
 	[Fact]
 	public void ContentsTimeout_ScalesWithPayloadAndAttempt()
 	{
-		Assert.Equal( 90_000, DownloadOperations.ContentsTimeoutMs( 1024 ) );           // never below the old 90 s
-		int forty = DownloadOperations.ContentsTimeoutMs( 40L * MB );
+		Assert.Equal( 90_000, OpDownload.ContentsTimeoutMs( 1024 ) );           // never below the old 90 s
+		int forty = OpDownload.ContentsTimeoutMs( 40L * MB );
 		Assert.True( forty > 200_000, $"40 MB should allow well over 90 s, got {forty} ms" );
-		Assert.True( DownloadOperations.ContentsTimeoutMs( 40L * MB, attempt: 2 ) > forty );
-		Assert.Equal( 30 * 60_000, DownloadOperations.ContentsTimeoutMs( 10_000L * MB ) ); // capped
+		Assert.True( OpDownload.ContentsTimeoutMs( 40L * MB, attempt: 2 ) > forty );
+		Assert.Equal( 30 * 60_000, OpDownload.ContentsTimeoutMs( 10_000L * MB ) ); // capped
 	}
 }
 
@@ -46,7 +46,7 @@ public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 		await OdooTestServer.LoginAsync();
 		var ids = await OdooRpc.SearchAsync( "hp.entry", OdooDomain.Where( "name", "in", Seeded ) );
 		Assert.True( ids.Value?.Count == Seeded.Length, $"seed data missing (Odoo/ci/seed_smoke_data.py): {ids}" );
-		var versions = await DownloadOperations.GetLatestVersionsAsync( ids.Value!, LatestExcluded );
+		var versions = await OpDownload.GetLatestVersionsAsync( ids.Value!, LatestExcluded );
 		Assert.Equal( Seeded.Length, versions?.Length );
 		return versions!;
 	}
@@ -61,8 +61,8 @@ public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 		var versions = await SeededLatestVersionsAsync();
 
 		var log = new List<string>();
-		DownloadOperations.DownloadSummary summary = new();
-		await DownloadOperations.DownloadAdaptiveAsync(
+		OpDownload.DownloadSummary summary = new();
+		await OpDownload.DownloadAdaptiveAsync(
 			versions,
 			CancellationToken.None,
 			summary,
@@ -98,8 +98,8 @@ public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 		};
 
 		var log = new List<string>();
-		DownloadOperations.DownloadSummary summary = new();
-		await DownloadOperations.DownloadAdaptiveAsync(
+		OpDownload.DownloadSummary summary = new();
+		await OpDownload.DownloadAdaptiveAsync(
 			[ .. versions, ghost ],
 			CancellationToken.None,
 			summary,

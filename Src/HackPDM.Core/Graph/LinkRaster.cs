@@ -103,11 +103,26 @@ public static class LinkRaster
 		return new LinkRasterImage( w, h, bgra );
 	}
 
-	[MethodImpl( MethodImplOptions.AggressiveInlining )]
-	private static (int A, int R, int G, int B) UnpackPremul( uint color )
+	/// <summary>Colors the coverage: the glow first, the lines over it.</summary>
+	private static byte[] Compose( byte[] line, byte[]? glow, uint lineColor, uint glowColor )
 	{
-		int a = (int)( color >> 24 );
-		return (a, (int)( ( color >> 16 ) & 0xFF ) * a / 255, (int)( ( color >> 8 ) & 0xFF ) * a / 255, (int)( color & 0xFF ) * a / 255);
+		byte[] bgra = new byte[ line.Length * 4 ];
+		int la = (int)( lineColor >> 24 ), lr = (int)( ( lineColor >> 16 ) & 0xFF ), lg = (int)( ( lineColor >> 8 ) & 0xFF ), lb = (int)( lineColor & 0xFF );
+		int ga = (int)( glowColor >> 24 ), gr = (int)( ( glowColor >> 16 ) & 0xFF ), gg = (int)( ( glowColor >> 8 ) & 0xFF ), gb = (int)( glowColor & 0xFF );
+		for( int i = 0, o = 0; i < line.Length; i++, o += 4 )
+		{
+			int al = line[ i ] * la / 255;
+			int ag = glow is null ? 0 : glow[ i ] * ga / 255;
+			if( al == 0 && ag == 0 )
+				continue;
+			// premultiplied: glow, then the line over it
+			int keep = 255 - al;
+			bgra[ o ] = (byte)( ( lb * al + gb * ag * keep / 255 ) / 255 );
+			bgra[ o + 1 ] = (byte)( ( lg * al + gg * ag * keep / 255 ) / 255 );
+			bgra[ o + 2 ] = (byte)( ( lr * al + gr * ag * keep / 255 ) / 255 );
+			bgra[ o + 3 ] = (byte)( al + ag * keep / 255 );
+		}
+		return bgra;
 	}
 
 	/// <summary>Draws one-pixel grid lines at multiples of the spacing, under what is already drawn.</summary>
@@ -164,26 +179,11 @@ public static class LinkRaster
 		}
 	}
 
-	/// <summary>Colors the coverage: the glow first, the lines over it.</summary>
-	private static byte[] Compose( byte[] line, byte[]? glow, uint lineColor, uint glowColor )
+	[MethodImpl( MethodImplOptions.AggressiveInlining )]
+	private static (int A, int R, int G, int B) UnpackPremul( uint color )
 	{
-		byte[] bgra = new byte[ line.Length * 4 ];
-		int la = (int)( lineColor >> 24 ), lr = (int)( ( lineColor >> 16 ) & 0xFF ), lg = (int)( ( lineColor >> 8 ) & 0xFF ), lb = (int)( lineColor & 0xFF );
-		int ga = (int)( glowColor >> 24 ), gr = (int)( ( glowColor >> 16 ) & 0xFF ), gg = (int)( ( glowColor >> 8 ) & 0xFF ), gb = (int)( glowColor & 0xFF );
-		for( int i = 0, o = 0; i < line.Length; i++, o += 4 )
-		{
-			int al = line[ i ] * la / 255;
-			int ag = glow is null ? 0 : glow[ i ] * ga / 255;
-			if( al == 0 && ag == 0 )
-				continue;
-			// premultiplied: glow, then the line over it
-			int keep = 255 - al;
-			bgra[ o ] = (byte)( ( lb * al + gb * ag * keep / 255 ) / 255 );
-			bgra[ o + 1 ] = (byte)( ( lg * al + gg * ag * keep / 255 ) / 255 );
-			bgra[ o + 2 ] = (byte)( ( lr * al + gr * ag * keep / 255 ) / 255 );
-			bgra[ o + 3 ] = (byte)( al + ag * keep / 255 );
-		}
-		return bgra;
+		int a = (int)( color >> 24 );
+		return (a, (int)( ( color >> 16 ) & 0xFF ) * a / 255, (int)( ( color >> 8 ) & 0xFF ) * a / 255, (int)( color & 0xFF ) * a / 255);
 	}
 
 	/// <summary>Draws paths as antialiased lines into a coverage buffer (0..255 per pixel).</summary>

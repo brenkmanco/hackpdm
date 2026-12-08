@@ -8,16 +8,17 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
 using HackPDM.Search;
 using HackPDM.Shell;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
@@ -25,18 +26,43 @@ using Microsoft.UI.Xaml.Data;
 namespace HackPDM.Login;
 
 [Bindable]
-public sealed partial class ProfileManagerViewModel(
-	LoginSession session,
-	IDialogService dialogs,
-	IFilePickerService pickers,
-	INavigationService navigation,
-	Func<Task> accountChanged,
-	Func<IReadOnlyList<(StatusMessage Status, string Category, string Message)>> inspectSettings,
-	SearchOdooViewModel search,
-	Action? onAuthStateChanged = null,
-	IPdmOperationLock? operationLock = null ) : OperationLockViewModelBase( operationLock, attachImmediately: true )
+public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposable
 {
 	private const string ProfileExtension = ".json";
+
+	private readonly LoginSession session;
+	private readonly IDialogService dialogs;
+	private readonly IFilePickerService pickers;
+	private readonly INavigationService navigation;
+	private readonly Func<Task> accountChanged;
+	private readonly Func<IReadOnlyList<(StatusMessage Status, string Category, string Message)>> inspectSettings;
+	private readonly SearchOdooViewModel search;
+	private readonly Action? onAuthStateChanged;
+	private readonly OperationLockGate _lockGate;
+
+	public ProfileManagerViewModel(
+		LoginSession session,
+		IDialogService dialogs,
+		IFilePickerService pickers,
+		INavigationService navigation,
+		Func<Task> accountChanged,
+		Func<IReadOnlyList<(StatusMessage Status, string Category, string Message)>> inspectSettings,
+		SearchOdooViewModel search,
+		Action? onAuthStateChanged = null,
+		IPdmOperationLock? operationLock = null )
+	{
+		this.session = session;
+		this.dialogs = dialogs;
+		this.pickers = pickers;
+		this.navigation = navigation;
+		this.accountChanged = accountChanged;
+		this.inspectSettings = inspectSettings;
+		this.search = search;
+		this.onAuthStateChanged = onAuthStateChanged;
+		_lockGate = new OperationLockGate( operationLock, OnOperationLockChanged );
+		IsLoggedIn = session.IsLoggedIn;
+		Attach();
+	}
 
 	private sealed record EnvironmentSnapshot(
 		string ConnectionTarget,
@@ -77,7 +103,7 @@ public sealed partial class ProfileManagerViewModel(
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( ConnectionBadgeText ) )]
-	public partial bool IsLoggedIn { get; set; } = session.IsLoggedIn;
+	public partial bool IsLoggedIn { get; set; }
 
 	partial void OnIsLoggedInChanged( bool value ) => session.IsLoggedIn = value;
 
@@ -121,6 +147,7 @@ public sealed partial class ProfileManagerViewModel(
 	[NotifyPropertyChangedFor( nameof( HasSelectedStatusMessage ), nameof( SelectedStatusMessageText ) )]
 	public partial BasicStatusMessage? SelectedStatusMessage { get; set; }
 
+	public bool IsOperationLocked => _lockGate.IsLocked;
 	public bool IsBusy => IsLoggingIn || IsTestingConnection;
 	public bool IsIdle => !IsBusy;
 	public bool CanMutateSession => IsIdle && !IsOperationLocked;
@@ -136,27 +163,32 @@ public sealed partial class ProfileManagerViewModel(
 	partial void OnSelectedCategoryFilterIndexChanged( int value ) => ApplyFilters();
 	partial void OnSelectedLevelFilterIndexChanged( int value ) => ApplyFilters();
 
-	protected override void OnAttached()
+	public void Attach()
 	{
+		if( _lockGate.IsAttached )
+			return;
+		_lockGate.Attach();
 		session.MessageLogged += OnSessionMessageLogged;
 		session.MessagesCleared += OnSessionMessagesCleared;
 		SyncFromSession();
 	}
 
-	protected override void OnDetaching()
+	public void Detach()
 	{
 		CtsHelper.CancelAndDispose( ref _operationCts );
 		CtsHelper.CancelAndDispose( ref _inspectCts );
-	}
-
-	protected override void OnDetached()
-	{
+		if( !_lockGate.IsAttached )
+			return;
+		_lockGate.Detach();
 		session.MessageLogged -= OnSessionMessageLogged;
 		session.MessagesCleared -= OnSessionMessagesCleared;
 	}
 
-	protected override void OnOperationLockChanged()
+	public void Dispose() => Detach();
+
+	private void OnOperationLockChanged()
 	{
+		OnPropertyChanged( nameof( IsOperationLocked ) );
 		OnPropertyChanged( nameof( CanMutateSession ) );
 		LoginCommand.NotifyCanExecuteChanged();
 		LogoutCommand.NotifyCanExecuteChanged();
@@ -258,7 +290,7 @@ public sealed partial class ProfileManagerViewModel(
 		}
 		finally
 		{
-			if( _attached )
+			if( _lockGate.IsAttached )
 				LoginStatusText = string.Empty;
 			IsTestingConnection = false;
 		}
@@ -328,7 +360,7 @@ public sealed partial class ProfileManagerViewModel(
 			finally
 			{
 				string refreshedTarget = await Task.Run( FormatConnectionTarget );
-				if( _attached )
+				if( _lockGate.IsAttached )
 				{
 					ConnectionTargetText = refreshedTarget;
 					if( !signedIn )
@@ -350,7 +382,7 @@ public sealed partial class ProfileManagerViewModel(
 	[RelayCommand( CanExecute = nameof( CanMutateSession ) )]
 	private Task LoadProfileAsync() => GuardProfileAsync( "Load profile", ProfileStatusCategory.Configuration, async () =>
 	{
-		if( !await EnsureNotOperationLockedAsync( dialogs, "Load Profile" ) )
+		if( !await _lockGate.EnsureNotLockedAsync( dialogs, "Load Profile" ) )
 			return;
 		if( await pickers.PickOpenFileAsync( ProfileExtension ) is not { } path )
 			return;
@@ -453,7 +485,7 @@ public sealed partial class ProfileManagerViewModel(
 
 	private async Task RunWithOperationLockAsync( string opName, Func<Task> action )
 	{
-		(bool acquired, IDisposable? lease) = await TryAcquireOperationLockAsync( dialogs, opName );
+		(bool acquired, IDisposable? lease) = await _lockGate.TryAcquireAsync( dialogs, opName );
 		if( !acquired )
 			return;
 		using( lease )
@@ -506,7 +538,7 @@ public sealed partial class ProfileManagerViewModel(
 			List<(string Category, string Message)> errors = [];
 			using UiThreadProgress<string> stageProgress = new( message =>
 			{
-				if( !token.IsCancellationRequested && _attached )
+				if( !token.IsCancellationRequested && _lockGate.IsAttached )
 					LoginStatusText = message;
 			} );
 			LoginStatusText = "Signing in to Odoo…";
@@ -781,7 +813,7 @@ public sealed partial class ProfileManagerViewModel(
 	private static string FormatConnectionTarget()
 	{
 		OdooDefaults odoo = OdooDefaults.Instance;
-		return ProfileStatusLogic.FormatConnectionTarget(
+		return ProfileStatusRules.FormatConnectionTarget(
 			odoo.OdooAddress,
 			odoo.OdooPort,
 			odoo.OdooUseHttps,
@@ -791,7 +823,7 @@ public sealed partial class ProfileManagerViewModel(
 	}
 
 	private static string ClassifyErrorCategory( string message )
-		=> ProfileStatusLogic.ClassifyErrorCategory( message );
+		=> ProfileStatusRules.ClassifyErrorCategory( message );
 
 	private void LogSession( StatusMessage status, string category, string message, bool updateBanner = false )
 	{
@@ -830,7 +862,7 @@ public sealed partial class ProfileManagerViewModel(
 		UiDispatcher.RunOrPost( () =>
 		{
 			StatusCounts counts = _counts;
-			ProfileStatusLogic.AppendCapped(
+			ProfileStatusRules.AppendCapped(
 				OStatus,
 				FilteredStatus,
 				ref counts,
@@ -860,7 +892,7 @@ public sealed partial class ProfileManagerViewModel(
 	private void SyncFromSession()
 	{
 		IReadOnlyList<BasicStatusMessage> lastErrors = session.LastErrors;
-		_counts = ProfileStatusLogic.SyncCapped(
+		_counts = ProfileStatusRules.SyncCapped(
 			lastErrors,
 			capped => OStatus.ReplaceAll( capped ),
 			filtered => FilteredStatus.ReplaceAll( filtered ),
@@ -887,12 +919,12 @@ public sealed partial class ProfileManagerViewModel(
 	}
 
 	private bool MatchesFilters( BasicStatusMessage item )
-		=> ProfileStatusLogic.MatchesFilters( item, SelectedCategoryFilterIndex, CategoryFilterOptions, SelectedLevelFilterIndex );
+		=> ProfileStatusRules.MatchesFilters( item, SelectedCategoryFilterIndex, CategoryFilterOptions, SelectedLevelFilterIndex );
 
 	private void UpdateCountsAndHints()
 	{
 		OnPropertyChanged( nameof( IsFilteredStatusEmpty ) );
-		StatusCountsText = ProfileStatusLogic.FormatCountsText( OStatus.Count, _counts );
+		StatusCountsText = ProfileStatusRules.FormatCountsText( OStatus.Count, _counts );
 		if( OStatus.Count == 0 )
 		{
 			EmptyHintTitle = "Ready to connect";

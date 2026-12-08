@@ -257,7 +257,7 @@ public sealed class RpcAndWorkflowProductionTests
 		File.WriteAllText( freshPath, "brand new" );
 
 		MockStatusLogger logger = new();
-		var (localOnly, remoteExisting, unchanged, _) = await CommitOperations.SegmentCommitFilesAsync(
+		var (localOnly, remoteExisting, unchanged, _) = await OpCommit.SegmentCommitFilesAsync(
 			[
 				HackFile.GetFromPath( existingPath )!,
 				HackFile.GetFromPath( deletedPath )!,
@@ -285,7 +285,7 @@ public sealed class RpcAndWorkflowProductionTests
 		string path = Path.Combine( env.Vault, "a.txt" );
 		File.WriteAllText( path, "hello" );
 
-		await Assert.ThrowsAsync<OdooException>( () => CommitOperations.SegmentCommitFilesAsync( [ HackFile.GetFromPath( path )! ] ) );
+		await Assert.ThrowsAsync<OdooException>( () => OpCommit.SegmentCommitFilesAsync( [ HackFile.GetFromPath( path )! ] ) );
 	}
 
 	[Fact]
@@ -304,7 +304,7 @@ public sealed class RpcAndWorkflowProductionTests
 		using ScopedOdooEnvironment env = new( server.BaseUrl );
 
 		HpEntry probe = new() { name = "ghost.txt", dir_id = 2 };
-		InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>( () => CommitStaging.FindRemoteEntryAsync( probe ) );
+		InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>( () => OpCommitStaging.FindRemoteEntryAsync( probe ) );
 		Assert.Contains( "deleted (Dt)", ex.Message );
 	}
 
@@ -361,12 +361,12 @@ public sealed class RpcAndWorkflowProductionTests
 			WinPathway = "",
 			windows_complete_name = @"root\empty.txt",
 		};
-		DownloadOperations.DownloadSummary summary = new();
-		List<HpVersion> filtered = await DownloadOperations.FilterVersionsToDownloadAsync( [ inlineEmpty ], CancellationToken.None, summary );
+		OpDownload.DownloadSummary summary = new();
+		List<HpVersion> filtered = await OpDownload.FilterVersionsToDownloadAsync( [ inlineEmpty ], CancellationToken.None, summary );
 		Assert.Single( filtered );
 
-		DownloadOperations.DownloadSummary dlSummary = new();
-		await DownloadOperations.DownloadAdaptiveAsync( filtered, CancellationToken.None, dlSummary );
+		OpDownload.DownloadSummary dlSummary = new();
+		await OpDownload.DownloadAdaptiveAsync( filtered, CancellationToken.None, dlSummary );
 		Assert.Equal( 1, dlSummary.Downloaded );
 		Assert.Empty( dlSummary.Failed );
 		string localPath = Path.Combine( env.Vault, "empty.txt" );
@@ -374,8 +374,8 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.Empty( File.ReadAllBytes( localPath ) );
 
 		// Re-filtering when local 0-byte file already matches skips downloading cleanly
-		DownloadOperations.DownloadSummary skipSummary = new();
-		List<HpVersion> secondFilter = await DownloadOperations.FilterVersionsToDownloadAsync( [ inlineEmpty ], CancellationToken.None, skipSummary );
+		OpDownload.DownloadSummary skipSummary = new();
+		List<HpVersion> secondFilter = await OpDownload.FilterVersionsToDownloadAsync( [ inlineEmpty ], CancellationToken.None, skipSummary );
 		Assert.Empty( secondFilter );
 		Assert.Equal( 1, skipSummary.Skipped );
 
@@ -383,7 +383,7 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.True( ( File.GetAttributes( localPath ) & FileAttributes.ReadOnly ) != 0 );
 		File.SetAttributes( localPath, FileAttributes.Normal );
 		File.WriteAllText( localPath, "edited locally" );
-		await Assert.ThrowsAsync<OdooException>( () => DownloadOperations.FilterVersionsToDownloadAsync( [ inlineEmpty ], CancellationToken.None, new() ) );
+		await Assert.ThrowsAsync<OdooException>( () => OpDownload.FilterVersionsToDownloadAsync( [ inlineEmpty ], CancellationToken.None, new() ) );
 	}
 
 	[Fact]
@@ -632,20 +632,20 @@ public sealed class RpcAndWorkflowProductionTests
 		File.WriteAllText( local, "hello" );
 
 		HpEntry missingVersion = new() { id = 1, name = "no_ver.txt", deleted = false };
-		Assert.False( await CheckoutOperations.CheckOutEntryAsync( missingVersion ) );
+		Assert.False( await OpCheckout.CheckOutEntryAsync( missingVersion ) );
 		Assert.Contains( "no committed version", missingVersion.LastError );
 
 		HpEntry valid = new() { id = 2, name = "part.txt", deleted = false, latest_version_id = 20, windows_complete_name = @"root\part.txt" };
 		OdooDefaults.Instance.Lookups = OdooLookupCache.Empty;
-		Assert.False( await CheckoutOperations.CheckOutEntryAsync( valid ) );
+		Assert.False( await OpCheckout.CheckOutEntryAsync( valid ) );
 		Assert.Contains( "hp.node", valid.LastError );
 
 		OdooDefaults.Instance.Lookups = new OdooLookupCache { MyNode = new HpNode { id = 5, name = "pc" } };
-		await CheckoutOperations.CheckOutEntriesAsync( [ valid ] );
+		await OpCheckout.CheckOutEntriesAsync( [ valid ] );
 		Assert.Equal( 10, valid.checkout_user?.id );
 		Assert.False( new FileInfo( local ).IsReadOnly );
 
-		await CheckoutOperations.UnCheckOutEntriesAsync( [ valid ], currentUserId: 10 );
+		await OpCheckout.UnCheckOutEntriesAsync( [ valid ], currentUserId: 10 );
 		Assert.Null( valid.checkout_user );
 		Assert.True( new FileInfo( local ).IsReadOnly );
 	}
@@ -676,7 +676,7 @@ public sealed class RpcAndWorkflowProductionTests
 		HpEntry e2 = new() { id = 2, name = "held.txt" };
 		MockStatusLogger log = new();
 
-		bool allDeleted = await DeleteOperations.SetDeletedAsync( [ e1, e2 ], deleted: true, log );
+		bool allDeleted = await OpDelete.SetDeletedAsync( [ e1, e2 ], deleted: true, log );
 		Assert.False( allDeleted );
 		Assert.True( e1.deleted );
 		Assert.Null( e2.deleted );
@@ -684,7 +684,7 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.False( log.HasMessageContaining( "Could not mark ok.txt" ) );
 		Assert.True( log.HasMessageContaining( "Could not mark held.txt" ) );
 
-		bool perm = await DeleteOperations.PermanentDeleteEntry( [ 1 ], log );
+		bool perm = await OpDelete.PermanentDeleteEntry( [ 1 ], log );
 		Assert.True( perm );
 		// audit S1-04: one atomic server call, no client-side chain of unlinks
 		Assert.Contains( server.Calls, c => c.Model == HpEntry.ModelName && c.ModelMethod == "permanent_delete" );
@@ -882,7 +882,7 @@ public sealed class RpcAndWorkflowProductionTests
 		File.WriteAllBytes( Path.Combine( env.Vault, "empty.txt" ), [] );
 		File.WriteAllText( Path.Combine( env.Vault, "local.txt" ), "local" );
 
-		EntryListService listService = new();
+		QueryEntryList listService = new();
 		await Assert.ThrowsAsync<OdooException>( () => listService.LoadAsync( 999, "root", false, false, CancellationToken.None ) );
 
 		EntryListResult loaded = await listService.LoadAsync( 1, "root", false, false, CancellationToken.None );
@@ -925,7 +925,7 @@ public sealed class RpcAndWorkflowProductionTests
 			IdToProp = new() { [ 7 ] = new HpProperty { id = 7, name = "Mass", prop_type = "number" } },
 		};
 
-		EntrySearchService search = new();
+		QuerySearch search = new();
 		List<SearchRow> rows = await search.SearchAsync( new EntrySearchQuery(
 			"", "ilike", false, false, false, 50,
 			[ new SearchPropertiesRow { ID = 7, Comparer = Operators.GreaterThan, Value = "2.5" } ] ) );
@@ -960,7 +960,7 @@ public sealed class RpcAndWorkflowProductionTests
 		File.WriteAllText( Path.Combine( parts, "Bracket-A.sldprt" ), "on the server" );
 		File.WriteAllText( Path.Combine( parts, "Local-B.txt" ), "only here" );
 
-		List<SearchRow> rows = await new EntrySearchService().SearchAsync( new EntrySearchQuery(
+		List<SearchRow> rows = await new QuerySearch().SearchAsync( new EntrySearchQuery(
 			"-", "=", false, false, LocalOnly: true, 50, [] ) );
 
 		SearchRow row = Assert.Single( rows );
@@ -982,7 +982,7 @@ public sealed class RpcAndWorkflowProductionTests
 		using ScopedOdooEnvironment env = new( server.BaseUrl );
 		File.WriteAllText( Path.Combine( env.Vault, "anything.txt" ), "x" );
 
-		await Assert.ThrowsAsync<InvalidOperationException>( () => new EntrySearchService().SearchAsync(
+		await Assert.ThrowsAsync<InvalidOperationException>( () => new QuerySearch().SearchAsync(
 			new EntrySearchQuery( "", "=", false, false, LocalOnly: true, 50, [] ) ) );
 	}
 
@@ -1039,7 +1039,7 @@ public sealed class RpcAndWorkflowProductionTests
 			IdToUser = new() { [ 10 ] = new HpUser { id = 10, name = "Alice" } },
 		};
 
-		EntryDetailsService details = new();
+		QueryEntryDetails details = new();
 		EntryRow entry = new() { Id = 10, LatestId = 200 };
 		HistoryRow hist = Assert.Single( await details.GetHistoryAsync( entry ) );
 		Assert.Equal( "Alice", hist.ModUser?.name );
@@ -1047,7 +1047,7 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.Equal( PropertyType.Number, prop.Type );
 		Assert.Equal( 0f, prop.ValueData );
 
-		DirectoryTreeService treeService = new();
+		QueryTree treeService = new();
 		DirectoryNode? root = await treeService.LoadAsync();
 		Assert.NotNull( root );
 		Assert.NotNull( root!.FindChild( "RemoteOnly" ) );
@@ -1306,7 +1306,7 @@ public sealed class RpcAndWorkflowProductionTests
 		await using MockOdooServer server = new( _ => Array.Empty<object>() );
 		using ScopedOdooEnvironment env = new( server.BaseUrl );
 
-		EntryDetailsService details = new();
+		QueryEntryDetails details = new();
 		Assert.Null( await details.GetPreviewImageAsync( null ) );
 		Assert.Null( await details.GetLocalPreviewImageAsync( null ) );
 
@@ -1316,7 +1316,7 @@ public sealed class RpcAndWorkflowProductionTests
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( async () =>
 			await details.GetHistoryAsync( new EntryRow { Id = 1, Name = "a", Status = FileStatus.Ok }, cts.Token ) );
 
-		EntrySearchService search = new();
+		QuerySearch search = new();
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( async () =>
 			await search.SearchAsync( new EntrySearchQuery( "a", "=", false, false, false, 10, [] ), cts.Token ) );
 	}

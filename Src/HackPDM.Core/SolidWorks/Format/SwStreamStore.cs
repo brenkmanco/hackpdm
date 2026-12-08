@@ -67,21 +67,14 @@ public sealed class SwStreamStore
 					if( ( result = ReadSource( candidates[ i ] ) ) is not null )
 						break;
 				}
-				catch( InvalidDataException ) { }
-				catch( ArgumentOutOfRangeException ) { }
+				catch( Exception e ) when( e is InvalidDataException or ArgumentOutOfRangeException )
+				{
+				}
 			}
 		}
 		_decoded[ name ] = result;
 		return result;
 	}
-
-	private byte[]? ReadSource( StreamSource src ) => src.Kind switch
-	{
-		SourceKind.Modern => InflateChecked( (int)src.Start, src.Length, src.UncompressedOrSize, src.Crc ),
-		SourceKind.OleRaw => ReadOleRaw( src.Start, src.UncompressedOrSize ),
-		SourceKind.OleZlb => ReadOleRaw( src.Start, src.UncompressedOrSize ) is { Length: > 24 } raw ? InflateZlb( raw ) : null,
-		_ => null,
-	};
 
 	/// <summary>Gets a stream's contents decoded as UTF-8 text.</summary>
 	public string? GetText( string name ) => Get( name ) is { } bytes ? Encoding.UTF8.GetString( bytes ) : null;
@@ -96,6 +89,14 @@ public sealed class SwStreamStore
 			return ContainerFormat.Modern;
 		return ContainerFormat.Unknown;
 	}
+
+	private byte[]? ReadSource( StreamSource src ) => src.Kind switch
+	{
+		SourceKind.Modern => InflateChecked( (int)src.Start, src.Length, src.UncompressedOrSize, src.Crc ),
+		SourceKind.OleRaw => ReadOleRaw( src.Start, src.UncompressedOrSize ),
+		SourceKind.OleZlb => ReadOleRaw( src.Start, src.UncompressedOrSize ) is { Length: > 24 } raw ? InflateZlb( raw ) : null,
+		_ => null,
+	};
 
 	private void Add( string name, StreamSource source )
 	{

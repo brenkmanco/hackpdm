@@ -5,16 +5,19 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-
-using HackPDM.Common;
+using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Graph;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
+using HackPDM.Infrastructure;
+using HackPDM.Storage;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Media;
@@ -60,7 +63,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 {
 	private static readonly char[] PathSeparators = [ '\\', '/' ];
 
-	private readonly IEntryDetailsService _details;
+	private readonly IQueryEntryDetails _details;
 	private readonly IPreviewImageLoader _previews;
 	private readonly FileManagerState? _state;
 	private readonly CancellationTokenSource _lifetimeCts = new();
@@ -88,7 +91,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private GraphDetailTab _selectedDetailTab = GraphDetailTab.History;
 	private bool _suppressDirectionReload;
 
-	public DependencyGraphViewModel( IEntryDetailsService details, IPreviewImageLoader previews, FileManagerState? state = null )
+	public DependencyGraphViewModel( IQueryEntryDetails details, IPreviewImageLoader previews, FileManagerState? state = null )
 	{
 		_details = details;
 		_previews = previews;
@@ -172,9 +175,9 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	};
 
 	/// <summary>The toolbar button's label: "Limits" or the cutoffs in effect.</summary>
-	public string LimitsSummary => GraphViewLogic.FormatLimitsSummary( Limits );
+	public string LimitsSummary => GraphViewRules.FormatLimitsSummary( Limits );
 
-	private static int ToLimit( double value ) => GraphViewLogic.ToLimit( value );
+	private static int ToLimit( double value ) => GraphViewRules.ToLimit( value );
 
 	partial void OnMaxDepthChanged( double value )
 	{
@@ -242,7 +245,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private void UpdatePathFocusText()
 	{
 		IsPathFocused = _pathTargets.Count > 0;
-		PathFocusText = GraphViewLogic.FormatPathFocusText(
+		PathFocusText = GraphViewRules.FormatPathFocusText(
 			_pathTargets,
 			id => _nodesById.TryGetValue( id, out GraphNode? one ) ? one.Name : null );
 	}
@@ -267,7 +270,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 				FilteredGraph f = GraphFilter.Apply( snapshot, dir, limits, targets );
 				GraphLayoutResult a = GraphLayout.Arrange( f.Graph, dir, arrangeTheme.Form.Layout );
 				(Dictionary<int, GraphNode> NodesById, Dictionary<int, List<int>> ChildrenByParent, Dictionary<int, List<int>> ParentsByChild)? idx =
-					needsIndex ? GraphViewLogic.IndexGraph( snapshot ) : null;
+					needsIndex ? GraphViewRules.IndexGraph( snapshot ) : null;
 				return (f, a, idx);
 			}, token );
 			(GraphLayoutResult arranged, GraphTheme finalTheme) = await RearrangeIfLayoutChangedAsync(
@@ -464,7 +467,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		try
 		{
 			DirectoryNode? existing = AppComposition.FileManagerState.Tree;
-			DirectoryNode? root = existing ?? await Task.Run( () => new DirectoryTreeService().LoadAsync( progress: null, token ), token );
+			DirectoryNode? root = existing ?? await Task.Run( () => new QueryTree().LoadAsync( progress: null, token ), token );
 			if( IsDisposed || token.IsCancellationRequested )
 				return null;
 			if( root is null )
@@ -575,7 +578,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		int[] entryIds = new int[ Entries.Count ];
 		for( int i = 0; i < Entries.Count; i++ )
 			entryIds[ i ] = Entries[ i ].Id;
-		FocusNodePlan plan = GraphViewLogic.ComputeFocusPlan( entryIds, _roots, node.Id );
+		FocusNodePlan plan = GraphViewRules.ComputeFocusPlan( entryIds, _roots, node.Id );
 		if( plan.SelectEntryIndex is int idx )
 			SelectEntryInListRequested?.Invoke( Entries[ idx ] );
 		else if( plan.ClearListSelection )
@@ -639,7 +642,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			{
 				FilteredGraph filtered = GraphFilter.Apply( loaded, direction, limits, targets );
 				GraphLayoutResult arranged = GraphLayout.Arrange( filtered.Graph, direction, arrangeTheme.Form.Layout );
-				var (nodesById, childrenByParent, parentsByChild) = GraphViewLogic.IndexGraph( loaded );
+				var (nodesById, childrenByParent, parentsByChild) = GraphViewRules.IndexGraph( loaded );
 				return (arranged, filtered, nodesById, childrenByParent, parentsByChild);
 			}, token );
 			(GraphLayoutResult finalArranged, GraphTheme finalTheme) = await RearrangeIfLayoutChangedAsync(
@@ -690,13 +693,13 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		CancellationToken token )
 	{
 		GraphTheme finalTheme = _currentTheme;
-		while( canContinue() && GraphViewLogic.NeedsLayoutRearrange( arrangeTheme.Form.Layout, finalTheme.Form.Layout ) )
+		while( canContinue() && GraphViewRules.NeedsLayoutRearrange( arrangeTheme.Form.Layout, finalTheme.Form.Layout ) )
 		{
 			arrangeTheme = finalTheme;
 			arranged = await Task.Run( () => GraphLayout.Arrange( graph, dir, arrangeTheme.Form.Layout ), token );
 			finalTheme = _currentTheme;
 		}
-		return (arranged, GraphViewLogic.ResolveFinalRenderTheme( arrangeTheme, _currentTheme ));
+		return (arranged, GraphViewRules.ResolveFinalRenderTheme( arrangeTheme, _currentTheme ));
 	}
 
 	private void ShowGraphError( string err )
@@ -748,7 +751,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	}
 
 	public void UpdateStatus( GraphNode? selectedNode )
-		=> StatusText = GraphViewLogic.FormatStatusText( _graph, Direction, _hiddenNodes, selectedNode );
+		=> StatusText = GraphViewRules.FormatStatusText( _graph, Direction, _hiddenNodes, selectedNode );
 
 	public Task ShowDetailsAsync( GraphNode? node, Color headerColor )
 	{
@@ -945,7 +948,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	}
 
 	private string Related( IReadOnlyList<int>? ids, GraphDirection hiddenIn )
-		=> GraphViewLogic.FormatRelatedSummary(
+		=> GraphViewRules.FormatRelatedSummary(
 			ids,
 			Direction,
 			hiddenIn,

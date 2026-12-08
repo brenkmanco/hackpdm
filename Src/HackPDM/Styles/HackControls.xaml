@@ -16,7 +16,7 @@
 <ResourceDictionary
 	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-	xmlns:common="using:HackPDM.Common">
+	xmlns:infra="using:HackPDM.Infrastructure">
 
 	<!--  ===== Panes & Cards =====  -->
 	<!--  Tinted pane: folders, preview, side panels. No border.  -->
@@ -367,7 +367,7 @@
 		===== Navigation rail item =====
 		Icon in a 56x32 indicator pill, label under it. Selected: Secondary container pill, label in OnSurface.
 	-->
-	<Style x:Key="HackNavRailItemStyle" TargetType="common:NavRailItem">
+	<Style x:Key="HackNavRailItemStyle" TargetType="infra:NavRailItem">
 		<Setter Property="Background" Value="Transparent" />
 		<Setter Property="Foreground" Value="{ThemeResource OnSurfaceVariantBrush}" />
 		<Setter Property="Width" Value="80" />
@@ -376,7 +376,7 @@
 		<Setter Property="UseSystemFocusVisuals" Value="True" />
 		<Setter Property="Template">
 			<Setter.Value>
-				<ControlTemplate TargetType="common:NavRailItem">
+				<ControlTemplate TargetType="infra:NavRailItem">
 					<Grid
 						x:Name="Root"
 						Padding="{TemplateBinding Padding}"

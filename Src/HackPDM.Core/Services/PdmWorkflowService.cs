@@ -1,5 +1,6 @@
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
+using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
 
 namespace HackPDM.Core.Services;
@@ -56,23 +57,12 @@ public interface IPdmWorkflowService
 public sealed partial class PdmWorkflowService(
 	IOperationReporter reporter,
 	ILocalFileWatcher? localFiles = null,
-	DownloadResumeStore? resumeStore = null,
+	OpDownloadResume? resumeStore = null,
 	IPdmOperationLock? operationLock = null ) : IPdmWorkflowService
 {
 	private static readonly string[] HeavyEntryFields = [ nameof( HpEntry.type_id ), nameof( HpEntry.cat_id ) ];
-	private static readonly string[] DeleteExcludedFields = [ nameof( HpEntry.type_id ), nameof( HpEntry.cat_id ), nameof( HpEntry.checkout_node ) ];
-	private static readonly string[] LatestVersionIncludedFields =
-	[
-		nameof( HpVersion.id ),
-		nameof( HpVersion.name ),
-		nameof( HpVersion.checksum ),
-		nameof( HpVersion.file_size ),
-		nameof( HpVersion.windows_complete_name ),
-		nameof( HpVersion.entry_id ),
-		nameof( HpVersion.checkout_user ),
-	];
 
-	private readonly DownloadResumeStore _resumeStore = resumeStore ?? DownloadResumeStore.Default;
+	private readonly OpDownloadResume _resumeStore = resumeStore ?? OpDownloadResume.Default;
 	private readonly IPdmOperationLock _operationLock = operationLock ?? new PdmOperationLock();
 	private readonly Lock _stateGate = new();
 	private DownloadCheckpointTracker? _activeDownloadCheckpoint;
@@ -95,74 +85,8 @@ public sealed partial class PdmWorkflowService(
 		return false;
 	}
 
-	private async Task<bool> RunWorkflowAsync(
-		string operationName,
-		string caption,
-		Func<CancellationToken, OperationPauseController?, Task> body,
-		bool canPause = false,
-		bool suspendWatcher = false,
-		Action<OperationPauseState>? onPauseChanged = null,
-		Func<CancellationToken, Task>? onCancelledAsync = null,
-		Action? finallyAction = null,
-		CancellationToken externalToken = default )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		using IDisposable operationLease = _operationLock.AcquireOrThrow( operationName );
-		return await RunWorkflowSessionAsync(
-			caption, body, canPause, suspendWatcher, onPauseChanged, onCancelledAsync, beforeRun: null, finallyAction, externalToken ).ConfigureAwait( false );
-	}
-
-	private async Task<bool> RunWorkflowSessionAsync(
-		string caption,
-		Func<CancellationToken, OperationPauseController?, Task> body,
-		bool canPause = false,
-		bool suspendWatcher = false,
-		Action<OperationPauseState>? onPauseChanged = null,
-		Func<CancellationToken, Task>? onCancelledAsync = null,
-		Action? beforeRun = null,
-		Action? finallyAction = null,
-		CancellationToken externalToken = default )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		CancellationTokenSource cancellation = reporter.BeginOperation( canPause );
-		using CancellationTokenRegistration extReg = externalToken.CanBeCanceled
-			? externalToken.Register( static s => ( (CancellationTokenSource)s! ).Cancel(), cancellation )
-			: default;
-		OperationPauseController? pause = canPause ? reporter.PauseController : null;
-		using IDisposable? watcherPause = suspendWatcher ? localFiles?.Suspend() : null;
-		if( pause is not null && onPauseChanged is not null )
-			pause.StateChanged += onPauseChanged;
-
-		try
-		{
-			beforeRun?.Invoke();
-			bool completed = await AsyncHelper.AsyncRunner(
-				() => body( cancellation.Token, pause ),
-				caption,
-				cancellation ).ConfigureAwait( false );
-			if( !completed )
-			{
-				if( onCancelledAsync is not null )
-					await onCancelledAsync( externalToken ).ConfigureAwait( false );
-				externalToken.ThrowIfCancellationRequested();
-			}
-			return completed;
-		}
-		catch( OperationCanceledException )
-		{
-			if( onCancelledAsync is not null )
-				await onCancelledAsync( externalToken ).ConfigureAwait( false );
-			externalToken.ThrowIfCancellationRequested();
-			return false;
-		}
-		finally
-		{
-			if( pause is not null && onPauseChanged is not null )
-				pause.StateChanged -= onPauseChanged;
-			finallyAction?.Invoke();
-			reporter.Complete();
-		}
-	}
+	private OpContext CreateOpContext( CancellationToken token = default )
+		=> new( reporter, Log, localFiles, _operationLock, token: token );
 
 	public async Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted = false, CancellationToken token = default )
 	{
@@ -181,54 +105,21 @@ public sealed partial class PdmWorkflowService(
 		externalToken.ThrowIfCancellationRequested();
 		if( !HasItemsOrThrowIfLocked( entryIds, "Delete" ) )
 			return Task.CompletedTask;
-		return RunWorkflowAsync(
-			"Delete",
-			"Logically Delete Files",
-			async ( token, _ ) =>
-			{
-				HpEntry[]? entries = await HpEntry.GetRecordsByIdsAsync( entryIds, excludedFields: DeleteExcludedFields, token: token ).ConfigureAwait( false );
-				await DeleteOperations.SetDeletedAsync( entries, true, Log, token ).ConfigureAwait( false );
-			},
-			externalToken: externalToken );
+		return OpRunner.RunAsync(
+			OpDelete.LogicalByIds,
+			new OpDelete.LogicalByIdsRequest( entryIds, Deleted: true ),
+			CreateOpContext(),
+			new OpRunOptions( OperationName: "Delete", Caption: "Logically Delete Files" ),
+			externalToken );
 	}
 
 	public Task RestoreDeletedInDirectoryAsync( int directoryId, bool withSubdirectories = false, CancellationToken externalToken = default )
-		=> RunWorkflowAsync(
-			"Restore",
-			"Logically UnDelete Files",
-			async ( token, _ ) =>
-			{
-				HpEntry[]? entries;
-				if( withSubdirectories )
-				{
-					Result<IReadOnlyList<int>> idsResult = await HpDirectory.GetDirectoryEntryIDsAsync( directoryId, withSubEntries: true, withDeleted: true, token: token ).ConfigureAwait( false );
-					if( !idsResult.Ok )
-					{
-						Log( StatusMessage.ERROR, $"Could not list the directory's entries: {idsResult.Error}" );
-						return;
-					}
-					IReadOnlyList<int> ids = idsResult.ValueOr( [] );
-					if( ids.Count == 0 )
-						return;
-					entries = await HpEntry.GetRecordsByIdsAsync(
-						ids,
-						searchFilters: OdooDomain.Where( nameof( HpEntry.deleted ), true ),
-						excludedFields: DeleteExcludedFields,
-						token: token ).ConfigureAwait( false );
-				}
-				else
-				{
-					entries = await HpEntry.GetRecordsByIdsAsync(
-						null,
-						searchFilters: OdooDomain.Where( nameof( HpEntry.deleted ), true ).And( nameof( HpEntry.dir_id ), directoryId ),
-						excludedFields: DeleteExcludedFields,
-						token: token ).ConfigureAwait( false );
-				}
-
-				if( entries is { Length: > 0 } )
-					await DeleteOperations.SetDeletedAsync( entries, false, Log, token ).ConfigureAwait( false );
-			},
-			externalToken: externalToken );
+		=> OpRunner.RunAsync(
+			OpDelete.RestoreDirectory,
+			new OpDelete.RestoreDirectoryRequest( directoryId, withSubdirectories ),
+			CreateOpContext(),
+			new OpRunOptions( OperationName: "Restore", Caption: "Logically UnDelete Files" ),
+			externalToken );
 
 	public async Task<bool> IsCurrentUserPdmAdminAsync( CancellationToken token = default )
 	{
@@ -242,17 +133,14 @@ public sealed partial class PdmWorkflowService(
 		externalToken.ThrowIfCancellationRequested();
 		if( !HasItemsOrThrowIfLocked( entryIds, "Permanent Delete" ) )
 			return false;
-		bool deleted = false;
-		bool completed = await RunWorkflowAsync(
-			"Permanent Delete",
-			"Permanently Delete Files",
-			async ( token, _ ) =>
-			{
-				deleted = await DeleteOperations.PermanentDeleteEntry( entryIds, Log, token ).ConfigureAwait( false );
-				if( deleted )
-					Log( StatusMessage.SUCCESS, "Completed permanent delete" );
-			},
-			externalToken: externalToken ).ConfigureAwait( false );
-		return completed && deleted;
+		OpRunResult<bool> result = await OpRunner.RunAsync(
+			OpDelete.Permanent,
+			new OpDelete.PermanentRequest( entryIds ),
+			CreateOpContext(),
+			new OpRunOptions( OperationName: "Permanent Delete", Caption: "Permanently Delete Files" ),
+			externalToken ).ConfigureAwait( false );
+		if( result.Completed && result.Value )
+			Log( StatusMessage.SUCCESS, "Completed permanent delete" );
+		return result.Completed && result.Value;
 	}
 }

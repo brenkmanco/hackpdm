@@ -33,18 +33,18 @@ public sealed class M3_2LoginUpdaterTests
 				firstEvictedTarget = entry;
 
 			BasicStatusMessage? selected = i == 200 ? firstEvictedTarget : null;
-			ProfileStatusLogic.AppendCapped( oStatus, filtered, ref counts, entry, AllMatch, selected, out bool clearSelected );
+			ProfileStatusRules.AppendCapped( oStatus, filtered, ref counts, entry, AllMatch, selected, out bool clearSelected );
 			if( i == 200 )
 				Assert.True( clearSelected );
 		}
 
-		Assert.Equal( ProfileStatusLogic.MaxStatusMessages, oStatus.Count );
-		Assert.Equal( ProfileStatusLogic.MaxStatusMessages, filtered.Count );
+		Assert.Equal( ProfileStatusRules.MaxStatusMessages, oStatus.Count );
+		Assert.Equal( ProfileStatusRules.MaxStatusMessages, filtered.Count );
 		Assert.Equal( "msg-50", oStatus[ 0 ].Message );
 		Assert.Equal( "msg-249", oStatus[ ^1 ].Message );
 		Assert.Equal( "msg-249", filtered[ 0 ].Message );
 		Assert.Equal( "msg-50", filtered[ ^1 ].Message );
-		Assert.Equal( ProfileStatusLogic.MaxStatusMessages, counts.Error + counts.Warning + counts.Info );
+		Assert.Equal( ProfileStatusRules.MaxStatusMessages, counts.Error + counts.Warning + counts.Info );
 
 		// Messages 50..249: count of 200 items starting at 50 (50%3 == 2 => INFO)
 		int expectedErrors = Enumerable.Range( 50, 200 ).Count( idx => idx % 3 == 0 );
@@ -71,7 +71,7 @@ public sealed class M3_2LoginUpdaterTests
 
 		List<BasicStatusMessage> oStatus = [];
 		List<BasicStatusMessage> filtered = [];
-		StatusCounts counts = ProfileStatusLogic.SyncCapped(
+		StatusCounts counts = ProfileStatusRules.SyncCapped(
 			source,
 			capped => { oStatus.Clear(); oStatus.AddRange( capped ); },
 			filt => { filtered.Clear(); filtered.AddRange( filt ); },
@@ -94,7 +94,7 @@ public sealed class M3_2LoginUpdaterTests
 		Version current = new( 1, 0, 0 );
 
 		// Mandatory update with incompatible client_latest_version (1.2.0 fails >=2.0.0) -> rejected!
-		UpdateInfo? badMandatory = UpdatePolicyLogic.ResolveServerUpdateInfo(
+		UpdateInfo? badMandatory = UpdateRules.ResolveServerUpdateInfo(
 			current,
 			requiredRequirement: ">=2.0.0",
 			latestVersion: "1.2.0",
@@ -106,7 +106,7 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.NotNull( badMandatoryReason );
 
 		// Mandatory update with unparseable client_latest_version -> rejected!
-		UpdateInfo? unparseable = UpdatePolicyLogic.ResolveServerUpdateInfo(
+		UpdateInfo? unparseable = UpdateRules.ResolveServerUpdateInfo(
 			current,
 			requiredRequirement: ">=2.0.0",
 			latestVersion: "not-a-version",
@@ -118,7 +118,7 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.NotNull( unparseableReason );
 
 		// Version containing embedded whitespace (which Version.TryParse normally tolerates) -> rejected!
-		UpdateInfo? embeddedWhitespace = UpdatePolicyLogic.ResolveServerUpdateInfo(
+		UpdateInfo? embeddedWhitespace = UpdateRules.ResolveServerUpdateInfo(
 			current,
 			requiredRequirement: ">=2.0.0",
 			latestVersion: "2.1 .0",
@@ -130,7 +130,7 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.NotNull( whitespaceReason );
 
 		// Mandatory update with compatible client_latest_version (2.1.0 satisfies >=2.0.0) -> accepted!
-		UpdateInfo? goodMandatory = UpdatePolicyLogic.ResolveServerUpdateInfo(
+		UpdateInfo? goodMandatory = UpdateRules.ResolveServerUpdateInfo(
 			current,
 			requiredRequirement: ">=2.0.0",
 			latestVersion: "2.1.0",
@@ -144,7 +144,7 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.Equal( "2.1.0", goodMandatory.Version );
 
 		// Mandatory update with omitted client_latest_version (optional per publish_client_release.py) -> uses requirement label!
-		UpdateInfo? omittedLatestMandatory = UpdatePolicyLogic.ResolveServerUpdateInfo(
+		UpdateInfo? omittedLatestMandatory = UpdateRules.ResolveServerUpdateInfo(
 			current,
 			requiredRequirement: ">=2.0.0",
 			latestVersion: null,
@@ -157,7 +157,7 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.Equal( ">=2.0.0", omittedLatestMandatory.Version );
 
 		// Recommended update (isMandatory: false) where 2.0.0 is newer than 1.2.0 but violates >=1.1.0, <2.0.0 -> rejected!
-		UpdateInfo? badRecommended = UpdatePolicyLogic.ResolveServerUpdateInfo(
+		UpdateInfo? badRecommended = UpdateRules.ResolveServerUpdateInfo(
 			new Version( 1, 2, 0 ),
 			requiredRequirement: ">=1.1.0, <2.0.0",
 			latestVersion: "2.0.0",
@@ -169,7 +169,7 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.NotNull( badRecReason );
 
 		// Missing URL or invalid SHA-256 -> null!
-		Assert.Null( UpdatePolicyLogic.ResolveServerUpdateInfo( current, ">=1.0.0", "1.1.0", null, ValidSha, false, out _ ) );
-		Assert.Null( UpdatePolicyLogic.ResolveServerUpdateInfo( current, ">=1.0.0", "1.1.0", "https://example.com/a.exe", "bad-sha", false, out _ ) );
+		Assert.Null( UpdateRules.ResolveServerUpdateInfo( current, ">=1.0.0", "1.1.0", null, ValidSha, false, out _ ) );
+		Assert.Null( UpdateRules.ResolveServerUpdateInfo( current, ">=1.0.0", "1.1.0", "https://example.com/a.exe", "bad-sha", false, out _ ) );
 	}
 }

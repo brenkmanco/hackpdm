@@ -353,8 +353,8 @@ public class WorkingFolderTests
 				checksum = secretSha1,
 				file_size = 15,
 			};
-			DownloadOperations.DownloadSummary summary = new();
-			List<HpVersion> filtered = await DownloadOperations.FilterVersionsToDownloadAsync( [ filterTarget ], CancellationToken.None, summary );
+			OpDownload.DownloadSummary summary = new();
+			List<HpVersion> filtered = await OpDownload.FilterVersionsToDownloadAsync( [ filterTarget ], CancellationToken.None, summary );
 			Assert.Empty( filtered );
 			Assert.Contains( 5, summary.FailedIds );
 			Assert.NotEmpty( summary.Failed );

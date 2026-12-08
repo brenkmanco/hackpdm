@@ -276,9 +276,9 @@ public sealed class PdmOperationLockTests
 		RecordingReporter reporter = new();
 		PdmWorkflowService workflow = new( reporter, resumeStore: env.ResumeStore, operationLock: opLock );
 		EntryFileService entryFiles = new( opLock );
-		EntryDetailsService entryDetails = new( opLock );
-		EntryListService entryList = new();
-		DirectoryTreeService dirTree = new();
+		QueryEntryDetails entryDetails = new( opLock );
+		QueryEntryList entryList = new();
+		QueryTree dirTree = new();
 
 		string localFile = Path.Combine( env.Vault, "local.txt" );
 		await File.WriteAllTextAsync( localFile, "local" );
@@ -499,7 +499,7 @@ public sealed class PdmOperationLockTests
 		PdmOperationLock opLock = new();
 		PdmWorkflowService workflow = new( new RecordingReporter(), resumeStore: env.ResumeStore, operationLock: opLock );
 		EntryFileService entryFiles = new( opLock );
-		EntryDetailsService entryDetails = new( opLock );
+		QueryEntryDetails entryDetails = new( opLock );
 		JsonFileSettingsProvider settings = new( Path.Combine( env.Vault, "settings.json" ) );
 		settings.Set( "SampleKey", "before" );
 
@@ -598,7 +598,7 @@ public sealed class PdmOperationLockTests
 		{
 			Workflow = () => workflow,
 			EntryFiles = new EntryFileService( opLock ),
-			EntryDetails = new EntryDetailsService( opLock ),
+			EntryDetails = new QueryEntryDetails( opLock ),
 			TrackOperation = async op =>
 			{
 				Interlocked.Increment( ref trackCalls );
@@ -737,7 +737,7 @@ public sealed class PdmOperationLockTests
 		using ScopedOdooEnvironment env = new( server.BaseUrl );
 		PdmOperationLock opLock = new();
 		PdmWorkflowService workflow = new( new RecordingReporter(), resumeStore: env.ResumeStore, operationLock: opLock );
-		EntryDetailsService entryDetails = new( opLock );
+		QueryEntryDetails entryDetails = new( opLock );
 
 		Task<Result<bool>> uploadTask = Task.Run( () => entryDetails.UploadPreviewImageAsync( 601, pngBytes ) );
 		Assert.True( writeStarted.Wait( TimeSpan.FromSeconds( 5 ) ), "UploadPreviewImageAsync did not reach RPC" );
@@ -888,7 +888,7 @@ public sealed class PdmOperationLockTests
 		{
 			Workflow = () => workflow,
 			EntryFiles = new EntryFileService( opLock ),
-			EntryDetails = new EntryDetailsService( opLock ),
+			EntryDetails = new QueryEntryDetails( opLock ),
 			Settings = settings,
 		} );
 

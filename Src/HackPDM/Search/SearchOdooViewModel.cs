@@ -5,15 +5,17 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-
-using HackPDM.Common;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
+using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -22,7 +24,7 @@ namespace HackPDM.Search;
 [Bindable]
 public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposable
 {
-	private readonly IEntrySearchService search;
+	private readonly IQuerySearch search;
 	private readonly IPdmWorkflowService workflow;
 	private readonly IEntryFileService files;
 	private readonly Func<IReadOnlyList<string>, string?, Task> locate;
@@ -30,7 +32,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 	private bool _disposed;
 
 	public SearchOdooViewModel(
-		IEntrySearchService search,
+		IQuerySearch search,
 		IPdmWorkflowService workflow,
 		IEntryFileService files,
 		IDialogService dialogs,
@@ -137,7 +139,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 		bool accountChanged = _loadedAccountKey is not null
 			&& !string.Equals( _loadedAccountKey, accountKey, StringComparison.OrdinalIgnoreCase );
 
-		if( SearchQueryLogic.HasSessionOrLookupsChanged( _loadedAccountKey, accountKey, _loadedLookups, currentLookups ) )
+		if( SearchRules.HasSessionOrLookupsChanged( _loadedAccountKey, accountKey, _loadedLookups, currentLookups ) )
 		{
 			_loadedLookups = currentLookups;
 			_loadedAccountKey = accountKey;
@@ -193,7 +195,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 	[RelayCommand]
 	private async Task SearchAsync()
 	{
-		if( !SearchQueryLogic.TryParseMaxResults( MaxResults, out int maxResults ) )
+		if( !SearchRules.TryParseMaxResults( MaxResults, out int maxResults ) )
 		{
 			await Dialogs.ShowMessageAsync( "Max Results must be a positive whole number.", "Invalid Limit", MessageBoxButtons.OK, MessageBoxIcon.Warning );
 			return;
@@ -205,7 +207,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 		SearchStatusText = "Searching…";
 		try
 		{
-			EntrySearchQuery query = SearchQueryLogic.BuildQuery(
+			EntrySearchQuery query = SearchRules.BuildQuery(
 				FileName,
 				SelectedComparer?.OpRepr,
 				CheckedOutMe,
@@ -226,7 +228,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 				SearchResultsList.ClearIfNonEmpty();
 				SelectedResults = [];
 			}
-			SearchStatusText = SearchQueryLogic.FormatSearchStatusText( result );
+			SearchStatusText = SearchRules.FormatSearchStatusText( result );
 			OnPropertyChanged( nameof( QuickResultsPlaceholder ) );
 			SearchCompleted?.Invoke( hasRows ? result.Value!.Count : 0 );
 		}
@@ -284,7 +286,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 				? hpProp.prop_type
 				: null;
 
-			(bool isValid, string? errorMessage) = SearchQueryLogic.ValidatePropertyFilter(
+			(bool isValid, string? errorMessage) = SearchRules.ValidatePropertyFilter(
 				SelectedProperty,
 				SelectedPropertyOperator,
 				PropertyValue,
