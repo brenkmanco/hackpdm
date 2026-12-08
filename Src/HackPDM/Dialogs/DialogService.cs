@@ -135,9 +135,8 @@ public sealed class DialogService : IDialogService
 
 		public void Show()
 		{
-			if( !EnsureCanOpenOrActivate() )
+			if( !EnsureCanOpenOrActivate( cancelInFlightDetach: true ) )
 				return;
-			CancelInFlightDetach( suppressDockRestore: false );
 			if( HackApp.HomePage is { } home )
 			{
 				home.ShowDrawer( spec.Kind, CurrentPage ??= spec.CreatePage() );
@@ -249,13 +248,15 @@ public sealed class DialogService : IDialogService
 			};
 		}
 
-		private bool EnsureCanOpenOrActivate()
+		private bool EnsureCanOpenOrActivate( bool cancelInFlightDetach = false )
 		{
 			if( !CanOpen() )
 			{
 				Close();
 				return false;
 			}
+			if( cancelInFlightDetach )
+				CancelInFlightDetach( suppressDockRestore: false );
 			if( _window is { } open )
 			{
 				open.Activate();

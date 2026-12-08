@@ -49,7 +49,6 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private DispatcherQueueTimer? _hoverCloseTimer;
 	private StatusMessage? _activeHoverKind;
-	private bool _hoverOpen;
 	private bool _allowClose;
 	private bool _isClosing;
 	private bool _isDocked;
@@ -61,7 +60,14 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private Window? _settingsWindow;
 
 	public StatusDialogViewModel ViewModel => AppComposition.StatusLog;
-	public Window? HostWindow { get => ParentWindow; set => ParentWindow = value; }
+
+	public Window? HostWindow
+	{
+		get => ParentWindow;
+		set => ParentWindow = value;
+	}
+
+	private bool IsHoverOpen => _isDocked ? HoverCard.Parent is not null : StatusHoverPopup.IsOpen;
 
 	public Window? ParentWindow
 	{
@@ -275,7 +281,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 			return;
 		UpdateCategoryPillAccents();
 		if( _isMinimal
-			&& _hoverOpen
+			&& IsHoverOpen
 			&& _activeHoverKind is { } kind
 			&& string.Equals( MetaFor( kind ).CountProperty, e.PropertyName, StringComparison.Ordinal ) )
 			ShowHoverPopup( kind, PillFor( kind ) );
@@ -310,7 +316,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		if( !_isMinimal || XamlRoot is not { } xamlRoot )
 			return;
 		_hoverCloseTimer?.Stop();
-		bool sameOpen = _activeHoverKind == kind && _hoverOpen;
+		bool sameOpen = _activeHoverKind == kind && IsHoverOpen;
 		_activeHoverKind = kind;
 
 		CategoryMeta meta = MetaFor( kind );
@@ -354,7 +360,6 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		StatusHoverPopup.IsOpen = false;
 		HoverCard.Measure( new Size( HoverWidth, HoverMaxHeight ) );
 		double popupH = Math.Clamp( HoverCard.DesiredSize.Height, HoverMinHeight, HoverMaxHeight );
-		_hoverOpen = true;
 
 		if( _isDocked && HackApp.HomePage is { } home )
 		{
@@ -395,7 +400,6 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	{
 		_hoverCloseTimer?.Stop();
 		_activeHoverKind = null;
-		_hoverOpen = false;
 		StatusHoverPopup.IsOpen = false;
 		StatusHoverPopup.Child = null;
 		HackApp.HomePage?.HideOverlay( HoverCard );

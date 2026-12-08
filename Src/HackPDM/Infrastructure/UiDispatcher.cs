@@ -248,7 +248,13 @@ public sealed class UiThreadProgress<T> : IProgress<T>, IDisposable
 	public UiThreadProgress( Action<T> handler )
 	{
 		_handler = handler;
-		_scheduler = new UiFlushScheduler( CoalesceIntervalMs, Flush, () => { lock( _gate ) return _hasValue; } );
+		_scheduler = new UiFlushScheduler( CoalesceIntervalMs, Flush, HasPendingValue );
+	}
+
+	private bool HasPendingValue()
+	{
+		lock( _gate )
+			return _hasValue;
 	}
 
 	public void Report( T value )

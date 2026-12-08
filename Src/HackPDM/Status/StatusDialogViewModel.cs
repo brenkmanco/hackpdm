@@ -640,25 +640,23 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 	private sealed class DebouncedSetting<T>( string key )
 	{
 		private int _scheduled;
-		private T _latest = default!;
+		private object? _latestBox;
 
 		public void Queue( T value )
 		{
-			lock( SettingsSaveLock )
-				_latest = value;
+			Volatile.Write( ref _latestBox, value );
 			if( Interlocked.CompareExchange( ref _scheduled, 1, 0 ) != 0 )
 				return;
 			_ = Task.Run( () =>
 			{
 				try
 				{
-					T toSave;
 					lock( SettingsSaveLock )
 					{
 						Volatile.Write( ref _scheduled, 0 );
-						toSave = _latest;
+						if( Volatile.Read( ref _latestBox ) is T toSave )
+							HackDefaults.Instance.SettingsProvider?.Set( key, toSave );
 					}
-					HackDefaults.Instance.SettingsProvider?.Set( key, toSave );
 				}
 				catch( Exception ex )
 				{

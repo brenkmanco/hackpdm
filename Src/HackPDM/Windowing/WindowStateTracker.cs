@@ -255,8 +255,13 @@ public static class WindowStateTracker
 			if( IsClosed )
 				return;
 			if( !UiDispatcher.RestartOneShotTimer(
-				ref _saveTimer, window.DispatcherQueue, SaveDebounceMs,
-				() => { if( !IsClosed ) UIStorage.SaveSafe(); } ) )
+				ref _saveTimer, window.DispatcherQueue, SaveDebounceMs, SaveIfOpen ) )
+				UIStorage.SaveSafe();
+		}
+
+		private void SaveIfOpen()
+		{
+			if( !IsClosed )
 				UIStorage.SaveSafe();
 		}
 

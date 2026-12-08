@@ -31,9 +31,23 @@ public sealed partial class NavRailItem : Button
 	public static readonly DependencyProperty IsSelectedProperty = Register(
 		nameof( IsSelected ), false, ( d, _ ) => ( (NavRailItem)d ).UpdateSelectionState( true ) );
 
-	public string Glyph { get => (string)GetValue( GlyphProperty ); set => SetValue( GlyphProperty, value ); }
-	public string Label { get => (string)GetValue( LabelProperty ); set => SetValue( LabelProperty, value ); }
-	public bool IsSelected { get => (bool)GetValue( IsSelectedProperty ); set => SetValue( IsSelectedProperty, value ); }
+	public string Glyph
+	{
+		get => (string)GetValue( GlyphProperty );
+		set => SetValue( GlyphProperty, value );
+	}
+
+	public string Label
+	{
+		get => (string)GetValue( LabelProperty );
+		set => SetValue( LabelProperty, value );
+	}
+
+	public bool IsSelected
+	{
+		get => (bool)GetValue( IsSelectedProperty );
+		set => SetValue( IsSelectedProperty, value );
+	}
 
 	protected override void OnApplyTemplate()
 	{
