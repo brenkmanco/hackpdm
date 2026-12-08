@@ -149,11 +149,9 @@ class E2EConfig:
             "artifacts_dir": _optional_path(environ.get("HACKPDM_E2E_ARTIFACTS_DIR")),
             "client_bin": _optional_path(environ.get("HACKPDM_E2E_CLIENT_BIN")),
             "display": environ.get("DISPLAY"),
+            **{attr: environ.get(env_key, default) for attr, env_key, default in _ENV_STR_DEFAULTS},
+            **{attr: _parse_bool(environ.get(env_key), False) for attr, env_key in _ENV_BOOL_FIELDS},
         }
-        for attr, env_key, default in _ENV_STR_DEFAULTS:
-            cfg[attr] = environ.get(env_key, default)
-        for attr, env_key in _ENV_BOOL_FIELDS:
-            cfg[attr] = _parse_bool(environ.get(env_key), False)
 
         if args is not None:
             arg_url = getattr(args, "odoo_url", None)

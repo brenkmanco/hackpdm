@@ -403,14 +403,10 @@ def seed_vault(rpc_admin: AuthenticatedSession) -> SeededVault:
             rpc_admin, fname, sub_dir_id, sample_types["txt"], body
         )
 
-    _ensure_checked_out(
-        rpc_admin, sample_entries["checked_out_by_engineer"], sample_versions["checked_out_by_engineer"],
-        users["engineer"], sample_node_id,
-    )
-    _ensure_checked_out(
-        rpc_admin, sample_entries["locked_by_other"], sample_versions["locked_by_other"],
-        users["engineer2"], sample_node_id,
-    )
+    for key, role in (("checked_out_by_engineer", "engineer"), ("locked_by_other", "engineer2")):
+        _ensure_checked_out(
+            rpc_admin, sample_entries[key], sample_versions[key], users[role], sample_node_id
+        )
     rpc_admin.write("hp.entry", sample_entries["deleted"], {"deleted": True})
     sample_review_id, sample_release_id = _ensure_approved_release(
         rpc_admin, sample_versions["released"], users["engineer"].uid

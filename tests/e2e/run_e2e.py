@@ -171,12 +171,8 @@ def _run_uds_protocol_self_check() -> None:
 
 def _check_rbac_roles(rpc: OdooJsonRpcClient, vault: Any) -> dict[str, int]:
     role_sessions: dict[str, int] = {}
-    for role_name, user in (
-        ("viewer", vault.viewer),
-        ("engineer", vault.engineer),
-        ("pdm_admin", vault.pdm_admin),
-        ("sys_admin", vault.sys_admin),
-    ):
+    for role_name in ("viewer", "engineer", "pdm_admin", "sys_admin"):
+        user = getattr(vault, role_name)
         sess = rpc.authenticate(user.login, user.password)
         dirs = sess.search_read("hp.directory", [("id", "=", vault.root_dir_id)], fields=["id", "name"])
         assert_true(len(dirs) == 1 and dirs[0]["name"] == "root", f"{role_name} failed to read root dir: {dirs!r}")

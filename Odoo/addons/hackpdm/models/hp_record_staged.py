@@ -28,20 +28,16 @@ class hp_record_staged(models.TransientModel):
             hp_guard.require_dict(vals, "Staged record")
         if creating or "committing_id" in vals:
             self._check_own_commit(vals.get("committing_id"))
-        has_commit_id = "commit_id" in vals and vals["commit_id"] is not False and vals["commit_id"] is not None
-        if has_commit_id:
+        if hp_guard.has_val(vals, "commit_id"):
             self._check_own_commit(vals["commit_id"])
-            if creating:
-                if vals["commit_id"] != vals.get("committing_id"):
-                    raise AccessError("Staged record commit_id must match committing_id.")
-            else:
-                for rec in self:
-                    if vals["commit_id"] != vals.get("committing_id", rec.committing_id.id):
-                        raise AccessError("Staged record commit_id must match committing_id.")
+            expected_ids = [vals.get("committing_id")] if creating else [
+                vals.get("committing_id", rec.committing_id.id) for rec in self
+            ]
+            if any(vals["commit_id"] != cid for cid in expected_ids):
+                raise AccessError("Staged record commit_id must match committing_id.")
         elif not creating and "committing_id" in vals:
-            for rec in self:
-                if rec.commit_id and rec.commit_id.id != vals["committing_id"]:
-                    raise AccessError("Staged record commit_id must match committing_id.")
+            if any(rec.commit_id and rec.commit_id.id != vals["committing_id"] for rec in self):
+                raise AccessError("Staged record commit_id must match committing_id.")
         if creating or "target_model" in vals:
             target_model = vals.get("target_model")
             if not isinstance(target_model, str) or target_model not in _STAGEABLE:

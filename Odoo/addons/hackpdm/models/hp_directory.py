@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from odoo import api, fields, models
 from odoo.exceptions import UserError
 
@@ -84,7 +86,7 @@ class hp_directory(models.Model):
             hp_guard.require_dict(vals, "Directory")
             hp_guard.require_str(vals.get("name"), "folder")
             if is_admin:
-                if "parent_id" in vals and vals["parent_id"] is not False and vals["parent_id"] is not None:
+                if hp_guard.has_val(vals, "parent_id"):
                     self._validate_parent_id(vals["parent_id"], required=False)
             else:
                 self._validate_parent_id(vals.get("parent_id"), required=True)
@@ -174,31 +176,31 @@ class hp_directory(models.Model):
             "entries": self._get_entry_dict(directory, False) if withEntries else {},
         }
 
+    def _browse_readable_dir(self, dir_id, *, allow_deleted=False, check_entries=False):
+        self.env["hp.directory"].check_access_rights("read")
+        if check_entries:
+            self.env["hp.entry"].check_access_rights("read")
+        record = self.env["hp.directory"].browse(dir_id).exists()
+        if not record:
+            return self.browse()
+        record.check_access_rule("read")
+        return record if (allow_deleted or not record.deleted) else self.browse()
+
     @api.model
     def get_children_directories_by_id(self, value, withEntries):
         """Return a folder and its active subtree as a nested dictionary."""
         hp_guard.require_int(value, f"get_children_directories_by_id expects a directory id, got {value!r}")
-        self.check_access_rights("read")
-        record = self.env["hp.directory"].browse(value).exists()
-        if not record or record.deleted:
-            return {}
-        record.check_access_rule("read")
-        return self._recurse_directories(record, bool(withEntries))
+        record = self._browse_readable_dir(value)
+        return self._recurse_directories(record, bool(withEntries)) if record else {}
 
     @api.model
     def get_entries(self, value):
         """List files directly in [directory_id, show_deleted], keyed by file name."""
         if not isinstance(value, (list, tuple)) or len(value) < 2 or not hp_guard.is_pos_int(value[0]):
             raise UserError(f"get_entries expects [directory_id, show_deleted], got {value!r}")
-        dir_id = value[0]
         show_inactive = bool(value[1])
-        self.env["hp.directory"].check_access_rights("read")
-        self.env["hp.entry"].check_access_rights("read")
-        record = self.env["hp.directory"].browse(dir_id).exists()
-        if not record or (record.deleted and not show_inactive):
-            return {}
-        record.check_access_rule("read")
-        return self._get_entry_dict(record, True, show_inactive)
+        record = self._browse_readable_dir(value[0], allow_deleted=show_inactive, check_entries=True)
+        return self._get_entry_dict(record, True, show_inactive) if record else {}
 
     @api.model
     def get_all_entry_ids(self, value, withDeleted=False, withSubEntries=True):
@@ -208,11 +210,7 @@ class hp_directory(models.Model):
         if value is False or value is None or (isinstance(value, int) and not isinstance(value, bool) and value == 0):
             return []
         hp_guard.require_int(value, f"get_all_entry_ids expects a directory id, got {value!r}")
-        record = self.env["hp.directory"].browse(value).exists()
-        if not record:
-            return []
-        record.check_access_rule("read")
-        if not withDeleted and record.deleted:
+        if not self._browse_readable_dir(value, allow_deleted=bool(withDeleted), check_entries=True):
             return []
 
         self.env.flush_all()

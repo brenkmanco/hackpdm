@@ -112,12 +112,9 @@ class hp_pdm_commit(models.Model):
                     "PDM commit finalized: commit_id=%s uid=%s node_id=%s",
                     record.id, self.env.uid, record.node_by.id or 0,
                 )
-            except OperationalError as exc:
-                if getattr(exc, "pgcode", None) in _SERIALIZATION_PGCODES:
-                    raise
-                logging.exception("Commit failed for record %s (uid=%s)", record.id, self.env.uid)
-                record.handle_commit_failure(exc)
             except Exception as exc:
+                if isinstance(exc, OperationalError) and getattr(exc, "pgcode", None) in _SERIALIZATION_PGCODES:
+                    raise
                 logging.exception("Commit failed for record %s (uid=%s)", record.id, self.env.uid)
                 record.handle_commit_failure(exc)
 
@@ -220,14 +217,14 @@ class hp_pdm_commit(models.Model):
         payload["version_id"] = resolved_version_id
         if self.env["hp.settings"].get_bool("restrict_properties"):
             prop_id = payload.get("prop_id")
+            err = f"Unknown or inactive property ID {prop_id} (restrict_properties is enabled)."
             prop = hp_guard.require_record(
                 self.env, "hp.property", prop_id,
                 invalid_msg="Unknown or missing property (restrict_properties is enabled).",
-                not_found_msg=f"Unknown or inactive property ID {prop_id} (restrict_properties is enabled).",
-                sudo=True,
+                not_found_msg=err, sudo=True,
             )
             if not prop.active:
-                raise UserError(f"Unknown or inactive property ID {prop_id} (restrict_properties is enabled).")
+                raise UserError(err)
 
     def _resolve_dependency_entry(self, parent_version, dep_windows_name, dep_path):
         Entry = self.env["hp.entry"]

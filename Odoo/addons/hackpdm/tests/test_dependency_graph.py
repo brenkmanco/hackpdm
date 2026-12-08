@@ -36,7 +36,7 @@ class TestDependencyGraph(HackpdmCase):
         cls._make_version(cls.old, b"old 2")
 
     def _graph(self, roots, direction, **kw):
-        return self.env["hp.entry"].with_user(self.viewer).dependency_graph(roots, direction, **kw)
+        return self._model("hp.entry", self.viewer).dependency_graph(roots, direction, **kw)
 
     @staticmethod
     def _edges(graph):
@@ -56,10 +56,11 @@ class TestDependencyGraph(HackpdmCase):
         })
         self.assertFalse(graph["truncated"])
         plate = next(n for n in graph["nodes"] if n["id"] == self.plate.id)
-        self.assertEqual((plate["name"], plate["ext"], plate["size"]), ("plate.sldprt", "sldprt", 3000))
-        self.assertEqual(plate["version_id"], self.plate_v.id)
+        self._assert_items(plate, {
+            "name": "plate.sldprt", "ext": "sldprt", "size": 3000,
+            "version_id": self.plate_v.id, "versions": 1, "checkout_user": "",
+        })
         self.assertIn("plate.sldprt", plate["path"])
-        self.assertEqual((plate["versions"], plate["checkout_user"]), (1, ""))
         self.assertIsInstance(plate["modified"], str)
 
     def test_parents_follow_only_latest_versions(self):
@@ -94,28 +95,24 @@ class TestDependencyGraph(HackpdmCase):
         self.assertEqual(self._graph([999999999], "children")["nodes"], [])
 
     def test_bad_arguments(self):
-        self._assert_raises_all(
-            UserError,
-            (("1", "children"), ([True], "children"), (self.top.id, "sideways"),
-             (self.top.id, "children", -1), (self.top.id, "children", 5, 0)),
-            lambda args: self.env["hp.entry"].with_user(self.viewer).dependency_graph(*args),
-        )
+        self._assert_args_rejected(UserError, ((self._model("hp.entry", self.viewer).dependency_graph, (
+            ("1", "children"), ([True], "children"), (self.top.id, "sideways"),
+            (self.top.id, "children", -1), (self.top.id, "children", 5, 0),
+        )),))
 
     def test_both_discovers_parents_beyond_shared_nodes(self):
         """In R -> C -> P -> R plus X -> P, children-walk visits P, yet parents-walk must expand P to X."""
         folder = self._make_dir("hp_graph_cycle")
         names = ("R.sldasm", "C.sldasm", "P.sldasm", "X.sldasm")
         pairs = {n[0]: self._make_file(n, n.encode(), folder=folder) for n in names}
-        for src, dst in (("R", "C"), ("C", "P"), ("P", "R"), ("X", "P")):
+        links = (("R", "C"), ("C", "P"), ("P", "R"), ("X", "P"))
+        for src, dst in links:
             self._link(pairs[src][1], pairs[dst][1])
         self.env.flush_all()
 
         graph = self._graph(pairs["R"][0].id, "both")
         self.assertEqual(self._node_ids(graph), {e.id for e, _ in pairs.values()})
-        self.assertEqual(
-            self._edges(graph),
-            {(pairs[s][0].id, pairs[d][0].id) for s, d in (("R", "C"), ("C", "P"), ("P", "R"), ("X", "P"))},
-        )
+        self.assertEqual(self._edges(graph), {(pairs[s][0].id, pairs[d][0].id) for s, d in links})
         self.assertFalse(graph["truncated"])
 
     def test_both_respects_max_nodes_without_starving_parents(self):

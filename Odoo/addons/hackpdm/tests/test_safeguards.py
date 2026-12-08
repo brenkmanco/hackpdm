@@ -7,7 +7,7 @@ from odoo.tests import tagged
 from odoo.tools import mute_logger
 
 from ..models import hp_guard
-from .common import HackpdmCase, b64
+from .common import HackpdmCase
 
 
 @tagged("post_install", "-at_install")
@@ -26,8 +26,12 @@ class TestSafeguards(HackpdmCase):
         if not self.env["hp.type"].search([("file_ext", "=ilike", "txt")]):
             self.env["hp.type"].create({"file_ext": "txt", "description": "Text"})
         parent_dir = self._make_dir(f"{prefix}_p", parent=self.folder)
-        child_dir = self._make_dir(f"{prefix}_c", parent=parent_dir)
-        return parent_dir, child_dir
+        return parent_dir, self._make_dir(f"{prefix}_c", parent=parent_dir)
+
+    def _delete_parent_dir(self, parent_dir, child_dir):
+        parent_dir.write({"deleted": True})
+        self._next_rpc()
+        self.assertTrue(child_dir.deleted)
 
     # --- names ------------------------------------------------------------
 
@@ -39,11 +43,12 @@ class TestSafeguards(HackpdmCase):
             self.assertIsNone(hp_guard.name_problem(good), f"{good!r} should be accepted")
 
     def test_entry_and_folder_names_are_path_safe(self):
-        self._assert_raises_all(ValidationError, ("..\\..\\escape.txt", "AUX.sldprt"), lambda n: self._make_entry(n))
-        with self.assertRaises(ValidationError):
-            self.entry.write({"name": "sub/dir.txt"})
-        with self.assertRaises(ValidationError):
-            self._make_dir("..", parent=self.folder)
+        self._assert_raises_all(ValidationError, (
+            lambda: self._make_entry("..\\..\\escape.txt"),
+            lambda: self._make_entry("AUX.sldprt"),
+            lambda: self.entry.write({"name": "sub/dir.txt"}),
+            lambda: self._make_dir("..", parent=self.folder),
+        ))
 
     def test_folder_cannot_be_moved_into_itself(self):
         child = self._make_dir("child", parent=self.folder)
@@ -81,13 +86,12 @@ class TestSafeguards(HackpdmCase):
         self._checkout(self.alice, self.version)
         self.assertEqual(self.entry.checkout_user, self.alice)
         as_bob = self.entry.with_user(self.bob)
-        self._assert_raises_all(
-            UserError,
-            ({"is_checked_out": False, "checkout_user": False}, {"deleted": True}, {"name": "renamed.sldprt"}),
-            as_bob.write,
-        )
-        with self.assertRaises(UserError):
-            self._checkout(self.bob, self.version)
+        self._assert_raises_all(UserError, (
+            lambda: as_bob.write({"is_checked_out": False, "checkout_user": False}),
+            lambda: as_bob.write({"deleted": True}),
+            lambda: as_bob.write({"name": "renamed.sldprt"}),
+            lambda: self._checkout(self.bob, self.version),
+        ))
         self.entry.with_user(self.alice).write({"is_checked_out": False, "checkout_user": False})
         self._next_rpc()
         self._checkout(self.bob, self.version)
@@ -101,10 +105,10 @@ class TestSafeguards(HackpdmCase):
 
     def test_deleted_entry_cannot_be_checked_out(self):
         self.entry.write({"deleted": True})
-        with self.assertRaises(UserError):
-            self._checkout(self.alice, self.version)
-        with self.assertRaises(UserError):
-            self.entry.with_user(self.alice).write({"is_checked_out": True, "checkout_user": self.alice.id})
+        self._assert_raises_all(UserError, (
+            lambda: self._checkout(self.alice, self.version),
+            lambda: self.entry.with_user(self.alice).write({"is_checked_out": True, "checkout_user": self.alice.id}),
+        ))
 
     # --- versions ---------------------------------------------------------
 
@@ -121,17 +125,12 @@ class TestSafeguards(HackpdmCase):
 
     def test_committed_version_is_immutable_for_users(self):
         other = self._make_entry("plate.sldprt")
-        as_bob = self.version.with_user(self.bob)
-        self._assert_raises_all(
-            AccessError,
-            (
-                {"entry_id": other.id},
-                {"file_contents": b"aGVsbG8="},
-                {"child_ids": [(5, 0, 0)], "parent_ids": [(5, 0, 0)]},
-                {"node_id": self.node.id},
-            ),
-            as_bob.write,
-        )
+        self._assert_raises_all(AccessError, (
+            {"entry_id": other.id},
+            {"file_contents": b"aGVsbG8="},
+            {"child_ids": [(5, 0, 0)], "parent_ids": [(5, 0, 0)]},
+            {"node_id": self.node.id},
+        ), self.version.with_user(self.bob).write)
         self.version.write({"child_ids": [(5, 0, 0)], "parent_ids": [(5, 0, 0)]})
 
     def test_version_cannot_depend_on_itself(self):
@@ -141,13 +140,12 @@ class TestSafeguards(HackpdmCase):
     # --- commits ----------------------------------------------------------
 
     def test_commit_belongs_to_its_creator(self):
-        commit = self.env["hp.pdm.commit"].with_user(self.alice).create({"name": "alice's commit"})
-        CommitBob = self.env["hp.pdm.commit"].with_user(self.bob)
-        with self.assertRaises(AccessError):
-            CommitBob.start_commit([commit.id])
-        with self.assertRaises(AccessError):
-            CommitBob.clear_commit(commit.id)
-        CommitAlice = self.env["hp.pdm.commit"].with_user(self.alice)
+        commit = self._model("hp.pdm.commit", self.alice).create({"name": "alice's commit"})
+        CommitBob = self._model("hp.pdm.commit", self.bob)
+        self._assert_raises_all(
+            AccessError, (lambda: CommitBob.start_commit([commit.id]), lambda: CommitBob.clear_commit(commit.id))
+        )
+        CommitAlice = self._model("hp.pdm.commit", self.alice)
         CommitAlice.start_commit([commit.id])
         CommitAlice.clear_commit(commit.id)
 
@@ -164,18 +162,19 @@ class TestSafeguards(HackpdmCase):
         )
 
     def test_smart_read_rejects_unknown_fields(self):
-        with self.assertRaises(UserError):
-            self.env["hp.entry"].smart_read([("id", "=", self.entry.id)], [], ["dir_id.no_such_field"])
-        with self.assertRaises(UserError):
-            self.env["hp.entry"].related_browse([self.entry.id], "no_such_field", ["id"])
+        Entry = self.env["hp.entry"]
+        self._assert_raises_all(UserError, (
+            lambda: Entry.smart_read([("id", "=", self.entry.id)], [], ["dir_id.no_such_field"]),
+            lambda: Entry.related_browse([self.entry.id], "no_such_field", ["id"]),
+        ))
 
     def test_fast_read_goes_through_the_orm(self):
-        rows = self.env["hp.entry"].with_user(self.bob).fast_read([self.entry.id], ["name", "deleted", "bogus"])
+        rows = self._model("hp.entry", self.bob).fast_read([self.entry.id], ["name", "deleted", "bogus"])
         self.assertEqual(rows, {str(self.entry.id): {"name": "bracket.sldprt", "deleted": False}})
 
     def test_maintenance_jobs_are_admin_only(self):
         with self.assertRaises(AccessError, msg="cleanup_filestore"):
-            self.env["hp.version"].with_user(self.bob).cleanup_filestore()
+            self._model("hp.version", self.bob).cleanup_filestore()
 
     # --- deleted directory invariants -------------------------------------
 
@@ -183,22 +182,17 @@ class TestSafeguards(HackpdmCase):
         parent_dir, child_dir = self._setup_nested_dirs("hp_sg_del")
         ent = self._make_entry("orphan_restore.txt", folder=child_dir, user=self.alice)
         ent.with_user(self.alice).write({"deleted": True})
-        parent_dir.write({"deleted": True})
-        self._next_rpc()
+        self._delete_parent_dir(parent_dir, child_dir)
 
-        self.assertTrue(child_dir.deleted)
-        with self.assertRaises(UserError):
-            ent.with_user(self.alice).write({"deleted": False})
-        with self.assertRaises(UserError):
-            child_dir.write({"deleted": False})
-        with self.assertRaises(UserError):
-            ent.with_user(self.alice).write({"deleted": False, "dir_id": self.folder.id})
-        self.assertTrue(ent.deleted)
-        self.assertEqual(ent.dir_id, child_dir)
+        self._assert_raises_all(UserError, (
+            lambda: ent.with_user(self.alice).write({"deleted": False}),
+            lambda: child_dir.write({"deleted": False}),
+            lambda: ent.with_user(self.alice).write({"deleted": False, "dir_id": self.folder.id}),
+        ))
+        self._assert_attrs(ent, {"deleted": True, "dir_id": child_dir})
 
         ent.with_user(self.env.user).write({"deleted": False, "dir_id": self.folder.id})
-        self.assertFalse(ent.deleted)
-        self.assertEqual(ent.dir_id, self.folder)
+        self._assert_attrs(ent, {"deleted": False, "dir_id": self.folder})
 
     def test_checkout_and_version_create_rejected_inside_deleted_directory(self):
         parent_dir, child_dir = self._setup_nested_dirs("hp_sg_del_co")
@@ -207,9 +201,7 @@ class TestSafeguards(HackpdmCase):
         ent_held, ver_held = self._make_file("del_held.txt", b"v1", folder=child_dir, user=self.alice, node=self.node)
         self._checkout(self.alice, ver_held)
 
-        parent_dir.write({"deleted": True})
-        self._next_rpc()
-        self.assertTrue(child_dir.deleted)
+        self._delete_parent_dir(parent_dir, child_dir)
         self.assertFalse(ent_free.deleted)
         self.assertTrue(ent_free._has_deleted_directory())
 
@@ -222,12 +214,8 @@ class TestSafeguards(HackpdmCase):
             lambda: self._make_version(ent_held, b"v2", user=self.alice, node=self.node),
         ))
 
-        _, res = self._commit_staged(self.alice, ("hp.version", {
-            "__internal__existing": True, "name": ent_held.name,
-            "entry_id": ent_held.id, "node_id": self.node.id, "file_contents": b64(b"v2"),
-        }))
-        self.assertTrue(res["errored"])
-        self.assertFalse(res["committed"])
+        _, res = self._commit_staged(self.alice, ("hp.version", self._existing_version_payload(ent_held, b"v2")))
+        self._assert_commit_err(res)
         self.assertEqual(len(ent_held.version_ids), 1)
 
     def test_deleted_directory_blocks_release_and_entry_move(self):
@@ -239,25 +227,18 @@ class TestSafeguards(HackpdmCase):
         self._checkout(self.alice, ver_held)
         review = self.env["hp.release.review"].create({"review_release_version_id": ver.id})
 
-        parent_dir.write({"deleted": True})
-        self._next_rpc()
-        self.assertTrue(child_dir.deleted)
+        self._delete_parent_dir(parent_dir, child_dir)
         self.assertTrue(ent._has_deleted_directory())
 
         with self.assertRaises(UserError):
             self.env["hp.release.review"].reviewer_decision(review.id, True, "approved in deleted dir")
-        self.assertFalse(review.reviewed)
-        self.assertFalse(review.release_id)
+        self._assert_falsy_attrs(review, "reviewed", "release_id")
         self.assertFalse(ver.release_id)
 
-        as_alice = ent.with_user(self.alice)
         self._assert_raises_all(UserError, (
-            {"dir_id": self.folder.id},
-            {"name": "escaped.txt"},
-            {"deleted": True},
-            {"deleted": False},
-            {"deleted": False, "dir_id": self.folder.id},
-        ), as_alice.write)
+            {"dir_id": self.folder.id}, {"name": "escaped.txt"},
+            {"deleted": True}, {"deleted": False}, {"deleted": False, "dir_id": self.folder.id},
+        ), ent.with_user(self.alice).write)
         self.assertEqual(ent.dir_id, child_dir)
 
         with self.assertRaises(UserError):

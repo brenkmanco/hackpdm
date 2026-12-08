@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 import hashlib
-import os
 import struct
 from typing import Any, Callable, Iterable, Sequence
 import unittest
@@ -14,7 +13,6 @@ from tests.e2e.harness.config import E2EConfig
 from tests.e2e.harness.odoo_rpc import AuthenticatedSession, OdooJsonRpcClient, OdooRpcFault, b64_encode
 from tests.e2e.harness.seed_e2e import (
     TINY_PNG_B64,
-    TINY_PNG_BYTES,
     SeededVault,
     create_entry_with_version,
     ensure_hp_setting,
@@ -26,22 +24,16 @@ from tests.e2e.harness.seed_e2e import (
     unique_name,
 )
 
-
 MAX_CHUNK_BYTES = 8 * 1024 * 1024
 _MASKED_SECRET_VALUES = ("", False, None, "********")
 _SECURITY_GROUP_XML_IDS = (
-    ("hackpdm", "group_pdm_viewer"),
-    ("hackpdm", "group_pdm_user"),
-    ("hackpdm", "group_pdm_admin"),
-    ("base", "group_system"),
-    ("base", "group_portal"),
-    ("base", "group_user"),
+    ("hackpdm", "group_pdm_viewer"), ("hackpdm", "group_pdm_user"), ("hackpdm", "group_pdm_admin"),
+    ("base", "group_system"), ("base", "group_portal"), ("base", "group_user"),
 )
 
 
 def _make_1x1_bmp() -> bytes:
-    pixel_offset = 54
-    file_hdr = struct.pack("<2sIHHI", b"BM", pixel_offset + 4, 0, 0, pixel_offset)
+    file_hdr = struct.pack("<2sIHHI", b"BM", 58, 0, 0, 54)
     dib_hdr = struct.pack("<IIIHHIIIIII", 40, 1, 1, 1, 24, 0, 4, 2835, 2835, 0, 0)
     return file_hdr + dib_hdr + b"\x00\x00\xff\x00"
 
@@ -52,17 +44,15 @@ TINY_BMP_B64 = b64_encode(TINY_BMP_BYTES)
 TINY_GIF_B64 = "R0lGODdhAQABAIcAAP8" + ("A" * 1042) + "CwAAAAAAQABAAAIBAABBAQAOw=="
 TINY_GIF_BYTES = base64.b64decode(TINY_GIF_B64)
 TINY_JPEG_B64 = (
-    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwg"
-    "JC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIy"
-    "MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QA"
-    "HwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIh"
-    "MUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVW"
-    "V1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXG"
-    "x8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQF"
-    "BgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAV"
-    "YnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOE"
-    "hYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq"
-    "8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDi6KKK+ZP3E//Z"
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0"
+    "Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy"
+    "MjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQID"
+    "AAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlq"
+    "c3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3"
+    "+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEI"
+    "FEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImK"
+    "kpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDi"
+    "6KKK+ZP3E//Z"
 )
 TINY_JPEG_BYTES = base64.b64decode(TINY_JPEG_B64)
 TINY_WEBP_B64 = (
@@ -120,10 +110,8 @@ def get_security_context() -> SecurityContext:
 
 
 def assert_rpc_fault(
-    testcase: unittest.TestCase,
-    fn: Callable[[], Any],
-    expected_names: Iterable[str] | str | None = None,
-    msg_substr: str | None = None,
+    testcase: unittest.TestCase, fn: Callable[[], Any],
+    expected_names: Iterable[str] | str | None = None, msg_substr: str | None = None,
 ) -> OdooRpcFault:
     """Execute ``fn()`` and assert it raises ``OdooRpcFault`` matching expected class/substring."""
     try:
@@ -149,68 +137,8 @@ def assert_rpc_fault(
     raise AssertionError("unreachable")
 
 
-def make_scratch_dir(
-    sess: AuthenticatedSession, parent_id: int, prefix: str = "sec_dir", deleted: bool = False
-) -> int:
-    vals: dict[str, Any] = {"name": unique_name(prefix), "parent_id": parent_id}
-    if deleted:
-        vals["deleted"] = True
-    return int(sess.create("hp.directory", vals))
-
-
-def make_entry_and_version(
-    sess: AuthenticatedSession,
-    dir_id: int,
-    name: str,
-    type_id: int,
-    content: bytes = b"hackpdm e2e security payload\n",
-    preview_b64: str | None = None,
-) -> tuple[int, int]:
-    return create_entry_with_version(sess, dir_id, name, type_id, content=content, preview_b64=preview_b64)
-
-
-def upload_bytes(sess: AuthenticatedSession, data: bytes, chunk_size: int = MAX_CHUNK_BYTES) -> int:
-    sha1 = hashlib.sha1(data).hexdigest()
-    upload_id = int(sess.execute_kw("hp.upload", "upload_begin", [len(data), sha1])["id"])
-    offset = 0
-    while offset < len(data):
-        chunk_b64 = b64_encode(data[offset : offset + chunk_size])
-        offset = int(sess.execute_kw("hp.upload", "upload_chunk", [upload_id, offset, chunk_b64]))
-    ok = sess.execute_kw("hp.upload", "upload_finish", [upload_id])
-    if ok is not True:
-        raise AssertionError(f"upload_finish failed for upload {upload_id}: {ok!r}")
-    return upload_id
-
-
-def stage_and_commit(
-    sess: AuthenticatedSession,
-    node_id: int,
-    rows: list[tuple[str, dict[str, Any]]],
-    name: str | None = None,
-) -> tuple[int, list[int], dict[str, Any]]:
-    commit_id = int(sess.create("hp.pdm.commit", {"name": name or unique_name("sec_commit"), "node_by": node_id}))
-    staged_ids = [
-        int(
-            sess.create(
-                "hp.record.staged",
-                {"committing_id": commit_id, "commit_id": commit_id, "target_model": model, "payload": payload},
-            )
-        )
-        for model, payload in rows
-    ]
-    return commit_id, staged_ids, sess.execute_kw("hp.pdm.commit", "start_commit", [[commit_id]])[0]
-
-
-snapshot_settings = snapshot_hp_settings
-restore_settings = restore_hp_settings
-
-
 def set_bool_setting(admin_sess: AuthenticatedSession, name: str, value: bool) -> None:
     ensure_hp_setting(admin_sess, name, "bool", bool(value), field_name="bool_value")
-
-
-def is_clean_e2e_env() -> bool:
-    return bool(os.environ.get("HACKPDM_E2E_ODOO_URL") or True)
 
 
 def _collect_leaf_values(obj: Any):
@@ -222,9 +150,10 @@ def _collect_leaf_values(obj: Any):
 
 
 class SecurityTestCase(unittest.TestCase):
-    """Base TestCase providing auto-cleanup vault builders and declarative fault assertions."""
+    """Base TestCase providing auto-cleanup vault builders, RPC wrappers, and declarative fault assertions."""
 
     ctx: SecurityContext
+    client: OdooJsonRpcClient
     vault: SeededVault
     admin: AuthenticatedSession
     viewer: AuthenticatedSession
@@ -236,6 +165,7 @@ class SecurityTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.ctx = get_security_context()
+        cls.client = cls.ctx.client
         cls.vault = cls.ctx.vault
         cls.admin = cls.ctx.admin
         cls.viewer = cls.ctx.viewer
@@ -246,72 +176,59 @@ class SecurityTestCase(unittest.TestCase):
 
     def create_managed(self, sess: AuthenticatedSession, model: str, vals: dict[str, Any]) -> int:
         rec_id = int(sess.create(model, vals))
-        self.addCleanup(safe_unlink, self.ctx.admin, model, [rec_id])
+        self.addCleanup(safe_unlink, self.admin, model, [rec_id])
         return rec_id
 
     def scratch_dir(
-        self,
-        sess: AuthenticatedSession | None = None,
-        parent_id: int | None = None,
-        prefix: str = "sec_dir",
-        deleted: bool = False,
+        self, sess: AuthenticatedSession | None = None, parent_id: int | None = None,
+        prefix: str = "sec_dir", deleted: bool = False,
     ) -> int:
-        dir_id = make_scratch_dir(
-            sess or self.ctx.engineer,
-            self.ctx.vault.sub_dir_id if parent_id is None else parent_id,
-            prefix=prefix,
-            deleted=deleted,
-        )
-        self.addCleanup(safe_unlink, self.ctx.admin, "hp.directory", [dir_id])
-        return dir_id
+        vals: dict[str, Any] = {
+            "name": unique_name(prefix),
+            "parent_id": self.vault.sub_dir_id if parent_id is None else parent_id,
+        }
+        if deleted:
+            vals["deleted"] = True
+        return self.create_managed(sess or self.engineer, "hp.directory", vals)
 
     def make_entry(
-        self,
-        sess: AuthenticatedSession,
-        dir_id: int,
-        prefix: str = "sec_part",
-        ext: str | None = None,
-        type_key: str = "txt",
-        *,
-        name: str | None = None,
-        content: bytes = b"hackpdm e2e security payload\n",
-        preview_b64: str | None = None,
-        with_version: bool = True,
+        self, sess: AuthenticatedSession, dir_id: int, prefix: str = "sec_part", ext: str | None = None,
+        type_key: str = "txt", *, name: str | None = None, content: bytes = b"hackpdm e2e security payload\n",
+        preview_b64: str | None = None, with_version: bool = True,
     ) -> Any:
         fname = name or unique_name(prefix, f".{type_key}" if ext is None else ext)
-        type_id = self.ctx.vault.sample_types[type_key]
+        type_id = self.vault.sample_types[type_key]
         if with_version:
-            eid, vid = make_entry_and_version(sess, dir_id, fname, type_id, content=content, preview_b64=preview_b64)
-            self.addCleanup(safe_permanent_delete, self.ctx.admin, [eid])
+            eid, vid = create_entry_with_version(
+                sess, dir_id, fname, type_id, content=content, preview_b64=preview_b64
+            )
+            self.addCleanup(safe_permanent_delete, self.admin, [eid])
             return eid, vid
         eid = int(sess.create("hp.entry", {"name": fname, "dir_id": dir_id, "type_id": type_id}))
-        self.addCleanup(safe_permanent_delete, self.ctx.admin, [eid])
+        self.addCleanup(safe_permanent_delete, self.admin, [eid])
         return eid
 
     def find_managed_entry(self, dir_id: int, name: str) -> int:
-        found = self.ctx.admin.search("hp.entry", [("dir_id", "=", dir_id), ("name", "=", name)])
+        found = self.admin.search("hp.entry", [("dir_id", "=", dir_id), ("name", "=", name)])
         self.assertEqual(len(found), 1, f"Expected single hp.entry {name!r} in dir {dir_id}, got {found!r}")
         eid = int(found[0])
-        self.addCleanup(safe_permanent_delete, self.ctx.admin, [eid])
+        self.addCleanup(safe_permanent_delete, self.admin, [eid])
         return eid
+
+    def latest_version_id(self, entry_id: int) -> int:
+        return int(self.admin.read_m2o_id("hp.entry", entry_id, "latest_version_id"))
 
     def create_commit(
         self, sess: AuthenticatedSession | None = None, prefix: str = "sec_commit", *, with_node: bool = True
     ) -> int:
         vals: dict[str, Any] = {"name": unique_name(prefix)}
         if with_node:
-            vals["node_by"] = self.ctx.vault.sample_node_id
-        return self.create_managed(sess or self.ctx.engineer, "hp.pdm.commit", vals)
+            vals["node_by"] = self.vault.sample_node_id
+        return self.create_managed(sess or self.engineer, "hp.pdm.commit", vals)
 
     def stage_row(
-        self,
-        sess: AuthenticatedSession,
-        commit_id: int,
-        target_model: str,
-        payload: dict[str, Any],
-        *,
-        with_commit_id: bool = True,
-        cleanup: bool = False,
+        self, sess: AuthenticatedSession, commit_id: int, target_model: str, payload: dict[str, Any],
+        *, with_commit_id: bool = True, cleanup: bool = False,
     ) -> int:
         vals: dict[str, Any] = {"committing_id": commit_id, "target_model": target_model, "payload": payload}
         if with_commit_id:
@@ -321,21 +238,13 @@ class SecurityTestCase(unittest.TestCase):
         return int(sess.create("hp.record.staged", vals))
 
     def stage_entry_and_version(
-        self,
-        sess: AuthenticatedSession,
-        commit_id: int,
-        dir_id: int,
-        name: str,
-        type_key: str = "txt",
-        *,
-        content: bytes | None = None,
-        upload_id: int | None = None,
-        entry_extra: dict[str, Any] | None = None,
-        version_extra: dict[str, Any] | None = None,
+        self, sess: AuthenticatedSession, commit_id: int, dir_id: int, name: str, type_key: str = "txt",
+        *, content: bytes | None = None, upload_id: int | None = None,
+        entry_extra: dict[str, Any] | None = None, version_extra: dict[str, Any] | None = None,
         cleanup_staged: bool = False,
     ) -> tuple[int, int]:
         entry_payload = {
-            "name": name, "dir_id": dir_id, "type_id": self.ctx.vault.sample_types[type_key], **(entry_extra or {})
+            "name": name, "dir_id": dir_id, "type_id": self.vault.sample_types[type_key], **(entry_extra or {})
         }
         s_entry = self.stage_row(sess, commit_id, "hp.entry", entry_payload, cleanup=cleanup_staged)
         ver_payload: dict[str, Any] = {"entry_id": s_entry, "dir_id": dir_id, **(version_extra or {})}
@@ -351,18 +260,26 @@ class SecurityTestCase(unittest.TestCase):
     def stage_and_commit_managed(
         self, sess: AuthenticatedSession, rows: list[tuple[str, dict[str, Any]]], name: str | None = None
     ) -> tuple[int, list[int], dict[str, Any]]:
-        cid, staged_ids, res = stage_and_commit(sess, self.ctx.vault.sample_node_id, rows, name=name)
-        self.addCleanup(safe_unlink, self.ctx.admin, "hp.pdm.commit", [cid])
-        return cid, staged_ids, res
+        cid = self.create_managed(
+            sess, "hp.pdm.commit", {"name": name or unique_name("sec_commit"), "node_by": self.vault.sample_node_id}
+        )
+        staged_ids = [self.stage_row(sess, cid, model, payload) for model, payload in rows]
+        return cid, staged_ids, self.start_commit(sess, cid)
+
+    def stage_and_commit_entry_version(
+        self, sess: AuthenticatedSession, dir_id: int, name: str, *, type_key: str = "txt",
+        content: bytes | None = None, upload_id: int | None = None,
+        commit_prefix: str = "c_ev", extra_rows: tuple[tuple[str, dict], ...] = (),
+    ) -> dict[str, Any]:
+        cid = self.create_commit(sess, prefix=commit_prefix)
+        self.stage_entry_and_version(sess, cid, dir_id, name, type_key=type_key, content=content, upload_id=upload_id)
+        for model, payload in extra_rows:
+            self.stage_row(sess, cid, model, payload)
+        return self.start_commit(sess, cid)
 
     def commit_existing_version(
-        self,
-        sess: AuthenticatedSession,
-        entry_id: int,
-        *,
-        dir_id: int | None = None,
-        content: bytes | None = None,
-        upload_id: int | None = None,
+        self, sess: AuthenticatedSession, entry_id: int,
+        *, dir_id: int | None = None, content: bytes | None = None, upload_id: int | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"__internal__existing": True, "entry_id": entry_id}
         if dir_id is not None:
@@ -386,13 +303,19 @@ class SecurityTestCase(unittest.TestCase):
             self.assertIn(err_substr, res["message_exception"])
 
     def upload_managed(self, sess: AuthenticatedSession, data: bytes, chunk_size: int = MAX_CHUNK_BYTES) -> int:
-        uid = upload_bytes(sess, data, chunk_size=chunk_size)
-        self.addCleanup(safe_unlink, self.ctx.admin, "hp.upload", [uid])
+        uid = self.begin_upload_managed(sess, len(data), hashlib.sha1(data).hexdigest())
+        offset = 0
+        while offset < len(data):
+            chunk_b64 = b64_encode(data[offset : offset + chunk_size])
+            offset = int(sess.execute_kw("hp.upload", "upload_chunk", [uid, offset, chunk_b64]))
+        ok = sess.execute_kw("hp.upload", "upload_finish", [uid])
+        if ok is not True:
+            raise AssertionError(f"upload_finish failed for upload {uid}: {ok!r}")
         return uid
 
     def begin_upload_managed(self, sess: AuthenticatedSession, size: int, sha1: str) -> int:
         uid = int(sess.execute_kw("hp.upload", "upload_begin", [size, sha1])["id"])
-        self.addCleanup(safe_unlink, self.ctx.admin, "hp.upload", [uid])
+        self.addCleanup(safe_unlink, self.admin, "hp.upload", [uid])
         return uid
 
     def create_review(
@@ -400,28 +323,79 @@ class SecurityTestCase(unittest.TestCase):
     ) -> int:
         vals = {
             "review_release_version_id": version_id,
-            "review_user_id": self.ctx.vault.engineer.uid if user_id is None else user_id,
+            "review_user_id": self.vault.engineer.uid if user_id is None else user_id,
             **extra,
         }
         return self.create_managed(sess, "hp.release.review", vals)
+
+    def decide_review(self, sess: AuthenticatedSession, rev_id: int, accepted: bool, note: str = "") -> dict[str, Any]:
+        return sess.execute_kw("hp.release.review", "reviewer_decision", [rev_id, accepted, note])
 
     def approve_review(
         self, sess: AuthenticatedSession, version_id: int, note: str = "approved", **extra: Any
     ) -> tuple[int, int]:
         rev_id = self.create_review(sess, version_id, **extra)
-        rel_id = int(sess.execute_kw("hp.release.review", "reviewer_decision", [rev_id, True, note])["release_id"])
-        return rev_id, rel_id
+        return rev_id, int(self.decide_review(sess, rev_id, True, note)["release_id"])
 
     def manage_settings(self, names: Sequence[str], **bool_overrides: bool) -> None:
-        self.addCleanup(restore_settings, self.ctx.admin, snapshot_settings(self.ctx.admin, names))
+        self.addCleanup(restore_hp_settings, self.admin, snapshot_hp_settings(self.admin, names))
         for key, val in bool_overrides.items():
-            set_bool_setting(self.ctx.admin, key, val)
+            set_bool_setting(self.admin, key, val)
 
     def set_children(self, sess: AuthenticatedSession, version_id: int, child_vids: Sequence[int]) -> None:
         sess.write("hp.version", version_id, {"child_ids": [(6, 0, list(child_vids))]})
 
     def checkout(self, sess: AuthenticatedSession, version_id: int) -> Any:
-        return sess.execute_kw("hp.version", "checkout_entry", [version_id, self.ctx.vault.sample_node_id])
+        return sess.execute_kw("hp.version", "checkout_entry", [version_id, self.vault.sample_node_id])
+
+    def get_entries(self, sess: AuthenticatedSession, dir_id: int, with_deleted: bool = False) -> dict[str, Any]:
+        return sess.execute_kw("hp.directory", "get_entries", [[dir_id, with_deleted]])
+
+    def get_dir_tree(self, sess: AuthenticatedSession, dir_id: int, with_entries: bool = True) -> dict[str, Any]:
+        return sess.execute_kw("hp.directory", "get_children_directories_by_id", [dir_id, with_entries])
+
+    def get_all_entry_ids(
+        self, sess: AuthenticatedSession, dir_id: int, with_deleted: bool = False, with_sub: bool = True
+    ) -> list[int]:
+        return sess.execute_kw("hp.directory", "get_all_entry_ids", [dir_id, with_deleted, with_sub])
+
+    def last_available_dir(self, sess: AuthenticatedSession, paths: list[Any]) -> dict[str, Any]:
+        return sess.execute_kw("hp.directory", "last_available_directory", [paths])
+
+    def dep_entries(self, sess: AuthenticatedSession, version_id: int) -> set[int]:
+        return set(sess.execute_kw("hp.version", "get_recursive_dependency_entries", [[version_id]]))
+
+    def dep_versions(self, sess: AuthenticatedSession, version_id: int) -> set[int]:
+        return set(sess.execute_kw("hp.version", "get_recursive_dependency_versions", [[version_id]]))
+
+    def dep_entries_by_entries(self, sess: AuthenticatedSession, entry_id: int) -> set[int]:
+        return set(sess.execute_kw("hp.version", "get_recursive_dependency_entries_by_entries", [[entry_id]]))
+
+    def read_contents(
+        self, sess: AuthenticatedSession, vid: int, offset: int = 0, length: int = MAX_CHUNK_BYTES
+    ) -> dict[str, Any]:
+        return sess.execute_kw("hp.version", "read_contents", [vid, offset, length])
+
+    def read_all_contents(
+        self, sess: AuthenticatedSession, vid: int, chunk_size: int = MAX_CHUNK_BYTES
+    ) -> tuple[bytes, str]:
+        buf = bytearray()
+        offset = 0
+        expected_sha = ""
+        while True:
+            piece = self.read_contents(sess, vid, offset, chunk_size)
+            expected_sha = piece["checksum"]
+            raw = base64.b64decode(piece["data"])
+            if not raw:
+                break
+            buf.extend(raw)
+            offset += len(raw)
+            if offset >= piece["size"]:
+                break
+        return bytes(buf), expected_sha
+
+    def perm_delete(self, sess: AuthenticatedSession, entry_ids: Sequence[int]) -> Any:
+        return sess.execute_kw("hp.entry", "permanent_delete", [list(entry_ids)])
 
     def assert_fault(
         self, fn: Callable[[], Any], expected: Iterable[str] | str | None = None, msg_substr: str | None = None
@@ -429,39 +403,64 @@ class SecurityTestCase(unittest.TestCase):
         return assert_rpc_fault(self, fn, expected_names=expected, msg_substr=msg_substr)
 
     def assert_rpc_denied(
-        self,
-        sess: AuthenticatedSession,
-        model: str,
-        method: str,
-        args: Sequence[Any] = (),
-        kwargs: dict[str, Any] | None = None,
-        *,
-        expected: Iterable[str] | str | None = "AccessError",
-        msg_substr: str | None = None,
+        self, sess: AuthenticatedSession, model: str, method: str, args: Sequence[Any] = (),
+        kwargs: dict[str, Any] | None = None, *,
+        expected: Iterable[str] | str | None = "AccessError", msg_substr: str | None = None,
     ) -> OdooRpcFault:
         return assert_rpc_fault(
-            self,
-            lambda: sess.execute_kw(model, method, list(args), kwargs),
-            expected_names=expected,
-            msg_substr=msg_substr,
+            self, lambda: sess.execute_kw(model, method, list(args), kwargs),
+            expected_names=expected, msg_substr=msg_substr,
         )
 
     def assert_all_rpc_denied(
-        self,
-        probes: Iterable[tuple[Any, ...]],
-        *,
-        expected: Iterable[str] | str | None = "AccessError",
-        msg_substr: str | None = None,
+        self, probes: Iterable[tuple[Any, ...]], *,
+        expected: Iterable[str] | str | None = "AccessError", msg_substr: str | None = None,
     ) -> None:
         for probe in probes:
             sess, model, method, args = probe[:4]
             kwargs = probe[4] if len(probe) > 4 else None
             self.assert_rpc_denied(sess, model, method, args, kwargs, expected=expected, msg_substr=msg_substr)
 
+    def assert_calls_denied(
+        self, sess: AuthenticatedSession, calls: Iterable[tuple[Any, ...]], *,
+        expected: Iterable[str] | str | None = "AccessError", msg_substr: str | None = None,
+    ) -> None:
+        for call in calls:
+            model, method, args = call[:3]
+            kwargs = call[3] if len(call) > 3 else None
+            self.assert_rpc_denied(sess, model, method, args, kwargs, expected=expected, msg_substr=msg_substr)
+
+    def assert_args_denied(
+        self, sess: AuthenticatedSession, model: str, method: str, arg_lists: Iterable[Sequence[Any]], *,
+        expected: Iterable[str] | str | None = "UserError", msg_substr: str | None = None,
+    ) -> None:
+        for args in arg_lists:
+            self.assert_rpc_denied(sess, model, method, args, expected=expected, msg_substr=msg_substr)
+
+    def assert_writes_denied(
+        self, sess: AuthenticatedSession, model: str, rec_id: int, vals_list: Iterable[dict[str, Any]], *,
+        expected: Iterable[str] | str | None = "AccessError",
+    ) -> None:
+        self.assert_args_denied(sess, model, "write", ([[rec_id], vals] for vals in vals_list), expected=expected)
+
+    def assert_creates_denied(
+        self, sess: AuthenticatedSession, model: str, vals_list: Iterable[dict[str, Any]], *,
+        expected: Iterable[str] | str | None = "AccessError",
+    ) -> None:
+        self.assert_args_denied(sess, model, "create", ([vals] for vals in vals_list), expected=expected)
+
+    def assert_fields(self, mapping: dict[str, Any], expected: dict[str, Any]) -> None:
+        for key, val in expected.items():
+            self.assertEqual(mapping[key], val, key)
+
+    def assert_falsy_fields(self, mapping: dict[str, Any], *keys: str) -> None:
+        for key in keys:
+            self.assertFalse(mapping[key], key)
+
     def assert_records_absent(self, checks: Iterable[tuple[str, int | Sequence[int]]]) -> None:
         for model, rec_ids in checks:
             domain = [("id", "=", rec_ids)] if isinstance(rec_ids, int) else [("id", "in", list(rec_ids))]
-            self.assertEqual(self.ctx.admin.search(model, domain), [])
+            self.assertEqual(self.admin.search(model, domain), [])
 
     def assert_no_password_leak(self, sess: AuthenticatedSession, entry_id: int, paths: Sequence[str]) -> None:
         for secret_path in paths:
