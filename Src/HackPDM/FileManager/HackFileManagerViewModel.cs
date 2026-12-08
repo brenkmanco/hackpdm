@@ -122,7 +122,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	public event Action<string, LocalChangeKind>? FolderChanged;
 	public event Action<bool>? LiveBatchApplying;
 
-	/// <summary>"Show in Dependency Graph": the files are in <see cref="FileManagerState.PendingGraphRoots"/>; the view opens the graph page.</summary>
+	/// <summary>
+	/// "Show in Dependency Graph": the files are in <see cref="FileManagerState.PendingGraphRoots"/>;
+	/// the view opens the graph page.
+	/// </summary>
 	public event Action? GraphRequested;
 	public event Action<IReadOnlyDictionary<EntryRow, EntryRow?>>? RowsReplaced;
 
@@ -183,11 +186,19 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	[ObservableProperty] public partial string ResumableDownloadSummary { get; private set; } = string.Empty;
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( IsPreviewVisible ), nameof( IsNoPreviewVisible ), nameof( IsPreviewBusy ), nameof( PreviewStatusText ) )]
+	[NotifyPropertyChangedFor(
+		nameof( IsPreviewVisible ),
+		nameof( IsNoPreviewVisible ),
+		nameof( IsPreviewBusy ),
+		nameof( PreviewStatusText ) )]
 	public partial bool IsPreviewLoading { get; set; }
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( IsPreviewVisible ), nameof( IsNoPreviewVisible ), nameof( IsPreviewBusy ), nameof( PreviewStatusText ) )]
+	[NotifyPropertyChangedFor(
+		nameof( IsPreviewVisible ),
+		nameof( IsNoPreviewVisible ),
+		nameof( IsPreviewBusy ),
+		nameof( PreviewStatusText ) )]
 	public partial bool IsPreviewDecoding { get; set; }
 
 	[ObservableProperty]
@@ -230,8 +241,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	[ObservableProperty] public partial bool IsInfoTabLoaded { get; set; }
 	[ObservableProperty] public partial bool IsInspectorLoaded { get; set; }
 	public bool IsChangesTabSelected { get; set; }
-	public int LocalChangesCount => _changesListsPopulated ? LocalChanges.Count : ( _pendingLocalChanges?.Count ?? LocalChanges.Count );
-	public int RemoteChangesCount => _changesListsPopulated ? RemoteChanges.Count : ( _pendingRemoteChanges?.Count ?? RemoteChanges.Count );
+	public int LocalChangesCount
+		=> _changesListsPopulated ? LocalChanges.Count : ( _pendingLocalChanges?.Count ?? LocalChanges.Count );
+	public int RemoteChangesCount
+		=> _changesListsPopulated ? RemoteChanges.Count : ( _pendingRemoteChanges?.Count ?? RemoteChanges.Count );
 
 	[ObservableProperty] public partial bool ShowInactive { get; set; }
 	partial void OnShowInactiveChanged( bool value )
@@ -588,7 +601,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			} );
 
 			result = await Task.Run(
-				() => _entryList.LoadAsync( directory.DirectoryId, directory.TreePath, includeDeleted, filterUnknownTypes: true, progress, linkedToken ),
+				() => _entryList.LoadAsync(
+					directory.DirectoryId, directory.TreePath, includeDeleted,
+					filterUnknownTypes: true, progress, linkedToken ),
 				linkedToken );
 			linkedToken.ThrowIfCancellationRequested();
 			_state.RememberEntries( directory.TreePath, includeDeleted, result );
@@ -619,7 +634,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		if( _pendingLocalChanges is not { } local || _pendingRemoteChanges is not { } remote
 			|| _pendingChangesGeneration != Volatile.Read( ref _entriesLoadGeneration ) )
 			return;
-		await RunGuardedAsync( ct => PopulateChangesListsSlicedAsync( local, remote, _pendingChangesGeneration, ct ), _pageCancellation.Token );
+		await RunGuardedAsync(
+			ct => PopulateChangesListsSlicedAsync( local, remote, _pendingChangesGeneration, ct ),
+			_pageCancellation.Token );
 	}
 
 	public void ClearFlatEntries()
@@ -855,14 +872,21 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			token: token );
 	}
 
-	private async Task PopulateChangesListsSlicedAsync( List<EntryRow> localPending, List<EntryRow> remotePending, int generation, CancellationToken token )
+	private async Task PopulateChangesListsSlicedAsync(
+		List<EntryRow> localPending,
+		List<EntryRow> remotePending,
+		int generation,
+		CancellationToken token )
 	{
 		if( localPending.Count > 0 || remotePending.Count > 0 )
 			await UiDispatcher.YieldSliceAsync( token );
 		Func<bool> isCurrent = () => !IsDisposed && generation == Volatile.Read( ref _entriesLoadGeneration );
-		if( !await LocalChanges.ReplaceSlicedAsync( localPending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token ) )
+		bool localDone = await LocalChanges.ReplaceSlicedAsync(
+			localPending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );
+		if( !localDone )
 			return;
-		await RemoteChanges.ReplaceSlicedAsync( remotePending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );
+		await RemoteChanges.ReplaceSlicedAsync(
+			remotePending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );
 		if( !IsDisposed && !token.IsCancellationRequested && generation == Volatile.Read( ref _entriesLoadGeneration ) )
 			_changesListsPopulated = true;
 	}

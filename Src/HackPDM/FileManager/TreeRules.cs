@@ -40,7 +40,9 @@ internal static class TreeRules
 		CancellationToken token = default )
 	{
 		ArgumentNullException.ThrowIfNull( root );
-		return BuildNode( root, parentPath: null, depth: 0, siblingIndex: 0, isLastSibling: true, EmptyContinuations, expandedPaths, expandAll, token );
+		return BuildNode(
+			root, parentPath: null, depth: 0, siblingIndex: 0, isLastSibling: true,
+			EmptyContinuations, expandedPaths, expandAll, token );
 	}
 
 	public static (TreePlanNode? Plan, int ShownCount, int TotalCount) FilterAndBuildPlan(

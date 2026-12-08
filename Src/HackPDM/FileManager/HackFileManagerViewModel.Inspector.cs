@@ -140,7 +140,10 @@ public sealed partial class HackFileManagerViewModel
 		}, $"{actionLabel} ({SelectedDetailTab}) for '{entry?.Name}'" );
 	}
 
-	private async Task LoadPreviewCoreAsync( bool hasTarget, Func<CancellationToken, Task<EntryPreview?>> fetchPreview, string errorContext )
+	private async Task LoadPreviewCoreAsync(
+		bool hasTarget,
+		Func<CancellationToken, Task<EntryPreview?>> fetchPreview,
+		string errorContext )
 	{
 		if( IsDisposed )
 			return;
@@ -159,8 +162,13 @@ public sealed partial class HackFileManagerViewModel
 			{
 				token.ThrowIfCancellationRequested();
 				EntryPreview? preview = await fetchPreview( token );
-				if( !token.IsCancellationRequested && !IsDisposed && generation == Volatile.Read( ref _previewVersionGeneration ) && preview is not null )
+				if( !token.IsCancellationRequested
+					&& !IsDisposed
+					&& generation == Volatile.Read( ref _previewVersionGeneration )
+					&& preview is not null )
+				{
 					Preview = preview;
+				}
 			}
 			finally
 			{
@@ -197,10 +205,17 @@ public sealed partial class HackFileManagerViewModel
 		{
 			bytes = await File.ReadAllBytesAsync( filePath, _pageCancellation.Token );
 		}
-		catch( OperationCanceledException ) { return; }
+		catch( OperationCanceledException )
+		{
+			return;
+		}
 		catch( Exception ex )
 		{
-			await Dialogs.ShowMessageAsync( $"Could not read the selected image: {ex.Message}", "Upload Preview Image", MessageBoxButtons.OK, MessageBoxIcon.Error );
+			await Dialogs.ShowMessageAsync(
+				$"Could not read the selected image: {ex.Message}",
+				"Upload Preview Image",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Error );
 			return;
 		}
 
@@ -216,7 +231,11 @@ public sealed partial class HackFileManagerViewModel
 			return;
 		if( !result.Ok || !result.Value )
 		{
-			await Dialogs.ShowMessageAsync( result.Error ?? "Could not upload the preview image.", "Upload Preview Image", MessageBoxButtons.OK, MessageBoxIcon.Error );
+			await Dialogs.ShowMessageAsync(
+				result.Error ?? "Could not upload the preview image.",
+				"Upload Preview Image",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Error );
 			return;
 		}
 

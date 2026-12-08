@@ -176,7 +176,8 @@ public sealed partial class HackFileManagerView
 		if( _isFilteringTree )
 			return;
 
-		TreeData? fallback = TreeRules.FindNearestAncestorPath( ViewModel.LastSelectedNodePath, plan ) is { } ancestorPath
+		TreeData? fallback = !string.IsNullOrEmpty( ViewModel.LastSelectedNodePath )
+			&& TreeRules.FindNearestAncestorPath( ViewModel.LastSelectedNodePath, plan ) is { } ancestorPath
 			? OdooDirectoryTree.FindTreeNode( ancestorPath )
 			: null;
 		_loadingNode = null;
@@ -487,8 +488,14 @@ public sealed partial class HackFileManagerView
 			if( !string.IsNullOrEmpty( FolderFilterBox.Text ) || _isFilteringTree )
 			{
 				_suppressFilterTextChanged = true;
-				try { ClearFilterButton_Click( ClearFilterButton, new RoutedEventArgs() ); }
-				finally { _suppressFilterTextChanged = false; }
+				try
+				{
+					ClearFilterButton_Click( ClearFilterButton, new RoutedEventArgs() );
+				}
+				finally
+				{
+					_suppressFilterTextChanged = false;
+				}
 				_treeFilterTask = RebuildDisplayedTreeAsync( string.Empty, debounceMs: 0 );
 			}
 

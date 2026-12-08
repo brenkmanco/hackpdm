@@ -35,8 +35,10 @@ internal static class LayoutRules
 	{
 		ArgumentNullException.ThrowIfNull( layout );
 		return layout.DetailsDock == DetailsDockPosition.Bottom
-			? layout.DetailsPaneHeight = ApplyDelta( currentSize, layout.DetailsPaneHeight, delta, -1.0, MinDetailsHeight, MaxDetailsHeight )
-			: layout.DetailsRightWidth = ApplyDelta( currentSize, layout.DetailsRightWidth, delta, -1.0, MinDetailsRightWidth, MaxDetailsRightWidth );
+			? layout.DetailsPaneHeight = ApplyDelta(
+				currentSize, layout.DetailsPaneHeight, delta, -1.0, MinDetailsHeight, MaxDetailsHeight )
+			: layout.DetailsRightWidth = ApplyDelta(
+				currentSize, layout.DetailsRightWidth, delta, -1.0, MinDetailsRightWidth, MaxDetailsRightWidth );
 	}
 
 	public static double ApplyDetailsPreviewSplitterDelta( WorkspaceLayoutSettings layout, double currentSize, double delta )

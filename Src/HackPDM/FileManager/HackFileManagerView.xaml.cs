@@ -116,8 +116,14 @@ public sealed partial class HackFileManagerView : Page
 		CtsHelper.CancelAndDispose( ref _previewDecodeCts );
 		ReturnPreviewToPage();
 
-		try { _leaveCts.Cancel(); }
-		finally { _leaveCts.Dispose(); }
+		try
+		{
+			_leaveCts.Cancel();
+		}
+		finally
+		{
+			_leaveCts.Dispose();
+		}
 
 		SetModelEvents( attach: false );
 		ViewModel.Dispose();
@@ -563,7 +569,10 @@ public sealed partial class HackFileManagerView : Page
 	{
 		if( DetachPip() is not { } pip )
 			return;
-		try { pip.Close(); }
+		try
+		{
+			pip.Close();
+		}
 		catch { }
 	}
 

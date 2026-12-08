@@ -79,21 +79,36 @@ public sealed partial class HackFileManagerView
 		FoldersSplitter.DragDelta += delta =>
 		{
 			if( _foldersCol is not null )
-				_foldersCol.Width = new GridLength( LayoutRules.ApplyFoldersSplitterDelta( LayoutSettings, _foldersCol.Width.Value, delta ) );
+			{
+				double next = LayoutRules.ApplyFoldersSplitterDelta( LayoutSettings, _foldersCol.Width.Value, delta );
+				_foldersCol.Width = new GridLength( next );
+			}
 		};
 		InspectorSplitter.DragDelta += delta =>
 		{
 			if( LayoutSettings.DetailsDock == DetailsDockPosition.Bottom && _inspectorBottomRow is not null )
-				_inspectorBottomRow.Height = new GridLength( LayoutRules.ApplyInspectorSplitterDelta( LayoutSettings, _inspectorBottomRow.Height.Value, delta ) );
+			{
+				double next = LayoutRules.ApplyInspectorSplitterDelta( LayoutSettings, _inspectorBottomRow.Height.Value, delta );
+				_inspectorBottomRow.Height = new GridLength( next );
+			}
 			else if( LayoutSettings.DetailsDock == DetailsDockPosition.Right && _inspectorRightCol is not null )
-				_inspectorRightCol.Width = new GridLength( LayoutRules.ApplyInspectorSplitterDelta( LayoutSettings, _inspectorRightCol.Width.Value, delta ) );
+			{
+				double next = LayoutRules.ApplyInspectorSplitterDelta( LayoutSettings, _inspectorRightCol.Width.Value, delta );
+				_inspectorRightCol.Width = new GridLength( next );
+			}
 		};
 		DetailsPreviewSplitter.DragDelta += delta =>
 		{
 			if( LayoutSettings.DetailsDock == DetailsDockPosition.Bottom && _previewBottomCol is not null )
-				_previewBottomCol.Width = new GridLength( LayoutRules.ApplyDetailsPreviewSplitterDelta( LayoutSettings, _previewBottomCol.Width.Value, delta ) );
+			{
+				double next = LayoutRules.ApplyDetailsPreviewSplitterDelta( LayoutSettings, _previewBottomCol.Width.Value, delta );
+				_previewBottomCol.Width = new GridLength( next );
+			}
 			else if( LayoutSettings.DetailsDock == DetailsDockPosition.Right && _previewRightRow is not null )
-				_previewRightRow.Height = new GridLength( LayoutRules.ApplyDetailsPreviewSplitterDelta( LayoutSettings, _previewRightRow.Height.Value, delta ) );
+			{
+				double next = LayoutRules.ApplyDetailsPreviewSplitterDelta( LayoutSettings, _previewRightRow.Height.Value, delta );
+				_previewRightRow.Height = new GridLength( next );
+			}
 		};
 
 		FoldersSplitter.DragCompleted += OnSplitterDragCompleted;

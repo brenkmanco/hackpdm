@@ -57,7 +57,8 @@ public sealed partial class HackFileManagerViewModel
 	private bool CanRunRemoteSelectionOp() => ActionRules.CanGetLatestSelected( SelectedEntries, IsOperationBusy );
 	private bool CanRunLocalSelectionOp() => ActionRules.CanOpenSelectedLatestLocal( SelectedEntries, IsOperationBusy );
 	private bool CanCheckoutSelected() => ActionRules.CanCheckoutSelected( SelectedEntries, IsOperationBusy );
-	private bool CanUndoCheckoutSelected() => ActionRules.CanUndoCheckoutSelected( SelectedEntries, OdooDefaults.Instance.OdooId, IsOperationBusy );
+	private bool CanUndoCheckoutSelected()
+		=> ActionRules.CanUndoCheckoutSelected( SelectedEntries, OdooDefaults.Instance.OdooId, IsOperationBusy );
 	private bool CanCommitSelected() => ActionRules.CanCommitSelected( SelectedEntries, IsOperationBusy );
 	private bool CanLogicalDeleteSelected() => ActionRules.CanLogicalDeleteSelected( SelectedEntries, IsOperationBusy );
 	private bool CanOpenSelected() => ActionRules.CanOpenSelected( SelectedEntries, IsOperationBusy );
@@ -200,7 +201,8 @@ public sealed partial class HackFileManagerViewModel
 	{
 		if( !await EnsureNotLockedAsync( operationName ) || await TryGetRemoteDirectoryAsync() is not { } dir )
 			return null;
-		IReadOnlyList<int> entryIds = await _workflow.GetDirectoryEntryIdsAsync( dir.DirectoryId, withSubdirectories: true, withDeleted: false, _pageCancellation.Token );
+		IReadOnlyList<int> entryIds = await _workflow.GetDirectoryEntryIdsAsync(
+			dir.DirectoryId, withSubdirectories: true, withDeleted: false, _pageCancellation.Token );
 		if( entryIds.Count == 0 )
 		{
 			await Dialogs.ShowMessageAsync( $"No remote entries found in '{dir.Name}'." );
@@ -228,7 +230,8 @@ public sealed partial class HackFileManagerViewModel
 
 		CancellationToken token = _pageCancellation.Token;
 		CheckoutPlan plan = await _workflow.PlanCheckoutAsync( ids, checkout, includeDependencies: true, token );
-		if( await AskYesNoCancelAsync( ActionRules.BuildDependencyPrompt( plan, checkout ), MessageBoxIcon.Question ) is not bool includeDeps )
+		PromptSpec? depPrompt = ActionRules.BuildDependencyPrompt( plan, checkout );
+		if( await AskYesNoCancelAsync( depPrompt, MessageBoxIcon.Question ) is not bool includeDeps )
 			return;
 
 		bool revertLocal = false;
@@ -243,7 +246,9 @@ public sealed partial class HackFileManagerViewModel
 
 		await RunTrackedSerializedAsync(
 			checkout ? "Checkout" : "Undo Checkout",
-			ct => checkout ? _workflow.CheckoutLatestAsync( ids, includeDeps, ct ) : _workflow.UnCheckoutAsync( ids, includeDeps, revertLocal, ct ),
+			ct => checkout
+				? _workflow.CheckoutLatestAsync( ids, includeDeps, ct )
+				: _workflow.UnCheckoutAsync( ids, includeDeps, revertLocal, ct ),
 			suspendWatcher: true,
 			refresh: refreshScope );
 	}
@@ -270,11 +275,12 @@ public sealed partial class HackFileManagerViewModel
 		} );
 	}
 
-	private Task CheckoutDirectoryCoreAsync( bool checkout ) => GuardAsync( checkout ? "Checkout directory" : "Undo checkout directory", async () =>
-	{
-		if( await TryGetRemoteDirectoryEntryIdsAsync( checkout ? "Checkout" : "Undo Checkout" ) is { } target )
-			await ExecuteCheckoutAsync( target.EntryIds, checkout, FileManagerRefresh.All );
-	} );
+	private Task CheckoutDirectoryCoreAsync( bool checkout )
+		=> GuardAsync( checkout ? "Checkout directory" : "Undo checkout directory", async () =>
+		{
+			if( await TryGetRemoteDirectoryEntryIdsAsync( checkout ? "Checkout" : "Undo Checkout" ) is { } target )
+				await ExecuteCheckoutAsync( target.EntryIds, checkout, FileManagerRefresh.All );
+		} );
 
 	private Task CheckoutSelectedCoreAsync( bool checkout ) => GuardUnlockedAsync(
 		checkout ? "Checkout selected" : "Undo checkout selected",
@@ -289,14 +295,22 @@ public sealed partial class HackFileManagerViewModel
 	private async Task RestoreDirectoryCoreAsync( bool withSubdirectories )
 	{
 		if( await TryGetRemoteDirectoryAsync() is { } dir )
-			await RunTrackedSerializedAsync( "Restore", token => _workflow.RestoreDeletedInDirectoryAsync( dir.DirectoryId, withSubdirectories, token ),
-				suspendWatcher: true, refresh: FileManagerRefresh.All, successMessage: "Completed!" );
+		{
+			await RunTrackedSerializedAsync(
+				"Restore",
+				token => _workflow.RestoreDeletedInDirectoryAsync( dir.DirectoryId, withSubdirectories, token ),
+				suspendWatcher: true,
+				refresh: FileManagerRefresh.All,
+				successMessage: "Completed!" );
+		}
 	}
 
 	private Task OpenSelectedCoreAsync( EntryOpenMode mode )
 		=> GuardUnlockedAsync( "Open", mode == EntryOpenMode.LatestRemote ? "Preview Latest Remote" : "Open", async () =>
 		{
-			IReadOnlyList<string> errors = await Task.Run( () => _files.OpenEntriesAsync( SelectedEntries, mode, _pageCancellation.Token ), _pageCancellation.Token );
+			IReadOnlyList<string> errors = await Task.Run(
+				() => _files.OpenEntriesAsync( SelectedEntries, mode, _pageCancellation.Token ),
+				_pageCancellation.Token );
 			if( errors.Count > 0 )
 				await Dialogs.ShowMessageAsync( string.Join( Environment.NewLine, errors ) );
 		} );
@@ -317,7 +331,10 @@ public sealed partial class HackFileManagerViewModel
 	private Task LogicalDeleteDirectoryAsync() => GuardAsync( "Logical delete directory", async () =>
 	{
 		if( await TryGetRemoteDirectoryEntryIdsAsync( "Logical Delete" ) is { } target )
-			await ConfirmLogicalDeleteAsync( target.EntryIds, ActionRules.BuildLogicalDeleteDirectoryPrompt( target.Dir.Name, target.EntryIds.Count ) );
+		{
+			PromptSpec prompt = ActionRules.BuildLogicalDeleteDirectoryPrompt( target.Dir.Name, target.EntryIds.Count );
+			await ConfirmLogicalDeleteAsync( target.EntryIds, prompt );
+		}
 	} );
 
 	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
@@ -347,7 +364,11 @@ public sealed partial class HackFileManagerViewModel
 			return;
 		if( await Task.Run( () => _files.CountFiles( localDirectory ) ) is not int count )
 			return;
-		if( !await Dialogs.ConfirmAsync( $"Are you sure you want to delete this directory and ({count}) files inside?", "Delete Directory", MessageBoxIcon.Warning ) )
+		bool confirmed = await Dialogs.ConfirmAsync(
+			$"Are you sure you want to delete this directory and ({count}) files inside?",
+			"Delete Directory",
+			MessageBoxIcon.Warning );
+		if( !confirmed )
 			return;
 
 		bool deleteFailed = false;
@@ -358,7 +379,9 @@ public sealed partial class HackFileManagerViewModel
 
 			if( await Task.Run( () => Directory.Exists( localDirectory ) ) )
 			{
-				Reporter.Log( StatusMessage.ERROR, $"Could not delete local folder '{localDirectory}'. Some files may be locked or lack permissions." );
+				Reporter.Log(
+					StatusMessage.ERROR,
+					$"Could not delete local folder '{localDirectory}'. Some files may be locked or lack permissions." );
 				deleteFailed = true;
 				RefreshOrMarkStale( FileManagerRefresh.All );
 				return;
@@ -379,7 +402,11 @@ public sealed partial class HackFileManagerViewModel
 	[RelayCommand( CanExecute = nameof( CanRunRemoteSelectionOp ) )]
 	private Task GetLatestSelectedAsync()
 		=> RemoteIds( SelectedEntries ) is { Length: > 0 } ids
-			? RunTrackedSerializedAsync( "Get Latest", token => _workflow.GetLatestAsync( ids, token ), suspendWatcher: true, refresh: FileManagerRefresh.All )
+			? RunTrackedSerializedAsync(
+				"Get Latest",
+				token => _workflow.GetLatestAsync( ids, token ),
+				suspendWatcher: true,
+				refresh: FileManagerRefresh.All )
 			: Task.CompletedTask;
 
 	[RelayCommand( CanExecute = nameof( CanCheckoutSelected ) )]
@@ -397,7 +424,9 @@ public sealed partial class HackFileManagerViewModel
 
 	[RelayCommand( CanExecute = nameof( CanCommitSelected ) )]
 	private Task CommitSelectedAsync()
-		=> CommitCoreAsync( token => _workflow.CollectCommitFilesAsync( SelectedEntries, token ), ActionRules.RefreshScopeForSelectionAction() );
+		=> CommitCoreAsync(
+			token => _workflow.CollectCommitFilesAsync( SelectedEntries, token ),
+			ActionRules.RefreshScopeForSelectionAction() );
 
 	[RelayCommand( CanExecute = nameof( CanUseSavedDownload ) )]
 	private Task ResumeSavedDownloadAsync() => RunTrackedSerializedAsync( "Resume Download", async token =>
@@ -439,7 +468,10 @@ public sealed partial class HackFileManagerViewModel
 
 	[RelayCommand( CanExecute = nameof( CanRunLocalSelectionOp ) )]
 	private Task OpenSelectedFoldersAsync()
-		=> GuardUnlockedAsync( "Open containing folder", "Open Containing Folder", () => Task.Run( () => _files.OpenContainingFolders( SelectedEntries ) ) );
+		=> GuardUnlockedAsync(
+			"Open containing folder",
+			"Open Containing Folder",
+			() => Task.Run( () => _files.OpenContainingFolders( SelectedEntries ) ) );
 
 	[RelayCommand( CanExecute = nameof( CanLocalDeleteSelected ) )]
 	private Task LocalDeleteSelectedAsync() => GuardUnlockedAsync( "Delete local files", "Delete Local Files", async () =>
@@ -453,7 +485,8 @@ public sealed partial class HackFileManagerViewModel
 
 		string message = foundFiles.Count > 10
 			? $"Are you sure you want to delete ({foundFiles.Count}) files?"
-			: $"Are you sure you want to delete these files?\n{string.Join( Environment.NewLine, foundFiles.Select( static f => f.FullName ) )}";
+			: "Are you sure you want to delete these files?\n"
+				+ string.Join( Environment.NewLine, foundFiles.Select( static f => f.FullName ) );
 		if( !await Dialogs.ConfirmAsync( message, "Delete Files", MessageBoxIcon.Warning ) )
 			return;
 
@@ -466,14 +499,21 @@ public sealed partial class HackFileManagerViewModel
 
 			remaining = await Task.Run( () => ActionRules.FindRemainingFiles( targetPaths ) );
 			if( remaining.Count > 0 )
-				Reporter.Log( StatusMessage.ERROR, $"Failed to delete {remaining.Count} local file(s): {string.Join( Environment.NewLine, remaining.Take( 6 ) )}" );
+			{
+				string failedList = string.Join( Environment.NewLine, remaining.Take( 6 ) );
+				Reporter.Log( StatusMessage.ERROR, $"Failed to delete {remaining.Count} local file(s): {failedList}" );
+			}
 			RefreshOrMarkStale( FileManagerRefresh.Entries );
 		} );
 		if( remaining.Count > 0 )
 		{
 			string preview = string.Join( Environment.NewLine, remaining.Take( 6 ) );
 			string suffix = remaining.Count > 6 ? $"{Environment.NewLine}…and {remaining.Count - 6} more" : string.Empty;
-			await Dialogs.ShowMessageAsync( $"Could not delete {remaining.Count} file(s):\n{preview}{suffix}", "Delete Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
+			await Dialogs.ShowMessageAsync(
+				$"Could not delete {remaining.Count} file(s):\n{preview}{suffix}",
+				"Delete Failed",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Error );
 		}
 	} );
 
@@ -482,7 +522,11 @@ public sealed partial class HackFileManagerViewModel
 	{
 		if( !await _workflow.IsCurrentUserPdmAdminAsync( _pageCancellation.Token ) )
 		{
-			await Dialogs.ShowMessageAsync( "Permanent delete requires PDM Administrator permissions.", "Permission Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning );
+			await Dialogs.ShowMessageAsync(
+				"Permanent delete requires PDM Administrator permissions.",
+				"Permission Denied",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Warning );
 			return;
 		}
 		IReadOnlyList<int> ids = RemoteIds( SelectedEntries );
@@ -491,9 +535,12 @@ public sealed partial class HackFileManagerViewModel
 			await Dialogs.ShowMessageAsync( "No entries to delete." );
 			return;
 		}
-		if( !await Dialogs.ConfirmAsync(
-			$"Permanently delete {ids.Count} entries from the database?\nThis will permanently delete all versions, properties, and relationships.",
-			"Permanent Delete", MessageBoxIcon.Warning ) )
+		bool confirmed = await Dialogs.ConfirmAsync(
+			$"Permanently delete {ids.Count} entries from the database?\n"
+			+ "This will permanently delete all versions, properties, and relationships.",
+			"Permanent Delete",
+			MessageBoxIcon.Warning );
+		if( !confirmed )
 			return;
 
 		bool deleted = false;
@@ -516,13 +563,14 @@ public sealed partial class HackFileManagerViewModel
 	[RelayCommand( CanExecute = nameof( CanUploadPreview ) )]
 	private Task UploadPreviewImageAsync() => GuardAsync( "Upload preview image", UploadPreviewImageCoreAsync );
 
-	private Task WithHistoryVersionAsync( Func<HpVersion, Task> act ) => GuardUnlockedAsync( "Version history", "Version History Action", async () =>
-	{
-		if( SelectedHistory?.Version is not > 0 )
-			return;
-		if( await Task.Run( () => _files.GetVersionAsync( SelectedHistory.Version ), _pageCancellation.Token ) is { } version )
-			await act( version );
-	} );
+	private Task WithHistoryVersionAsync( Func<HpVersion, Task> act )
+		=> GuardUnlockedAsync( "Version history", "Version History Action", async () =>
+		{
+			if( SelectedHistory?.Version is not > 0 )
+				return;
+			if( await Task.Run( () => _files.GetVersionAsync( SelectedHistory.Version ), _pageCancellation.Token ) is { } version )
+				await act( version );
+		} );
 
 	private Task RunHistoryActionAsync( HpVersion version, bool toTemp, bool open )
 		=> RunTrackedSerializedAsync(
@@ -539,8 +587,9 @@ public sealed partial class HackFileManagerViewModel
 	private async Task RunHistoryOverwriteAsync( HpVersion version, bool open )
 	{
 		bool conflict = await _files.HasConflictingLocalCopyAsync( version, _pageCancellation.Token );
+		string actionSuffix = open ? " and open" : string.Empty;
 		if( conflict && !await Dialogs.ConfirmAsync(
-			$"A different local copy of '{version.name}' exists. Overwrite it with version {version.id}{( open ? " and open" : string.Empty )}?",
+			$"A different local copy of '{version.name}' exists. Overwrite it with version {version.id}{actionSuffix}?",
 			"Overwrite Local File", MessageBoxIcon.Warning ) )
 			return;
 		await RunHistoryActionAsync( version, toTemp: false, open );
@@ -557,7 +606,8 @@ public sealed partial class HackFileManagerViewModel
 		string target = toTemp ? "temporary" : "current";
 		string prefix = fromExists ? string.Empty : $"File doesn't exist in {plan.From.DirectoryName}.\n";
 		string verb = fromExists ? "move" : "download";
-		string message = $"{prefix}Would you like to {verb} this version to {target}{( toExists ? " and overwrite that version" : string.Empty )}?";
+		string overwriteNote = toExists ? " and overwrite that version" : string.Empty;
+		string message = $"{prefix}Would you like to {verb} this version to {target}{overwriteNote}?";
 		string caption = ( fromExists ? "Move" : "Download" ) + ( toExists ? " & Overwrite" : string.Empty );
 
 		if( await Dialogs.ConfirmAsync( message, caption, toExists ? MessageBoxIcon.Warning : MessageBoxIcon.Question ) )
@@ -599,26 +649,33 @@ public sealed partial class HackFileManagerViewModel
 	private Task MoveHistoryToWorkingAsync() => WithHistoryVersionAsync( v => MoveHistoryCoreAsync( v, toTemp: false ) );
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task DownloadHistoryWithDependenciesAsync() => GuardUnlockedAsync( "Download version with dependencies", "Download Version", async () =>
-	{
-		if( SelectedHistory is not { Version: not 0 } row || await _workflow.PlanVersionDownloadAsync( row.Version, _pageCancellation.Token ) is not { } plan )
-			return;
+	private Task DownloadHistoryWithDependenciesAsync()
+		=> GuardUnlockedAsync( "Download version with dependencies", "Download Version", async () =>
+		{
+			if( SelectedHistory is not { Version: not 0 } row )
+				return;
+			if( await _workflow.PlanVersionDownloadAsync( row.Version, _pageCancellation.Token ) is not { } plan )
+				return;
 
-		HpVersion v = plan.Version;
-		string intro = plan.IsLatest
-			? "You are trying to download the latest version and dependencies. Continue?"
-			: "You are trying to download a previous version and dependencies. Continue?";
-		string message = $"{intro}\nVersion IDs: {string.Join( ", ", plan.VersionIds )}\nversion:\n"
-			+ $"\tName = {v.name}\n\tID = {v.id}\n\tSize = {v.file_size}\n\tChecksum = {v.checksum}\n"
-			+ $"\tMod Date = {v.file_modify_stamp}\n\tWin DL Path = {v.WinPathway}";
+			HpVersion v = plan.Version;
+			string intro = plan.IsLatest
+				? "You are trying to download the latest version and dependencies. Continue?"
+				: "You are trying to download a previous version and dependencies. Continue?";
+			string message = $"{intro}\nVersion IDs: {string.Join( ", ", plan.VersionIds )}\nversion:\n"
+				+ $"\tName = {v.name}\n\tID = {v.id}\n\tSize = {v.file_size}\n\tChecksum = {v.checksum}\n"
+				+ $"\tMod Date = {v.file_modify_stamp}\n\tWin DL Path = {v.WinPathway}";
 
-		if( await Dialogs.ShowMessageAsync( message, "Version Download", MessageBoxButtons.YesNoCancel ) != DialogResult.Yes )
-			return;
+			DialogResult choice = await Dialogs.ShowMessageAsync( message, "Version Download", MessageBoxButtons.YesNoCancel );
+			if( choice != DialogResult.Yes )
+				return;
 
-		IReadOnlyList<int> failed = [];
-		await RunTrackedSerializedAsync( "Download Version", async token => failed = await _workflow.DownloadVersionsAsync( plan.VersionIds, token ),
-			suspendWatcher: true, refresh: FileManagerRefresh.All );
-		if( failed.Count > 0 )
-			await Dialogs.ShowMessageAsync( $"Failed to download version IDs: {string.Join( ", ", failed )}" );
-	} );
+			IReadOnlyList<int> failed = [];
+			await RunTrackedSerializedAsync(
+				"Download Version",
+				async token => failed = await _workflow.DownloadVersionsAsync( plan.VersionIds, token ),
+				suspendWatcher: true,
+				refresh: FileManagerRefresh.All );
+			if( failed.Count > 0 )
+				await Dialogs.ShowMessageAsync( $"Failed to download version IDs: {string.Join( ", ", failed )}" );
+		} );
 }

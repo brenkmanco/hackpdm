@@ -369,8 +369,14 @@ public sealed partial class HackFileManagerView
 	private void WithSyncingGroupedSelection( Action action )
 	{
 		_syncingGroupedSelection = true;
-		try { action(); }
-		finally { _syncingGroupedSelection = false; }
+		try
+		{
+			action();
+		}
+		finally
+		{
+			_syncingGroupedSelection = false;
+		}
 	}
 
 	private void ApplyGroupedSelectionIndices( HashSet<EntryRow> targetSet, List<EntryRow> selectedOut )
@@ -677,7 +683,9 @@ public sealed partial class HackFileManagerView
 
 	private EntryRow? FindGroupedEntryRow( DependencyObject? source )
 	{
-		for( DependencyObject? current = source; current is not null && !ReferenceEquals( current, GroupedEntryList ); current = VisualTreeHelper.GetParent( current ) )
+		for( DependencyObject? current = source;
+			current is not null && !ReferenceEquals( current, GroupedEntryList );
+			current = VisualTreeHelper.GetParent( current ) )
 		{
 			if( current is ListViewItem container )
 				return GroupedEntryList.ItemFromContainer( container ) as EntryRow;

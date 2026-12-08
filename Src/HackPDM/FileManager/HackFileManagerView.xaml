@@ -14,7 +14,10 @@
 	mc:Ignorable="d">
 
 	<Page.Resources>
-		<Style x:Key="FileManagerTableStyle" BasedOn="{StaticResource CompactTableViewStyle}" TargetType="controls:EntryTableView">
+		<Style
+			x:Key="FileManagerTableStyle"
+			BasedOn="{StaticResource CompactTableViewStyle}"
+			TargetType="controls:EntryTableView">
 			<Setter Property="AutoGenerateColumns" Value="False" />
 			<Setter Property="IsReadOnly" Value="True" />
 			<Setter Property="RowDetailsVisibilityMode" Value="Collapsed" />
@@ -36,13 +39,21 @@
 		<Style x:Key="FilterToolbarChipStyle" BasedOn="{StaticResource FilterChipStyle}" TargetType="utu:Chip">
 			<Setter Property="CanRemove" Value="False" />
 		</Style>
-		<Style x:Key="GroupedSortColumnButtonStyle" BasedOn="{StaticResource GroupedSortHeaderButtonStyle}" TargetType="Button">
+		<Style
+			x:Key="GroupedSortColumnButtonStyle"
+			BasedOn="{StaticResource GroupedSortHeaderButtonStyle}"
+			TargetType="Button">
 			<Setter Property="HorizontalAlignment" Value="Stretch" />
 			<Setter Property="HorizontalContentAlignment" Value="Left" />
 		</Style>
 		<Style x:Key="SummaryStripTextStyle" TargetType="TextBlock">
 			<Setter Property="VerticalAlignment" Value="Center" />
 			<Setter Property="Foreground" Value="{ThemeResource OnSurfaceVariantBrush}" />
+		</Style>
+		<Style x:Key="ToolbarLabelTextStyle" TargetType="TextBlock">
+			<Setter Property="VerticalAlignment" Value="Center" />
+			<Setter Property="FontSize" Value="14" />
+			<Setter Property="FontWeight" Value="Medium" />
 		</Style>
 		<Style TargetType="TextBlock">
 			<Setter Property="FontSize" Value="14" />
@@ -102,16 +113,37 @@
 				BorderThickness="1"
 				CornerRadius="4">
 				<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-					<FontIcon Grid.Column="0" VerticalAlignment="Center" FontSize="12" Glyph="{x:Bind ChevronGlyph, Mode=OneWay}" />
-					<TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource TitleSmall}" Text="{x:Bind DisplayKey}" TextTrimming="CharacterEllipsis" />
-					<Border Grid.Column="2" Padding="6,1" VerticalAlignment="Center" Background="{ThemeResource SurfaceBrush}" CornerRadius="8">
-						<TextBlock Style="{StaticResource LabelSmall}" Foreground="{ThemeResource OnSurfaceVariantBrush}" Text="{x:Bind CountText}" />
+					<FontIcon
+						Grid.Column="0"
+						VerticalAlignment="Center"
+						FontSize="12"
+						Glyph="{x:Bind ChevronGlyph, Mode=OneWay}" />
+					<TextBlock
+						Grid.Column="1"
+						VerticalAlignment="Center"
+						Style="{StaticResource TitleSmall}"
+						Text="{x:Bind DisplayKey}"
+						TextTrimming="CharacterEllipsis" />
+					<Border
+						Grid.Column="2"
+						Padding="6,1"
+						VerticalAlignment="Center"
+						Background="{ThemeResource SurfaceBrush}"
+						CornerRadius="8">
+						<TextBlock
+							Style="{StaticResource LabelSmall}"
+							Foreground="{ThemeResource OnSurfaceVariantBrush}"
+							Text="{x:Bind CountText}" />
 					</Border>
 				</Grid>
 			</Border>
 		</DataTemplate>
 		<DataTemplate x:Key="GroupedEntryRowTemplate" x:DataType="rep:EntryRow">
-			<Grid MinHeight="26" Padding="14,1,6,1" Background="{x:Bind Status, Converter={StaticResource StatusRowBackground}}" ColumnSpacing="8">
+			<Grid
+				MinHeight="26"
+				Padding="14,1,6,1"
+				Background="{x:Bind Status, Converter={StaticResource StatusRowBackground}}"
+				ColumnSpacing="8">
 				<Grid.ColumnDefinitions>
 					<ColumnDefinition Width="{Binding Icon, Source={StaticResource GroupedColWidths}}" />
 					<ColumnDefinition Width="*" MinWidth="160" />
@@ -139,8 +171,14 @@
 					Text="{x:Bind StatusText}"
 					ToolTipService.ToolTip="{x:Bind Status, Converter={StaticResource StatusDescription}}" />
 				<TextBlock Grid.Column="5" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind CheckoutText}" />
-				<TextBlock Grid.Column="6" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind LocalDate, Converter={StaticResource LocalDateFormatter}}" />
-				<TextBlock Grid.Column="7" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}" />
+				<TextBlock
+					Grid.Column="6"
+					Style="{StaticResource CompactCellTextBlockStyle}"
+					Text="{x:Bind LocalDate, Converter={StaticResource LocalDateFormatter}}" />
+				<TextBlock
+					Grid.Column="7"
+					Style="{StaticResource CompactCellTextBlockStyle}"
+					Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}" />
 			</Grid>
 		</DataTemplate>
 		<controls:EntryGroupTemplateSelector
@@ -158,7 +196,10 @@
 			<Setter Property="Template">
 				<Setter.Value>
 					<ControlTemplate TargetType="ListViewItem">
-						<Border x:Name="RootBorder" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
+						<Border
+							x:Name="RootBorder"
+							Padding="{TemplateBinding Padding}"
+							Background="{TemplateBinding Background}">
 							<VisualStateManager.VisualStateGroups>
 								<VisualStateGroup x:Name="CommonStates">
 									<VisualState x:Name="Normal" />
@@ -199,13 +240,21 @@
 		</Style>
 	</Page.Resources>
 
-	<Grid Margin="12" CornerRadius="{StaticResource HackPanelCornerRadius}" RowDefinitions="Auto,*" RowSpacing="12">
+	<Grid
+		Margin="12"
+		CornerRadius="{StaticResource HackPanelCornerRadius}"
+		RowDefinitions="Auto,*"
+		RowSpacing="12">
 
 		<!--  Top Header Area (Breadcrumb Bar + Optional Resume Banner)  -->
 		<Grid Grid.Row="0" RowDefinitions="Auto,Auto" RowSpacing="8">
 			<Border Grid.Row="0" Style="{StaticResource HackToolbarStyle}">
 				<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
-					<StackPanel Grid.Column="0" VerticalAlignment="Center" Orientation="Horizontal" Spacing="4">
+					<StackPanel
+						Grid.Column="0"
+						VerticalAlignment="Center"
+						Orientation="Horizontal"
+						Spacing="4">
 						<ToggleButton
 							x:Name="ToggleFolderPaneButton"
 							Click="ToggleFolderPane_Click"
@@ -235,14 +284,26 @@
 						ItemsSource="{x:Bind BreadcrumbPath}">
 						<BreadcrumbBar.ItemTemplate>
 							<DataTemplate x:DataType="controls:TreeData">
-								<StackPanel Padding="0,2" Orientation="Horizontal" Spacing="6" ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
-									<TextBlock VerticalAlignment="Center" FontSize="14" FontWeight="{x:Bind NameFontWeight, Mode=OneWay}" Text="{x:Bind Name}" />
+								<StackPanel
+									Padding="0,2"
+									Orientation="Horizontal"
+									Spacing="6"
+									ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
+									<TextBlock
+										VerticalAlignment="Center"
+										FontSize="14"
+										FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
+										Text="{x:Bind Name}" />
 								</StackPanel>
 							</DataTemplate>
 						</BreadcrumbBar.ItemTemplate>
 					</BreadcrumbBar>
 
-					<StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+					<StackPanel
+						Grid.Column="2"
+						VerticalAlignment="Center"
+						Orientation="Horizontal"
+						Spacing="8">
 						<Border
 							x:Name="CurrentFolderOriginPill"
 							Height="32"
@@ -252,9 +313,20 @@
 							BorderThickness="1"
 							CornerRadius="8"
 							Visibility="Collapsed">
-							<StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-								<Ellipse x:Name="CurrentFolderOriginDot" Width="8" Height="8" VerticalAlignment="Center" Fill="#C69749" />
-								<TextBlock x:Name="CurrentFolderOriginText" VerticalAlignment="Center" FontSize="14" FontWeight="Medium" Foreground="{ThemeResource OnSurfaceBrush}" />
+							<StackPanel
+								VerticalAlignment="Center"
+								Orientation="Horizontal"
+								Spacing="8">
+								<Ellipse
+									x:Name="CurrentFolderOriginDot"
+									Width="8"
+									Height="8"
+									VerticalAlignment="Center"
+									Fill="#C69749" />
+								<TextBlock
+									x:Name="CurrentFolderOriginText"
+									Style="{StaticResource ToolbarLabelTextStyle}"
+									Foreground="{ThemeResource OnSurfaceBrush}" />
 							</StackPanel>
 						</Border>
 						<Button
@@ -264,7 +336,10 @@
 							ToolTipService.ToolTip="Copy current vault folder path">
 							<StackPanel Orientation="Horizontal" Spacing="8">
 								<FontIcon x:Name="CopyPathIcon" FontSize="14" Glyph="&#xE8C8;" />
-								<TextBlock x:Name="CopyPathLabel" VerticalAlignment="Center" FontSize="14" FontWeight="Medium" Text="Copy path" />
+								<TextBlock
+									x:Name="CopyPathLabel"
+									Style="{StaticResource ToolbarLabelTextStyle}"
+									Text="Copy path" />
 							</StackPanel>
 						</Button>
 						<Button
@@ -273,9 +348,15 @@
 							Style="{StaticResource OutlinedButtonStyle}"
 							ToolTipService.ToolTip="Jump directly to a subfolder"
 							Visibility="Collapsed">
-							<TextBlock x:Name="SubfolderMenuLabel" VerticalAlignment="Center" FontSize="14" FontWeight="Medium" Text="Subfolders" />
+							<TextBlock
+								x:Name="SubfolderMenuLabel"
+								Style="{StaticResource ToolbarLabelTextStyle}"
+								Text="Subfolders" />
 						</Button>
-						<Button Content="Layout" Style="{StaticResource OutlinedButtonStyle}" ToolTipService.ToolTip="Rearrange or dock workspace panels">
+						<Button
+							Content="Layout"
+							Style="{StaticResource OutlinedButtonStyle}"
+							ToolTipService.ToolTip="Rearrange or dock workspace panels">
 							<Button.Flyout>
 								<MenuFlyout>
 									<MenuFlyoutItem Click="LayoutAction_Click" Tag="Balanced" Text="Balanced (Folders Left · Details Bottom)" />
@@ -305,8 +386,15 @@
 				CornerRadius="16"
 				Visibility="{x:Bind ViewModel.HasResumableDownload, Mode=OneWay}">
 				<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-					<FontIcon VerticalAlignment="Center" FontSize="15" Foreground="{ThemeResource PrimaryBrush}" Glyph="&#xE896;" />
-					<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+					<FontIcon
+						VerticalAlignment="Center"
+						FontSize="15"
+						Foreground="{ThemeResource PrimaryBrush}"
+						Glyph="&#xE896;" />
+					<StackPanel
+						Grid.Column="1"
+						VerticalAlignment="Center"
+						Spacing="1">
 						<TextBlock Style="{StaticResource TitleSmall}" Text="Unfinished download ready to resume" />
 						<TextBlock
 							Style="{StaticResource BodySmall}"
@@ -314,8 +402,16 @@
 							Text="{x:Bind ViewModel.ResumableDownloadSummary, Mode=OneWay}"
 							TextTrimming="CharacterEllipsis" />
 					</StackPanel>
-					<StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
-						<Button Padding="10,4" Command="{x:Bind ViewModel.ResumeSavedDownloadCommand}" Content="Resume Download" Style="{StaticResource FilledButtonStyle}" />
+					<StackPanel
+						Grid.Column="2"
+						VerticalAlignment="Center"
+						Orientation="Horizontal"
+						Spacing="6">
+						<Button
+							Padding="10,4"
+							Command="{x:Bind ViewModel.ResumeSavedDownloadCommand}"
+							Content="Resume Download"
+							Style="{StaticResource FilledButtonStyle}" />
 						<Button
 							Command="{x:Bind ViewModel.ClearSavedDownloadCommand}"
 							Content="Clear"
@@ -351,16 +447,27 @@
 									<FontIcon FontSize="13" Foreground="{ThemeResource PrimaryBrush}" Glyph="&#xE8FD;" />
 								</ut:ControlExtensions.AlternateContent>
 							</ToggleButton>
-							<Button Click="ExpandAllFolders_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Expand all folders">
+							<Button
+								Click="ExpandAllFolders_Click"
+								Style="{StaticResource PaneIconButtonStyle}"
+								ToolTipService.ToolTip="Expand all folders">
 								<FontIcon FontSize="14" Glyph="&#xE70D;" />
 							</Button>
-							<Button Click="CollapseAllFolders_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Collapse all folders">
+							<Button
+								Click="CollapseAllFolders_Click"
+								Style="{StaticResource PaneIconButtonStyle}"
+								ToolTipService.ToolTip="Collapse all folders">
 								<FontIcon FontSize="14" Glyph="&#xE70E;" />
 							</Button>
-							<Button Click="Refresh_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Refresh folder tree (F5)">
+							<Button
+								Click="Refresh_Click"
+								Style="{StaticResource PaneIconButtonStyle}"
+								ToolTipService.ToolTip="Refresh folder tree (F5)">
 								<FontIcon FontSize="14" Glyph="&#xE72C;" />
 							</Button>
-							<Button Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Dock options">
+							<Button
+								Style="{StaticResource PaneIconButtonStyle}"
+								ToolTipService.ToolTip="Dock options">
 								<FontIcon FontSize="13" Glyph="&#xE712;" />
 								<Button.Flyout>
 									<MenuFlyout>
@@ -453,7 +560,11 @@
 												IsOpen="{x:Bind IsExpanded, Mode=OneWay}"
 												IsRoot="{x:Bind IsRootNode, Mode=OneWay}"
 												Origin="{x:Bind Origin, Mode=OneWay}" />
-											<TextBlock Margin="0,0,8,0" VerticalAlignment="Center" FontWeight="{x:Bind NameFontWeight, Mode=OneWay}" Text="{x:Bind Name}" />
+											<TextBlock
+												Margin="0,0,8,0"
+												VerticalAlignment="Center"
+												FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
+												Text="{x:Bind Name}" />
 											<TextBlock
 												Margin="0,0,8,0"
 												VerticalAlignment="Center"
@@ -474,17 +585,47 @@
 							VerticalAlignment="Center"
 							Spacing="6"
 							Visibility="Collapsed">
-							<FontIcon HorizontalAlignment="Center" FontSize="20" Foreground="{ThemeResource OnSurfaceVariantBrush}" Glyph="&#xE8B7;" />
-							<TextBlock HorizontalAlignment="Center" Style="{StaticResource BodyMedium}" Foreground="{ThemeResource OnSurfaceVariantBrush}" Text="No matching folders" />
-							<Button HorizontalAlignment="Center" Click="ClearFilterButton_Click" Content="Show all folders" Style="{StaticResource TextButtonStyle}" />
+							<FontIcon
+								HorizontalAlignment="Center"
+								FontSize="20"
+								Foreground="{ThemeResource OnSurfaceVariantBrush}"
+								Glyph="&#xE8B7;" />
+							<TextBlock
+								HorizontalAlignment="Center"
+								Style="{StaticResource BodyMedium}"
+								Foreground="{ThemeResource OnSurfaceVariantBrush}"
+								Text="No matching folders" />
+							<Button
+								HorizontalAlignment="Center"
+								Click="ClearFilterButton_Click"
+								Content="Show all folders"
+								Style="{StaticResource TextButtonStyle}" />
 						</StackPanel>
 
-						<Border x:Name="TreeLoadingOverlay" Background="{ThemeResource SurfaceBrush}" Visibility="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}">
+						<Border
+							x:Name="TreeLoadingOverlay"
+							Background="{ThemeResource SurfaceBrush}"
+							Visibility="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}">
 							<Grid RowDefinitions="Auto,*">
-								<ProgressBar Grid.Row="0" Margin="6,6,6,0" IsIndeterminate="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}" />
-								<StackPanel Grid.Row="1" Padding="16" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
-									<ProgressRing Width="30" Height="30" HorizontalAlignment="Center" IsActive="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}" />
-									<TextBlock HorizontalAlignment="Center" Style="{StaticResource TitleSmall}" Text="Loading Folders…" />
+								<ProgressBar
+									Grid.Row="0"
+									Margin="6,6,6,0"
+									IsIndeterminate="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}" />
+								<StackPanel
+									Grid.Row="1"
+									Padding="16"
+									HorizontalAlignment="Center"
+									VerticalAlignment="Center"
+									Spacing="10">
+									<ProgressRing
+										Width="30"
+										Height="30"
+										HorizontalAlignment="Center"
+										IsActive="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}" />
+									<TextBlock
+										HorizontalAlignment="Center"
+										Style="{StaticResource TitleSmall}"
+										Text="Loading Folders…" />
 									<TextBlock
 										HorizontalAlignment="Center"
 										Foreground="{ThemeResource OnSurfaceVariantBrush}"
@@ -497,7 +638,11 @@
 					</Grid>
 
 					<Border Grid.Row="3" Padding="16,4,16,12">
-						<TextBlock x:Name="TreeSummaryText" Style="{StaticResource HackCaptionStyle}" Text="Loading folders…" TextTrimming="CharacterEllipsis" />
+						<TextBlock
+							x:Name="TreeSummaryText"
+							Style="{StaticResource HackCaptionStyle}"
+							Text="Loading folders…"
+							TextTrimming="CharacterEllipsis" />
 					</Border>
 				</Grid>
 			</Border>
@@ -507,9 +652,18 @@
 			<!--  Primary File List Card  -->
 			<Border x:Name="EntriesPaneCard" Style="{StaticResource OutlinedPaneCardStyle}">
 				<Grid RowDefinitions="*,Auto">
-					<TabView x:Name="ListTabs" Grid.Row="0" IsAddTabButtonVisible="False" TabWidthMode="SizeToContent">
+					<TabView
+						x:Name="ListTabs"
+						Grid.Row="0"
+						IsAddTabButtonVisible="False"
+						TabWidthMode="SizeToContent">
 						<TabView.TabStripFooter>
-							<StackPanel Padding="8,0,12,0" HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+							<StackPanel
+								Padding="8,0,12,0"
+								HorizontalAlignment="Right"
+								VerticalAlignment="Center"
+								Orientation="Horizontal"
+								Spacing="8">
 								<utu:Chip
 									x:Name="ToggleGroups"
 									Content="Grouped"
@@ -529,19 +683,33 @@
 									Style="{StaticResource FilterToolbarChipStyle}"
 									ToolTipService.ToolTip="Keep window always on top"
 									Unchecked="Anchor_Checked" />
-								<Button Click="Refresh_Click" Style="{StaticResource AssistChipButtonStyle}" ToolTipService.ToolTip="Refresh view (F5)">
+								<Button
+									Click="Refresh_Click"
+									Style="{StaticResource AssistChipButtonStyle}"
+									ToolTipService.ToolTip="Refresh view (F5)">
 									<StackPanel Orientation="Horizontal" Spacing="8">
-										<FontIcon FontSize="14" Foreground="{ThemeResource PrimaryBrush}" Glyph="&#xE72C;" />
-										<TextBlock VerticalAlignment="Center" FontSize="14" FontWeight="Medium" Text="Refresh" />
+										<FontIcon
+											FontSize="14"
+											Foreground="{ThemeResource PrimaryBrush}"
+											Glyph="&#xE72C;" />
+										<TextBlock Style="{StaticResource ToolbarLabelTextStyle}" Text="Refresh" />
 									</StackPanel>
 								</Button>
-								<Button Click="Search_Click" Style="{StaticResource AssistChipButtonStyle}" ToolTipService.ToolTip="Search vault files (Ctrl+F)">
+								<Button
+									Click="Search_Click"
+									Style="{StaticResource AssistChipButtonStyle}"
+									ToolTipService.ToolTip="Search vault files (Ctrl+F)">
 									<StackPanel Orientation="Horizontal" Spacing="8">
-										<FontIcon FontSize="14" Foreground="{ThemeResource PrimaryBrush}" Glyph="&#xE721;" />
-										<TextBlock VerticalAlignment="Center" FontSize="14" FontWeight="Medium" Text="Search" />
+										<FontIcon
+											FontSize="14"
+											Foreground="{ThemeResource PrimaryBrush}"
+											Glyph="&#xE721;" />
+										<TextBlock Style="{StaticResource ToolbarLabelTextStyle}" Text="Search" />
 									</StackPanel>
 								</Button>
-								<Button Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Additional tools">
+								<Button
+									Style="{StaticResource PaneIconButtonStyle}"
+									ToolTipService.ToolTip="Additional tools">
 									<FontIcon FontSize="14" Glyph="&#xE712;" />
 									<Button.Flyout>
 										<MenuFlyout>
@@ -568,7 +736,12 @@
 									SelectionMode="Extended"
 									Style="{StaticResource FileManagerTableStyle}">
 									<tv:TableView.Columns>
-										<tv:TableViewTemplateColumn Width="38" CanReorder="True" CanResize="True" CanSort="False" CellTemplate="{StaticResource IconCellTemplate}" />
+										<tv:TableViewTemplateColumn
+											Width="38"
+											CanReorder="True"
+											CanResize="True"
+											CanSort="False"
+											CellTemplate="{StaticResource IconCellTemplate}" />
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource EntryNameCellTemplate}" SortMemberPath="Name" />
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource EntryTypeCellTemplate}" SortMemberPath="Type" />
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource SizeCellTemplate}" SortMemberPath="Size" />
@@ -622,30 +795,56 @@
 										BorderBrush="{ThemeResource OutlineVariantBrush}"
 										BorderThickness="0,0,0,1">
 										<Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-											<StackPanel Grid.Column="0" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
+											<StackPanel
+												Grid.Column="0"
+												VerticalAlignment="Center"
+												Orientation="Horizontal"
+												Spacing="6">
 												<FontIcon FontSize="12" Glyph="&#xE8FD;" />
-												<TextBlock VerticalAlignment="Center" Style="{StaticResource LabelMedium}" Text="{x:Bind ViewModel.GroupedByLabelText, Mode=OneWay}" />
+												<TextBlock
+													VerticalAlignment="Center"
+													Style="{StaticResource LabelMedium}"
+													Text="{x:Bind ViewModel.GroupedByLabelText, Mode=OneWay}" />
 											</StackPanel>
-											<StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="4">
-												<Button Style="{StaticResource GroupedBarTextButtonStyle}" ToolTipService.ToolTip="Choose field to group by">
+											<StackPanel
+												Grid.Column="1"
+												VerticalAlignment="Center"
+												Orientation="Horizontal"
+												Spacing="4">
+												<Button
+													Style="{StaticResource GroupedBarTextButtonStyle}"
+													ToolTipService.ToolTip="Choose field to group by">
 													<StackPanel Orientation="Horizontal" Spacing="6">
-														<TextBlock VerticalAlignment="Center" Style="{StaticResource LabelLarge}" Text="Group by" />
+														<TextBlock
+															VerticalAlignment="Center"
+															Style="{StaticResource LabelLarge}"
+															Text="Group by" />
 														<FontIcon FontSize="9" Glyph="&#xE70D;" />
 													</StackPanel>
 													<Button.Flyout>
 														<MenuFlyout x:Name="GroupByToolbarFlyout" />
 													</Button.Flyout>
 												</Button>
-												<Button Click="ExpandAllGroups_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Expand all groups">
+												<Button
+													Click="ExpandAllGroups_Click"
+													Style="{StaticResource PaneIconButtonStyle}"
+													ToolTipService.ToolTip="Expand all groups">
 													<FontIcon FontSize="12" Glyph="&#xE70D;" />
 												</Button>
-												<Button Click="CollapseAllGroups_Click" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Collapse all groups">
+												<Button
+													Click="CollapseAllGroups_Click"
+													Style="{StaticResource PaneIconButtonStyle}"
+													ToolTipService.ToolTip="Collapse all groups">
 													<FontIcon FontSize="12" Glyph="&#xE70E;" />
 												</Button>
 											</StackPanel>
 										</Grid>
 									</Border>
-									<Border Grid.Row="1" Padding="14,3,6,3" BorderBrush="{ThemeResource OutlineVariantBrush}" BorderThickness="0,0,0,1">
+									<Border
+										Grid.Row="1"
+										Padding="14,3,6,3"
+										BorderBrush="{ThemeResource OutlineVariantBrush}"
+										BorderThickness="0,0,0,1">
 										<Grid ColumnSpacing="8">
 											<Grid.Resources>
 												<Style BasedOn="{StaticResource GroupedSortColumnButtonStyle}" TargetType="Button" />
@@ -702,7 +901,11 @@
 									CornerRadius="8"
 									Visibility="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}">
 									<StackPanel HorizontalAlignment="Center" Spacing="10">
-										<ProgressRing Width="32" Height="32" HorizontalAlignment="Center" IsActive="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}" />
+										<ProgressRing
+											Width="32"
+											Height="32"
+											HorizontalAlignment="Center"
+											IsActive="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}" />
 										<TextBlock
 											HorizontalAlignment="Center"
 											FontSize="13"
@@ -739,7 +942,10 @@
 									Title="Unable to load vault entries"
 									Visibility="{x:Bind ViewModel.HasLoadError, Mode=OneWay}">
 									<InfoBar.ActionButton>
-										<Button Command="{x:Bind ViewModel.RetryLoadCommand}" Content="Retry" Style="{StaticResource FilledTonalButtonStyle}" />
+										<Button
+											Command="{x:Bind ViewModel.RetryLoadCommand}"
+											Content="Retry"
+											Style="{StaticResource FilledTonalButtonStyle}" />
 									</InfoBar.ActionButton>
 								</InfoBar>
 							</Grid>
@@ -756,8 +962,15 @@
 									<Border Grid.Column="0" Style="{StaticResource ChangesCardBorderStyle}">
 										<Grid RowDefinitions="Auto,*" RowSpacing="8">
 											<Grid ColumnDefinitions="*,Auto">
-												<TextBlock VerticalAlignment="Center" Style="{StaticResource TitleSmall}" Text="{x:Bind ViewModel.LocalChangesHeader, Mode=OneWay}" />
-												<Button Grid.Column="1" Command="{x:Bind ViewModel.CommitDirectoryCommand}" Content="Commit Folder" Style="{StaticResource FilledTonalButtonStyle}" />
+												<TextBlock
+													VerticalAlignment="Center"
+													Style="{StaticResource TitleSmall}"
+													Text="{x:Bind ViewModel.LocalChangesHeader, Mode=OneWay}" />
+												<Button
+													Grid.Column="1"
+													Command="{x:Bind ViewModel.CommitDirectoryCommand}"
+													Content="Commit Folder"
+													Style="{StaticResource FilledTonalButtonStyle}" />
 											</Grid>
 											<controls:EntryTableView
 												x:Name="HackChangesList"
@@ -777,8 +990,15 @@
 									<Border Grid.Column="1" Style="{StaticResource ChangesCardBorderStyle}">
 										<Grid RowDefinitions="Auto,*" RowSpacing="8">
 											<Grid ColumnDefinitions="*,Auto">
-												<TextBlock VerticalAlignment="Center" Style="{StaticResource TitleSmall}" Text="{x:Bind ViewModel.RemoteChangesHeader, Mode=OneWay}" />
-												<Button Grid.Column="1" Padding="10,4" Command="{x:Bind ViewModel.GetLatestDirectoryTopCommand}" Content="Download Folder" />
+												<TextBlock
+													VerticalAlignment="Center"
+													Style="{StaticResource TitleSmall}"
+													Text="{x:Bind ViewModel.RemoteChangesHeader, Mode=OneWay}" />
+												<Button
+													Grid.Column="1"
+													Padding="10,4"
+													Command="{x:Bind ViewModel.GetLatestDirectoryTopCommand}"
+													Content="Download Folder" />
 											</Grid>
 											<controls:EntryTableView
 												x:Name="OdooChangesList"
@@ -800,10 +1020,21 @@
 					</TabView>
 
 					<!--  Entries Pane Compact Summary Strip  -->
-					<Border Grid.Row="1" Padding="10,5" BorderBrush="{ThemeResource OutlineVariantBrush}" BorderThickness="0,1,0,0">
+					<Border
+						Grid.Row="1"
+						Padding="10,5"
+						BorderBrush="{ThemeResource OutlineVariantBrush}"
+						BorderThickness="0,1,0,0">
 						<Grid ColumnDefinitions="Auto,*">
-							<StackPanel Grid.Column="0" VerticalAlignment="Center" Orientation="Horizontal" Spacing="14">
-								<TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="{x:Bind ViewModel.EntriesLabel, Mode=OneWay}" />
+							<StackPanel
+								Grid.Column="0"
+								VerticalAlignment="Center"
+								Orientation="Horizontal"
+								Spacing="14">
+								<TextBlock
+									VerticalAlignment="Center"
+									FontWeight="SemiBold"
+									Text="{x:Bind ViewModel.EntriesLabel, Mode=OneWay}" />
 								<TextBlock Style="{StaticResource SummaryStripTextStyle}" Text="{x:Bind ViewModel.EntriesLabelModified, Mode=OneWay}" />
 								<TextBlock Style="{StaticResource SummaryStripTextStyle}" Text="{x:Bind ViewModel.EntriesLabelLocal, Mode=OneWay}" />
 								<TextBlock Style="{StaticResource SummaryStripTextStyle}" Text="{x:Bind ViewModel.EntriesLabelRemote, Mode=OneWay}" />
@@ -842,11 +1073,20 @@
 									Background="Transparent"
 									Tag="Details"
 									ToolTipService.ToolTip="Drag to dock Inspector Bottom or Right">
-									<FontIcon VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource OnSurfaceVariantBrush}" Glyph="&#xE76F;" Opacity="0.6" />
+									<FontIcon
+										VerticalAlignment="Center"
+										FontSize="12"
+										Foreground="{ThemeResource OnSurfaceVariantBrush}"
+										Glyph="&#xE76F;"
+										Opacity="0.6" />
 								</Border>
 							</TabView.TabStripHeader>
 							<TabView.TabStripFooter>
-								<StackPanel Padding="8,0,8,0" HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal">
+								<StackPanel
+									Padding="8,0,8,0"
+									HorizontalAlignment="Right"
+									VerticalAlignment="Center"
+									Orientation="Horizontal">
 									<Button
 										Click="LayoutAction_Click"
 										Tag="ToggleInspectorDock"
@@ -854,7 +1094,9 @@
 										ToolTipService.ToolTip="Switch Inspector between Bottom and Right dock">
 										<FontIcon FontSize="13" Glyph="&#xE8A9;" />
 									</Button>
-									<Button Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Inspector dock options">
+									<Button
+										Style="{StaticResource PaneIconButtonStyle}"
+										ToolTipService.ToolTip="Inspector dock options">
 										<FontIcon FontSize="13" Glyph="&#xE712;" />
 										<Button.Flyout>
 											<MenuFlyout>
@@ -866,7 +1108,11 @@
 											</MenuFlyout>
 										</Button.Flyout>
 									</Button>
-									<Button Click="LayoutAction_Click" Tag="HideDetails" Style="{StaticResource PaneIconButtonStyle}" ToolTipService.ToolTip="Hide Inspector">
+									<Button
+										Click="LayoutAction_Click"
+										Tag="HideDetails"
+										Style="{StaticResource PaneIconButtonStyle}"
+										ToolTipService.ToolTip="Hide Inspector">
 										<FontIcon FontSize="14" Glyph="&#xE711;" />
 									</Button>
 								</StackPanel>
@@ -990,7 +1236,11 @@
 				<controls:PaneSplitter x:Name="DetailsPreviewSplitter" Orientation="Vertical" />
 
 				<!--  Preview Card  -->
-				<Border x:Name="PreviewPaneCard" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Style="{StaticResource TintedPaneCardStyle}">
+				<Border
+					x:Name="PreviewPaneCard"
+					HorizontalAlignment="Stretch"
+					VerticalAlignment="Stretch"
+					Style="{StaticResource TintedPaneCardStyle}">
 					<Grid RowDefinitions="Auto,*">
 						<Grid Grid.Row="0" Padding="16,12,8,0" ColumnDefinitions="*,Auto">
 							<Grid
@@ -1038,15 +1288,26 @@
 							Margin="12"
 							Background="{ThemeResource HackSurfaceContainerHighBrush}"
 							CornerRadius="12">
-							<Grid Margin="8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
-								<StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Visibility="{x:Bind ViewModel.IsNoPreviewVisible, Mode=OneWay}">
+							<Grid
+								Margin="8"
+								HorizontalAlignment="Stretch"
+								VerticalAlignment="Stretch">
+								<StackPanel
+									HorizontalAlignment="Center"
+									VerticalAlignment="Center"
+									Spacing="8"
+									Visibility="{x:Bind ViewModel.IsNoPreviewVisible, Mode=OneWay}">
 									<ProgressRing
 										Width="30"
 										Height="30"
 										HorizontalAlignment="Center"
 										IsActive="{x:Bind ViewModel.IsPreviewBusy, Mode=OneWay}"
 										Visibility="{x:Bind ViewModel.IsPreviewBusy, Mode=OneWay}" />
-									<FontIcon HorizontalAlignment="Center" FontSize="32" Foreground="{ThemeResource OnSurfaceVariantBrush}" Glyph="&#xE8B9;" />
+									<FontIcon
+										HorizontalAlignment="Center"
+										FontSize="32"
+										Foreground="{ThemeResource OnSurfaceVariantBrush}"
+										Glyph="&#xE8B9;" />
 									<TextBlock
 										HorizontalAlignment="Center"
 										Style="{StaticResource BodySmall}"
@@ -1068,7 +1329,13 @@
 		</Grid>
 
 		<!--  Interactive Drag-to-Dock Drop Zone Overlay  -->
-		<Grid x:Name="DockDropOverlay" Grid.Row="1" ColumnDefinitions="*,*,*" IsHitTestVisible="False" RowDefinitions="*,*" Visibility="Collapsed">
+		<Grid
+			x:Name="DockDropOverlay"
+			Grid.Row="1"
+			ColumnDefinitions="*,*,*"
+			IsHitTestVisible="False"
+			RowDefinitions="*,*"
+			Visibility="Collapsed">
 			<Grid.Resources>
 				<Style TargetType="Border">
 					<Setter Property="Margin" Value="8" />

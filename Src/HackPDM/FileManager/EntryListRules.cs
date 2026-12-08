@@ -28,7 +28,8 @@ internal static class EntryListRules
 	public static PreparedEntriesPresentation PreparePresentation( EntryListResult result, (string Field, bool Descending)? sort )
 	{
 		ArgumentNullException.ThrowIfNull( result );
-		List<EntryRow> rows = sort is (string field, bool descending) && EntryRowKeys.TryGetSortKey( field, out Func<EntryRow, IComparable?>? sortKey )
+		List<EntryRow> rows = sort is (string field, bool descending)
+			&& EntryRowKeys.TryGetSortKey( field, out Func<EntryRow, IComparable?>? sortKey )
 			? SortRows( result.Rows, sortKey!, descending )
 			: result.Rows;
 
@@ -36,7 +37,8 @@ internal static class EntryListRules
 		return new PreparedEntriesPresentation( rows, localPending, remotePending, modifiedCount );
 	}
 
-	public static (List<EntryRow> LocalPending, List<EntryRow> RemotePending, int ModifiedCount) CollectChangeBuckets( IReadOnlyList<EntryRow> rows )
+	public static (List<EntryRow> LocalPending, List<EntryRow> RemotePending, int ModifiedCount) CollectChangeBuckets(
+		IReadOnlyList<EntryRow> rows )
 	{
 		List<EntryRow> localPending = [];
 		List<EntryRow> remotePending = [];
@@ -67,7 +69,11 @@ internal static class EntryListRules
 			? [ .. rows.OrderByDescending( keySelector, EntryComparableComparer.Instance ) ]
 			: [ .. rows.OrderBy( keySelector, EntryComparableComparer.Instance ) ];
 
-	public static EntryLabelsSnapshot FormatLabels( EntryListResult result, int localPendingCount, int remotePendingCount, int modifiedCount )
+	public static EntryLabelsSnapshot FormatLabels(
+		EntryListResult result,
+		int localPendingCount,
+		int remotePendingCount,
+		int modifiedCount )
 	{
 		int total = result.RemoteCount + result.LocalOnlyCount;
 		int remoteOnly = Math.Max( 0, result.RemoteCount - result.LocalAndRemoteCount );

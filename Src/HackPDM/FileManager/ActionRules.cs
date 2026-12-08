@@ -26,7 +26,8 @@ internal static class ActionRules
 		=> plan.DependencyEntryIds.Count == 0
 			? null
 			: new PromptSpec(
-				$"The selected file(s) reference {plan.DependencyEntryIds.Count} additional dependency file(s).\nInclude referenced dependencies when you {( checkout ? "check out" : "undo check out of" )}?",
+				$"The selected file(s) reference {plan.DependencyEntryIds.Count} additional dependency file(s).\n"
+				+ $"Include referenced dependencies when you {( checkout ? "check out" : "undo check out of" )}?",
 				checkout ? "Include Dependencies on Checkout?" : "Include Dependencies on Undo Checkout?" );
 
 	public static PromptSpec? BuildUncheckoutRevertPrompt( CheckoutPlan plan )
@@ -38,7 +39,8 @@ internal static class ActionRules
 		string preview = string.Join( Environment.NewLine, plan.ModifiedLocalPaths.Take( 6 ).Select( Path.GetFileName ) );
 		string suffix = count > 6 ? $"{Environment.NewLine}…and {count - 6} more" : string.Empty;
 		return new PromptSpec(
-			$"{count} checked-out file(s) have uncommitted local modifications:\n{preview}{suffix}\n\nRevert local changes back to the server version? (Choosing No keeps your local edits writable.)",
+			$"{count} checked-out file(s) have uncommitted local modifications:\n{preview}{suffix}\n\n"
+			+ "Revert local changes back to the server version? (Choosing No keeps your local edits writable.)",
 			"Revert Uncommitted Local Changes?" );
 	}
 
@@ -63,9 +65,14 @@ internal static class ActionRules
 	public static bool CanRunRemoteDirectoryOp( DirectoryRef? dir, bool isOperationBusy = false )
 		=> !isOperationBusy && dir is { DirectoryId: > 0 };
 
-	public static bool CanCommitDirectory( DirectoryRef? dir, bool isOperationBusy = false ) => IsLocalDirectoryIdle( dir, isOperationBusy );
-	public static bool CanOpenDirectory( DirectoryRef? dir, bool isOperationBusy = false ) => IsLocalDirectoryIdle( dir, isOperationBusy );
-	public static bool CanLocalDeleteDirectory( DirectoryRef? dir, bool isOperationBusy = false ) => IsLocalDirectoryIdle( dir, isOperationBusy );
+	public static bool CanCommitDirectory( DirectoryRef? dir, bool isOperationBusy = false )
+		=> IsLocalDirectoryIdle( dir, isOperationBusy );
+
+	public static bool CanOpenDirectory( DirectoryRef? dir, bool isOperationBusy = false )
+		=> IsLocalDirectoryIdle( dir, isOperationBusy );
+
+	public static bool CanLocalDeleteDirectory( DirectoryRef? dir, bool isOperationBusy = false )
+		=> IsLocalDirectoryIdle( dir, isOperationBusy );
 
 	public static bool CanGetLatestSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
 		=> AnyIdle( selected, isOperationBusy, IsRemoteEntry );
@@ -73,7 +80,10 @@ internal static class ActionRules
 	public static bool CanCheckoutSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
 		=> AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Checkout is null );
 
-	public static bool CanUndoCheckoutSelected( IReadOnlyList<EntryRow> selected, int? currentUserId = null, bool isOperationBusy = false )
+	public static bool CanUndoCheckoutSelected(
+		IReadOnlyList<EntryRow> selected,
+		int? currentUserId = null,
+		bool isOperationBusy = false )
 		=> AnyIdle( selected, isOperationBusy, e =>
 			e.Id is > 0
 			&& e.Checkout is not null
@@ -107,7 +117,10 @@ internal static class ActionRules
 	public static bool CanShowInGraph( IReadOnlyList<EntryRow> selected )
 		=> AnyIdle( selected, isOperationBusy: false, IsRemoteEntry );
 
-	public static bool CanUploadPreview( IReadOnlyList<EntryRow> selected, int? selectedHistoryVersionId = null, bool isOperationBusy = false )
+	public static bool CanUploadPreview(
+		IReadOnlyList<EntryRow> selected,
+		int? selectedHistoryVersionId = null,
+		bool isOperationBusy = false )
 		=> !isOperationBusy && selected.Count == 1 && ( selected[ 0 ].LatestId is > 0 || selectedHistoryVersionId is > 0 );
 
 	public static bool CanRunHistoryAction( bool isOperationBusy = false ) => !isOperationBusy;

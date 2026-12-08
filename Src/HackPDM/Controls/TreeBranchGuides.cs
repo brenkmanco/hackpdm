@@ -63,16 +63,16 @@ public sealed partial class TreeBranchGuides : Canvas
 			_redrawGeneration++;
 			_redrawCursor = 0;
 			if( !_treeRefreshQueued )
-				EnqueueSlice( dispatcherQueue, _redrawGeneration );
+				EnqueueSlice( dispatcherQueue );
 		}
 
-		private void EnqueueSlice( DispatcherQueue? dispatcherQueue, int generation )
+		private void EnqueueSlice( DispatcherQueue? dispatcherQueue )
 		{
 			_treeRefreshQueued = true;
 			void Flush()
 			{
 				_treeRefreshQueued = false;
-				RedrawAllControlsSliced( dispatcherQueue, generation );
+				RedrawAllControlsSliced( dispatcherQueue, _redrawGeneration );
 			}
 			if( dispatcherQueue is null )
 				Flush();
@@ -95,7 +95,7 @@ public sealed partial class TreeBranchGuides : Canvas
 					return;
 				if( processed > 0 && dispatcherQueue is not null && sw.ElapsedMilliseconds >= RedrawSliceBudgetMs )
 				{
-					EnqueueSlice( dispatcherQueue, generation );
+					EnqueueSlice( dispatcherQueue );
 					return;
 				}
 				if( ActiveControls[ _redrawCursor++ ].TryGetTarget( out TreeBranchGuides? control ) )
@@ -176,8 +176,12 @@ public sealed partial class TreeBranchGuides : Canvas
 		SizeChanged += ( _, _ ) => QueueRedraw();
 	}
 
-	/// <summary>Updates branch-line visibility and selected-path highlighting on every realized item in <paramref name="tree"/>.</summary>
-	public static void RefreshTree( TreeView? tree, bool? showLines = null, TreeViewNode? selectedNode = null, bool updateSelection = false )
+	/// <summary>Updates branch-line visibility and selected-path highlighting on realized items in <paramref name="tree"/>.</summary>
+	public static void RefreshTree(
+		TreeView? tree,
+		bool? showLines = null,
+		TreeViewNode? selectedNode = null,
+		bool updateSelection = false )
 	{
 		if( tree is null )
 			return;
@@ -193,9 +197,15 @@ public sealed partial class TreeBranchGuides : Canvas
 	private static (Brush Passive, Brush Active) RefreshThemeBrushes( TreeRenderState state, bool force )
 	{
 		if( force || state.PassiveBrush is null )
-			state.PassiveBrush = ThemeResources.GetBrush( "TextFillColorSecondaryBrush", PassiveFallbackBrush, "DividerStrokeColorDefaultBrush" );
+		{
+			state.PassiveBrush = ThemeResources.GetBrush(
+				"TextFillColorSecondaryBrush", PassiveFallbackBrush, "DividerStrokeColorDefaultBrush" );
+		}
 		if( force || state.ActiveBrush is null )
-			state.ActiveBrush = ThemeResources.GetBrush( "AccentTextFillColorPrimaryBrush", ActiveFallbackBrush, "AccentFillColorDefaultBrush" );
+		{
+			state.ActiveBrush = ThemeResources.GetBrush(
+				"AccentTextFillColorPrimaryBrush", ActiveFallbackBrush, "AccentFillColorDefaultBrush" );
+		}
 		return (state.PassiveBrush, state.ActiveBrush);
 	}
 

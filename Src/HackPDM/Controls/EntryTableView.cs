@@ -64,7 +64,11 @@ public sealed partial class EntryTableView : TableView
 		};
 	}
 
-	private sealed record HighlightPalette( SolidColorBrush Hover, SolidColorBrush Selected, SolidColorBrush SelectedHover, SolidColorBrush Indicator );
+	private sealed record HighlightPalette(
+		SolidColorBrush Hover,
+		SolidColorBrush Selected,
+		SolidColorBrush SelectedHover,
+		SolidColorBrush Indicator );
 
 	private static bool s_highlightCacheDirty = true;
 	private static bool s_cachedDark;
@@ -122,9 +126,15 @@ public sealed partial class EntryTableView : TableView
 	/// <summary>Clears cached row highlight brushes so they rebuild against the active theme palette on next render.</summary>
 	public static void InvalidateHighlightBrushes() => s_highlightCacheDirty = true;
 
-	/// <summary>Replaces <see cref="ListViewBase.SelectedItems"/> in a single guarded batch, firing <see cref="SelectionBatchCompleted"/> once.</summary>
+	/// <summary>
+	/// Replaces <see cref="ListViewBase.SelectedItems"/> in a single guarded batch, firing <see cref="SelectionBatchCompleted"/> once.
+	/// </summary>
 	public void SetSelectionBatch( IReadOnlyList<object> items )
-		=> ApplySelection( items is List<object> list ? list : [ .. items ], _anchorIndex, reconcileOnRelease: false, refreshIfUnchanged: false );
+		=> ApplySelection(
+			items is List<object> list ? list : [ .. items ],
+			_anchorIndex,
+			reconcileOnRelease: false,
+			refreshIfUnchanged: false );
 
 	private void ApplyLeanTemplates()
 	{
@@ -345,7 +355,10 @@ public sealed partial class EntryTableView : TableView
 #if !WINDOWS
 		if( row.TableView is null )
 		{
-			try { SetRowTableView( row, this ); }
+			try
+			{
+				SetRowTableView( row, this );
+			}
 			catch( Exception ex ) when( ex is MissingMethodException or MissingFieldException ) { }
 		}
 		if( applyStyle && ItemContainerStyle is { } style && !ReferenceEquals( row.Style, style ) )
@@ -435,8 +448,14 @@ public sealed partial class EntryTableView : TableView
 	private void MutateSelectionBatch( Action mutate, Func<bool>? notify = null )
 	{
 		_isUpdatingSelection = true;
-		try { mutate(); }
-		finally { _isUpdatingSelection = false; }
+		try
+		{
+			mutate();
+		}
+		finally
+		{
+			_isUpdatingSelection = false;
+		}
 
 		if( notify is null || notify() )
 		{
@@ -474,7 +493,11 @@ public sealed partial class EntryTableView : TableView
 	}
 
 	private void UpdateRowHighlight( TableViewRow row, object? item )
-		=> UpdateRowHighlightCore( row, NormalizeItem( item ) ?? NormalizeItem( row.Content ), selectedSet: null, EnsureHighlightPalette( row ) );
+		=> UpdateRowHighlightCore(
+			row,
+			NormalizeItem( item ) ?? NormalizeItem( row.Content ),
+			selectedSet: null,
+			EnsureHighlightPalette( row ) );
 
 	private void UpdateRowHighlightCore( TableViewRow row, object? item, HashSet<object>? selectedSet, HighlightPalette palette )
 	{
@@ -673,8 +696,13 @@ public sealed partial class EntryTableView : TableView
 
 	private static HighlightPalette EnsureHighlightPalette( FrameworkElement? fallback )
 	{
-		bool isDark = Application.Current is not null ? AppComposition.Theme.IsDarkActive : fallback?.ActualTheme == ElementTheme.Dark;
-		Color accent = ( Application.Current is not null ? ThemeResources.TryGetBrush<SolidColorBrush>( "AccentFillColorDefaultBrush" )?.Color : null )
+		bool isDark = Application.Current is not null
+			? AppComposition.Theme.IsDarkActive
+			: fallback?.ActualTheme == ElementTheme.Dark;
+		SolidColorBrush? accentBrush = Application.Current is not null
+			? ThemeResources.TryGetBrush<SolidColorBrush>( "AccentFillColorDefaultBrush" )
+			: null;
+		Color accent = accentBrush?.Color
 			?? ( isDark ? Color.FromArgb( 0xFF, 0x60, 0xCD, 0xFF ) : Color.FromArgb( 0xFF, 0x00, 0x5F, 0xB8 ) );
 
 		if( s_highlightCacheDirty || s_cachedDark != isDark || s_cachedAccent != accent || s_cachedPalette is null )
@@ -682,11 +710,14 @@ public sealed partial class EntryTableView : TableView
 			s_cachedDark = isDark;
 			s_cachedAccent = accent;
 			s_highlightCacheDirty = false;
-			s_cachedPalette ??= new HighlightPalette( new(), new(), new(), new() );
-			s_cachedPalette.Hover.Color = isDark ? Color.FromArgb( 0x24, 0xFF, 0xFF, 0xFF ) : Color.FromArgb( 0x16, 0x00, 0x00, 0x00 );
-			s_cachedPalette.Selected.Color = Color.FromArgb( isDark ? (byte)0x3D : (byte)0x2E, accent.R, accent.G, accent.B );
-			s_cachedPalette.SelectedHover.Color = Color.FromArgb( isDark ? (byte)0x54 : (byte)0x40, accent.R, accent.G, accent.B );
-			s_cachedPalette.Indicator.Color = Color.FromArgb( 0xFF, accent.R, accent.G, accent.B );
+			Color hoverColor = isDark
+				? Color.FromArgb( 0x24, 0xFF, 0xFF, 0xFF )
+				: Color.FromArgb( 0x16, 0x00, 0x00, 0x00 );
+			s_cachedPalette = new HighlightPalette(
+				Hover: new SolidColorBrush( hoverColor ),
+				Selected: new SolidColorBrush( Color.FromArgb( isDark ? (byte)0x3D : (byte)0x2E, accent.R, accent.G, accent.B ) ),
+				SelectedHover: new SolidColorBrush( Color.FromArgb( isDark ? (byte)0x54 : (byte)0x40, accent.R, accent.G, accent.B ) ),
+				Indicator: new SolidColorBrush( Color.FromArgb( 0xFF, accent.R, accent.G, accent.B ) ) );
 		}
 		return s_cachedPalette;
 	}
@@ -697,7 +728,9 @@ public sealed partial class EntryTableView : TableView
 
 	private TableViewRow? FindAncestorRow( DependencyObject? source )
 	{
-		for( DependencyObject? current = source; current is not null && !ReferenceEquals( current, this ); current = VisualTreeHelper.GetParent( current ) )
+		for( DependencyObject? current = source;
+			current is not null && !ReferenceEquals( current, this );
+			current = VisualTreeHelper.GetParent( current ) )
 		{
 			if( current is TableViewRow row )
 				return row;

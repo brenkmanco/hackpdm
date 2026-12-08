@@ -296,7 +296,10 @@ public sealed partial class HackFileManagerViewModel
 		{
 			if( entered )
 			{
-				try { _localChangesGate.Release(); }
+				try
+				{
+					_localChangesGate.Release();
+				}
 				catch( ObjectDisposedException ) { }
 			}
 		}
@@ -356,7 +359,10 @@ public sealed partial class HackFileManagerViewModel
 			Enumerable.Range( 0, workItems.Length ),
 			new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp( workItems.Length, 1, 8 ), CancellationToken = token },
 			async ( i, ct ) =>
-				refreshedRows[ i ] = await _entryList.RefreshRowAsync( workItems[ i ].OldRow, workItems[ i ].LocalPath, filterUnknownTypes: true, ct ).ConfigureAwait( false ) );
+			{
+				refreshedRows[ i ] = await _entryList.RefreshRowAsync(
+					workItems[ i ].OldRow, workItems[ i ].LocalPath, filterUnknownTypes: true, ct ).ConfigureAwait( false );
+			} );
 		token.ThrowIfCancellationRequested();
 
 		Dictionary<EntryRow, EntryRow?> replacements = [];
