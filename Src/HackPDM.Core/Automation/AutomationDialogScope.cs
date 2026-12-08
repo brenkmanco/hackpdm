@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 using HackPDM.Core.Pdm;
 
 namespace HackPDM.Core.Automation;
@@ -16,7 +18,23 @@ public enum AutomationDialogMode
 }
 
 /// <summary>A dialog that was raised while an automation command ran.</summary>
-public sealed record CapturedDialog( string Caption, string Message, MessageBoxButtons Buttons, DialogResult? AutoAnswer, DateTimeOffset Time );
+public sealed record CapturedDialog(
+	string Caption, string Message, MessageBoxButtons Buttons, DialogResult? AutoAnswer, DateTimeOffset Time );
+
+/// <summary>Captures dialogs and status log lines produced during a scoped automation operation.</summary>
+internal readonly struct DialogCaptureRun( AutomationArgs args, AutomationEventHub events, int maxLog )
+{
+	private readonly AutomationDialogMode _mode = AutomationDialogScope.ParseModeOrDefault( args );
+	private readonly List<CapturedDialog> _dialogs = [];
+	private readonly long _startSeq = events.LastSequence;
+
+	public IDisposable Begin() => AutomationDialogScope.Begin( _mode, _dialogs );
+	public List<object> DialogSummaries() => _dialogs.Select( static d => (object)new
+	{
+		d.Caption, d.Message, buttons = d.Buttons.ToString(), autoAnswer = d.AutoAnswer?.ToString(),
+	} ).ToList();
+	public List<JsonNode?> StatusLog() => events.PayloadsSince( _startSeq, maxLog, "status.log" );
+}
 
 /// <summary>
 /// Async-flow scope that decides how dialogs raised by an automation-initiated operation are answered, so a long
@@ -30,16 +48,13 @@ public sealed record CapturedDialog( string Caption, string Message, MessageBoxB
 public static class AutomationDialogScope
 {
 	private static readonly AsyncLocal<Scope?> Current = new();
+	internal static readonly string[] ModeNames = [ "auto_ok", "auto_accept", "auto_decline", "show" ];
 
 	public static AutomationDialogMode? ActiveMode => Current.Value?.Mode;
 
 	/// <summary>Starts a scope; dispose it to restore the previous one. Dialogs seen are appended to <paramref name="captured"/>.</summary>
 	public static IDisposable Begin( AutomationDialogMode mode, List<CapturedDialog>? captured = null )
-	{
-		Scope scope = new( mode, captured ?? [], Current.Value );
-		Current.Value = scope;
-		return scope;
-	}
+		=> Current.Value = new Scope( mode, captured ?? [], Current.Value );
 
 	/// <summary>
 	/// Called by the dialog service. Returns true with the answer when the active scope answers the dialog without
@@ -84,15 +99,16 @@ public static class AutomationDialogScope
 	public static bool TryParseMode( string? text, out AutomationDialogMode mode )
 	{
 		mode = AutomationDialogMode.AutoOk;
-		if( string.IsNullOrWhiteSpace( text ) )
-			return false;
-		return Enum.TryParse( text.Replace( "_", "", StringComparison.Ordinal ), ignoreCase: true, out mode );
+		return !string.IsNullOrWhiteSpace( text )
+			&& Enum.TryParse( text.Replace( "_", "", StringComparison.Ordinal ), ignoreCase: true, out mode );
 	}
+
+	internal static AutomationDialogMode ParseModeOrDefault( AutomationArgs args )
+		=> TryParseMode( args.String( "dialogs" ), out AutomationDialogMode parsed ) ? parsed : AutomationDialogMode.AutoOk;
 
 	private sealed class Scope( AutomationDialogMode mode, List<CapturedDialog> captured, Scope? previous ) : IDisposable
 	{
 		private readonly Lock _gate = new();
-
 		public AutomationDialogMode Mode { get; } = mode;
 
 		public void Record( CapturedDialog dialog )

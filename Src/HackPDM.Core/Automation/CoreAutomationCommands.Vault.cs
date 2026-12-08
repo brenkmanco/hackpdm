@@ -37,10 +37,13 @@ public static partial class CoreAutomationCommands
 
 	private static void RegisterSession( AutomationRegistry r, CoreAutomationServices services )
 	{
-		r.Register( "session.status", "Session status",
+		CommandGroup session = r.Group( "session", Read );
+
+		session.Add( "status", "Session status",
 			"Whether the client is signed in to Odoo, as whom, against which server/database, the workstation node, the vault (local working folder) "
 				+ "root, any client/server version mismatch, and the most recent profile/connection status messages. Never returns the password.",
-			s => s.Integer( "messages", "How many recent status messages to include", @default: 20, minimum: 0, maximum: 200 ), Read,
+			static s => s.Integer(
+				"messages", "How many recent status messages to include", @default: 20, minimum: 0, maximum: 200 ),
 			( a, _ ) =>
 			{
 				OdooDefaults odoo = OdooDefaults.Instance;
@@ -66,65 +69,71 @@ public static partial class CoreAutomationCommands
 						nodes = odoo.HpNodes?.Length ?? 0,
 					},
 					recentMessages = services.Session?.LastErrors.TakeLast( messages )
-						.Select( m => new { time = m.Timestamp, status = m.Status.ToString(), category = m.Category, message = m.Message } )
+						.Select( static m => new
+						{
+							time = m.Timestamp, status = m.Status.ToString(), category = m.Category, message = m.Message,
+						} )
 						.ToList(),
 				};
 			} );
 
-		r.Register( "session.lookups", "Server lookup tables",
+		session.Add( "lookups", "Server lookup tables",
 			"The lookup tables loaded at sign-in: file types (hp.type), categories (hp.category), properties (hp.property), users, nodes (workstations), "
 				+ "entry name filters and server settings. Use them to interpret ids in other results.",
-			s => s.StringArray( "tables", "Subset of: types, categories, properties, users, nodes, filters, settings (default all)" ),
-			Read | AutomationHints.RequiresLogin,
-			( a, _ ) =>
+			static s => s.StringArray( "tables", "Subset of: types, categories, properties, users, nodes, filters, settings (default all)" ),
+			static ( a, _ ) =>
 			{
 				OdooDefaults odoo = OdooDefaults.Instance;
 				HashSet<string> want = new( a.StringList( "tables" ), StringComparer.OrdinalIgnoreCase );
 				return LookupTables
 					.Where( t => want.Count == 0 || want.Contains( t.Key ) )
-					.ToDictionary( t => t.Key, t => t.Read( odoo ) );
-			} );
+					.ToDictionary( static t => t.Key, t => t.Read( odoo ) );
+			}, Read | AutomationHints.RequiresLogin );
 	}
 
 	// ------------------------------------------------------------------ directories & entries
 
 	private static void RegisterDirectoriesAndEntries( AutomationRegistry r, CoreAutomationServices services )
 	{
-		r.Register( "dirs.tree", "Directory tree",
+		CommandGroup dirs = r.Group( "dirs", OdooRead );
+
+		dirs.Add( "tree", "Directory tree",
 			"The merged server + local folder tree of the vault: each node has name, directoryId (0 = local-only folder), existsLocally, path and children. "
 				+ "Use 'path' (segments below the root joined with '/') to start lower and 'max_depth' to limit size.",
-			s => s.VaultPath( "Start at this folder, relative to the vault root, '/'-separated" )
-				.Integer( "max_depth", "Levels of children to include", @default: 3, minimum: 0, maximum: 64 ), OdooRead,
+			static s => s.Path( "Start at this folder, relative to the vault root, '/'-separated" )
+				.Integer( "max_depth", "Levels of children to include", @default: 3, minimum: 0, maximum: 64 ),
 			async ( a, _, token ) =>
 			{
 				(DirectoryNode _, DirectoryNode start, string[] segments) = await LoadTreeNodeAsync( a, services, token ).ConfigureAwait( false );
 				return TreeToJson( start, string.Join( '/', segments ), a.Int( "max_depth", 3 ) );
 			} );
 
-		r.Register( "dirs.find", "Find a folder",
+		dirs.Add( "find", "Find a folder",
 			"Searches hp.directory by (partial) name or full path and returns ids and full paths.",
-			s => s.String( "name", "Name or path fragment (case-insensitive)", required: true )
-				.Limit( 50, "Maximum results", 1000 ), OdooRead,
-			async ( a, _, token ) => Unwrap( await OdooRpc.SearchReadAsync(
+			static s => s.String( "name", "Name or path fragment (case-insensitive)", required: true )
+				.Limit( 50, "Maximum results", 1000 ),
+			static async ( a, _, token ) => Unwrap( await OdooRpc.SearchReadAsync(
 				HpDirectory.ModelName,
 				OdooDomain.Where( "complete_name", "ilike", a.RequiredString( "name" ) ),
 				[ "id", "name", "complete_name", "parent_id" ],
-				a.Int( "limit", 50 ),
-				OdooRpc.LongTimeout,
-				token ).ConfigureAwait( false ) ) );
+				a.Int( "limit", 50 ), OdooRpc.LongTimeout, token ).ConfigureAwait( false ) ) );
 
-		r.Register( "entries.list", "List folder contents",
+		CommandGroup entries = r.Group( "entries", OdooRead );
+
+		entries.Add( "list", "List folder contents",
 			"Lists the files of one vault folder merged with the local working folder: id, name, status (e.g. Ok, Lo=local only, Ro=remote only, Lm=locally modified, Nv=newer version on server, Co checked out …), "
 				+ "checkout user, size, type, category, local/remote dates, latest version id and local full path. Give directory_id, or 'path' relative to the vault root.",
-			s => s.Integer( "directory_id", "hp.directory id" )
-				.VaultPath( "Folder path relative to the vault root, '/'-separated (alternative to directory_id)" )
+			static s => s.DirectoryId()
+				.Path( "Folder path relative to the vault root, '/'-separated (alternative to directory_id)" )
 				.Boolean( "include_deleted", "Include logically deleted entries", @default: false )
 				.String( "name_filter", "Only names containing this (case-insensitive)" )
-				.Limit( 500, "Maximum rows", 50_000 ), OdooRead,
+				.Limit( 500, "Maximum rows", 50_000 ),
 			async ( a, _, token ) =>
 			{
 				(int? dirId, string treePath) = await ResolveDirectoryAsync( a, services, token ).ConfigureAwait( false );
-				EntryListResult result = await services.EntryList.LoadAsync( dirId, treePath, a.Bool( "include_deleted", false ), filterUnknownTypes: true, token ).ConfigureAwait( false );
+				EntryListResult result = await services.EntryList
+					.LoadAsync( dirId, treePath, a.Bool( "include_deleted", false ), filterUnknownTypes: true, token )
+					.ConfigureAwait( false );
 				string? filter = a.String( "name_filter" );
 				List<object> rows = result.Rows
 					.Where( e => filter is null || ( e.Name?.Contains( filter, StringComparison.OrdinalIgnoreCase ) ?? false ) )
@@ -134,35 +143,37 @@ public static partial class CoreAutomationCommands
 				return new { directoryId = dirId, treePath, result.RemoteCount, result.LocalOnlyCount, result.LocalAndRemoteCount, returned = rows.Count, total = result.Rows.Count, rows };
 			} );
 
-		Action<SchemaBuilder> entrySchema = s => s
+		Action<SchemaBuilder> entrySchema = static s => s
 			.Integer( "entry_id", "hp.entry id", required: true )
 			.Integer( "latest_version_id", "Its latest hp.version id, if known (saves a lookup)" );
 
 		void RegDetail<T>( string name, string title, string desc, Func<EntryRow, CancellationToken, Task<T>> fetch )
-			=> r.Register( name, title, desc, entrySchema, OdooRead, ( a, _, ct ) => fetch( EntryFor( a ), ct ) );
+			=> entries.Add( name, title, desc, entrySchema, ( a, _, ct ) => fetch( EntryFor( a ), ct ) );
 
-		RegDetail( "entries.history", "Entry history", "All committed versions of an entry: version id, author, modified date, size.", services.EntryDetails.GetHistoryAsync );
-		RegDetail( "entries.parents", "Where used", "Versions that reference (use) the entry's latest version — the assemblies/drawings it is used in.", services.EntryDetails.GetParentsAsync );
-		RegDetail( "entries.children", "Dependencies", "Versions the entry's latest version references (its parts/sub-assemblies).", services.EntryDetails.GetChildrenAsync );
-		RegDetail( "entries.properties", "Entry properties", "Custom property values of the entry's versions (configuration, property name, value).", services.EntryDetails.GetPropertiesAsync );
-		RegDetail( "entries.versions", "Version info", "Detailed fields of the entry's versions.", services.EntryDetails.GetVersionInfoAsync );
+		RegDetail( "history", "Entry history", "All committed versions of an entry: version id, author, modified date, size.", services.EntryDetails.GetHistoryAsync );
+		RegDetail( "parents", "Where used", "Versions that reference (use) the entry's latest version — the assemblies/drawings it is used in.", services.EntryDetails.GetParentsAsync );
+		RegDetail( "children", "Dependencies", "Versions the entry's latest version references (its parts/sub-assemblies).", services.EntryDetails.GetChildrenAsync );
+		RegDetail( "properties", "Entry properties", "Custom property values of the entry's versions (configuration, property name, value).", services.EntryDetails.GetPropertiesAsync );
+		RegDetail( "versions", "Version info",
+			"Detailed fields of the entry's versions.", services.EntryDetails.GetVersionInfoAsync );
 
-		r.Register( "entries.preview", "Preview image",
+		entries.Add( "preview", "Preview image",
 			"The preview image stored for a version (or extracted from a local file), base64-encoded, or null when there is none.",
-			s => s.Integer( "version_id", "hp.version id" ).String( "local_path", "Instead: an absolute local file path" ),
-			Read | AutomationHints.OpenWorld,
+			static s => s.VersionId().String( "local_path", "Instead: an absolute local file path" ),
 			async ( a, _, token ) =>
 			{
-				byte[]? bytes = a.String( "local_path" ) is { Length: > 0 } local
+				byte[]? bytes = a.NonEmpty( "local_path" ) is { } local
 					? await services.EntryDetails.GetLocalPreviewImageAsync( local, token ).ConfigureAwait( false )
-					: await services.EntryDetails.GetPreviewImageAsync( a.Int( "version_id" ) ?? throw AutomationArgs.Missing( "version_id" ), token ).ConfigureAwait( false );
+					: await services.EntryDetails
+						.GetPreviewImageAsync( a.RequiredInt( "version_id" ), token )
+						.ConfigureAwait( false );
 				return bytes is null ? null : new { mimeType = SniffImageType( bytes ), size = bytes.Length, base64 = Convert.ToBase64String( bytes ) };
-			} );
+			}, Read | AutomationHints.OpenWorld );
 
-		r.Register( "entries.upload_preview", "Upload preview image",
+		entries.Add( "upload_preview", "Upload preview image",
 			"Replaces the preview image of a version with the given PNG/JPEG/BMP/GIF/WebP (base64 or a local file path).",
-			s => s.Integer( "version_id", "hp.version id", required: true ).String( "base64", "Image bytes, base64" ).String( "file", "Or: absolute path of an image file" ),
-			OdooWrite | AutomationHints.Destructive,
+			static s => s.VersionId( required: true )
+				.Strings( ("base64", "Image bytes, base64"), ("file", "Or: absolute path of an image file") ),
 			async ( a, _, token ) =>
 			{
 				LockWorkflow( services, "Upload Preview Image" );
@@ -171,31 +182,28 @@ public static partial class CoreAutomationCommands
 					.UploadPreviewImageAsync( a.RequiredInt( "version_id" ), bytes, token )
 					.ConfigureAwait( false );
 				return new { uploaded = Unwrap( uploaded ) };
-			} );
+			}, OdooWrite | AutomationHints.Destructive );
 
-		r.Register( "entries.directory_entry_ids", "Entry ids in a folder",
+		entries.Add( "directory_entry_ids", "Entry ids in a folder",
 			"All hp.entry ids in a directory, optionally including subfolders and deleted entries.",
-			s => s.Integer( "directory_id", "hp.directory id", required: true )
-				.Boolean( "recursive", "Include subfolders", @default: false )
-				.Boolean( "include_deleted", "Include deleted entries", @default: false ), OdooRead,
-			( a, _, token ) =>
-			{
-				token.ThrowIfCancellationRequested();
-				return services.Workflow().GetDirectoryEntryIdsAsync( a.RequiredInt( "directory_id" ), a.Bool( "recursive", false ), a.Bool( "include_deleted", false ), token );
-			} );
+			static s => s.DirectoryId( required: true ).Booleans(
+				("recursive", "Include subfolders", false), ("include_deleted", "Include deleted entries", false) ),
+			( a, _, token ) => WorkflowFor( services, token ).GetDirectoryEntryIdsAsync(
+				a.RequiredInt( "directory_id" ), a.Bool( "recursive", false ), a.Bool( "include_deleted", false ), token ) );
 
-		r.Register( "files.open", "Open a file",
+		CommandGroup files = r.Group( "files", AutomationHints.OpenWorld );
+
+		files.Add( "open", "Open a file",
 			"Opens a local file with the desktop's default application (e.g. SolidWorks for .sldprt), or the latest remote version of an entry.",
-			s => s.VaultPath( "Absolute local file path" )
-				.Integer( "entry_id", "Instead: hp.entry id to open the latest remote version of" ),
-			AutomationHints.OpenWorld,
+			static s => s.Path( "Absolute local file path" ).Integer( "entry_id", "Instead: hp.entry id to open the latest remote version of" ),
 			async ( a, _, token ) =>
 			{
 				token.ThrowIfCancellationRequested();
-				LockWorkflow( services, a.Int( "entry_id" ) is not null ? "Preview Latest Remote" : "Open File" );
-				if( a.Int( "entry_id" ) is int entryId )
+				int? entryId = a.Int( "entry_id" );
+				LockWorkflow( services, entryId is not null ? "Preview Latest Remote" : "Open File" );
+				if( entryId is int id )
 				{
-					await services.EntryFiles.OpenLatestRemoteAsync( entryId, token ).ConfigureAwait( false );
+					await services.EntryFiles.OpenLatestRemoteAsync( id, token ).ConfigureAwait( false );
 					return new { opened = true };
 				}
 				string path = a.RequiredString( "path" );
@@ -203,28 +211,27 @@ public static partial class CoreAutomationCommands
 				return new { opened = services.EntryFiles.OpenFile( path ) };
 			} );
 
-		r.Register( "files.open_folder", "Open a folder",
+		files.Add( "open_folder", "Open a folder",
 			"Opens a local folder in the desktop's file manager.",
-			s => s.VaultPath( "Absolute local folder path", required: true ), AutomationHints.OpenWorld,
+			static s => s.Path( "Absolute local folder path", required: true ),
 			( a, _ ) =>
 			{
 				LockWorkflow( services, "Open Folder" );
 				return new { opened = services.EntryFiles.OpenFolder( a.RequiredString( "path" ) ) };
 			} );
 
-		r.Register( "files.list_local", "List local folder",
+		files.Add( "list_local", "List local folder",
 			"Files and subfolders physically present in a local folder (no server call).",
-			s => s.VaultPath( "Absolute local folder path (default: vault root)" )
-				.Integer( "limit", "Maximum items", @default: 1000 ), Read,
-			( a, _ ) =>
+			static s => s.Path( "Absolute local folder path (default: vault root)" ).Limit( 1000, "Maximum items", min: null ),
+			static ( a, _ ) =>
 			{
-				string path = a.String( "path" ) is { Length: > 0 } p ? p : PwaPaths.Vault;
+				string path = a.NonEmpty( "path" ) ?? PwaPaths.Vault;
 				DirectoryInfo dir = new( path );
 				if( !dir.Exists )
-					throw new AutomationException( AutomationErrorCodes.NotFound, $"'{path}' does not exist" );
+					throw AutomationException.NotFound( $"'{path}' does not exist" );
 				return dir.EnumerateFileSystemInfos()
 					.Take( a.Int( "limit", 1000 ) )
-					.Select( i => new
+					.Select( static i => new
 					{
 						name = i.Name,
 						path = i.FullName,
@@ -234,28 +241,31 @@ public static partial class CoreAutomationCommands
 						serverPath = PwaPaths.ToServerName( i.FullName ),
 					} )
 					.ToList();
-			} );
+			}, Read );
 	}
 
 	// ------------------------------------------------------------------ search & graph
 
 	private static void RegisterSearchAndGraph( AutomationRegistry r, CoreAutomationServices services )
 	{
-		r.Register( "search.entries", "Search the vault",
+		CommandGroup search = r.Group( "search", OdooRead );
+
+		search.Add( "entries", "Search the vault",
 			"Searches vault entries by file name and/or property values, like the Search Vault panel. 'comparer' is an Odoo operator for the name "
 				+ "(ilike = contains, =ilike = exact case-insensitive with % wildcards, = exact). Results give entry id, name and server directory.",
-			s => s.String( "file_name", "Name or fragment; empty to match all", @default: "" )
+			static s => s.String( "file_name", "Name or fragment; empty to match all", @default: "" )
 				.String( "comparer", "Odoo operator for the name", @default: "ilike", @enum: [ "ilike", "=ilike", "like", "=like", "=", "not ilike" ] )
-				.Boolean( "checked_out_to_me", "Only entries checked out to the signed-in user", @default: false )
-				.Boolean( "deleted", "Only entries logically deleted on the server", @default: false )
-				.Boolean( "local_only", "Only local files that are not on the server", @default: false )
+				.Booleans(
+					("checked_out_to_me", "Only entries checked out to the signed-in user", false),
+					("deleted", "Only entries logically deleted on the server", false),
+					("local_only", "Only local files that are not on the server", false) )
 				.Integer( "max_results", "Maximum results", @default: 200, minimum: 1, maximum: 100_000 )
 				.ObjectArray(
 					"properties",
 					"Property filters: {property_id (hp.property id, see search.properties), operator (Equal, NotEqual, Like, ILike, GreaterThan, …), value}",
-					item => item.Integer( "property_id", "", required: true )
-						.String( "operator", "", @enum: Enum.GetNames<Operators>() )
-						.String( "value", "", required: true ) ), OdooRead,
+					static item => item.Integer( "property_id", "", required: true )
+						.Enum<Operators>( "operator", "" )
+						.String( "value", "", required: true ) ),
 			async ( a, _, token ) =>
 			{
 				EntrySearchQuery query = new(
@@ -266,24 +276,24 @@ public static partial class CoreAutomationCommands
 				return rows.Select( row => new { id = row.Id, name = row.Name, directory = row.Directory, treeSegments = services.Search.TreeSegmentsBelowRoot( row ) } ).ToList();
 			} );
 
-		r.Register( "search.properties", "Searchable properties",
+		search.Add( "properties", "Searchable properties",
 			"The properties that search.entries can filter on: id, name and whether the value is text/date.",
-			null, Read | AutomationHints.RequiresLogin,
-			( _, _ ) => services.Search.GetSearchableProperties().Select( p => new { id = p.ID, name = p.Name, p.IsTextOrDate } ).ToList() );
+			( _, _ ) => services.Search.GetSearchableProperties()
+				.Select( static p => new { id = p.ID, name = p.Name, p.IsTextOrDate } )
+				.ToList(),
+			Read | AutomationHints.RequiresLogin );
 
-		r.Register( "graph.load", "Dependency graph",
+		r.Group( "graph", OdooRead ).Add( "load", "Dependency graph",
 			"Loads the dependency graph around the given entries: direction Children (what they use), Parents (where they are used) or Both. "
 				+ "Returns nodes and links as the Dependency Graph page draws them.",
-			s => s.EntryIds( "Root hp.entry ids", required: true )
-				.String( "direction", "Children, Parents or Both", @default: "Children", @enum: Enum.GetNames<GraphDirection>() ),
-			OdooRead,
-			async ( a, _, token ) =>
+			static s => s.EntryIds( "Root hp.entry ids", required: true )
+				.Enum<GraphDirection>( "direction", "Children, Parents or Both", @default: "Children" ),
+			static async ( a, _, token ) =>
 			{
 				GraphDirection dir = a.Enum<GraphDirection>( "direction" ) ?? GraphDirection.Children;
-				Result<DependencyGraph> graph = await DependencyGraphLoader
+				return Unwrap( await DependencyGraphLoader
 					.LoadAsync( a.IntList( "entry_ids", required: true ), dir, token )
-					.ConfigureAwait( false );
-				return Unwrap( graph );
+					.ConfigureAwait( false ) );
 			} );
 	}
 
@@ -291,22 +301,21 @@ public static partial class CoreAutomationCommands
 
 	private static void RegisterPathsSettingsLogs( AutomationRegistry r, CoreAutomationServices services )
 	{
-		r.Register( "paths.convert", "Convert paths",
+		r.Group( "paths", Read ).Add( "convert", "Convert paths",
 			"Converts between a server path (hp.directory complete_name / entry path, backslash-separated, starting with the root folder name) "
 				+ "and the absolute local path in the vault. Give exactly one of server_path or local_path.",
-			s => s.String( "server_path", "Server-side path" ).String( "local_path", "Absolute local path" ), Read,
-			( a, _ ) =>
+			static s => s.Strings( ("server_path", "Server-side path"), ("local_path", "Absolute local path") ),
+			static ( a, _ ) =>
 			{
-				if( a.String( "server_path" ) is { Length: > 0 } server )
+				if( a.NonEmpty( "server_path" ) is { } server )
 					return new { serverPath = server, localPath = PwaPaths.ToAbsolute( server ), relative = PwaPaths.ToRelative( server ) };
 				string local = a.RequiredString( "local_path" );
 				return new { serverPath = PwaPaths.ToServerName( local ), localPath = local, insideVault = PwaPaths.IsInside( local ), serverDirectory = PwaPaths.ToServerDirectory( local ) };
 			} );
 
-		r.Register( "config.get", "Client configuration",
+		r.Group( "config", Read ).Add( "get", "Client configuration",
 			"Current client configuration: vault path, Odoo connection (no password), and HackPDM defaults.",
-			null, Read,
-			( _, _ ) =>
+			static ( _, _ ) =>
 			{
 				OdooDefaults odoo = OdooDefaults.Instance;
 				return new
@@ -332,20 +341,21 @@ public static partial class CoreAutomationCommands
 
 		if( services.Settings is { } settings )
 		{
-			r.Register( "settings.get", "Read a setting",
+			CommandGroup cfg = r.Group( "settings", Read );
+
+			cfg.Add( "get", "Read a setting",
 				"Reads one key from the app settings store (settings.json).",
-				s => s.String( "key", "Setting key", required: true ), Read,
+				static s => s.String( "key", "Setting key", required: true ),
 				( a, _ ) =>
 				{
 					string key = a.RequiredString( "key" );
 					return new { key, exists = settings.Contains( key ), value = settings.Get<JsonElement?>( key ) };
 				} );
 
-			r.Register( "settings.set", "Write a setting",
+			cfg.Add( "set", "Write a setting",
 				"Writes one key to the app settings store. Some settings only take effect after a restart or re-login.",
-				s => s.String( "key", "Setting key", required: true )
+				static s => s.String( "key", "Setting key", required: true )
 					.Any( "value", "New value (any JSON)", required: true ),
-				AutomationHints.Idempotent,
 				( a, _ ) =>
 				{
 					string key = a.RequiredString( "key" );
@@ -353,19 +363,19 @@ public static partial class CoreAutomationCommands
 					using IDisposable lease = services.Workflow().OperationLock.AcquireOrThrow( "Save Settings" );
 					settings.Set( key, value );
 					return new { key, written = true };
-				} );
+				}, AutomationHints.Idempotent );
 		}
 
-		r.Register( "logs.tail", "Read the client log",
+		r.Group( "logs", Read ).Add( "tail", "Read the client log",
 			"The last lines of today's client log file (diagnostics, RPC errors, warnings). Secrets are redacted by the logger.",
-			s => s.Integer( "lines", "Number of lines", @default: 200, minimum: 1, maximum: 5000 )
-				.String( "contains", "Only lines containing this (case-insensitive)" ), Read,
-			async ( a, _, token ) =>
+			static s => s.Integer( "lines", "Number of lines", @default: 200, minimum: 1, maximum: 5000 )
+				.String( "contains", "Only lines containing this (case-insensitive)" ),
+			static async ( a, _, token ) =>
 			{
 				await HackLogger.FlushAsync( token ).ConfigureAwait( false );
 				DirectoryInfo dir = new( HackLogger.LogDirectory );
 				FileInfo? latest = dir.Exists
-					? dir.GetFiles( "hackpdm-*.log" ).OrderByDescending( f => f.LastWriteTimeUtc ).FirstOrDefault()
+					? dir.GetFiles( "hackpdm-*.log" ).OrderByDescending( static f => f.LastWriteTimeUtc ).FirstOrDefault()
 					: null;
 				if( latest is null )
 					return new { file = (string?)null, lines = Array.Empty<string>() };
@@ -380,10 +390,10 @@ public static partial class CoreAutomationCommands
 
 	private static async Task<byte[]> ReadPreviewBytesAsync( AutomationArgs a, CancellationToken token )
 	{
-		if( a.String( "file" ) is { Length: > 0 } file )
+		if( a.NonEmpty( "file" ) is { } file )
 		{
 			if( !File.Exists( file ) )
-				throw new AutomationException( AutomationErrorCodes.NotFound, $"'{file}' does not exist" );
+				throw AutomationException.NotFound( $"'{file}' does not exist" );
 			return await File.ReadAllBytesAsync( file, token ).ConfigureAwait( false );
 		}
 		string b64 = a.RequiredString( "base64" );
@@ -416,27 +426,28 @@ public static partial class CoreAutomationCommands
 	private static EntryRow EntryFor( AutomationArgs a )
 		=> new() { Id = a.RequiredInt( "entry_id" ), LatestId = a.Int( "latest_version_id" ) };
 
-	private static async Task<(DirectoryNode Tree, DirectoryNode Node, string[] Segments)> LoadTreeNodeAsync( AutomationArgs a, CoreAutomationServices services, CancellationToken token )
+	private static async Task<(DirectoryNode Tree, DirectoryNode Node, string[] Segments)> LoadTreeNodeAsync(
+		AutomationArgs a, CoreAutomationServices services, CancellationToken token )
 	{
 		DirectoryNode tree = await services.DirectoryTree.LoadAsync( null, token ).ConfigureAwait( false )
-			?? throw new AutomationException( AutomationErrorCodes.ServerError, "could not load the directory tree" );
-		string[] segments = SplitPath( a.String( "path" ) );
+			?? throw AutomationException.ServerError( "could not load the directory tree" );
+		string[] segments = a.PathSegments();
 		DirectoryNode node = segments.Length == 0 ? tree : tree.FindBySegments( segments )
-			?? throw new AutomationException( AutomationErrorCodes.NotFound, $"folder '{a.String( "path" )}' not found" );
+			?? throw AutomationException.NotFound( $"folder '{a.String( "path" )}' not found" );
 		return ( tree, node, segments );
 	}
 
 	private static string RootName( DirectoryNode? tree )
 		=> tree?.Name ?? OdooDefaults.Instance.HpDirectoryRoot?.name ?? "root";
 
-	private static async Task<(int? DirectoryId, string TreePath)> ResolveDirectoryAsync( AutomationArgs a, CoreAutomationServices services, CancellationToken token )
+	private static async Task<(int? DirectoryId, string TreePath)> ResolveDirectoryAsync(
+		AutomationArgs a, CoreAutomationServices services, CancellationToken token )
 	{
 		if( a.Int( "directory_id" ) is int id )
 		{
 			DirectoryNode? tree = await services.DirectoryTree.LoadAsync( null, token ).ConfigureAwait( false );
 			string rootName = RootName( tree );
-			string? path = tree is null ? null : FindPath( tree, id, rootName );
-			return ( id, path ?? rootName );
+			return ( id, ( tree is null ? null : FindPath( tree, id, rootName ) ) ?? rootName );
 		}
 		(DirectoryNode loadedTree, DirectoryNode node, string[] segments) = await LoadTreeNodeAsync( a, services, token ).ConfigureAwait( false );
 		string root = RootName( loadedTree );
@@ -445,19 +456,9 @@ public static partial class CoreAutomationCommands
 	}
 
 	private static string? FindPath( DirectoryNode node, int id, string path )
-	{
-		if( node.DirectoryId == id )
-			return path;
-		foreach( DirectoryNode child in node.Children )
-		{
-			if( FindPath( child, id, path + "\\" + child.Name ) is { } found )
-				return found;
-		}
-		return null;
-	}
-
-	private static string[] SplitPath( string? path )
-		=> string.IsNullOrWhiteSpace( path ) ? [] : path.Split( [ '/', '\\' ], StringSplitOptions.RemoveEmptyEntries );
+		=> node.DirectoryId == id
+			? path
+			: node.Children.Select( c => FindPath( c, id, path + "\\" + c.Name ) ).FirstOrDefault( static f => f is not null );
 
 	private static JsonObject TreeToJson( DirectoryNode node, string path, int depth )
 	{
@@ -470,19 +471,16 @@ public static partial class CoreAutomationCommands
 			[ "childCount" ] = node.Children.Count,
 		};
 		if( depth > 0 && node.Children.Count > 0 )
-			json[ "children" ] = new JsonArray( [ .. node.Children.Select( c => (JsonNode)TreeToJson( c, path.Length == 0 ? c.Name : path + "/" + c.Name, depth - 1 ) ) ] );
+		{
+			json[ "children" ] = AutomationJson.ToJsonArray( node.Children.Select( c => (JsonNode)TreeToJson(
+				c, path.Length == 0 ? c.Name : path + "/" + c.Name, depth - 1 ) ) );
+		}
 		return json;
 	}
 
 	private static string SniffImageType( byte[] b )
-	{
-		foreach( (int minLen, int offset, byte b0, byte b1, string mime) in ImageSignatures )
-		{
-			if( b.Length >= minLen && b[ offset ] == b0 && b[ offset + 1 ] == b1 )
-				return mime;
-		}
-		return "application/octet-stream";
-	}
+		=> ImageSignatures.FirstOrDefault( s => b.Length >= s.MinLen && b[ s.Offset ] == s.B0 && b[ s.Offset + 1 ] == s.B1 ).Mime
+			?? "application/octet-stream";
 
 	private static List<SearchPropertiesRow> ParseSearchProperties( AutomationArgs a, CoreAutomationServices services )
 	{
@@ -491,7 +489,7 @@ public static partial class CoreAutomationCommands
 		if( arr.ValueKind != JsonValueKind.Array )
 			throw AutomationArgs.Invalid( "properties", "an array of property filters" );
 
-		Dictionary<int, SearchPropertiesRow> known = services.Search.GetSearchableProperties().ToDictionary( p => p.ID );
+		Dictionary<int, SearchPropertiesRow> known = services.Search.GetSearchableProperties().ToDictionary( static p => p.ID );
 		List<SearchPropertiesRow> props = [];
 		foreach( JsonElement p in arr.EnumerateArray() )
 		{
