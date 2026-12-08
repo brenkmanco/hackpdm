@@ -1,12 +1,10 @@
 using System.Text.Json;
 
-
 namespace HackPDM.Tests.Integration;
 
 /// <summary>
-/// Milestone 5.2 multi-user concurrency & load tests: verifies simultaneous directory/dependency
-/// browsing, concurrent checkout race serialization between distinct engineers, and case-insensitive
-/// entry uniqueness under concurrent creation.
+/// Multi-user concurrency and load tests: simultaneous directory/dependency browsing,
+/// concurrent checkout race serialization, and case-insensitive entry uniqueness.
 /// </summary>
 [Collection( OdooCollection.Name )]
 public sealed class ConcurrencyLoadTests
@@ -26,33 +24,24 @@ public sealed class ConcurrencyLoadTests
 		} ) ).Unwrap();
 	}
 
-	private static async Task<Result<JsonElement>> CallAsAsync( int uid, string password, string model, string method, params object?[] args )
-	{
-		string db = OdooDefaults.Instance.OdooDb!;
-		return await OdooRpc.CallAsync( "object", "execute", [ db, uid, password, model, method, .. args ] );
-	}
+	private static Task<Result<JsonElement>> CallAsAsync( int uid, string password, string model, string method, params object?[] args )
+		=> OdooRpc.CallAsync( "object", "execute", [ OdooDefaults.Instance.OdooDb!, uid, password, model, method, .. args ] );
 
 	[OdooFact]
 	public async Task ConcurrentReaders_DirectoryAndDependencyQueries_SucceedWithoutErrors()
 	{
 		await OdooTestServer.LoginAsync();
+		int uid = OdooDefaults.Instance.OdooId;
+		string pass = OdooDefaults.Instance.OdooPass!;
 
-		// 10 concurrent engineering clients browsing the seeded directory tree and entries simultaneously
-		Task<Result<JsonElement>>[] reads = Enumerable.Range( 0, 10 ).Select( i =>
+		Task<Result<JsonElement>>[] reads = Enumerable.Range( 0, 10 ).Select( i => ( i % 3 ) switch
 		{
-			return ( i % 3 ) switch
-			{
-				0 => OdooRpc.CallAsync( "object", "execute",
-					[ OdooDefaults.Instance.OdooDb!, OdooDefaults.Instance.OdooId, OdooDefaults.Instance.OdooPass!, "hp.directory", "get_children_directories_by_id", 1, false ] ),
-				1 => OdooRpc.CallAsync( "object", "execute",
-					[ OdooDefaults.Instance.OdooDb!, OdooDefaults.Instance.OdooId, OdooDefaults.Instance.OdooPass!, "hp.directory", "get_entries", new object[] { 1, false } ] ),
-				_ => OdooRpc.CallAsync( "object", "execute",
-					[ OdooDefaults.Instance.OdooDb!, OdooDefaults.Instance.OdooId, OdooDefaults.Instance.OdooPass!, "hp.entry", "search_read", Array.Empty<object>(), new[] { "id", "name", "latest_version_id" } ] ),
-			};
+			0 => CallAsAsync( uid, pass, "hp.directory", "get_children_directories_by_id", 1, false ),
+			1 => CallAsAsync( uid, pass, "hp.directory", "get_entries", new object[] { 1, false } ),
+			_ => CallAsAsync( uid, pass, "hp.entry", "search_read", Array.Empty<object>(), new[] { "id", "name", "latest_version_id" } ),
 		} ).ToArray();
 
-		Result<JsonElement>[] results = await Task.WhenAll( reads );
-		Assert.All( results, r => Assert.True( r.Ok, r.Error ) );
+		Assert.All( await Task.WhenAll( reads ), r => Assert.True( r.Ok, r.Error ) );
 	}
 
 	[OdooFact]
@@ -74,13 +63,11 @@ public sealed class ConcurrencyLoadTests
 			[ "file_contents" ] = Convert.ToBase64String( "contested payload"u8.ToArray() ),
 		} ) ).Unwrap();
 
-		// Both engineers attempt to check out the exact same version concurrently
-		Task<Result<JsonElement>> aliceTask = CallAsAsync( alice, pass, "hp.version", "checkout_entry", versionId, nodeId );
-		Task<Result<JsonElement>> bobTask = CallAsAsync( bob, pass, "hp.version", "checkout_entry", versionId, nodeId );
-		Result<JsonElement>[] race = await Task.WhenAll( aliceTask, bobTask );
+		Result<JsonElement>[] race = await Task.WhenAll(
+			CallAsAsync( alice, pass, "hp.version", "checkout_entry", versionId, nodeId ),
+			CallAsAsync( bob, pass, "hp.version", "checkout_entry", versionId, nodeId ) );
 
-		int winners = race.Count( r => r.Ok && r.Value.ValueKind == JsonValueKind.True );
-		Assert.Equal( 1, winners );
+		Assert.Equal( 1, race.Count( r => r.Ok && r.Value.ValueKind == JsonValueKind.True ) );
 
 		var rows = ( await OdooRpc.ReadAsync( "hp.entry", [ entryId ], [ "checkout_user", "is_checked_out" ] ) ).Unwrap();
 		Assert.True( Convert.ToBoolean( rows[ 0 ][ "is_checked_out" ] ) );
@@ -96,13 +83,10 @@ public sealed class ConcurrencyLoadTests
 		int dirId = ( await OdooRpc.CreateAsync( "hp.directory", new Dictionary<string, object?> { [ "name" ] = $"UniqDir_{tag}", [ "parent_id" ] = 1 } ) ).Unwrap();
 
 		string[] names = [ "Bracket.SLDPRT", "bracket.sldprt", "BRACKET.SLDPRT" ];
-		Task<Result<int>>[] creates = names.Select( name =>
-			OdooRpc.CreateAsync( "hp.entry", new Dictionary<string, object?> { [ "name" ] = name, [ "dir_id" ] = dirId } ) ).ToArray();
+		Result<int>[] results = await Task.WhenAll( names.Select( name =>
+			OdooRpc.CreateAsync( "hp.entry", new Dictionary<string, object?> { [ "name" ] = name, [ "dir_id" ] = dirId } ) ) );
 
-		Result<int>[] results = await Task.WhenAll( creates );
 		Assert.Equal( 1, results.Count( r => r.Ok ) );
-
-		var stored = ( await OdooRpc.SearchAsync( "hp.entry", OdooDomain.Where( "dir_id", dirId ) ) ).Unwrap();
-		Assert.Single( stored );
+		Assert.Single( ( await OdooRpc.SearchAsync( "hp.entry", OdooDomain.Where( "dir_id", dirId ) ) ).Unwrap() );
 	}
 }

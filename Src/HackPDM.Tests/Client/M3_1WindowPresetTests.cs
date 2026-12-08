@@ -27,120 +27,60 @@ public sealed class M3_1WindowPresetTests
 		Assert.Equal( "Custom Title", spec.Title );
 		Assert.False( spec.HasSavedSize );
 		Assert.True( spec.HasSavedPosition );
-		Assert.Equal( 1000, spec.Width );
-		Assert.Equal( 600, spec.Height );
 		Assert.Equal( 50, spec.X );
 		Assert.Equal( 60, spec.Y );
+		Assert.Equal( 1000, spec.Width );
+		Assert.Equal( 600, spec.Height );
 		Assert.False( spec.IsMaximized );
 	}
 
-	[Fact]
-	public void ApplyCapturedBounds_S2_07_PreservesSavedSizeAndDoesNotPromoteProgrammaticResize()
+	[Theory]
+	[InlineData( 10, 20, true, 120, 140, 1120, 720, true, true, 120, 140, 1000, 600 )]
+	[InlineData( 0, 0, false, 80, 90, 1120, 720, true, false, 80, 90, 1000, 600 )]
+	[InlineData( 0, 0, false, 25, 35, 1240, 780, false, true, 25, 35, 1240, 780 )]
+	public void ApplyCapturedBounds_HandlesProgrammaticDrawerAndUserResizes(
+		int initX, int initY, bool initHasSavedSize,
+		int posX, int posY, int dipW, int dipH, bool isProgrammatic,
+		bool expectedHasSavedSize, int expX, int expY, int expW, int expH )
 	{
 		WindowConfigData cfg = new()
 		{
-			PositionAndSize = ( 10, 20, 1000, 600 ),
+			PositionAndSize = ( initX, initY, 1000, 600 ),
 			HasSavedPosition = false,
-			HasSavedSize = true,
+			HasSavedSize = initHasSavedSize,
 		};
 
-		// Drawer grew window from 1000x600 to 1120x720 (programmatic size)
-		bool matchesProgrammatic = WindowPresetRules.MatchesProgrammaticSize( ( 1120, 720 ), 1120, 720 );
-		Assert.True( matchesProgrammatic );
+		if( isProgrammatic )
+			Assert.True( WindowPresetRules.MatchesProgrammaticSize( ( dipW, dipH ), dipW, dipH ) );
 
 		WindowPresetRules.ApplyCapturedBounds(
-			cfg,
-			WindowPresetKeys.ProfileManager,
-			posX: 120,
-			posY: 140,
-			dipW: 1120,
-			dipH: 720,
-			minW: 640,
-			minH: 440,
-			isProgrammaticSize: matchesProgrammatic,
+			cfg, WindowPresetKeys.ProfileManager,
+			posX, posY, dipW, dipH,
+			minW: 640, minH: 440,
+			isProgrammaticSize: isProgrammatic,
 			out bool updated );
 
 		Assert.True( updated );
 		Assert.True( cfg.HasSavedPosition );
-		Assert.True( cfg.HasSavedSize );
-		Assert.Equal( ( 120, 140, 1000, 600 ), ( cfg.PositionAndSize.x, cfg.PositionAndSize.y, cfg.PositionAndSize.z, cfg.PositionAndSize.w ) );
-	}
-
-	[Fact]
-	public void ApplyCapturedBounds_S2_07_DoesNotMarkHasSavedSizeTrue_WhenUnsetWindowGrewForDrawer()
-	{
-		WindowConfigData cfg = new()
-		{
-			PositionAndSize = ( 0, 0, 1000, 600 ),
-			HasSavedPosition = false,
-			HasSavedSize = false,
-		};
-
-		WindowPresetRules.ApplyCapturedBounds(
-			cfg,
-			WindowPresetKeys.ProfileManager,
-			posX: 80,
-			posY: 90,
-			dipW: 1120,
-			dipH: 720,
-			minW: 640,
-			minH: 440,
-			isProgrammaticSize: true,
-			out bool updated );
-
-		Assert.True( updated );
-		Assert.False( cfg.HasSavedSize );
-		Assert.Equal( 1000, cfg.PositionAndSize.z );
-		Assert.Equal( 600, cfg.PositionAndSize.w );
-	}
-
-	[Fact]
-	public void ApplyCapturedBounds_RecordsUserResize_WhenAboveMinimumAndNotProgrammatic()
-	{
-		WindowConfigData cfg = new()
-		{
-			PositionAndSize = ( 0, 0, 1000, 600 ),
-			HasSavedSize = false,
-		};
-
-		WindowPresetRules.ApplyCapturedBounds(
-			cfg,
-			WindowPresetKeys.ProfileManager,
-			posX: 25,
-			posY: 35,
-			dipW: 1240,
-			dipH: 780,
-			minW: 640,
-			minH: 440,
-			isProgrammaticSize: false,
-			out bool updated );
-
-		Assert.True( updated );
-		Assert.True( cfg.HasSavedSize );
-		Assert.True( cfg.HasSavedPosition );
-		Assert.Equal( ( 25, 35, 1240, 780 ), ( cfg.PositionAndSize.x, cfg.PositionAndSize.y, cfg.PositionAndSize.z, cfg.PositionAndSize.w ) );
+		Assert.Equal( expectedHasSavedSize, cfg.HasSavedSize );
+		Assert.Equal( expX, cfg.PositionAndSize.x );
+		Assert.Equal( expY, cfg.PositionAndSize.y );
+		Assert.Equal( expW, cfg.PositionAndSize.z );
+		Assert.Equal( expH, cfg.PositionAndSize.w );
 	}
 
 	[Fact]
 	public void ClampToWorkArea_ClampsOversizedBoundsIntoDisplayWorkArea()
 	{
 		ResolvedWindowBounds clamped = WindowPresetRules.ClampToWorkArea(
-			currentX: 100,
-			currentY: 100,
-			desiredX: 1800,
-			desiredY: 1000,
-			hasSavedPosition: true,
-			physicalWidth: 2400,
-			physicalHeight: 1400,
-			workX: 0,
-			workY: 0,
-			workWidth: 1920,
-			workHeight: 1080 );
+			currentX: 100, currentY: 100, desiredX: 1800, desiredY: 1000,
+			hasSavedPosition: true, physicalWidth: 2400, physicalHeight: 1400,
+			workX: 0, workY: 0, workWidth: 1920, workHeight: 1080 );
 
-		Assert.Equal( 1920, clamped.Width );
-		Assert.Equal( 1080, clamped.Height );
 		Assert.Equal( 0, clamped.X );
 		Assert.Equal( 0, clamped.Y );
+		Assert.Equal( 1920, clamped.Width );
+		Assert.Equal( 1080, clamped.Height );
 	}
 
 	[Fact]

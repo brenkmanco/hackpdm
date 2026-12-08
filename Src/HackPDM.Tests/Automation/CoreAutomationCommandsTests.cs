@@ -1,5 +1,3 @@
-using System.IO.Pipes;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -11,80 +9,6 @@ namespace HackPDM.Tests.Automation;
 [Collection( SharedStateCollection.Name )]
 public class CoreAutomationCommandsTests
 {
-	private sealed class FakeWorkflowService : IPdmWorkflowService
-	{
-		public event Action? ResumableDownloadChanged { add { } remove { } }
-		public bool HasActiveCommit => false;
-		public bool ThrowInternalCancel { get; set; }
-		public TaskCompletionSource Entered { get; } = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		public TaskCompletionSource Gate { get; } = new( TaskCreationOptions.RunContinuationsAsynchronously );
-
-		private async Task WaitOrCancelAsync( CancellationToken token = default )
-		{
-			token.ThrowIfCancellationRequested();
-			Entered.TrySetResult();
-			if( ThrowInternalCancel )
-				throw new OperationCanceledException( "user clicked cancel" );
-			await Gate.Task.WaitAsync( token );
-		}
-
-		public Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted = false )
-			=> GetDirectoryEntryIdsAsync( directoryId, withSubdirectories, withDeleted, CancellationToken.None );
-
-		public async Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted, CancellationToken token )
-		{
-			await WaitOrCancelAsync( token );
-			return [ 1, 2 ];
-		}
-
-		public Task GetLatestAsync( IReadOnlyList<int> entryIds ) => WaitOrCancelAsync();
-		public Task GetLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => WaitOrCancelAsync( token );
-		public Task CheckoutAsync( IReadOnlyList<int> entryIds ) => WaitOrCancelAsync();
-		public Task CheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => WaitOrCancelAsync( token );
-		public Task CheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default ) => WaitOrCancelAsync( token );
-		public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds ) => WaitOrCancelAsync();
-		public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => WaitOrCancelAsync( token );
-		public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default ) => WaitOrCancelAsync( token );
-		public Task UnCheckoutAsync( IReadOnlyList<int> entryIds ) => WaitOrCancelAsync();
-		public Task UnCheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => WaitOrCancelAsync( token );
-		public Task UnCheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies, bool revertLocalChanges = false, CancellationToken token = default ) => WaitOrCancelAsync( token );
-		public async Task<CheckoutPlan> PlanCheckoutAsync( IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies = false, CancellationToken token = default )
-		{
-			await WaitOrCancelAsync( token );
-			return new CheckoutPlan( entryIds, [], [] );
-		}
-		public Task CommitAsync( IEnumerable<HackFile> hackFiles ) => WaitOrCancelAsync();
-		public Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken token ) => WaitOrCancelAsync( token );
-		public Task<HashSet<HackFile>> CollectCommitFilesAsync( IEnumerable<EntryRow> entries, CancellationToken token = default )
-		{
-			token.ThrowIfCancellationRequested();
-			return Task.FromResult<HashSet<HackFile>>( [ new HackFile { FullPath = "C:\\fake\\part.sldprt", Name = "part.sldprt" } ] );
-		}
-		public Task<List<HackFile>> CollectFolderCommitFilesAsync( string folderPath, CancellationToken token = default )
-		{
-			token.ThrowIfCancellationRequested();
-			return Task.FromResult<List<HackFile>>( [ new HackFile { FullPath = Path.Combine( folderPath, "part.sldprt" ), Name = "part.sldprt" } ] );
-		}
-		public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds ) => WaitOrCancelAsync();
-		public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => WaitOrCancelAsync( token );
-		public Task RestoreDeletedInDirectoryAsync( int directoryId, bool withSubdirectories = false ) => WaitOrCancelAsync();
-		public Task RestoreDeletedInDirectoryAsync( int directoryId, bool withSubdirectories, CancellationToken token ) => WaitOrCancelAsync( token );
-		public Task<bool> IsCurrentUserPdmAdminAsync() => IsCurrentUserPdmAdminAsync( CancellationToken.None );
-		public async Task<bool> IsCurrentUserPdmAdminAsync( CancellationToken token ) { await WaitOrCancelAsync( token ); return true; }
-		public Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds ) => PermanentDeleteAsync( entryIds, CancellationToken.None );
-		public async Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken token ) { await WaitOrCancelAsync( token ); return true; }
-		public Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId ) => PlanVersionDownloadAsync( versionId, CancellationToken.None );
-		public async Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId, CancellationToken token ) { await WaitOrCancelAsync( token ); return null; }
-		public Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds ) => DownloadVersionsAsync( versionIds, CancellationToken.None );
-		public async Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds, CancellationToken token ) { await WaitOrCancelAsync( token ); return versionIds; }
-		public DownloadResumeState? GetResumableDownload() => null;
-		public Task<bool> ResumeDownloadAsync() => ResumeDownloadAsync( CancellationToken.None );
-		public async Task<bool> ResumeDownloadAsync( CancellationToken token ) { await WaitOrCancelAsync( token ); return true; }
-		public void ClearResumableDownload() { }
-		public bool PrepareForShutdown() => true;
-		public Task WaitActiveCommitCleanupAsync( TimeSpan timeout ) => Task.CompletedTask;
-	}
-
 	private sealed class FakeEntryFileService : IEntryFileService
 	{
 		public TaskCompletionSource Entered { get; } = new( TaskCreationOptions.RunContinuationsAsynchronously );
@@ -101,7 +25,11 @@ public class CoreAutomationCommandsTests
 		}
 		public void OpenContainingFolders( IEnumerable<EntryRow> entries ) { }
 		public bool OpenFolder( string path ) => true;
-		public bool OpenFile( string path ) { OpenFileCalled = true; return true; }
+		public bool OpenFile( string path )
+		{
+			OpenFileCalled = true;
+			return true;
+		}
 		public async Task OpenLatestRemoteAsync( int entryId, CancellationToken token = default )
 		{
 			LastToken = token;
@@ -133,7 +61,7 @@ public class CoreAutomationCommandsTests
 
 	private static (AutomationRegistry Registry, FakeWorkflowService Workflow, FakeEntryFileService Files) Setup( Action? cancelHook = null )
 	{
-		FakeWorkflowService wf = new();
+		FakeWorkflowService wf = new( waitOnGate: true );
 		FakeEntryFileService files = new();
 		AutomationRegistry registry = new() { IsLoggedIn = static () => true };
 		CoreAutomationCommands.Register( registry, new CoreAutomationServices
@@ -232,33 +160,33 @@ public class CoreAutomationCommandsTests
 
 		using CancellationTokenSource cts = new();
 		cts.Cancel();
-		AutomationResult result = await registry.InvokeAsync( "pdm.commit", JsonSerializer.Serialize( new { paths = new[] { pwa.Absolute } } ), token: cts.Token );
+		string args = JsonSerializer.Serialize( new { paths = new[] { pwa.Absolute } } );
+		AutomationResult result = await registry.InvokeAsync( "pdm.commit", args, token: cts.Token );
 		Assert.False( result.Ok );
 		Assert.Equal( AutomationErrorCodes.Cancelled, result.ErrorCode );
 	}
 
+	[Theory]
+	[InlineData( "odoo.create", """{"model":"hp.entry","values":[1,2]}""" )]
+	[InlineData( "odoo.write", """{"model":"hp.entry","ids":[1],"values":"nope"}""" )]
+	[InlineData( "search.entries", """{"properties":[{"property_id":"not-int","value":"x"}]}""" )]
+	[InlineData( "search.entries", """{"properties":[{"property_id":1,"operator":"BogusOp","value":"x"}]}""" )]
+	[InlineData( "entries.upload_preview", """{"version_id":1,"base64":"***not-base64***"}""" )]
+	public async Task InputValidation_MalformedArguments_ReturnInvalidArguments( string command, string argsJson )
+	{
+		var (registry, _, _) = Setup();
+		AutomationResult result = await registry.InvokeAsync( command, argsJson );
+		Assert.Equal( AutomationErrorCodes.InvalidArguments, result.ErrorCode );
+	}
+
 	[Fact]
-	public async Task InputValidation_MalformedArguments_ReturnExpectedAutomationErrorCodes()
+	public async Task InputValidation_MissingUploadFileAndZeroLineTail_ReturnExpectedResults()
 	{
 		var (registry, _, _) = Setup();
 
-		AutomationResult badCreate = await registry.InvokeAsync( "odoo.create", """{"model":"hp.entry","values":[1,2]}""" );
-		Assert.Equal( AutomationErrorCodes.InvalidArguments, badCreate.ErrorCode );
-
-		AutomationResult badWrite = await registry.InvokeAsync( "odoo.write", """{"model":"hp.entry","ids":[1],"values":"nope"}""" );
-		Assert.Equal( AutomationErrorCodes.InvalidArguments, badWrite.ErrorCode );
-
-		AutomationResult badSearch = await registry.InvokeAsync( "search.entries", """{"properties":[{"property_id":"not-int","value":"x"}]}""" );
-		Assert.Equal( AutomationErrorCodes.InvalidArguments, badSearch.ErrorCode );
-
-		AutomationResult badSearchOp = await registry.InvokeAsync( "search.entries", """{"properties":[{"property_id":1,"operator":"BogusOp","value":"x"}]}""" );
-		Assert.Equal( AutomationErrorCodes.InvalidArguments, badSearchOp.ErrorCode );
-
-		AutomationResult badBase64 = await registry.InvokeAsync( "entries.upload_preview", """{"version_id":1,"base64":"***not-base64***"}""" );
-		Assert.Equal( AutomationErrorCodes.InvalidArguments, badBase64.ErrorCode );
-
 		string missingFile = Path.Combine( Path.GetTempPath(), $"missing-{Guid.NewGuid():N}.png" );
-		AutomationResult missingUpload = await registry.InvokeAsync( "entries.upload_preview", System.Text.Json.JsonSerializer.Serialize( new { version_id = 1, file = missingFile } ) );
+		string uploadArgs = JsonSerializer.Serialize( new { version_id = 1, file = missingFile } );
+		AutomationResult missingUpload = await registry.InvokeAsync( "entries.upload_preview", uploadArgs );
 		Assert.Equal( AutomationErrorCodes.NotFound, missingUpload.ErrorCode );
 
 		AutomationResult tailZeroLines = await registry.InvokeAsync( "logs.tail", """{"lines":0}""" );
@@ -270,36 +198,9 @@ public class CoreAutomationCommandsTests
 	{
 		int cancelCount = 0;
 		var (registry, wf, _) = Setup( () => Interlocked.Increment( ref cancelCount ) );
-		AutomationOptions options = new()
-		{
-			BridgeEnabled = true,
-			PipeName = $"hackpdm-pdm-timeout-{Guid.NewGuid():N}"[ ..40 ],
-			Token = AutomationOptions.NewToken(),
-		};
-		await using AutomationBridgeServer server = new( registry, options );
-		server.Start();
+		await using BridgeSession session = await AutomationPipeClient.StartSessionAsync( registry, "pdm-timeout" );
 
-		using NamedPipeClientStream pipe = new( ".", options.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly );
-		await pipe.ConnectAsync( 5000 );
-		using StreamReader reader = new( pipe, Encoding.UTF8, false, 4096, leaveOpen: true );
-
-		async Task<JsonObject> RequestAsync( int id, string method, JsonObject @params )
-		{
-			JsonObject req = new() { [ "jsonrpc" ] = "2.0", [ "id" ] = id, [ "method" ] = method, [ "params" ] = @params };
-			byte[] bytes = Encoding.UTF8.GetBytes( req.ToJsonString() + "\n" );
-			await pipe.WriteAsync( bytes );
-			await pipe.FlushAsync();
-			while( true )
-			{
-				string? line = await reader.ReadLineAsync().WaitAsync( TimeSpan.FromSeconds( 10 ) );
-				JsonObject msg = (JsonObject)JsonNode.Parse( line! )!;
-				if( msg[ "id" ] is JsonValue v && v.TryGetValue( out int msgId ) && msgId == id )
-					return msg;
-			}
-		}
-
-		await RequestAsync( 1, "initialize", new JsonObject { [ "token" ] = options.Token } );
-		JsonObject reply = await RequestAsync( 2, "commands.invoke", new JsonObject
+		JsonObject reply = await session.Client.RequestAsync( "commands.invoke", new JsonObject
 		{
 			[ "name" ] = "pdm.get_latest",
 			[ "arguments" ] = new JsonObject { [ "entry_ids" ] = new JsonArray( 1 ) },
@@ -316,7 +217,7 @@ public class CoreAutomationCommandsTests
 	[Fact]
 	public async Task ConfigGet_OmitsOdooAreaFactor_AndReadCommandsObserveMidFlightCancellation()
 	{
-		var (registry, wf, files) = Setup();
+		var (registry, _, files) = Setup();
 
 		AutomationResult cfg = await registry.InvokeAsync( "config.get", "{}" );
 		Assert.True( cfg.Ok, cfg.ErrorMessage );
@@ -333,12 +234,13 @@ public class CoreAutomationCommandsTests
 		Assert.False( openRes.Ok );
 		Assert.Equal( AutomationErrorCodes.Cancelled, openRes.ErrorCode );
 
-		foreach( var (cmd, args) in new[]
-		{
+		(string Cmd, string Args)[] readCalls =
+		[
 			( "pdm.is_admin", "{}" ),
 			( "pdm.plan_version_download", """{"version_id":11}""" ),
 			( "entries.directory_entry_ids", """{"directory_id":3}""" ),
-		} )
+		];
+		foreach( var (cmd, args) in readCalls )
 		{
 			var (reg2, wf2, _) = Setup();
 			using CancellationTokenSource cts2 = new();

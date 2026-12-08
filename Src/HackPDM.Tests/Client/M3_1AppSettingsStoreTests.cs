@@ -1,4 +1,4 @@
-using System.IO;
+using System.Collections.Concurrent;
 using System.Text.Json;
 
 using HackPDM.Core.Theming;
@@ -8,51 +8,80 @@ namespace HackPDM.Tests.Client;
 
 public sealed class M3_1AppSettingsStoreTests : IDisposable
 {
-	private readonly string _tempDir;
+	private readonly TempDir _temp = new( "m31-settings" );
 	private readonly string _settingsPath;
 	private readonly string _legacyPath;
 
 	public M3_1AppSettingsStoreTests()
 	{
-		_tempDir = Path.Combine( Path.GetTempPath(), $"hackpdm-m31-settings-{Guid.NewGuid():N}" );
-		Directory.CreateDirectory( _tempDir );
-		_settingsPath = Path.Combine( _tempDir, "settings.json" );
-		_legacyPath = Path.Combine( _tempDir, "AppConfig.json" );
+		_settingsPath = _temp.Combine( "settings.json" );
+		_legacyPath = _temp.Combine( "AppConfig.json" );
 	}
 
-	public void Dispose()
+	public void Dispose() => _temp.Dispose();
+
+	private static Task RunInlineAsync( Action action, CancellationToken ct )
 	{
-		try
-		{
-			if( File.Exists( _settingsPath ) && !OperatingSystem.IsWindows() )
-				File.SetUnixFileMode( _settingsPath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
-		}
-		catch
-		{
-		}
-		try
-		{
-			if( Directory.Exists( _tempDir ) )
-				Directory.Delete( _tempDir, recursive: true );
-		}
-		catch
-		{
-		}
+		ct.ThrowIfCancellationRequested();
+		action();
+		return Task.CompletedTask;
 	}
 
-	private AppSettingsBackend CreateInlineBackend( int debounceMs = 15 )
+	private AppSettingsBackend CreateBackend(
+		bool isConfigOverridden = true,
+		Action<JsonFileSettingsProvider>? importPackagedSettings = null,
+		Func<bool>? hasUiThreadAccess = null,
+		Func<Action, CancellationToken, Task>? runOnUiThreadAsync = null,
+		int debounceMs = 15 )
 		=> new(
 			settingsFilePath: _settingsPath,
 			legacyAppConfigPath: _legacyPath,
-			isConfigOverridden: static () => true,
-			hasUiThreadAccess: static () => true,
-			runOnUiThreadAsync: static ( action, ct ) =>
-			{
-				ct.ThrowIfCancellationRequested();
-				action();
-				return Task.CompletedTask;
-			},
+			isConfigOverridden: () => isConfigOverridden,
+			hasUiThreadAccess: hasUiThreadAccess ?? ( static () => true ),
+			runOnUiThreadAsync: runOnUiThreadAsync ?? RunInlineAsync,
+			importPackagedSettings: importPackagedSettings,
 			debounceMs: debounceMs );
+
+	private (
+		AppSettingsBackend Backend, ManualResetEventSlim Entered, ManualResetEventSlim Release,
+		Func<int> Opens, Func<bool> ReleasedCleanly) CreateGatedBackend( string key )
+	{
+		ManualResetEventSlim entered = new( false );
+		ManualResetEventSlim release = new( false );
+		bool releasedCleanly = false;
+		int opens = 0;
+
+		AppSettingsBackend backend = CreateBackend(
+			isConfigOverridden: false,
+			importPackagedSettings: provider =>
+			{
+				Interlocked.Increment( ref opens );
+				entered.Set();
+				releasedCleanly = release.Wait( TimeSpan.FromSeconds( 5 ) );
+				provider.Set( key, "ok" );
+			} );
+
+		return ( backend, entered, release, () => opens, () => releasedCleanly );
+	}
+
+	private Task WriteLegacyConfigAsync( AppUiConfig config )
+		=> File.WriteAllTextAsync( _legacyPath, JsonSerializer.Serialize( config, AppUiConfig.JsonOptions ) );
+
+	private static void AssertGatedLoaded(
+		AppSettingsBackend backend,
+		string key,
+		JsonFileSettingsProvider first,
+		JsonFileSettingsProvider second,
+		Func<int> opens,
+		Func<bool> releasedCleanly )
+	{
+		Assert.True( releasedCleanly() );
+		Assert.Equal( 1, opens() );
+		Assert.Same( first, second );
+		Assert.True( backend.IsPreloaded );
+		Assert.True( backend.IsUiConfigLoaded );
+		Assert.Equal( "ok", second.Get<string>( key ) );
+	}
 
 	[Fact]
 	public async Task PreloadAsync_LoadsSettingsAndUiConfig_AndIsIdempotent()
@@ -67,7 +96,7 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 			} );
 		await File.WriteAllTextAsync( _settingsPath, rawJson );
 
-		AppSettingsBackend backend = CreateInlineBackend();
+		AppSettingsBackend backend = CreateBackend();
 		Assert.False( backend.IsPreloaded );
 
 		JsonFileSettingsProvider first = await backend.PreloadAsync();
@@ -85,24 +114,14 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 	public async Task PreloadAsync_DoesNotCacheFaultedTask_AndRetriesOnSubsequentCall()
 	{
 		int attempts = 0;
-		AppSettingsBackend backend = new(
-			settingsFilePath: _settingsPath,
-			legacyAppConfigPath: _legacyPath,
-			isConfigOverridden: static () => false,
-			hasUiThreadAccess: static () => true,
-			runOnUiThreadAsync: static ( action, ct ) =>
-			{
-				ct.ThrowIfCancellationRequested();
-				action();
-				return Task.CompletedTask;
-			},
+		AppSettingsBackend backend = CreateBackend(
+			isConfigOverridden: false,
 			importPackagedSettings: provider =>
 			{
 				if( Interlocked.Increment( ref attempts ) == 1 )
 					throw new InvalidOperationException( "Transient preload error" );
 				provider.Set( "RecoveredKey", "ok" );
-			},
-			debounceMs: 15 );
+			} );
 
 		await Assert.ThrowsAsync<InvalidOperationException>( () => backend.PreloadAsync() );
 		Assert.False( backend.IsPreloaded );
@@ -119,39 +138,16 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 	[Fact]
 	public async Task EnsureLoadedAsync_AndPreloadWithCanceledToken_ReturnImmediatelyWhileOpenCoreIsGated()
 	{
-		using ManualResetEventSlim enteredOpenCore = new( false );
-		using ManualResetEventSlim releaseOpenCore = new( false );
-		bool releasedCleanly = false;
-		int opens = 0;
-
-		AppSettingsBackend backend = new(
-			settingsFilePath: _settingsPath,
-			legacyAppConfigPath: _legacyPath,
-			isConfigOverridden: static () => false,
-			hasUiThreadAccess: static () => true,
-			runOnUiThreadAsync: static ( action, ct ) =>
-			{
-				ct.ThrowIfCancellationRequested();
-				action();
-				return Task.CompletedTask;
-			},
-			importPackagedSettings: provider =>
-			{
-				Interlocked.Increment( ref opens );
-				enteredOpenCore.Set();
-				releasedCleanly = releaseOpenCore.Wait( TimeSpan.FromSeconds( 5 ) );
-				provider.Set( "NonBlockingKey", "ok" );
-			},
-			debounceMs: 15 );
+		var (backend, entered, release, opens, releasedCleanly) = CreateGatedBackend( "NonBlockingKey" );
+		using var _1 = entered;
+		using var _2 = release;
 
 		backend.StartPreload();
-		Assert.True( enteredOpenCore.Wait( TimeSpan.FromSeconds( 5 ) ) );
+		Assert.True( entered.Wait( TimeSpan.FromSeconds( 5 ) ) );
 
 		using CancellationTokenSource preCanceledCts = new();
 		preCanceledCts.Cancel();
-
-		Task<JsonFileSettingsProvider> canceledTask = backend.PreloadAsync( preCanceledCts.Token );
-		Assert.True( canceledTask.IsCanceled );
+		Assert.True( backend.PreloadAsync( preCanceledCts.Token ).IsCanceled );
 
 		Task<JsonFileSettingsProvider> ensuredTask = backend.EnsureLoadedAsync();
 		Task<JsonFileSettingsProvider> secondPreloadTask = backend.PreloadAsync();
@@ -160,98 +156,205 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 		Assert.False( backend.IsPreloaded );
 		Assert.Same( ensuredTask, secondPreloadTask );
 
-		releaseOpenCore.Set();
+		release.Set();
 
 		JsonFileSettingsProvider[] results = await Task.WhenAll( ensuredTask, secondPreloadTask );
-		Assert.True( releasedCleanly );
-		Assert.Equal( 1, opens );
-		Assert.Same( results[ 0 ], results[ 1 ] );
-		Assert.True( backend.IsPreloaded );
-		Assert.True( backend.IsUiConfigLoaded );
-		Assert.Equal( "ok", results[ 0 ].Get<string>( "NonBlockingKey" ) );
+		AssertGatedLoaded( backend, "NonBlockingKey", results[ 0 ], results[ 1 ], opens, releasedCleanly );
 	}
 
 	[Fact]
 	public async Task EnsureLoadedAsync_ReturnsImmediatelyWhileGetOrOpenIsInOpenCore()
 	{
-		using ManualResetEventSlim enteredOpenCore = new( false );
-		using ManualResetEventSlim releaseOpenCore = new( false );
-		bool releasedCleanly = false;
-		int opens = 0;
-
-		AppSettingsBackend backend = new(
-			settingsFilePath: _settingsPath,
-			legacyAppConfigPath: _legacyPath,
-			isConfigOverridden: static () => false,
-			hasUiThreadAccess: static () => true,
-			runOnUiThreadAsync: static ( action, ct ) =>
-			{
-				ct.ThrowIfCancellationRequested();
-				action();
-				return Task.CompletedTask;
-			},
-			importPackagedSettings: provider =>
-			{
-				Interlocked.Increment( ref opens );
-				enteredOpenCore.Set();
-				releasedCleanly = releaseOpenCore.Wait( TimeSpan.FromSeconds( 5 ) );
-				provider.Set( "OpenKey", "ok" );
-			},
-			debounceMs: 15 );
+		var (backend, entered, release, opens, releasedCleanly) = CreateGatedBackend( "OpenKey" );
+		using var _1 = entered;
+		using var _2 = release;
 
 		Task<JsonFileSettingsProvider> openTask = Task.Run( () => backend.GetOrOpen() );
-		Assert.True( enteredOpenCore.Wait( TimeSpan.FromSeconds( 5 ) ) );
+		Assert.True( entered.Wait( TimeSpan.FromSeconds( 5 ) ) );
 
 		Task<JsonFileSettingsProvider> ensuredTask = backend.EnsureLoadedAsync();
 		Assert.False( ensuredTask.IsCompleted );
 
-		releaseOpenCore.Set();
+		release.Set();
 
-		JsonFileSettingsProvider opened = await openTask;
-		JsonFileSettingsProvider ensured = await ensuredTask;
-		Assert.True( releasedCleanly );
-		Assert.Equal( 1, opens );
-		Assert.Same( opened, ensured );
-		Assert.True( backend.IsPreloaded );
-		Assert.True( backend.IsUiConfigLoaded );
-		Assert.Equal( "ok", ensured.Get<string>( "OpenKey" ) );
+		AssertGatedLoaded( backend, "OpenKey", await openTask, await ensuredTask, opens, releasedCleanly );
 	}
 
 	[Fact]
 	public async Task FlushUiConfigAsync_AndQueueSave_PreserveNewestSnapshot_AndSerializeOnOwnerThread()
 	{
-		// Simulate a dedicated single-threaded UI dispatcher so concurrent UI mutations run strictly on the owner thread
-		// while background threads call FlushUiConfigAsync.
-		using ManualResetEventSlim uiThreadStarted = new();
-		using CancellationTokenSource uiCts = new();
-		var uiQueue = new System.Collections.Concurrent.BlockingCollection<Action>();
-		int uiThreadId = -1;
+		using UiThreadHost ui = new();
+		AppSettingsBackend backend = CreateBackend(
+			hasUiThreadAccess: ui.HasAccess,
+			runOnUiThreadAsync: ui.RunAsync,
+			debounceMs: 25 );
 
-		Thread uiThread = new( () =>
-		{
-			uiThreadId = Environment.CurrentManagedThreadId;
-			uiThreadStarted.Set();
-			try
-			{
-				foreach( Action work in uiQueue.GetConsumingEnumerable( uiCts.Token ) )
-					work();
-			}
-			catch( OperationCanceledException )
-			{
-			}
-		} ) { IsBackground = true };
-		uiThread.Start();
-		uiThreadStarted.Wait();
+		await backend.PreloadAsync();
+		AppUiConfig config = backend.GlobalData;
 
-		Task RunOnUiAsync( Action action, CancellationToken ct )
+		Task uiMutator = ui.RunAsync( () =>
 		{
-			if( Environment.CurrentManagedThreadId == uiThreadId )
+			for( int i = 0; i < 30; i++ )
+			{
+				config.Theme.Dark[ $"Custom{i}" ] = "#FF112233";
+				config.ColumnsSettings.Columns[ $"Col{i}" ] = new OdooEntryColumnID { BindingPath = $"Col{i}" };
+				if( i % 5 == 0 )
+					backend.QueueSaveUiConfig( config );
+			}
+			config.Theme.Palette = PaletteName.Light;
+			backend.QueueSaveUiConfig( config );
+		}, CancellationToken.None );
+
+		Task bgFlush1 = Task.Run( () => backend.FlushUiConfigAsync( config ) );
+		Task bgFlush2 = Task.Run( () => backend.SaveUiConfigAsync( config ) );
+
+		await Task.WhenAll( uiMutator, bgFlush1, bgFlush2 );
+		await backend.FlushUiConfigAsync( config );
+
+		AppSettingsBackend verify = CreateBackend();
+		await verify.PreloadAsync();
+		Assert.Equal( PaletteName.Light, verify.GlobalData.Theme.Palette );
+		Assert.True( verify.GlobalData.ColumnsSettings.Columns.ContainsKey( "Col29" ) );
+	}
+
+	[Fact]
+	public async Task OpenAndSave_ProtectsUnreadableSettingsFile_WhenNoBackupExists()
+	{
+		if( OperatingSystem.IsWindows() || string.Equals( Environment.UserName, "root", StringComparison.Ordinal ) )
+			return;
+
+		const string originalContent = "{\"OdooServer\":\"keep-me\"}";
+		await File.WriteAllTextAsync( _settingsPath, originalContent );
+		await WriteLegacyConfigAsync( new AppUiConfig() );
+		File.SetUnixFileMode( _settingsPath, UnixFileMode.None );
+
+		AppSettingsBackend backend = CreateBackend();
+		JsonFileSettingsProvider settings = backend.GetOrOpen();
+
+		Assert.NotEmpty( settings.Errors );
+		Assert.True( backend.IsUnreadableFileProtected );
+		Assert.True( File.Exists( _legacyPath ) ); // legacy migration must NOT run when settings.json is unreadable
+
+		backend.GlobalData.Theme.Palette = PaletteName.NavyBlue;
+		await backend.FlushUiConfigAsync( backend.GlobalData );
+
+		File.SetUnixFileMode( _settingsPath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
+		Assert.Equal( originalContent, await File.ReadAllTextAsync( _settingsPath ) );
+	}
+
+	[Fact]
+	public async Task LoadUiConfig_CorruptSection_CreatesOneTimeBackup_AndRecoversValidSections()
+	{
+		const string json = """
+		{
+		  "UiConfig": {
+		    "Theme": { "Mode": "Light", "Palette": "Light", "Form": "Modern", "ShowTreeBranchLines": false },
+		    "Accessibility": { "HighContrastText": true, "TextSize": "Large" },
+		    "WorkspaceLayout": { "SearchDrawerWidth": 512, "SearchMinimalMode": true },
+		    "ColumnSettings": { "RowHeight": "not-a-number" }
+		  }
+		}
+		""";
+		await File.WriteAllTextAsync( _settingsPath, json );
+
+		AppSettingsBackend backend = CreateBackend();
+		await backend.PreloadAsync();
+
+		AppUiConfig loaded = backend.GlobalData;
+		Assert.True( loaded.IsLoadedFromFile );
+		Assert.Equal( PaletteName.Light, loaded.Theme.Palette );
+		Assert.Equal( FormName.Modern, loaded.Theme.Form );
+		Assert.False( loaded.Theme.ShowTreeBranchLines );
+		Assert.True( loaded.Accessibility.HighContrastText );
+		Assert.Equal( TextSize.Large, loaded.Accessibility.TextSize );
+		Assert.Equal( 512, loaded.WorkspaceLayout.SearchDrawerWidth );
+		Assert.True( loaded.WorkspaceLayout.SearchMinimalMode );
+		Assert.Equal( 36, loaded.ColumnsSettings.RowHeight );
+
+		_ = backend.LoadUiConfig();
+		Assert.Single( Directory.GetFiles( _temp.Path, "settings.json.uiconfig-corrupt-*" ) );
+	}
+
+	[Fact]
+	public async Task Open_MigratesLegacyAppConfigOnlyOnFirstRun_AndRenamesToMigrated()
+	{
+		AppUiConfig legacy = new();
+		legacy.Theme.Palette = PaletteName.NavyBlue;
+		legacy.WorkspaceLayout.FoldersPaneWidth = 333;
+		await WriteLegacyConfigAsync( legacy );
+
+		AppSettingsBackend backend = CreateBackend();
+		await backend.PreloadAsync();
+
+		Assert.Equal( PaletteName.NavyBlue, backend.GlobalData.Theme.Palette );
+		Assert.Equal( 333, backend.GlobalData.WorkspaceLayout.FoldersPaneWidth );
+		Assert.False( File.Exists( _legacyPath ) );
+		Assert.True( File.Exists( _legacyPath + ".migrated" ) );
+	}
+
+	[Fact]
+	public async Task Open_DoesNotMigrateLegacyAppConfig_WhenSettingsJsonAlreadyExists()
+	{
+		await File.WriteAllTextAsync( _settingsPath, "{\"OdooServer\":\"https://example.invalid\"}" );
+		AppUiConfig legacy = new();
+		legacy.Theme.Palette = PaletteName.NavyBlue;
+		await WriteLegacyConfigAsync( legacy );
+
+		AppSettingsBackend backend = CreateBackend();
+		await backend.PreloadAsync();
+
+		Assert.Null( backend.GlobalData.Theme.Palette );
+		Assert.False( backend.GlobalData.IsLoadedFromFile );
+		Assert.True( File.Exists( _legacyPath ) );
+	}
+
+	[Theory]
+	[InlineData( "System.String:hello:world", "hello:world" )]
+	[InlineData( "System.Boolean:true", true )]
+	[InlineData( "System.Int32:42", 42 )]
+	[InlineData( "System.Int64:9000000000", 9000000000L )]
+	[InlineData( "System.Double:3.5", 3.5d )]
+	[InlineData( "System.Single:1.25", 1.25f )]
+	public void UnwrapLocalSettingValue_DecodesTypedWinRtPayloads( string raw, object expected )
+		=> Assert.Equal( expected, AppSettingsBackend.UnwrapLocalSettingValue( raw ) );
+
+	/// <summary>Dedicated single-threaded dispatcher simulating a UI owner thread.</summary>
+	private sealed class UiThreadHost : IDisposable
+	{
+		private readonly CancellationTokenSource _cts = new();
+		private readonly BlockingCollection<Action> _queue = new();
+		private readonly Thread _thread;
+		private int _threadId = -1;
+
+		public UiThreadHost()
+		{
+			using ManualResetEventSlim started = new();
+			_thread = new Thread( () =>
+			{
+				_threadId = Environment.CurrentManagedThreadId;
+				started.Set();
+				try
+				{
+					foreach( Action work in _queue.GetConsumingEnumerable( _cts.Token ) )
+						work();
+				}
+				catch( OperationCanceledException ) { }
+			} ) { IsBackground = true };
+			_thread.Start();
+			started.Wait();
+		}
+
+		public bool HasAccess() => Environment.CurrentManagedThreadId == _threadId;
+
+		public Task RunAsync( Action action, CancellationToken ct )
+		{
+			if( HasAccess() )
 			{
 				action();
 				return Task.CompletedTask;
 			}
 			TaskCompletionSource tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
-			uiQueue.Add( () =>
+			_queue.Add( () =>
 			{
 				if( ct.IsCancellationRequested )
 				{
@@ -271,170 +374,12 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 			return tcs.Task;
 		}
 
-		try
+		public void Dispose()
 		{
-			AppSettingsBackend backend = new(
-				settingsFilePath: _settingsPath,
-				legacyAppConfigPath: _legacyPath,
-				isConfigOverridden: static () => true,
-				hasUiThreadAccess: () => Environment.CurrentManagedThreadId == uiThreadId,
-				runOnUiThreadAsync: RunOnUiAsync,
-				debounceMs: 25 );
-
-			await backend.PreloadAsync();
-			AppUiConfig config = backend.GlobalData;
-
-			// Mutate live dictionaries on the UI thread while background callers trigger Save/Queue/Flush concurrently.
-			Task uiMutator = RunOnUiAsync( () =>
-			{
-				for( int i = 0; i < 30; i++ )
-				{
-					config.Theme.Dark[ $"Custom{i}" ] = "#FF112233";
-					config.ColumnsSettings.Columns[ $"Col{i}" ] = new OdooEntryColumnID { BindingPath = $"Col{i}" };
-					if( i % 5 == 0 )
-						backend.QueueSaveUiConfig( config );
-				}
-				config.Theme.Palette = PaletteName.Light;
-				backend.QueueSaveUiConfig( config );
-			}, CancellationToken.None );
-
-			Task bgFlush1 = Task.Run( () => backend.FlushUiConfigAsync( config ) );
-			Task bgFlush2 = Task.Run( () => backend.SaveUiConfigAsync( config ) );
-
-			await Task.WhenAll( uiMutator, bgFlush1, bgFlush2 );
-			await backend.FlushUiConfigAsync( config );
-
-			AppSettingsBackend verify = CreateInlineBackend();
-			await verify.PreloadAsync();
-			Assert.Equal( PaletteName.Light, verify.GlobalData.Theme.Palette );
-			Assert.True( verify.GlobalData.ColumnsSettings.Columns.ContainsKey( "Col29" ) );
+			_cts.Cancel();
+			_queue.CompleteAdding();
+			_thread.Join( TimeSpan.FromSeconds( 2 ) );
+			_cts.Dispose();
 		}
-		finally
-		{
-			uiCts.Cancel();
-			uiQueue.CompleteAdding();
-			uiThread.Join( TimeSpan.FromSeconds( 2 ) );
-		}
-	}
-
-	[Fact]
-	public async Task OpenAndSave_ProtectsUnreadableSettingsFile_WhenNoBackupExists()
-	{
-		if( OperatingSystem.IsWindows() || string.Equals( Environment.UserName, "root", StringComparison.Ordinal ) )
-			return;
-
-		const string originalContent = "{\"OdooServer\":\"keep-me\"}";
-		await File.WriteAllTextAsync( _settingsPath, originalContent );
-		await File.WriteAllTextAsync( _legacyPath, JsonSerializer.Serialize( new AppUiConfig(), AppUiConfig.JsonOptions ) );
-		File.SetUnixFileMode( _settingsPath, UnixFileMode.None );
-
-		AppSettingsBackend backend = CreateInlineBackend();
-		JsonFileSettingsProvider settings = backend.GetOrOpen();
-
-		Assert.NotEmpty( settings.Errors );
-		Assert.True( backend.IsUnreadableFileProtected );
-		Assert.True( File.Exists( _legacyPath ) ); // legacy migration must NOT run when settings.json is unreadable
-
-		backend.GlobalData.Theme.Palette = PaletteName.NavyBlue;
-		await backend.FlushUiConfigAsync( backend.GlobalData );
-
-		File.SetUnixFileMode( _settingsPath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
-		string afterContent = await File.ReadAllTextAsync( _settingsPath );
-		Assert.Equal( originalContent, afterContent );
-	}
-
-	[Fact]
-	public async Task LoadUiConfig_CorruptSection_CreatesOneTimeBackup_AndRecoversValidSections()
-	{
-		const string json = """
-		{
-		  "UiConfig": {
-		    "Theme": {
-		      "Mode": "Light",
-		      "Palette": "Light",
-		      "Form": "Modern",
-		      "ShowTreeBranchLines": false
-		    },
-		    "Accessibility": {
-		      "HighContrastText": true,
-		      "TextSize": "Large"
-		    },
-		    "WorkspaceLayout": {
-		      "SearchDrawerWidth": 512,
-		      "SearchMinimalMode": true
-		    },
-		    "ColumnSettings": {
-		      "RowHeight": "not-a-number"
-		    }
-		  }
-		}
-		""";
-		await File.WriteAllTextAsync( _settingsPath, json );
-
-		AppSettingsBackend backend = CreateInlineBackend();
-		await backend.PreloadAsync();
-
-		AppUiConfig loaded = backend.GlobalData;
-		Assert.True( loaded.IsLoadedFromFile );
-		Assert.Equal( PaletteName.Light, loaded.Theme.Palette );
-		Assert.Equal( FormName.Modern, loaded.Theme.Form );
-		Assert.False( loaded.Theme.ShowTreeBranchLines );
-		Assert.True( loaded.Accessibility.HighContrastText );
-		Assert.Equal( TextSize.Large, loaded.Accessibility.TextSize );
-		Assert.Equal( 512, loaded.WorkspaceLayout.SearchDrawerWidth );
-		Assert.True( loaded.WorkspaceLayout.SearchMinimalMode );
-		// Corrupt section fell back cleanly to defaults
-		Assert.Equal( 36, loaded.ColumnsSettings.RowHeight );
-
-		// Second load does not create duplicate corrupt backups
-		_ = backend.LoadUiConfig();
-		string[] backups = Directory.GetFiles( _tempDir, "settings.json.uiconfig-corrupt-*" );
-		Assert.Single( backups );
-	}
-
-	[Fact]
-	public async Task Open_MigratesLegacyAppConfigOnlyOnFirstRun_AndRenamesToMigrated()
-	{
-		AppUiConfig legacy = new();
-		legacy.Theme.Palette = PaletteName.NavyBlue;
-		legacy.WorkspaceLayout.FoldersPaneWidth = 333;
-		await File.WriteAllTextAsync( _legacyPath, JsonSerializer.Serialize( legacy, AppUiConfig.JsonOptions ) );
-
-		AppSettingsBackend backend = CreateInlineBackend();
-		await backend.PreloadAsync();
-
-		Assert.Equal( PaletteName.NavyBlue, backend.GlobalData.Theme.Palette );
-		Assert.Equal( 333, backend.GlobalData.WorkspaceLayout.FoldersPaneWidth );
-		Assert.False( File.Exists( _legacyPath ) );
-		Assert.True( File.Exists( _legacyPath + ".migrated" ) );
-	}
-
-	[Fact]
-	public async Task Open_DoesNotMigrateLegacyAppConfig_WhenSettingsJsonAlreadyExists()
-	{
-		await File.WriteAllTextAsync( _settingsPath, "{\"OdooServer\":\"https://example.invalid\"}" );
-		AppUiConfig legacy = new();
-		legacy.Theme.Palette = PaletteName.NavyBlue;
-		await File.WriteAllTextAsync( _legacyPath, JsonSerializer.Serialize( legacy, AppUiConfig.JsonOptions ) );
-
-		AppSettingsBackend backend = CreateInlineBackend();
-		await backend.PreloadAsync();
-
-		Assert.Null( backend.GlobalData.Theme.Palette );
-		Assert.False( backend.GlobalData.IsLoadedFromFile );
-		Assert.True( File.Exists( _legacyPath ) );
-	}
-
-	[Theory]
-	[InlineData( "System.String:hello:world", "hello:world" )]
-	[InlineData( "System.Boolean:true", true )]
-	[InlineData( "System.Int32:42", 42 )]
-	[InlineData( "System.Int64:9000000000", 9000000000L )]
-	[InlineData( "System.Double:3.5", 3.5d )]
-	[InlineData( "System.Single:1.25", 1.25f )]
-	public void UnwrapLocalSettingValue_DecodesTypedWinRtPayloads( string raw, object expected )
-	{
-		object? actual = AppSettingsBackend.UnwrapLocalSettingValue( raw );
-		Assert.Equal( expected, actual );
 	}
 }

@@ -1,23 +1,11 @@
-using System;
-using System.IO;
 using System.Security.Cryptography;
-using System.Threading.Tasks;
-
-
-using Xunit;
 
 namespace HackPDM.Tests.Operations;
 
 public class ClientUpdateTests : IDisposable
 {
-	private readonly string _dir = Path.Combine( Path.GetTempPath(), $"hackpdm-update-test-{Guid.NewGuid():N}" );
-
-	public ClientUpdateTests() => Directory.CreateDirectory( _dir );
-
-	public void Dispose()
-	{
-		try { Directory.Delete( _dir, true ); } catch { }
-	}
+	private readonly TempDir _dir = new( "update-test" );
+	public void Dispose() => _dir.Dispose();
 
 	[Theory]
 	[InlineData( "1.1.0.0", "1.0.0.27", false )]
@@ -34,35 +22,29 @@ public class ClientUpdateTests : IDisposable
 		=> Assert.Equal( outdated, ClientUpdate.IsOutdated( Version.Parse( current ), required ) );
 
 	[Theory]
-	// Exact version match
 	[InlineData( "1.1.0.0", "1.1.0", true )]
 	[InlineData( "1.1.0.0", "1.1", true )]
 	[InlineData( "1.1.0.0", "==1.1.0", true )]
 	[InlineData( "1.1.0.0", "1.0.0.27", false )]
 	[InlineData( "1.1.0.0", "1.2.0", false )]
-	// Lower bound only (above)
 	[InlineData( "1.1.0.0", ">=1.1.0", true )]
 	[InlineData( "1.1.0.0", ">= 1.0.0", true )]
 	[InlineData( "1.1.0.0", ">1.1.0", false )]
 	[InlineData( "1.2.0.0", ">1.1.0", true )]
-	// Upper bound only (below)
 	[InlineData( "1.1.0.0", "<=1.1.0", true )]
 	[InlineData( "1.1.0.0", "<=1.3.0", true )]
 	[InlineData( "1.1.0.0", "<1.1.0", false )]
 	[InlineData( "2.0.0.0", "<2.0.0", false )]
-	// Combined range (above AND below)
 	[InlineData( "1.1.0.0", ">=1.1.0, <2.0.0", true )]
 	[InlineData( "1.9.5.0", ">=1.1.0, <2.0.0", true )]
 	[InlineData( "1.0.9.0", ">=1.1.0, <2.0.0", false )]
 	[InlineData( "2.0.0.0", ">=1.1.0, <2.0.0", false )]
 	[InlineData( "1.2.0.0", ">=1.1.0 <=1.3.0", true )]
 	[InlineData( "1.4.0.0", ">=1.1.0 <=1.3.0", false )]
-	// Inclusive hyphen range
 	[InlineData( "1.1.0.0", "1.1.0 - 1.3.0", true )]
 	[InlineData( "1.3.0.0", "1.1.0 - 1.3.0", true )]
 	[InlineData( "1.0.9.0", "1.1.0 - 1.3.0", false )]
 	[InlineData( "1.3.1.0", "1.1.0 - 1.3.0", false )]
-	// Empty allows; malformed fails closed
 	[InlineData( "1.1.0.0", "", true )]
 	[InlineData( "1.1.0.0", null, true )]
 	[InlineData( "1.1.0.0", "not-a-version", false )]
@@ -86,10 +68,7 @@ public class ClientUpdateTests : IDisposable
 	private (string Path, string Sha256) Installer( string name = "HackPDM-setup.exe" )
 	{
 		byte[] bytes = RandomNumberGenerator.GetBytes( 70_000 );
-		string path = Path.Combine( _dir, "published", name );
-		Directory.CreateDirectory( Path.GetDirectoryName( path )! );
-		File.WriteAllBytes( path, bytes );
-		return (path, Convert.ToHexStringLower( SHA256.HashData( bytes ) ));
+		return ( _dir.WriteBytes( $"published/{name}", bytes ), Convert.ToHexStringLower( SHA256.HashData( bytes ) ) );
 	}
 
 	[Fact]
@@ -98,7 +77,7 @@ public class ClientUpdateTests : IDisposable
 		var (published, sha) = Installer();
 		foreach( string source in new[] { published, new Uri( published ).AbsoluteUri } )
 		{
-			string target = Path.Combine( _dir, Guid.NewGuid().ToString( "N" ) );
+			string target = _dir.Combine( Guid.NewGuid().ToString( "N" ) );
 			var got = await ClientUpdate.DownloadInstallerAsync( source, sha.ToUpperInvariant(), target );
 			Assert.True( got.Ok, got.Error );
 			Assert.Equal( Path.Combine( target, "HackPDM-setup.exe" ), got.Value );
@@ -110,7 +89,7 @@ public class ClientUpdateTests : IDisposable
 	public async Task Download_WithTheWrongHash_LeavesNothing()
 	{
 		var (published, _) = Installer();
-		string target = Path.Combine( _dir, "out" );
+		string target = _dir.Combine( "out" );
 		var got = await ClientUpdate.DownloadInstallerAsync( published, new string( 'a', 64 ), target );
 		Assert.False( got.Ok );
 		Assert.Contains( "does not match", got.Error );
@@ -125,16 +104,13 @@ public class ClientUpdateTests : IDisposable
 	[InlineData( "C:/setup.exe", "abc" )]
 	[InlineData( "C:/setup.exe", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" )]
 	public async Task Download_NeedsAPlaceAndAHash( string? source, string? sha256 )
-	{
-		var got = await ClientUpdate.DownloadInstallerAsync( source, sha256, Path.Combine( _dir, "out" ) );
-		Assert.False( got.Ok );
-	}
+		=> Assert.False( ( await ClientUpdate.DownloadInstallerAsync( source, sha256, _dir.Combine( "out" ) ) ).Ok );
 
 	[Fact]
 	public async Task Download_OfAMissingFile_FailsCleanly()
 	{
-		string target = Path.Combine( _dir, "out" );
-		var got = await ClientUpdate.DownloadInstallerAsync( Path.Combine( _dir, "nope.exe" ), new string( 'a', 64 ), target );
+		string target = _dir.Combine( "out" );
+		var got = await ClientUpdate.DownloadInstallerAsync( _dir.Combine( "nope.exe" ), new string( 'a', 64 ), target );
 		Assert.False( got.Ok );
 		Assert.Contains( "could not download", got.Error );
 		Assert.Empty( Directory.EnumerateFileSystemEntries( target ) );

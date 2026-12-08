@@ -6,48 +6,6 @@ namespace HackPDM.Tests.Automation;
 
 public class AutomationRegistryHardeningTests
 {
-	private sealed class StubWorkflowService : IPdmWorkflowService
-	{
-		public event Action? ResumableDownloadChanged { add { } remove { } }
-		public bool HasActiveCommit => false;
-		public Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted = false ) => Task.FromResult<IReadOnlyList<int>>( [] );
-		public Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted, CancellationToken token ) => Task.FromResult<IReadOnlyList<int>>( [] );
-		public Task GetLatestAsync( IReadOnlyList<int> entryIds ) => Task.CompletedTask;
-		public Task GetLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.CompletedTask;
-		public Task CheckoutAsync( IReadOnlyList<int> entryIds ) => Task.CompletedTask;
-		public Task CheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.CompletedTask;
-		public Task CheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default ) => Task.CompletedTask;
-		public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds ) => Task.CompletedTask;
-		public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.CompletedTask;
-		public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default ) => Task.CompletedTask;
-		public Task UnCheckoutAsync( IReadOnlyList<int> entryIds ) => Task.CompletedTask;
-		public Task UnCheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.CompletedTask;
-		public Task UnCheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies, bool revertLocalChanges = false, CancellationToken token = default ) => Task.CompletedTask;
-		public Task<CheckoutPlan> PlanCheckoutAsync( IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies = false, CancellationToken token = default ) => Task.FromResult( new CheckoutPlan( entryIds, [], [] ) );
-		public Task CommitAsync( IEnumerable<HackFile> hackFiles ) => Task.CompletedTask;
-		public Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken token ) => Task.CompletedTask;
-		public Task<HashSet<HackFile>> CollectCommitFilesAsync( IEnumerable<EntryRow> entries, CancellationToken token = default ) => Task.FromResult<HashSet<HackFile>>( [] );
-		public Task<List<HackFile>> CollectFolderCommitFilesAsync( string folderPath, CancellationToken token = default ) => Task.FromResult<List<HackFile>>( [] );
-		public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds ) => Task.CompletedTask;
-		public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.CompletedTask;
-		public Task RestoreDeletedInDirectoryAsync( int directoryId, bool withSubdirectories = false ) => Task.CompletedTask;
-		public Task RestoreDeletedInDirectoryAsync( int directoryId, bool withSubdirectories, CancellationToken token ) => Task.CompletedTask;
-		public Task<bool> IsCurrentUserPdmAdminAsync() => Task.FromResult( false );
-		public Task<bool> IsCurrentUserPdmAdminAsync( CancellationToken token ) => Task.FromResult( false );
-		public Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds ) => Task.FromResult( false );
-		public Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.FromResult( false );
-		public Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId ) => Task.FromResult<VersionDownloadPlan?>( null );
-		public Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId, CancellationToken token ) => Task.FromResult<VersionDownloadPlan?>( null );
-		public Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds ) => Task.FromResult<IReadOnlyList<int>>( [] );
-		public Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds, CancellationToken token ) => Task.FromResult<IReadOnlyList<int>>( [] );
-		public DownloadResumeState? GetResumableDownload() => null;
-		public Task<bool> ResumeDownloadAsync() => Task.FromResult( false );
-		public Task<bool> ResumeDownloadAsync( CancellationToken token ) => Task.FromResult( false );
-		public void ClearResumableDownload() { }
-		public bool PrepareForShutdown() => true;
-		public Task WaitActiveCommitCleanupAsync( TimeSpan timeout ) => Task.CompletedTask;
-	}
-
 	private static AutomationRegistry CreateCoreRegistry( bool allowDestructive = true )
 	{
 		AutomationRegistry registry = new()
@@ -55,7 +13,7 @@ public class AutomationRegistryHardeningTests
 			Policy = new AutomationPolicy { AllowDestructive = allowDestructive },
 			IsLoggedIn = static () => true,
 		};
-		CoreAutomationCommands.Register( registry, new CoreAutomationServices { Workflow = static () => new StubWorkflowService() } );
+		CoreAutomationCommands.Register( registry, new CoreAutomationServices { Workflow = static () => new FakeWorkflowService() } );
 		return registry;
 	}
 
@@ -105,8 +63,9 @@ public class AutomationRegistryHardeningTests
 		Assert.Contains( "hp_version_relationship", versionEntry[ "purpose" ]!.GetValue<string>() );
 
 		JsonObject releaseEntry = models.Single( m => m![ "model" ]!.GetValue<string>() == "hp.release" )!.AsObject();
-		Assert.DoesNotContain( "release module", releaseEntry[ "purpose" ]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase );
-		Assert.Contains( "hackpdm", releaseEntry[ "purpose" ]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase );
+		string releasePurpose = releaseEntry[ "purpose" ]!.GetValue<string>();
+		Assert.DoesNotContain( "release module", releasePurpose, StringComparison.OrdinalIgnoreCase );
+		Assert.Contains( "hackpdm", releasePurpose, StringComparison.OrdinalIgnoreCase );
 
 		Assert.True( registry.TryGet( "odoo.execute", out IAutomationCommand executeCmd ) );
 		Assert.Contains( "hp.directory", executeCmd.Info.Description );
@@ -118,20 +77,15 @@ public class AutomationRegistryHardeningTests
 	{
 		AutomationRegistry registry = new()
 		{
-			Policy = new AutomationPolicy
-			{
-				// Default HashSet<string> uses ordinal case-sensitive comparer
-				Denied = new HashSet<string> { "automation.describe", "events.*" },
-			},
+			Policy = new AutomationPolicy { Denied = new HashSet<string> { "automation.describe", "events.*" } },
 		};
 
-		AutomationResult exactDiffCase = await registry.InvokeAsync( "AUTOMATION.DESCRIBE", "{}" );
-		Assert.False( exactDiffCase.Ok );
-		Assert.Equal( AutomationErrorCodes.Disabled, exactDiffCase.ErrorCode );
-
-		AutomationResult wildcardDiffCase = await registry.InvokeAsync( "EVENTS.POLL", "{}" );
-		Assert.False( wildcardDiffCase.Ok );
-		Assert.Equal( AutomationErrorCodes.Disabled, wildcardDiffCase.ErrorCode );
+		foreach( string denied in new[] { "AUTOMATION.DESCRIBE", "EVENTS.POLL" } )
+		{
+			AutomationResult res = await registry.InvokeAsync( denied, "{}" );
+			Assert.False( res.Ok );
+			Assert.Equal( AutomationErrorCodes.Disabled, res.ErrorCode );
+		}
 
 		AutomationResult allowed = await registry.InvokeAsync( "automation.list", "{}" );
 		Assert.True( allowed.Ok, allowed.ErrorMessage );

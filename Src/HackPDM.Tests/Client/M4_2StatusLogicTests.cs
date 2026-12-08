@@ -7,18 +7,19 @@ namespace HackPDM.Tests.Client;
 
 public sealed class M4_2StatusLogicTests
 {
+	private static void Enqueue( LogDrainBuffer buffer, StatusMessage status, string message, int history = 200 )
+		=> buffer.Enqueue( new BasicStatusMessage { Status = status, Message = message }, history );
+
 	[Fact]
 	public void LogDrainBuffer_PreservesOrderAndCoalescesProcessingBurstWithinCap()
 	{
-		var buffer = new LogDrainBuffer();
-		buffer.Enqueue( new BasicStatusMessage { Status = StatusMessage.INFO, Message = "Start" }, historyLength: 200 );
+		LogDrainBuffer buffer = new();
+		Enqueue( buffer, StatusMessage.INFO, "Start" );
 		for( int i = 0; i < 40; i++ )
-		{
-			buffer.Enqueue( new BasicStatusMessage { Status = StatusMessage.PROCESSING, Message = $"File {i}" }, historyLength: 200 );
-		}
-		buffer.Enqueue( new BasicStatusMessage { Status = StatusMessage.SUCCESS, Message = "DoneFile" }, historyLength: 200 );
-		buffer.Enqueue( new BasicStatusMessage { Status = StatusMessage.WARNING, Message = "MinorWarn" }, historyLength: 200 );
-		buffer.Enqueue( new BasicStatusMessage { Status = StatusMessage.ERROR, Message = "BadErr" }, historyLength: 200 );
+			Enqueue( buffer, StatusMessage.PROCESSING, $"File {i}" );
+		Enqueue( buffer, StatusMessage.SUCCESS, "DoneFile" );
+		Enqueue( buffer, StatusMessage.WARNING, "MinorWarn" );
+		Enqueue( buffer, StatusMessage.ERROR, "BadErr" );
 
 		Assert.True( buffer.Drain( string.Empty, out LogDrainBatch batch ) );
 		Assert.True( batch.Status.Count <= LogDrainBuffer.IncrementalBatchCap );
@@ -35,22 +36,19 @@ public sealed class M4_2StatusLogicTests
 	public void TransferProgressModel_ResetsStaleStateOnNewOpAndAvoids100PercentOnCancelOrError()
 	{
 		long nowTick = 0;
-		var model = new TransferProgressModel( () => nowTick, Stopwatch.Frequency );
+		TransferProgressModel model = new( () => nowTick, Stopwatch.Frequency );
 
 		// Operation 1 completes 5/5 -> reaches 100%
-		var (changed1, _) = model.SetInProcess( true, token: 1 );
-		Assert.True( changed1 );
+		Assert.True( model.SetInProcess( true, token: 1 ).Changed );
 		model.ResetProgress( 5, expectedToken: 1 );
 		Assert.Equal( 5, model.CaptureSnapshot().MaxCount );
 		Assert.True( model.Advance( 3, 0, expectedToken: 1 ) );
-		var (applied1, _, _, _) = model.CompleteProgress( expectedToken: 1 );
-		Assert.True( applied1 );
+		Assert.True( model.CompleteProgress( expectedToken: 1 ).Applied );
 		Assert.Equal( 5, model.CaptureSnapshot().TotalProcessed );
 		Assert.Equal( OperationOutcome.Succeeded, model.LastOutcome );
 
 		// Operation 2 starts with indeterminate progress -> stale counters reset (S3-09)
-		var (changed2, _) = model.SetInProcess( true, token: 2 );
-		Assert.True( changed2 );
+		Assert.True( model.SetInProcess( true, token: 2 ).Changed );
 		var snap2 = model.CaptureSnapshot();
 		Assert.Equal( 0, snap2.MaxCount );
 		Assert.Equal( 0, snap2.TotalProcessed );
@@ -80,7 +78,7 @@ public sealed class M4_2StatusLogicTests
 	[Fact]
 	public void TransferProgressModel_RejectsStaleTokenUpdatesAndEnforcesMultiPhaseAutoClose()
 	{
-		var model = new TransferProgressModel();
+		TransferProgressModel model = new();
 		model.BeginOuterScope();
 		model.SetInProcess( true, token: 10 );
 		model.ResetProgress( 6, expectedToken: 10 );
@@ -98,7 +96,6 @@ public sealed class M4_2StatusLogicTests
 		model.SetInProcess( true, token: 11 );
 		model.ResetProgress( 2, expectedToken: 11 );
 		model.CompleteProgress( expectedToken: 11 );
-		// Outer scope still active? Wait: warning from phase 1 inside same outer scope persists!
 		Assert.False( model.CanAutoClose( autoCloseEnabled: true ) );
 
 		model.EndOuterScope();
@@ -109,7 +106,7 @@ public sealed class M4_2StatusLogicTests
 		model.SetInProcess( true, token: 12 );
 		model.ResetProgress( 1, expectedToken: 12 );
 		model.CompleteProgress( expectedToken: 12 );
-		Assert.False( model.CanAutoClose( autoCloseEnabled: true ) ); // outer scope still open
+		Assert.False( model.CanAutoClose( autoCloseEnabled: true ) );
 		Assert.True( model.EndOuterScope() );
 		Assert.True( model.CanAutoClose( autoCloseEnabled: true ) );
 		Assert.False( model.CanAutoClose( autoCloseEnabled: false ) );
@@ -118,9 +115,8 @@ public sealed class M4_2StatusLogicTests
 	[Fact]
 	public void TransferProgressModel_ComputesEtaAndFormatsUiState()
 	{
-		long freq = 1000;
 		long tick = 1000;
-		var model = new TransferProgressModel( () => tick, freq );
+		TransferProgressModel model = new( () => tick, 1000 );
 		model.SetInProcess( true, token: 1 );
 		model.ResetProgress( 10, expectedToken: 1 );
 
@@ -139,22 +135,18 @@ public sealed class M4_2StatusLogicTests
 	[Fact]
 	public void TransferProgressModel_RejectsStaleSetInProcessFalseAndCompletesOverlappingOpsOutOfOrder()
 	{
-		var model = new TransferProgressModel();
+		TransferProgressModel model = new();
 
-		// Probe 1A.13: SetInProcess(false, staleToken) must NOT clear an active token
+		// Probe 1A.13: stale or unknown SetInProcess(false, token) must NOT clear active token
 		model.SetInProcess( true, token: 1 );
 		model.CompleteProgress( expectedToken: 1 );
 		model.SetInProcess( true, token: 2 );
-		var (staleCleared, _) = model.SetInProcess( false, token: 1 );
-		Assert.False( staleCleared );
-		Assert.True( model.IsInProcess );
-		Assert.Equal( 2, model.ActiveToken );
-
-		// Unknown token is also rejected
-		var (unknownCleared, _) = model.SetInProcess( false, token: 999 );
-		Assert.False( unknownCleared );
-		Assert.True( model.IsInProcess );
-		Assert.Equal( 2, model.ActiveToken );
+		foreach( int badToken in new[] { 1, 999 } )
+		{
+			Assert.False( model.SetInProcess( false, token: badToken ).Changed );
+			Assert.True( model.IsInProcess );
+			Assert.Equal( 2, model.ActiveToken );
+		}
 		model.CompleteProgress( expectedToken: 2 );
 		Assert.False( model.IsInProcess );
 
@@ -163,36 +155,31 @@ public sealed class M4_2StatusLogicTests
 		model.SetInProcess( true, token: 20 );
 		Assert.Equal( 20, model.ActiveToken );
 
-		var (appliedOp1, wasInProcess1, completed1, _) = model.CompleteProgress( expectedToken: 10 );
-		Assert.True( appliedOp1 );
+		var (applied1, wasInProcess1, completed1, _) = model.CompleteProgress( expectedToken: 10 );
+		Assert.True( applied1 );
 		Assert.True( wasInProcess1 );
 		Assert.Equal( 10, completed1 );
 		Assert.True( model.IsInProcess );
 		Assert.False( model.IsStillCompleted( 10 ) );
 		Assert.Equal( 20, model.ActiveToken );
-
-		// Duplicate completion of op1 is rejected
 		Assert.False( model.CompleteProgress( expectedToken: 10 ).Applied );
 
-		var (appliedOp2, wasInProcess2, completed2, _) = model.CompleteProgress( expectedToken: 20 );
-		Assert.True( appliedOp2 );
+		var (applied2, wasInProcess2, completed2, _) = model.CompleteProgress( expectedToken: 20 );
+		Assert.True( applied2 );
 		Assert.True( wasInProcess2 );
 		Assert.Equal( 20, completed2 );
 		Assert.False( model.IsInProcess );
 		Assert.True( model.IsStillCompleted( 20 ) );
 
-		// Probe 1A.14b: op1 starts, op2 overlaps, op2 finishes first -> op1 promoted and completes cleanly
+		// Probe 1A.14b: op2 finishes first -> op1 promoted and completes cleanly
 		model.SetInProcess( true, token: 30 );
 		model.ResetProgress( 4, expectedToken: 30 );
 		model.SetInProcess( true, token: 40 );
-		var (applied40, _, _, _) = model.CompleteProgress( expectedToken: 40 );
-		Assert.True( applied40 );
+		Assert.True( model.CompleteProgress( expectedToken: 40 ).Applied );
 		Assert.True( model.IsInProcess );
 		Assert.Equal( 30, model.ActiveToken );
 		Assert.True( model.Advance( 2, 0, expectedToken: 30 ) );
-
-		var (applied30, _, _, _) = model.CompleteProgress( expectedToken: 30 );
-		Assert.True( applied30 );
+		Assert.True( model.CompleteProgress( expectedToken: 30 ).Applied );
 		Assert.False( model.IsInProcess );
 		Assert.True( model.IsStillCompleted( 30 ) );
 
@@ -209,26 +196,26 @@ public sealed class M4_2StatusLogicTests
 	[Fact]
 	public void LogDrainBuffer_PreservesFoundDuringBurstAndCapsNonTransientStatusToIncrementalLimit()
 	{
-		// Probe 1D.8b: StatusMessage.FOUND is priority (goes to Info) and must not be evicted by PROCESSING burst
-		var burstBuffer = new LogDrainBuffer();
-		burstBuffer.Enqueue( new BasicStatusMessage { Status = StatusMessage.FOUND, Message = "42 entries" }, historyLength: 10 );
+		// Probe 1D.8b: FOUND is priority (goes to Info) and must not be evicted by PROCESSING burst
+		LogDrainBuffer burstBuffer = new();
+		Enqueue( burstBuffer, StatusMessage.FOUND, "42 entries", history: 10 );
 		for( int i = 0; i < 100; i++ )
-			burstBuffer.Enqueue( new BasicStatusMessage { Status = StatusMessage.PROCESSING, Message = $"Item {i}" }, historyLength: 10 );
+			Enqueue( burstBuffer, StatusMessage.PROCESSING, $"Item {i}", history: 10 );
 
 		Assert.True( burstBuffer.Drain( string.Empty, out LogDrainBatch foundBatch ) );
-		Assert.Single( foundBatch.Info );
-		Assert.Equal( StatusMessage.FOUND, foundBatch.Info[ 0 ].Status );
-		Assert.Equal( "42 entries", foundBatch.Info[ 0 ].Message );
+		BasicStatusMessage info = Assert.Single( foundBatch.Info );
+		Assert.Equal( StatusMessage.FOUND, info.Status );
+		Assert.Equal( "42 entries", info.Message );
 		Assert.True( foundBatch.Status.Count <= LogDrainBuffer.IncrementalBatchCap );
 
-		// Probe 1D.8: 15 SUCCESS + 50 PROCESSING must drain in <= 10 chunks without losing SUCCESS or triggering RingBuffer Reset
-		var buffer = new LogDrainBuffer();
+		// Probe 1D.8: 15 SUCCESS + 50 PROCESSING drain in <= 10 chunks without losing SUCCESS or Reset
+		LogDrainBuffer buffer = new();
 		for( int i = 0; i < 15; i++ )
-			buffer.Enqueue( new BasicStatusMessage { Status = StatusMessage.SUCCESS, Message = $"Ok {i}" }, historyLength: 200 );
+			Enqueue( buffer, StatusMessage.SUCCESS, $"Ok {i}" );
 		for( int i = 0; i < 50; i++ )
-			buffer.Enqueue( new BasicStatusMessage { Status = StatusMessage.PROCESSING, Message = $"Proc {i}" }, historyLength: 200 );
+			Enqueue( buffer, StatusMessage.PROCESSING, $"Proc {i}" );
 
-		var ring = new ObservableRingBuffer<BasicStatusMessage>( 200, newestFirst: true );
+		ObservableRingBuffer<BasicStatusMessage> ring = new( 200, newestFirst: true );
 		int resetCount = 0;
 		ring.CollectionChanged += ( _, e ) =>
 		{
@@ -236,7 +223,7 @@ public sealed class M4_2StatusLogicTests
 				resetCount++;
 		};
 
-		var emittedSuccess = new List<string>();
+		List<string> emittedSuccess = [];
 		int drainCount = 0;
 		string latest = string.Empty;
 		while( buffer.Drain( latest, out LogDrainBatch batch ) )
@@ -245,18 +232,13 @@ public sealed class M4_2StatusLogicTests
 			latest = batch.LatestProcessingMessage;
 			Assert.True( batch.Status.Count <= LogDrainBuffer.IncrementalBatchCap );
 			ring.AddRange( batch.Status );
-			foreach( var item in batch.Status )
-			{
-				if( item.Status == StatusMessage.SUCCESS && item.Message is not null )
-					emittedSuccess.Add( item.Message );
-			}
+			emittedSuccess.AddRange(
+				batch.Status.Where( m => m.Status == StatusMessage.SUCCESS && m.Message is not null ).Select( m => m.Message! ) );
 		}
 
 		Assert.False( buffer.HasPending );
 		Assert.Equal( 2, drainCount );
 		Assert.Equal( 0, resetCount );
-		Assert.Equal( 15, emittedSuccess.Count );
-		for( int i = 0; i < 15; i++ )
-			Assert.Equal( $"Ok {i}", emittedSuccess[ i ] );
+		Assert.Equal( Enumerable.Range( 0, 15 ).Select( i => $"Ok {i}" ), emittedSuccess );
 	}
 }

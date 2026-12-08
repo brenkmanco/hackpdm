@@ -1,12 +1,4 @@
-using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
-
-
-using Xunit;
 
 namespace HackPDM.Tests.Core;
 
@@ -15,12 +7,50 @@ public class LocalFileWatcherTests
 {
 	private static readonly DateTime T0 = new( 2026, 1, 1, 0, 0, 0, DateTimeKind.Utc );
 
+	private sealed class WatcherHarness : IDisposable
+	{
+		private int _overflows;
+		public TempDir Root { get; }
+		public LocalFileWatcher Watcher { get; } = new();
+		public ConcurrentQueue<LocalFileChange> Seen { get; } = new();
+		public int Overflows => Volatile.Read( ref _overflows );
+
+		public WatcherHarness( string prefix = "watch", bool createRoot = false )
+		{
+			Root = new TempDir( prefix, create: createRoot );
+			Watcher.Changed += batch =>
+			{
+				foreach( LocalFileChange change in batch )
+					Seen.Enqueue( change );
+			};
+			Watcher.Overflowed += () => Interlocked.Increment( ref _overflows );
+		}
+
+		public async Task WaitForAsync( string path, LocalChangeKind kind )
+		{
+			for( int i = 0; i < 50; i++ )
+			{
+				if( Seen.Any( c => c.FullPath == path && c.Kind == kind ) )
+					return;
+				await Task.Delay( 100 );
+			}
+			string saw = string.Join( ", ", Seen.Select( c => $"{c.Kind} {Path.GetFileName( c.FullPath )}" ) );
+			Assert.Fail( $"no {kind} for {path}; saw: {saw}" );
+		}
+
+		public void Dispose()
+		{
+			Watcher.Dispose();
+			Root.Dispose();
+		}
+	}
+
 	[Theory]
 	[InlineData( null, LocalChangeKind.Created, LocalChangeKind.Created )]
 	[InlineData( LocalChangeKind.Created, LocalChangeKind.Updated, LocalChangeKind.Created )]
 	[InlineData( LocalChangeKind.Updated, LocalChangeKind.Created, LocalChangeKind.Created )]
 	[InlineData( LocalChangeKind.Created, LocalChangeKind.Deleted, null )]
-	[InlineData( LocalChangeKind.Deleted, LocalChangeKind.Created, LocalChangeKind.Updated )] // saved by rename
+	[InlineData( LocalChangeKind.Deleted, LocalChangeKind.Created, LocalChangeKind.Updated )]
 	[InlineData( LocalChangeKind.Updated, LocalChangeKind.Deleted, LocalChangeKind.Deleted )]
 	[InlineData( LocalChangeKind.Updated, LocalChangeKind.Updated, LocalChangeKind.Updated )]
 	public void Merge_TurnsSeveralEventsIntoTheChangeTheyAddUpTo( LocalChangeKind? earlier, LocalChangeKind later, LocalChangeKind? expected )
@@ -35,9 +65,8 @@ public class LocalFileWatcherTests
 		batcher.Add( "/v/b.txt", LocalChangeKind.Created, T0.AddMilliseconds( 100 ) );
 		batcher.Add( "/v/b.txt", LocalChangeKind.Deleted, T0.AddMilliseconds( 200 ) );
 
-		Assert.Empty( batcher.TakeDue( T0.AddMilliseconds( 450 ) ) ); // a.txt changed again at 100 ms
-		var due = batcher.TakeDue( T0.AddMilliseconds( 700 ) );
-		Assert.Equal( [ new LocalFileChange( "/v/a.txt", LocalChangeKind.Updated ) ], due ); // b.txt came to nothing
+		Assert.Empty( batcher.TakeDue( T0.AddMilliseconds( 450 ) ) );
+		Assert.Equal( [ new LocalFileChange( "/v/a.txt", LocalChangeKind.Updated ) ], batcher.TakeDue( T0.AddMilliseconds( 700 ) ) );
 		Assert.Equal( 0, batcher.PendingCount );
 	}
 
@@ -53,178 +82,102 @@ public class LocalFileWatcherTests
 	[Fact]
 	public async Task Watcher_ReportsCreatedUpdatedAndDeletedFiles_InSubfolders()
 	{
-		string root = Path.Combine( Path.GetTempPath(), $"hackpdm-watch-{Guid.NewGuid():N}" );
-		string sub = Directory.CreateDirectory( Path.Combine( root, "Projects", "Parts" ) ).FullName;
-		ConcurrentQueue<LocalFileChange> seen = new();
-		using LocalFileWatcher watcher = new();
-		watcher.Changed += batch => { foreach( var change in batch ) seen.Enqueue( change ); };
-		try
-		{
-			watcher.Watch( root );
-			string file = Path.Combine( sub, "bracket.txt" );
+		using WatcherHarness h = new();
+		string sub = h.Root.SubDir( "Projects", "Parts" );
+		h.Watcher.Watch( h.Root.Path );
+		string file = Path.Combine( sub, "bracket.txt" );
 
-			await File.WriteAllTextAsync( file, "v1" );
-			await WaitFor( seen, file, LocalChangeKind.Created );
+		await File.WriteAllTextAsync( file, "v1" );
+		await h.WaitForAsync( file, LocalChangeKind.Created );
 
-			await Task.Delay( 100 );
-			await File.AppendAllTextAsync( file, " v2" );
-			await WaitFor( seen, file, LocalChangeKind.Updated );
+		await Task.Delay( 100 );
+		await File.AppendAllTextAsync( file, " v2" );
+		await h.WaitForAsync( file, LocalChangeKind.Updated );
 
-			File.Delete( file );
-			await WaitFor( seen, file, LocalChangeKind.Deleted );
+		File.Delete( file );
+		await h.WaitForAsync( file, LocalChangeKind.Deleted );
 
-			await File.WriteAllTextAsync( Path.Combine( sub, "~$bracket.txt" ), "lock" );
-			await Task.Delay( 1000 );
-			Assert.DoesNotContain( seen, c => c.FullPath.EndsWith( "~$bracket.txt" ) );
-		}
-		finally
-		{
-			Directory.Delete( root, recursive: true );
-		}
+		await File.WriteAllTextAsync( Path.Combine( sub, "~$bracket.txt" ), "lock" );
+		await Task.Delay( 1000 );
+		Assert.DoesNotContain( h.Seen, c => c.FullPath.EndsWith( "~$bracket.txt" ) );
 	}
 
 	[Fact]
 	public async Task Watcher_CreatesAMissingFolder_AndReportsFilesWrittenRightAfterTheirFolderIsMade()
 	{
-		string root = Path.Combine( Path.GetTempPath(), $"hackpdm-watch-{Guid.NewGuid():N}" );
-		ConcurrentQueue<LocalFileChange> seen = new();
-		using LocalFileWatcher watcher = new();
-		watcher.Changed += batch => { foreach( var change in batch ) seen.Enqueue( change ); };
-		try
-		{
-			watcher.Watch( root ); // nothing downloaded yet: the working folder does not exist
-			Assert.True( Directory.Exists( root ) );
+		using WatcherHarness h = new();
+		h.Watcher.Watch( h.Root.Path );
+		Assert.True( Directory.Exists( h.Root.Path ) );
 
-			// folder and parents made, file written at once: before the new folders are watched
-			string sub = Directory.CreateDirectory( Path.Combine( root, "Projects", "Parts" ) ).FullName;
-			string file = Path.Combine( sub, "bracket.txt" );
-			await File.WriteAllTextAsync( file, "v1" );
-
-			await WaitFor( seen, file, LocalChangeKind.Created );
-		}
-		finally
-		{
-			Directory.Delete( root, recursive: true );
-		}
+		string file = Path.Combine( h.Root.SubDir( "Projects", "Parts" ), "bracket.txt" );
+		await File.WriteAllTextAsync( file, "v1" );
+		await h.WaitForAsync( file, LocalChangeKind.Created );
 	}
 
 	[Fact]
 	public async Task Watcher_ReportsCreatedRenamedAndDeletedFolders_AndFilesInsideRenamedFolder()
 	{
-		string root = Path.Combine( Path.GetTempPath(), $"hackpdm-watch-dir-{Guid.NewGuid():N}" );
-		ConcurrentQueue<LocalFileChange> seen = new();
-		using LocalFileWatcher watcher = new();
-		watcher.Changed += batch => { foreach( var change in batch ) seen.Enqueue( change ); };
-		try
-		{
-			watcher.Watch( root );
-			string originalDir = Path.Combine( root, "NewFolder" );
-			Directory.CreateDirectory( originalDir );
-			await WaitFor( seen, originalDir, LocalChangeKind.Created );
+		using WatcherHarness h = new( "watch-dir" );
+		h.Watcher.Watch( h.Root.Path );
 
-			string fileBefore = Path.Combine( originalDir, "part.txt" );
-			await File.WriteAllTextAsync( fileBefore, "data" );
-			await WaitFor( seen, fileBefore, LocalChangeKind.Created );
+		string originalDir = h.Root.SubDir( "NewFolder" );
+		await h.WaitForAsync( originalDir, LocalChangeKind.Created );
 
-			string renamedDir = Path.Combine( root, "RenamedFolder" );
-			Directory.Move( originalDir, renamedDir );
-			await WaitFor( seen, originalDir, LocalChangeKind.Deleted );
-			await WaitFor( seen, renamedDir, LocalChangeKind.Created );
-			await WaitFor( seen, Path.Combine( renamedDir, "part.txt" ), LocalChangeKind.Created );
+		string fileBefore = Path.Combine( originalDir, "part.txt" );
+		await File.WriteAllTextAsync( fileBefore, "data" );
+		await h.WaitForAsync( fileBefore, LocalChangeKind.Created );
 
-			Directory.Delete( renamedDir, recursive: true );
-			await WaitFor( seen, renamedDir, LocalChangeKind.Deleted );
-		}
-		finally
-		{
-			if( Directory.Exists( root ) )
-				Directory.Delete( root, recursive: true );
-		}
+		string renamedDir = h.Root.Combine( "RenamedFolder" );
+		Directory.Move( originalDir, renamedDir );
+		await h.WaitForAsync( originalDir, LocalChangeKind.Deleted );
+		await h.WaitForAsync( renamedDir, LocalChangeKind.Created );
+		await h.WaitForAsync( Path.Combine( renamedDir, "part.txt" ), LocalChangeKind.Created );
+
+		Directory.Delete( renamedDir, recursive: true );
+		await h.WaitForAsync( renamedDir, LocalChangeKind.Deleted );
 	}
 
 	[Fact]
 	public async Task Watcher_Suspend_PausesOsEventsDuringBulkWrites_AndResumesCleanly()
 	{
-		string root = Path.Combine( Path.GetTempPath(), $"hackpdm-watch-suspend-{Guid.NewGuid():N}" );
-		ConcurrentQueue<LocalFileChange> seen = new();
-		int overflows = 0;
-		using LocalFileWatcher watcher = new();
-		watcher.Changed += batch => { foreach( var change in batch ) seen.Enqueue( change ); };
-		watcher.Overflowed += () => Interlocked.Increment( ref overflows );
-		try
+		using WatcherHarness h = new( "watch-suspend" );
+		h.Watcher.Watch( h.Root.Path );
+		using( h.Watcher.Suspend() )
 		{
-			watcher.Watch( root );
-			using( watcher.Suspend() )
+			for( int d = 0; d < 10; d++ )
 			{
-				for( int d = 0; d < 10; d++ )
-				{
-					string dir = Directory.CreateDirectory( Path.Combine( root, $"Dir_{d}" ) ).FullName;
-					for( int f = 0; f < 20; f++ )
-						await File.WriteAllTextAsync( Path.Combine( dir, $"part_{f}.txt" ), "downloaded" );
-				}
-				await Task.Delay( 700 );
+				string dir = h.Root.SubDir( $"Dir_{d}" );
+				for( int f = 0; f < 20; f++ )
+					await File.WriteAllTextAsync( Path.Combine( dir, $"part_{f}.txt" ), "downloaded" );
 			}
-
-			Assert.Empty( seen );
-			Assert.Equal( 0, overflows );
-
-			// After resuming, new changes are detected normally.
-			string after = Path.Combine( root, "after-resume.txt" );
-			await File.WriteAllTextAsync( after, "live" );
-			await WaitFor( seen, after, LocalChangeKind.Created );
+			await Task.Delay( 700 );
 		}
-		finally
-		{
-			if( Directory.Exists( root ) )
-				Directory.Delete( root, recursive: true );
-		}
+
+		Assert.Empty( h.Seen );
+		Assert.Equal( 0, h.Overflows );
+
+		string after = h.Root.Combine( "after-resume.txt" );
+		await File.WriteAllTextAsync( after, "live" );
+		await h.WaitForAsync( after, LocalChangeKind.Created );
 	}
 
 	[Fact]
 	public async Task Watcher_LargeDeleteBurst_CoalescesIntoBoundedOverflowsAndRecovers()
 	{
-		string root = Path.Combine( Path.GetTempPath(), $"hackpdm-watch-burst-{Guid.NewGuid():N}" );
-		ConcurrentQueue<LocalFileChange> seen = new();
-		int overflows = 0;
-		using LocalFileWatcher watcher = new();
-		watcher.Changed += batch => { foreach( var change in batch ) seen.Enqueue( change ); };
-		watcher.Overflowed += () => Interlocked.Increment( ref overflows );
-		try
-		{
-			watcher.Watch( root );
+		using WatcherHarness h = new( "watch-burst" );
+		h.Watcher.Watch( h.Root.Path );
 
-			// Flood far past MaxPendingChanges (simulating a 50 GB recursive delete burst).
-			for( int i = 0; i < 5_000; i++ )
-				watcher.SimulateChangeForTest( Path.Combine( root, "Bulk", $"f_{i:D5}.sldprt" ), LocalChangeKind.Deleted );
+		for( int i = 0; i < 5_000; i++ )
+			h.Watcher.SimulateChangeForTest( h.Root.Combine( "Bulk", $"f_{i:D5}.sldprt" ), LocalChangeKind.Deleted );
 
-			// Immediately collapses to 1 initial overflow and suppresses further spam during the burst.
-			Assert.Equal( 1, Volatile.Read( ref overflows ) );
-			Assert.Empty( seen );
+		Assert.Equal( 1, h.Overflows );
+		Assert.Empty( h.Seen );
 
-			// After BurstSettleMs (800 ms) of quiet, emits one trailing resync overflow and exits burst mode.
-			await Task.Delay( 1200 );
-			Assert.Equal( 2, Volatile.Read( ref overflows ) );
+		await Task.Delay( 1200 );
+		Assert.Equal( 2, h.Overflows );
 
-			// After burst settles, normal single-file live events resume cleanly.
-			string after = Path.Combine( root, "after-burst.txt" );
-			await File.WriteAllTextAsync( after, "ok" );
-			await WaitFor( seen, after, LocalChangeKind.Created );
-		}
-		finally
-		{
-			if( Directory.Exists( root ) )
-				Directory.Delete( root, recursive: true );
-		}
-	}
-
-	private static async Task WaitFor( ConcurrentQueue<LocalFileChange> seen, string path, LocalChangeKind kind )
-	{
-		for( int i = 0; i < 50; i++ )
-		{
-			if( seen.Any( c => c.FullPath == path && c.Kind == kind ) )
-				return;
-			await Task.Delay( 100 );
-		}
-		Assert.Fail( $"no {kind} for {path}; saw: {string.Join( ", ", seen.Select( c => $"{c.Kind} {Path.GetFileName( c.FullPath )}" ) )}" );
+		string after = h.Root.Combine( "after-burst.txt" );
+		await File.WriteAllTextAsync( after, "ok" );
+		await h.WaitForAsync( after, LocalChangeKind.Created );
 	}
 }

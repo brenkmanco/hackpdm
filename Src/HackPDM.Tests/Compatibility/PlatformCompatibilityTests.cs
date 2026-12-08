@@ -1,199 +1,111 @@
-using System;
-using System.IO;
 using System.Runtime.InteropServices;
-using Xunit;
-
 
 namespace HackPDM.Tests.Compatibility;
 
 /// <summary>
-/// Verifies cross-platform compatibility and adapters across Windows and Linux.
-/// Tests ensure that platform-specific features (e.g. Windows Credential Manager, SolidWorks COM)
-/// safely degrade or route to cross-platform adapters (AES fallback keystore, multi-separator path parsers).
+/// Cross-platform compatibility and adapter checks across Windows, Linux, and macOS.
 /// </summary>
 public class PlatformCompatibilityTests
 {
-    [Fact]
-    public void OperatingSystem_Detection_IdentifiesCurrentPlatformWithoutCrashing()
-    {
-        bool isWindows = OperatingSystem.IsWindows();
-        bool isLinux = OperatingSystem.IsLinux();
-        bool isMacOS = OperatingSystem.IsMacOS();
+	[Fact]
+	public void OperatingSystem_Detection_IdentifiesCurrentPlatformWithoutCrashing()
+	{
+		bool isWindows = OperatingSystem.IsWindows();
+		bool isLinux = OperatingSystem.IsLinux();
+		bool isMacOS = OperatingSystem.IsMacOS();
 
-        // Exactly one primary desktop OS must match current host
-        Assert.True(isWindows || isLinux || isMacOS);
+		Assert.True( isWindows || isLinux || isMacOS );
+		if( isWindows )
+			Assert.True( RuntimeInformation.IsOSPlatform( OSPlatform.Windows ) );
+		else if( isLinux )
+			Assert.True( RuntimeInformation.IsOSPlatform( OSPlatform.Linux ) );
+		else if( isMacOS )
+			Assert.True( RuntimeInformation.IsOSPlatform( OSPlatform.OSX ) );
+	}
 
-        // RuntimeInformation should also agree with OperatingSystem check
-        if (isWindows)
-        {
-            Assert.True(RuntimeInformation.IsOSPlatform(OSPlatform.Windows));
-        }
-        else if (isLinux)
-        {
-            Assert.True(RuntimeInformation.IsOSPlatform(OSPlatform.Linux));
-        }
-        else if (isMacOS)
-        {
-            Assert.True(RuntimeInformation.IsOSPlatform(OSPlatform.OSX));
-        }
-    }
+	[Fact]
+	public void CrossPlatformCredentialManager_FallbackEncryption_RoundTripsSecurely()
+	{
+		const string plainText = "SuperP@ssw0rd!#_2026_Unicode_\u2713";
+		byte[] encrypted = CrossPlatformCredentialManager.Encrypt( plainText );
+		Assert.NotNull( encrypted );
+		Assert.NotEmpty( encrypted );
+		Assert.Equal( plainText, CrossPlatformCredentialManager.Decrypt( encrypted ) );
+	}
 
-    [Fact]
-    public void CrossPlatformCredentialManager_FallbackEncryption_RoundTripsSecurely()
-    {
-        const string plainText = "SuperP@ssw0rd!#_2026_Unicode_\u2713";
+	[Fact]
+	public void CrossPlatformCredentialManager_FallbackAdapter_WritesAndReadsOnAnyPlatform()
+	{
+		using TempDir temp = new( "plat-cred" );
+		string file = temp.Combine( "cred.dat" );
 
-        byte[] encrypted = CrossPlatformCredentialManager.Encrypt(plainText);
-        Assert.NotNull(encrypted);
-        Assert.NotEmpty(encrypted);
+		CrossPlatformCredentialManager.WriteFallback( "test_odoo_server_linux", "cad_engineer_linux", "VaultPassword456$!", file );
+		Assert.True( File.Exists( file ) );
 
-        string decrypted = CrossPlatformCredentialManager.Decrypt(encrypted);
-        Assert.Equal(plainText, decrypted);
-    }
+		var result = CrossPlatformCredentialManager.ReadFallback( "test_odoo_server_linux", file );
+		Assert.Equal( ( "cad_engineer_linux", "VaultPassword456$!" ), result );
+	}
 
-    [Fact]
-    public void CrossPlatformCredentialManager_FallbackAdapter_WritesAndReadsOnAnyPlatform()
-    {
-        string tempFile = Path.Combine(Path.GetTempPath(), $"hackpdm_test_cred_{Guid.NewGuid():N}.dat");
-        try
-        {
-            const string target = "test_odoo_server_linux";
-            const string username = "cad_engineer_linux";
-            const string password = "VaultPassword456$!";
+	[Fact]
+	public void CrossPlatformCredentialManager_FallbackAdapter_MissingTargetReturnsNullGracefully()
+	{
+		using TempDir temp = new( "plat-missing" );
+		string file = temp.Combine( "cred.dat" );
 
-            // Write credential to custom cross-platform fallback keystore
-            CrossPlatformCredentialManager.WriteFallback(target, username, password, tempFile);
+		Assert.Null( CrossPlatformCredentialManager.ReadFallback( "unknown_target", file ) );
+		CrossPlatformCredentialManager.WriteFallback( "target_A", "userA", "passA", file );
+		Assert.Null( CrossPlatformCredentialManager.ReadFallback( "target_B", file ) );
+	}
 
-            Assert.True(File.Exists(tempFile));
+	[Fact]
+	public void CrossPlatformCredentialManager_ForceFallback_ExecutesEndToEnd()
+	{
+		using TempDir temp = new( "plat-force" );
+		string file = temp.Combine( "cred.dat" );
 
-            // Read credential back using the fallback adapter
-            var result = CrossPlatformCredentialManager.ReadFallback(target, tempFile);
+		CrossPlatformCredentialManager.WriteCredential(
+			"odoo.company.internal", "linux_worker", "SecretP@ss789",
+			forceFallback: true, customFilePath: file );
+		var read = CrossPlatformCredentialManager.ReadCredential( "odoo.company.internal", forceFallback: true, customFilePath: file );
+		Assert.Equal( ( "linux_worker", "SecretP@ss789" ), read );
+	}
 
-            Assert.NotNull(result);
-            Assert.Equal(username, result.Value.UserName);
-            Assert.Equal(password, result.Value.Password);
-        }
-        finally
-        {
-            if (File.Exists(tempFile))
-            {
-                File.Delete(tempFile);
-            }
-        }
-    }
+	[Theory]
+	[InlineData( @"root\Mechanical\Gears\Pinion.sldprt" )]
+	[InlineData( "root/Mechanical/Gears/Pinion.sldprt" )]
+	[InlineData( @"root\Mechanical/Gears\Pinion.sldprt" )]
+	public void PathNormalization_WindowsAndLinuxSeparators_ProducePlatformSeparators( string input )
+	{
+		string expected = Path.Combine( "Mechanical", "Gears", "Pinion.sldprt" );
+		Assert.Equal( expected, PwaPaths.ToRelative( input ) );
+	}
 
-    [Fact]
-    public void CrossPlatformCredentialManager_FallbackAdapter_MissingTargetReturnsNullGracefully()
-    {
-        string tempFile = Path.Combine(Path.GetTempPath(), $"hackpdm_missing_{Guid.NewGuid():N}.dat");
+	[Fact]
+	public void PathNormalization_NullInput_ReturnsNullGracefully()
+	{
+		Assert.Null( PwaPaths.ToAbsolute( null ) );
+		Assert.Equal( "", PwaPaths.ToRelative( null ) );
+	}
 
-        // Reading from nonexistent store or missing target must return null without throwing
-        var resultNonExistentFile = CrossPlatformCredentialManager.ReadFallback("unknown_target", tempFile);
-        Assert.Null(resultNonExistentFile);
+	[Fact]
+	public void SolidWorksAdapter_OnAnyPlatform_ReturnsValidReaderWithoutThrowing()
+	{
+		ISwDocumentReader docMgr = SolidWorksUtil.DocMgr;
+		Assert.NotNull( docMgr );
+		if( !OperatingSystem.IsWindows() )
+			Assert.IsType<SwFileReader>( docMgr );
+		else
+			Assert.True( docMgr is SwFileReader or SwDocMgr );
 
-        try
-        {
-            // Now write one target, but ask for a different target
-            CrossPlatformCredentialManager.WriteFallback("target_A", "userA", "passA", tempFile);
+		Assert.Null( docMgr.GetDependencies( "not-a-solidworks-file.txt", noInterrupt: true ) );
+	}
 
-            var resultMissingTarget = CrossPlatformCredentialManager.ReadFallback("target_B", tempFile);
-            Assert.Null(resultMissingTarget);
-        }
-        finally
-        {
-            if (File.Exists(tempFile))
-            {
-                File.Delete(tempFile);
-            }
-        }
-    }
-
-    [Fact]
-    public void CrossPlatformCredentialManager_ForceFallback_ExecutesEndToEnd()
-    {
-        string tempFile = Path.Combine(Path.GetTempPath(), $"hackpdm_force_fallback_{Guid.NewGuid():N}.dat");
-        try
-        {
-            const string target = "odoo.company.internal";
-            const string user = "linux_worker";
-            const string pass = "SecretP@ss789";
-
-            CrossPlatformCredentialManager.WriteCredential(target, user, pass, forceFallback: true, customFilePath: tempFile);
-
-            var read = CrossPlatformCredentialManager.ReadCredential(target, forceFallback: true, customFilePath: tempFile);
-
-            Assert.NotNull(read);
-            Assert.Equal(user, read.Value.UserName);
-            Assert.Equal(pass, read.Value.Password);
-        }
-        finally
-        {
-            if (File.Exists(tempFile))
-            {
-                File.Delete(tempFile);
-            }
-        }
-    }
-
-    [Fact]
-    public void PathNormalization_WindowsAndLinuxSeparators_ProducePlatformSeparators()
-    {
-        string sep = Path.DirectorySeparatorChar.ToString();
-
-        // 1. Windows path format with backslashes
-        string windowsPath = @"root\Mechanical\Gears\Pinion.sldprt";
-        string? normalizedFromWindows = PwaPaths.ToRelative(windowsPath);
-
-        string expected = $"Mechanical{sep}Gears{sep}Pinion.sldprt";
-        Assert.Equal(expected, normalizedFromWindows);
-
-        // 2. Linux path format with forward slashes
-        string linuxPath = "root/Mechanical/Gears/Pinion.sldprt";
-        string? normalizedFromLinux = PwaPaths.ToRelative(linuxPath);
-
-        Assert.Equal(expected, normalizedFromLinux);
-
-        // 3. Mixed path format with both backslashes and forward slashes
-        string mixedPath = "root\\Mechanical/Gears\\Pinion.sldprt";
-        string? normalizedFromMixed = PwaPaths.ToRelative(mixedPath);
-
-        Assert.Equal(expected, normalizedFromMixed);
-    }
-
-    [Fact]
-    public void PathNormalization_NullInput_ReturnsNullGracefully()
-    {
-        Assert.Null(PwaPaths.ToAbsolute(null));
-        Assert.Equal("", PwaPaths.ToRelative(null));
-    }
-
-    [Fact]
-    public void SolidWorksAdapter_OnAnyPlatform_ReturnsValidReaderWithoutThrowing()
-    {
-        var docMgr = SolidWorksUtil.DocMgr;
-        Assert.NotNull(docMgr);
-
-        if (!OperatingSystem.IsWindows())
-        {
-            // On Linux or macOS, SolidWorks COM cannot run: the managed file reader is used instead
-            // (no TypeLoadException or COMException).
-            Assert.IsType<SwFileReader>(docMgr);
-        }
-        else
-        {
-            // On Windows, either SwDocMgr (when licensed + COM registered) or SwFileReader fallback is returned
-            Assert.True(docMgr is SwFileReader or SwDocMgr);
-        }
-
-        Assert.Null(docMgr.GetDependencies("not-a-solidworks-file.txt", noInterrupt: true));
-    }
-
-    [Fact]
-    public void AppDataPaths_ResolveRootedDirectories()
-    {
-        Assert.True(Path.IsPathRooted(AppDataPaths.Config));
-        Assert.True(Path.IsPathRooted(AppDataPaths.Data));
-        Assert.EndsWith(AppDataPaths.FolderName, AppDataPaths.Config, StringComparison.Ordinal);
-        Assert.EndsWith(AppDataPaths.FolderName, AppDataPaths.Data, StringComparison.Ordinal);
-    }
+	[Fact]
+	public void AppDataPaths_ResolveRootedDirectories()
+	{
+		Assert.True( Path.IsPathRooted( AppDataPaths.Config ) );
+		Assert.True( Path.IsPathRooted( AppDataPaths.Data ) );
+		Assert.EndsWith( AppDataPaths.FolderName, AppDataPaths.Config, StringComparison.Ordinal );
+		Assert.EndsWith( AppDataPaths.FolderName, AppDataPaths.Data, StringComparison.Ordinal );
+	}
 }

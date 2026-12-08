@@ -1,25 +1,12 @@
-using System.Linq;
-
 using HackPDM.Core.Graph;
-
-using Xunit;
 
 namespace HackPDM.Tests.Core;
 
 public class GraphFilterTests
 {
-	private static GraphNode Node( int id ) => new( id, $"f{id:D2}.sldprt", "sldprt", 1000, "", id * 10, false, false, $@"root\f{id:D2}.sldprt" );
+	private static GraphNode Node( int id ) => GraphTestKit.Node( id, name: $"f{id:D2}.sldprt" );
 
-	//            1 (root)
-	//         /  |   \
-	//        2   3    4
-	//       / \  |
-	//      5   6 7
-	//      |     |
-	//      8     9
-	//            |
-	//            10
-	// trunk from 1 is 1-3-7-9-10 (the tallest chain); 2 and 4 hang off it
+	// trunk from 1 is 1-3-7-9-10; branches 2->(5->8, 6) and 4 hang off root 1
 	private static DependencyGraph Tree() => new(
 		[ 1 ],
 		[ .. Enumerable.Range( 1, 10 ).Select( Node ) ],
@@ -48,45 +35,30 @@ public class GraphFilterTests
 
 	[Fact]
 	public void Breadth_KeepsFirstChildrenByName()
-	{
-		DependencyGraph r = GraphFilter.Limit( Tree(), GraphDirection.Children, new GraphLimits { MaxBreadth = 1 } );
-		// 1 -> 2 (first by name) -> 5 -> 8
-		Assert.Equal( [ 1, 2, 5, 8 ], Ids( r ) );
-	}
+		=> Assert.Equal( [ 1, 2, 5, 8 ], Ids( GraphFilter.Limit( Tree(), GraphDirection.Children, new GraphLimits { MaxBreadth = 1 } ) ) );
 
 	[Fact]
 	public void Breadth_HidesExtraLinksToFilesShownElsewhere()
 	{
-		// 1 -> 2, 1 -> 3, 2 -> 3: with breadth 1, 1 shows only 2, and 3 appears through 2
 		DependencyGraph g = new( [ 1 ], [ Node( 1 ), Node( 2 ), Node( 3 ) ], [ new( 1, 2 ), new( 1, 3 ), new( 2, 3 ) ], false );
 		DependencyGraph r = GraphFilter.Limit( g, GraphDirection.Children, new GraphLimits { MaxBreadth = 1 } );
 		Assert.Equal( [ 1, 2, 3 ], Ids( r ) );
 		Assert.DoesNotContain( new GraphEdge( 1, 3 ), r.Edges );
 	}
 
-	[Fact]
-	public void BranchLimitOne_TrunkWithNubs()
-	{
-		DependencyGraph r = GraphFilter.Limit( Tree(), GraphDirection.Children, new GraphLimits { MaxBranchDepth = 1 } );
-		// trunk 1-3-7-9-10, nubs 2 and 4 off the root; 2's own children are a second level and are cut
-		Assert.Equal( [ 1, 2, 3, 4, 7, 9, 10 ], Ids( r ) );
-	}
-
-	[Fact]
-	public void BranchLimitTwo_NubsGrowOneStep()
-	{
-		DependencyGraph r = GraphFilter.Limit( Tree(), GraphDirection.Children, new GraphLimits { MaxBranchDepth = 2 } );
-		Assert.Equal( [ 1, 2, 3, 4, 5, 6, 7, 9, 10 ], Ids( r ) );
-	}
+	[Theory]
+	[InlineData( 1, new[] { 1, 2, 3, 4, 7, 9, 10 } )]
+	[InlineData( 2, new[] { 1, 2, 3, 4, 5, 6, 7, 9, 10 } )]
+	public void BranchLimit_TrimsNonTrunkSubtrees( int maxBranchDepth, int[] expectedIds )
+		=> Assert.Equal(
+			expectedIds,
+			Ids( GraphFilter.Limit( Tree(), GraphDirection.Children, new GraphLimits { MaxBranchDepth = maxBranchDepth } ) ) );
 
 	[Fact]
 	public void Parents_WalksUpward()
-	{
-		// reverse the tree: 10 is used by 9, ... ; selecting 10 and walking parents
-		DependencyGraph g = Tree() with { Roots = [ 10 ] };
-		DependencyGraph r = GraphFilter.Limit( g, GraphDirection.Parents, new GraphLimits { MaxDepth = 2 } );
-		Assert.Equal( [ 7, 9, 10 ], Ids( r ) );
-	}
+		=> Assert.Equal(
+			[ 7, 9, 10 ],
+			Ids( GraphFilter.Limit( Tree() with { Roots = [ 10 ] }, GraphDirection.Parents, new GraphLimits { MaxDepth = 2 } ) ) );
 
 	[Fact]
 	public void PathsTo_KeepsOnlyChainsToTargets()
@@ -101,8 +73,7 @@ public class GraphFilterTests
 	{
 		DependencyGraph g = new( [ 1 ], [ Node( 1 ), Node( 2 ), Node( 3 ), Node( 4 ), Node( 5 ) ],
 			[ new( 1, 2 ), new( 1, 3 ), new( 2, 4 ), new( 3, 4 ), new( 1, 5 ) ], false );
-		DependencyGraph r = GraphFilter.PathsTo( g, GraphDirection.Children, [ 4 ] );
-		Assert.Equal( [ 1, 2, 3, 4 ], Ids( r ) );
+		Assert.Equal( [ 1, 2, 3, 4 ], Ids( GraphFilter.PathsTo( g, GraphDirection.Children, [ 4 ] ) ) );
 	}
 
 	[Fact]
@@ -115,16 +86,13 @@ public class GraphFilterTests
 	[Fact]
 	public void Both_LimitsEachSide()
 	{
-		// 0 uses 1 (root) which uses 2 which uses 3
 		DependencyGraph g = new( [ 1 ], [ Node( 0 ), Node( 1 ), Node( 2 ), Node( 3 ) ], [ new( 0, 1 ), new( 1, 2 ), new( 2, 3 ) ], false );
-		DependencyGraph r = GraphFilter.Limit( g, GraphDirection.Both, new GraphLimits { MaxDepth = 1 } );
-		Assert.Equal( [ 0, 1, 2 ], Ids( r ) );
+		Assert.Equal( [ 0, 1, 2 ], Ids( GraphFilter.Limit( g, GraphDirection.Both, new GraphLimits { MaxDepth = 1 } ) ) );
 	}
 
 	[Fact]
 	public void Both_SharedDescendantAndAncestorWithCycles_AppliesBothSidesIndependently()
 	{
-		// S7-18: 10 (root) has parent 1, child 20 -> 30, plus cycle 30 -> 10, and parent-side 1 <- 0
 		DependencyGraph g = new(
 			[ 10 ],
 			[ Node( 0 ), Node( 1 ), Node( 10 ), Node( 20 ), Node( 30 ) ],
@@ -133,8 +101,6 @@ public class GraphFilterTests
 		FilteredGraph limited = GraphFilter.Apply( g, GraphDirection.Both, new GraphLimits { MaxDepth = 1 } );
 		Assert.Equal( [ 1, 10, 20, 30 ], Ids( limited.Graph ) );
 		Assert.Equal( 1, limited.HiddenNodes );
-
-		DependencyGraph toLeaf = GraphFilter.PathsTo( g, GraphDirection.Both, [ 30 ] );
-		Assert.Equal( [ 10, 20, 30 ], Ids( toLeaf ) );
+		Assert.Equal( [ 10, 20, 30 ], Ids( GraphFilter.PathsTo( g, GraphDirection.Both, [ 30 ] ) ) );
 	}
 }

@@ -3,19 +3,13 @@ using System.Reflection;
 
 using HackPDM.Automation;
 
-using Xunit;
-
 namespace HackPDM.Tests.Automation;
 
 public sealed class ViewModelDiscoveryPolicyTests
 {
 	private sealed class FakeNotifyVm : INotifyPropertyChanged
 	{
-		public event PropertyChangedEventHandler? PropertyChanged
-		{
-			add { }
-			remove { }
-		}
+		public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 	}
 
 	private sealed class FakePageWithVm
@@ -27,7 +21,6 @@ public sealed class ViewModelDiscoveryPolicyTests
 	{
 		public string ViewModel => "not-a-vm";
 	}
-
 	private sealed class FakePlainElement;
 
 	private class ItemsControl;
@@ -70,7 +63,5 @@ public sealed class ViewModelDiscoveryPolicyTests
 	[InlineData( typeof( Grid ), false )]
 	[InlineData( typeof( Border ), false )]
 	public void ShouldSkipSubtreeByTypeHierarchy_PrunesHeavyControls_AndKeepsNavigationContainers( Type type, bool expectedSkip )
-	{
-		Assert.Equal( expectedSkip, ViewModelRules.ShouldSkipSubtreeByTypeHierarchy( type ) );
-	}
+		=> Assert.Equal( expectedSkip, ViewModelRules.ShouldSkipSubtreeByTypeHierarchy( type ) );
 }

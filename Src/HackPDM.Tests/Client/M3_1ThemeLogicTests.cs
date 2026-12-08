@@ -33,18 +33,20 @@ public sealed class M3_1ThemeLogicTests
 		Assert.Equal( 0xFF000000u, highContrast[ MaterialRoles.OnBackground ] );
 	}
 
-	[Fact]
-	public void NeedsRestart_PresetApplies_AndStyleNeedsRestart_ReflectCrossModeAndFormChanges()
+	[Theory]
+	[InlineData( PaletteName.Dark, true, false )]
+	[InlineData( PaletteName.NavyBlue, true, false )]
+	[InlineData( PaletteName.Light, true, true )]
+	[InlineData( PaletteName.Dark, false, true )]
+	public void NeedsRestart_AndPresetApplies_ReflectCrossModeChanges( PaletteName palette, bool startupDark, bool expectedRestart )
 	{
-		Assert.False( ThemeRules.NeedsRestart( PaletteName.Dark, startupDark: true ) );
-		Assert.True( ThemeRules.PresetApplies( PaletteName.Dark, startupDark: true ) );
-		Assert.False( ThemeRules.NeedsRestart( PaletteName.NavyBlue, startupDark: true ) );
-		Assert.True( ThemeRules.PresetApplies( PaletteName.NavyBlue, startupDark: true ) );
-		Assert.True( ThemeRules.NeedsRestart( PaletteName.Light, startupDark: true ) );
-		Assert.False( ThemeRules.PresetApplies( PaletteName.Light, startupDark: true ) );
-		Assert.True( ThemeRules.NeedsRestart( PaletteName.Dark, startupDark: false ) );
-		Assert.False( ThemeRules.PresetApplies( PaletteName.Dark, startupDark: false ) );
+		Assert.Equal( expectedRestart, ThemeRules.NeedsRestart( palette, startupDark ) );
+		Assert.Equal( !expectedRestart, ThemeRules.PresetApplies( palette, startupDark ) );
+	}
 
+	[Fact]
+	public void StyleNeedsRestart_ReflectsFormChanges()
+	{
 		Assert.False( ThemeRules.StyleNeedsRestart( FormName.Default, FormName.Default ) );
 		Assert.True( ThemeRules.StyleNeedsRestart( FormName.Fancy, FormName.Default ) );
 	}
@@ -52,39 +54,29 @@ public sealed class M3_1ThemeLogicTests
 	[Fact]
 	public void StartupPolarity_WhenSavedPolarityDiffersFromOsPolarity_AllowsEditingAndTracksTransitions()
 	{
-		// Windows Light OS (systemIsDark = false) with saved Dark/NavyBlue theme:
-		ThemeSettings savedDarkOnLightOs = new()
+		static void AssertLive( PaletteName palette, bool startupDark, bool expectedLive )
 		{
-			Mode = AppThemeMode.Dark,
-			Palette = PaletteName.NavyBlue,
-		};
-		bool startupDark = ThemeRules.ResolveStartupDark( savedDarkOnLightOs, systemIsDark: false );
+			Assert.Equal( !expectedLive, ThemeRules.NeedsRestart( palette, startupDark ) );
+			Assert.Equal( expectedLive, ThemeRules.PresetApplies( palette, startupDark ) );
+		}
+
+		// Windows Light OS with saved Dark/NavyBlue theme:
+		bool startupDark = ThemeRules.ResolveStartupDark(
+			new ThemeSettings { Mode = AppThemeMode.Dark, Palette = PaletteName.NavyBlue },
+			systemIsDark: false );
 		Assert.True( startupDark );
-		Assert.False( ThemeRules.NeedsRestart( PaletteName.NavyBlue, startupDark ) );
-		Assert.True( ThemeRules.PresetApplies( PaletteName.NavyBlue, startupDark ) );
+		AssertLive( PaletteName.NavyBlue, startupDark, expectedLive: true );
+		AssertLive( PaletteName.Dark, startupDark, expectedLive: true );
+		AssertLive( PaletteName.Light, startupDark, expectedLive: false );
+		AssertLive( PaletteName.Dark, startupDark, expectedLive: true );
 
-		// Same-polarity switch stays live and editable:
-		Assert.False( ThemeRules.NeedsRestart( PaletteName.Dark, startupDark ) );
-		Assert.True( ThemeRules.PresetApplies( PaletteName.Dark, startupDark ) );
-
-		// Cross-mode preview (Dark -> Light -> Dark) requires restart only while in opposite polarity:
-		Assert.True( ThemeRules.NeedsRestart( PaletteName.Light, startupDark ) );
-		Assert.False( ThemeRules.PresetApplies( PaletteName.Light, startupDark ) );
-		Assert.False( ThemeRules.NeedsRestart( PaletteName.Dark, startupDark ) );
-		Assert.True( ThemeRules.PresetApplies( PaletteName.Dark, startupDark ) );
-
-		// Windows Dark OS (systemIsDark = true) with saved Light theme:
-		ThemeSettings savedLightOnDarkOs = new()
-		{
-			Mode = AppThemeMode.Light,
-			Palette = PaletteName.Light,
-		};
-		bool startupLightIsDark = ThemeRules.ResolveStartupDark( savedLightOnDarkOs, systemIsDark: true );
+		// Windows Dark OS with saved Light theme:
+		bool startupLightIsDark = ThemeRules.ResolveStartupDark(
+			new ThemeSettings { Mode = AppThemeMode.Light, Palette = PaletteName.Light },
+			systemIsDark: true );
 		Assert.False( startupLightIsDark );
-		Assert.False( ThemeRules.NeedsRestart( PaletteName.Light, startupLightIsDark ) );
-		Assert.True( ThemeRules.PresetApplies( PaletteName.Light, startupLightIsDark ) );
-		Assert.True( ThemeRules.NeedsRestart( PaletteName.Dark, startupLightIsDark ) );
-		Assert.False( ThemeRules.PresetApplies( PaletteName.Dark, startupLightIsDark ) );
+		AssertLive( PaletteName.Light, startupLightIsDark, expectedLive: true );
+		AssertLive( PaletteName.Dark, startupLightIsDark, expectedLive: false );
 
 		// System-following settings track systemIsDark:
 		ThemeSettings followsSystem = new();
@@ -101,9 +93,7 @@ public sealed class M3_1ThemeLogicTests
 			Dark = new Dictionary<string, string> { [ "OldBorder" ] = "#FF123456" },
 		};
 
-		int dropped = ThemeRules.DropUnknownOverrides( settings );
-
-		Assert.Equal( 2, dropped );
+		Assert.Equal( 2, ThemeRules.DropUnknownOverrides( settings ) );
 		Assert.True( settings.Light.ContainsKey( MaterialRoles.Primary ) );
 		Assert.False( settings.Light.ContainsKey( "LegacyKey" ) );
 		Assert.Empty( settings.Dark );
