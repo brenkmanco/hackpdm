@@ -165,7 +165,10 @@ class TestPairwiseTier3(ClientE2ETestCase):
 
         with self.spawn_client(isolated_home=isolated) as (proc2, bridge2):
             main_after = next(w for w in bridge2.call("nav.current")["windows"] if w.get("isMain"))
-            self.assertLess(main_after["size"]["width"], 920, f"Persisted width not restored: {main_after}")
+            self.assertLess(
+                main_after["size"]["width"], 920,
+                f"Persisted width not restored: {main_after} (saved={win_cfg!r})",
+            )
             self.assertLess(main_after["size"]["height"], 590, f"Persisted height not restored: {main_after}")
 
             self.login_as("engineer", bridge=bridge2, proc=proc2)

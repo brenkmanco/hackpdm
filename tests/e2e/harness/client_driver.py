@@ -24,13 +24,17 @@ from uuid import uuid4
 
 from tests.e2e.harness.config import E2EConfig
 
+
 DEFAULT_KNOWN_WINDOW_TITLES = frozenset(
     {"HackPDM", "Profile Manager", "File Manager", "Dependency Graph", "Settings", "Configuration"}
 )
 
 
 def wait_until(
-    predicate: Callable[[], Any], timeout: float = 15.0, interval: float = 0.15, desc: str = "condition"
+    predicate: Callable[[], Any],
+    timeout: float = 15.0,
+    interval: float = 0.15,
+    desc: str = "condition",
 ) -> Any:
     """Poll ``predicate()`` until it returns a truthy value or raises TimeoutError."""
     deadline = time.monotonic() + timeout
@@ -43,8 +47,9 @@ def wait_until(
         except Exception as exc:
             last_exc = exc
         time.sleep(interval)
-    suffix = f"; last error: {last_exc}" if last_exc is not None else "."
-    raise TimeoutError(f"Timed out after {timeout:.1f}s waiting for {desc}{suffix}")
+    if last_exc is not None:
+        raise TimeoutError(f"Timed out after {timeout:.1f}s waiting for {desc}; last error: {last_exc}")
+    raise TimeoutError(f"Timed out after {timeout:.1f}s waiting for {desc}.")
 
 
 def _json_key(req_id: Any) -> str:
@@ -104,8 +109,11 @@ class AutomationBridgeClient:
     """Thread-safe NDJSON JSON-RPC 2.0 client over HackPDM's UDS Automation Bridge."""
 
     def __init__(
-        self, socket_path: str | Path, token: str,
-        client_name: str = "hackpdm-e2e", connect_timeout: float = 10.0,
+        self,
+        socket_path: str | Path,
+        token: str,
+        client_name: str = "hackpdm-e2e",
+        connect_timeout: float = 10.0,
     ) -> None:
         self.socket_path = str(socket_path)
         self.token = token
@@ -129,7 +137,9 @@ class AutomationBridgeClient:
         self._closed = False
         self._reader_error: BaseException | None = None
 
-        self._reader_thread = threading.Thread(target=self._reader_loop, name="AutomationBridgeReader", daemon=True)
+        self._reader_thread = threading.Thread(
+            target=self._reader_loop, name="AutomationBridgeReader", daemon=True
+        )
         self._reader_thread.start()
 
     def __enter__(self) -> "AutomationBridgeClient":
@@ -162,7 +172,9 @@ class AutomationBridgeClient:
         except BaseException as exc:
             self._reader_error = exc
         finally:
-            self._fail_pending(self._reader_error or ConnectionResetError("Automation bridge connection closed"))
+            self._fail_pending(
+                self._reader_error or ConnectionResetError("Automation bridge connection closed")
+            )
 
     def _dispatch_line(self, line: str) -> None:
         try:
@@ -171,6 +183,7 @@ class AutomationBridgeClient:
             return
         if not isinstance(msg, dict):
             return
+
         if msg.get("method") == "event" and "id" not in msg:
             params = msg.get("params")
             event_obj = params if isinstance(params, dict) else {"payload": params}
@@ -178,6 +191,7 @@ class AutomationBridgeClient:
                 self._events.append(event_obj)
                 self._event_cond.notify_all()
             return
+
         if "id" not in msg:
             return
         if msg["id"] is not None:
@@ -224,8 +238,12 @@ class AutomationBridgeClient:
         return fut
 
     def _wait_cond(
-        self, cond: threading.Condition, pop_fn: Callable[[], dict[str, Any] | None],
-        timeout: float, timeout_msg: str, closed_msg: str,
+        self,
+        cond: threading.Condition,
+        pop_fn: Callable[[], dict[str, Any] | None],
+        timeout: float,
+        timeout_msg: str,
+        closed_msg: str,
     ) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
         with cond:
@@ -259,6 +277,12 @@ class AutomationBridgeClient:
         if params is not None:
             payload["params"] = params
         return actual_id, _json_key(actual_id), json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+    def _request_async(
+        self, method: str, params: dict[str, Any] | None = None, req_id: int | str | None = None
+    ) -> tuple[int | str, Future[dict[str, Any]]]:
+        actual_id, key, raw = self._build_request(method, params, req_id)
+        return actual_id, self._register_and_send(key, raw)
 
     def _send_and_wait(self, key: str, raw_bytes: bytes, timeout: float) -> dict[str, Any]:
         fut = self._register_and_send(key, raw_bytes)
@@ -305,10 +329,15 @@ class AutomationBridgeClient:
         return list(self._request("commands.list", params or None, timeout=timeout).get("commands", []))
 
     def call(
-        self, method: str, params: dict[str, Any] | None = None,
-        timeout: float = 15.0, raise_on_failure: bool = True,
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout: float = 15.0,
+        raise_on_failure: bool = True,
     ) -> Any:
-        result = self._request("commands.invoke", self._invoke_params(method, params, timeout), timeout=timeout + 5.0)
+        result = self._request(
+            "commands.invoke", self._invoke_params(method, params, timeout), timeout=timeout + 5.0
+        )
         if not isinstance(result, dict):
             raise AutomationProtocolError(None, f"Invalid commands.invoke result: {result!r}")
         if not result.get("ok"):
@@ -321,21 +350,26 @@ class AutomationBridgeClient:
         return result.get("value") if raise_on_failure else result
 
     def call_async(
-        self, method: str, params: dict[str, Any] | None = None,
-        timeout: float = 30.0, req_id: int | str | None = None,
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout: float = 30.0,
+        req_id: int | str | None = None,
     ) -> tuple[int | str, Future[dict[str, Any]]]:
         """Dispatch commands.invoke asynchronously and return (req_id, Future)."""
-        actual_id, key, raw = self._build_request(
-            "commands.invoke", self._invoke_params(method, params, timeout), req_id
+        actual_id, raw_fut = self._request_async(
+            "commands.invoke", self._invoke_params(method, params, timeout), req_id=req_id
         )
-        raw_fut = self._register_and_send(key, raw)
         out_fut: Future[dict[str, Any]] = Future()
 
         def _unwrap(done_fut: Future[dict[str, Any]]) -> None:
             try:
                 msg = done_fut.result()
                 err = self._protocol_error(msg)
-                out_fut.set_exception(err) if err is not None else out_fut.set_result(msg.get("result") or {})
+                if err is not None:
+                    out_fut.set_exception(err)
+                else:
+                    out_fut.set_result(msg.get("result") or {})
             except BaseException as exc:
                 if not out_fut.done():
                     out_fut.set_exception(exc)
@@ -349,16 +383,26 @@ class AutomationBridgeClient:
     def vm_set(self, vm: str, prop: str, value: Any, timeout: float = 15.0) -> Any:
         return self.call("vm.set", {"vm": vm, "property": prop, "value": value}, timeout=timeout)
 
-    def vm_call(self, vm: str, method: str, args: list[Any] | None = None, timeout: float = 15.0) -> Any:
+    def vm_call(
+        self, vm: str, method: str, args: list[Any] | None = None, timeout: float = 15.0
+    ) -> Any:
         payload: dict[str, Any] = {"vm": vm, "method": method, **({"args": args} if args is not None else {})}
         return self.call("vm.call", payload, timeout=timeout)
 
     def vm_invoke(
-        self, vm: str, command: str, *, wait: bool = True, parameter: Any = None,
-        dialogs: str | None = None, timeout: float = 15.0,
+        self,
+        vm: str,
+        command: str,
+        *,
+        wait: bool = True,
+        parameter: Any = None,
+        dialogs: str | None = None,
+        timeout: float = 15.0,
     ) -> Any:
         payload: dict[str, Any] = {
-            "vm": vm, "command": command, "wait": wait,
+            "vm": vm,
+            "command": command,
+            "wait": wait,
             **({"parameter": parameter} if parameter is not None else {}),
             **({"dialogs": dialogs} if dialogs is not None else {}),
         }
@@ -368,7 +412,8 @@ class AutomationBridgeClient:
         required = set(vm_keys)
         wait_until(
             lambda: required.issubset({v.get("key") for v in self.call("vm.list")}),
-            timeout=timeout, desc=desc or f"{', '.join(sorted(required))} active",
+            timeout=timeout,
+            desc=desc or f"{', '.join(sorted(required))} active",
         )
 
     def wait_vm(self, vm_key: str, timeout: float = 10.0, desc: str | None = None) -> None:
@@ -384,19 +429,23 @@ class AutomationBridgeClient:
         if isinstance(events, (list, tuple)):
             if len(events) > 1:
                 raise ValueError(
-                    f"AutomationBridgeServer only supports a single kindPrefix filter; got {len(events)}: {events!r}"
+                    "AutomationBridgeServer only supports a single kindPrefix filter; "
+                    f"got {len(events)} prefixes: {events!r}"
                 )
             events = events[0] if events else None
         if events is not None and not isinstance(events, str):
             raise ValueError(
-                f"Unsupported events filter type {type(events).__name__!r}; expected str, 1-item list/tuple, or None."
+                f"Unsupported events filter type {type(events).__name__!r}; "
+                "expected str, single-element list/tuple, or None."
             )
         return self._request("events.subscribe", {"kindPrefix": events} if events else None, timeout=timeout)
 
     def unsubscribe(self, timeout: float = 5.0) -> dict[str, Any]:
         return self._request("events.unsubscribe", None, timeout=timeout)
 
-    def wait_event(self, predicate: Callable[[dict[str, Any]], bool], timeout: float = 10.0) -> dict[str, Any]:
+    def wait_event(
+        self, predicate: Callable[[dict[str, Any]], bool], timeout: float = 10.0
+    ) -> dict[str, Any]:
         def _pop() -> dict[str, Any] | None:
             for idx, ev in enumerate(self._events):
                 if predicate(ev):
@@ -405,7 +454,9 @@ class AutomationBridgeClient:
             return None
 
         return self._wait_cond(
-            self._event_cond, _pop, timeout,
+            self._event_cond,
+            _pop,
+            timeout,
             f"Timed out after {timeout}s waiting for automation event.",
             "AutomationBridgeClient closed while waiting for event.",
         )
@@ -424,20 +475,27 @@ class AutomationBridgeClient:
         if not expect_response:
             self._send_line(raw_bytes)
             return None
+
         if req_id is not None:
             return self._send_and_wait(_json_key(req_id), raw_bytes, timeout)
+
         with self._null_cond:
             self._null_responses.clear()
         self._send_line(raw_bytes)
         return self._wait_cond(
-            self._null_cond, lambda: self._null_responses.popleft() if self._null_responses else None, timeout,
+            self._null_cond,
+            lambda: self._null_responses.popleft() if self._null_responses else None,
+            timeout,
             f"Timed out waiting for null-id response after {timeout}s.",
             "Connection closed waiting for raw response.",
         )
 
     def measure_ui_responsiveness(
-        self, during_coro_or_fn: Callable[[], Any] | Any, probe_interval_s: float = 0.05,
-        probe_method: str = "nav.current", stall_threshold_ms: float = 250.0,
+        self,
+        during_coro_or_fn: Callable[[], Any] | Any,
+        probe_interval_s: float = 0.05,
+        probe_method: str = "nav.current",
+        stall_threshold_ms: float = 250.0,
     ) -> tuple[Any, ResponsivenessMetrics]:
         """Run a workload while probing UI thread / bridge latency continuously."""
         stop_flag = threading.Event()
@@ -478,10 +536,15 @@ class AutomationBridgeClient:
             return result, ResponsivenessMetrics(0, 0.0, 0.0, 0.0, 0.0, error_count, 0, [])
         sorted_lat = sorted(latencies)
         p95_idx = min(len(sorted_lat) - 1, max(0, int(round(0.95 * (len(sorted_lat) - 1)))))
-        stalled = sum(1 for ms in latencies if ms > stall_threshold_ms)
         return result, ResponsivenessMetrics(
-            len(latencies), max(latencies), sorted_lat[p95_idx],
-            statistics.fmean(latencies), min(latencies), error_count, stalled, latencies,
+            probe_count=len(latencies),
+            max_latency_ms=max(latencies),
+            p95_latency_ms=sorted_lat[p95_idx],
+            mean_latency_ms=statistics.fmean(latencies),
+            min_latency_ms=min(latencies),
+            error_count=error_count,
+            stalled_probes=sum(1 for ms in latencies if ms > stall_threshold_ms),
+            latencies_ms=latencies,
         )
 
     def close(self) -> None:
@@ -497,21 +560,31 @@ class AutomationBridgeClient:
 
 
 def check_display_available(config: E2EConfig) -> tuple[str, str | None]:
-    """Determine how the Desktop client should acquire an X11 display."""
+    """Determine how the Desktop client should acquire an X11 display.
+
+    Returns ``("xvfb", None)`` or ``("x11", display_str)``.
+    Raises ``HeadlessDisplayUnavailableError`` when neither xvfb-run nor a reachable DISPLAY exists.
+    """
     xvfb_bin = shutil.which("xvfb-run")
     if xvfb_bin and (config.prefer_xvfb or not config.display):
         return ("xvfb", None)
+
     if config.display:
         xdpy = shutil.which("xdpyinfo")
         if xdpy is not None:
             probe = subprocess.run(
-                [xdpy, "-display", config.display], env={**os.environ, "DISPLAY": config.display},
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0, check=False,
+                [xdpy, "-display", config.display],
+                env={**os.environ, "DISPLAY": config.display},
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+                check=False,
             )
             if probe.returncode == 0:
                 return ("x11", config.display)
         elif Path(f"/tmp/.X11-unix/X{config.display.lstrip(':').split('.')[0]}").exists():
             return ("x11", config.display)
+
     if xvfb_bin:
         return ("xvfb", None)
     raise HeadlessDisplayUnavailableError(
@@ -524,7 +597,9 @@ def ensure_client_built(config: E2EConfig) -> Path:
     target_bin = config.resolved_client_bin
     if config.skip_client_build:
         if not target_bin.is_file():
-            raise FileNotFoundError(f"skip_client_build=True but client binary was not found at {target_bin}")
+            raise FileNotFoundError(
+                f"skip_client_build=True but client binary was not found at {target_bin}"
+            )
         return target_bin
     if config.client_bin is not None and target_bin.is_file():
         return target_bin
@@ -536,7 +611,8 @@ def ensure_client_built(config: E2EConfig) -> Path:
         "-f", "net10.0-desktop", "-p:Platform=x64", "-c", "Debug", "-nologo",
     ]
     proc = subprocess.run(
-        cmd, cwd=str(config.repo_root),
+        cmd,
+        cwd=str(config.repo_root),
         env={**os.environ, "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"},
         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300.0, check=False,
     )
@@ -551,8 +627,13 @@ class DesktopClientProcess:
     """Isolated lifecycle wrapper around the HackPDM net10.0-desktop process."""
 
     def __init__(
-        self, config: E2EConfig, isolated_home: Path | None = None, no_destructive: bool = False,
-        read_only: bool = False, deny: str | None = None, extra_env: Mapping[str, str] | None = None,
+        self,
+        config: E2EConfig,
+        isolated_home: Path | None = None,
+        no_destructive: bool = False,
+        read_only: bool = False,
+        deny: str | None = None,
+        extra_env: Mapping[str, str] | None = None,
     ) -> None:
         self.config = config
         self.run_tag = uuid4().hex[:8]
@@ -608,20 +689,21 @@ class DesktopClientProcess:
             "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
             "DOTNET_NOLOGO": "1",
         }
+        # Linux AF_UNIX sun_path has a 108-byte ceiling; keep CoreFxPipe_<pipe> safely under 104 bytes.
         pipe_filename = f"CoreFxPipe_{self.pipe_name}"
         if len(str(self.tmp_dir / pipe_filename)) < 104:
             env["TMPDIR"] = str(self.tmp_dir)
         elif env.get("TMPDIR") and len(str(Path(env["TMPDIR"]) / pipe_filename)) >= 104:
             env["TMPDIR"] = "/tmp"
 
-        for flag, key, val in (
-            (self.no_destructive, "HACKPDM_AUTOMATION_NO_DESTRUCTIVE", "1"),
-            (self.read_only, "HACKPDM_AUTOMATION_READONLY", "1"),
-            (bool(self.deny), "HACKPDM_AUTOMATION_DENY", self.deny or ""),
-            (display_mode == "x11" and bool(display_value), "DISPLAY", display_value or ""),
-        ):
-            if flag:
-                env[key] = val
+        if self.no_destructive:
+            env["HACKPDM_AUTOMATION_NO_DESTRUCTIVE"] = "1"
+        if self.read_only:
+            env["HACKPDM_AUTOMATION_READONLY"] = "1"
+        if self.deny:
+            env["HACKPDM_AUTOMATION_DENY"] = self.deny
+        if display_mode == "x11" and display_value:
+            env["DISPLAY"] = display_value
         env.update(self.extra_env)
         return env
 
@@ -634,13 +716,18 @@ class DesktopClientProcess:
         env = self._build_env(display_mode, display_value)
         cmd = (
             ["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24", "dotnet", str(client_bin)]
-            if display_mode == "xvfb" else ["dotnet", str(client_bin)]
+            if display_mode == "xvfb"
+            else ["dotnet", str(client_bin)]
         )
         self._pre_existing_window_ids = {win_id for win_id, _, _ in self._list_wmctrl_windows()}
         self._log_file = open(self.log_path, "wb")
         self._proc = subprocess.Popen(
-            cmd, cwd=str(self.config.repo_root), env=env,
-            stdout=self._log_file, stderr=subprocess.STDOUT, start_new_session=True,
+            cmd,
+            cwd=str(self.config.repo_root),
+            env=env,
+            stdout=self._log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
         if not self._atexit_registered:
             atexit.register(self._atexit_stop)
@@ -701,7 +788,9 @@ class DesktopClientProcess:
         if binary is None:
             return None
         env = {**os.environ, "DISPLAY": self.config.display} if self.config.display else dict(os.environ)
-        return subprocess.run([binary, *args], env=env, text=True, capture_output=True, timeout=timeout, check=False)
+        return subprocess.run(
+            [binary, *args], env=env, text=True, capture_output=True, timeout=timeout, check=False
+        )
 
     def _list_wmctrl_windows(self, timeout: float = 3.0) -> list[tuple[str, int, str]]:
         probe = self._run_x11_tool("wmctrl", ["-lp"], timeout=timeout)
@@ -717,7 +806,12 @@ class DesktopClientProcess:
         return windows
 
     def _matching_x11_windows(
-        self, title_prefixes: Iterable[str], *, app_pid: int | None, match_pid_any_title: bool, timeout: float
+        self,
+        title_prefixes: Iterable[str],
+        *,
+        app_pid: int | None,
+        match_pid_any_title: bool,
+        timeout: float,
     ) -> list[str]:
         prefixes = tuple(title_prefixes)
         matched: list[str] = []
@@ -733,7 +827,9 @@ class DesktopClientProcess:
         """Return X11 window id (hex string) owned by this process matching ``title_prefix``."""
         pid = (self._discovery_info or {}).get("pid")
         app_pid = pid if isinstance(pid, int) else (self._proc.pid if self._proc is not None else None)
-        hits = self._matching_x11_windows((title_prefix,), app_pid=app_pid, match_pid_any_title=False, timeout=5.0)
+        hits = self._matching_x11_windows(
+            (title_prefix,), app_pid=app_pid, match_pid_any_title=False, timeout=5.0
+        )
         return hits[0] if hits else None
 
     def resize_x11_window(self, win_id: str, width: int, height: int) -> bool:
@@ -752,7 +848,9 @@ class DesktopClientProcess:
             return False
         matched = self._matching_x11_windows(
             set(known_titles or ()) | DEFAULT_KNOWN_WINDOW_TITLES,
-            app_pid=app_pid, match_pid_any_title=True, timeout=3.0,
+            app_pid=app_pid,
+            match_pid_any_title=True,
+            timeout=3.0,
         )
         closed_any = False
         for win_id in matched:
@@ -828,7 +926,10 @@ class DesktopClientProcess:
                     sock_path.unlink()
 
         return ShutdownMetrics(
-            exit_code=exit_code, elapsed_ms=elapsed_ms,
+            exit_code=exit_code,
+            elapsed_ms=elapsed_ms,
             clean_exit=(not timed_out) and (exit_code in (0, -signal.SIGTERM)),
-            discovery_cleaned=discovery_cleaned, timed_out=timed_out, stderr_tail=self._read_log_tail(30),
+            discovery_cleaned=discovery_cleaned,
+            timed_out=timed_out,
+            stderr_tail=self._read_log_tail(30),
         )

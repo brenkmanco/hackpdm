@@ -135,7 +135,7 @@ class TestPdmWorkflowsF10(SharedClientTestCase):
         try:
             self.login_as("pdm_admin")
             self.assertIs(self.bridge.call("pdm.is_admin").get("isAdmin"), True)
-            res = self.admin_purge_and_verify(eid, (("hp.entry", eid), ("hp.version", vid)))
+            res = self.admin_purge_and_verify(eid, (("hp.entry", eid), ("hp.version", vid)), login=False)
             self.assertIs((res.get("outcome") or {}).get("completedWithoutErrors"), True)
         finally:
             self.login_as("engineer")

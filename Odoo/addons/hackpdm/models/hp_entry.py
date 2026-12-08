@@ -201,7 +201,7 @@ class hp_entry(models.Model):
                 eff_type = vals["type_id"] if "type_id" in vals else rec.type_id.id
                 self._check_restricted_type(eff_name, eff_type)
         if "is_checked_out" in vals and not vals["is_checked_out"]:
-            vals = {**vals, **hp_guard.CLEAR_CHECKOUT_VALS}
+            vals = {**vals, **hp_guard.clear_checkout_vals()}
         return super().write(vals)
 
     @staticmethod
@@ -233,7 +233,7 @@ class hp_entry(models.Model):
     def _inverse_is_checked_out(self):
         for rec in self:
             if not rec.is_checked_out and rec.latest_version_id:
-                rec.latest_version_id.write(hp_guard.CLEAR_CHECKOUT_VALS)
+                rec.latest_version_id.write(hp_guard.clear_checkout_vals())
 
     def _search_is_checked_out(self, operator, value):
         if operator not in ("=", "!="):

@@ -175,7 +175,7 @@ class hp_version(models.Model):
             if rec.entry_id:
                 held = rec.entry_id.version_ids.filtered(lambda v: v.checkout_user and v != rec)
                 if held:
-                    held.sudo().write(hp_guard.CLEAR_CHECKOUT_VALS)
+                    held.sudo().write(hp_guard.clear_checkout_vals())
 
     def _check_entry_accepts_version(self, entry_id, check_user_rules=True):
         """Require an existing active entry; enforce non-deleted and checkout rules for non-admins."""

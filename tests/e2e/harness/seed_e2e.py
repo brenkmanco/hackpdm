@@ -11,8 +11,12 @@ import zlib
 
 from tests.e2e.harness.odoo_rpc import AuthenticatedSession, OdooJsonRpcClient, b64_encode
 
+
 SETTINGS_VALUE_FIELDS: dict[str, str] = {
-    "bool": "bool_value", "int": "int_value", "char": "char_value", "float": "float_value",
+    "bool": "bool_value",
+    "int": "int_value",
+    "char": "char_value",
+    "float": "float_value",
 }
 _SETTINGS_READ_FIELDS = ["id", "name", "type", *SETTINGS_VALUE_FIELDS.values()]
 
@@ -36,8 +40,12 @@ TINY_PNG_B64 = b64_encode(TINY_PNG_BYTES)
 
 
 def _create_version(
-    sess: AuthenticatedSession, entry_id: int, dir_id: int, content: bytes,
-    preview_b64: str | None = None, child_version_ids: list[int] | None = None,
+    sess: AuthenticatedSession,
+    entry_id: int,
+    dir_id: int,
+    content: bytes,
+    preview_b64: str | None = None,
+    child_version_ids: list[int] | None = None,
 ) -> int:
     vals: dict[str, Any] = {"entry_id": entry_id, "dir_id": dir_id, "file_contents": b64_encode(content)}
     if preview_b64 is not None:
@@ -48,12 +56,17 @@ def _create_version(
 
 
 def create_entry_with_version(
-    sess: AuthenticatedSession, dir_id: int, name: str, type_id: int,
-    content: bytes = b"hackpdm e2e payload\n", preview_b64: str | None = None,
+    sess: AuthenticatedSession,
+    dir_id: int,
+    name: str,
+    type_id: int,
+    content: bytes = b"hackpdm e2e payload\n",
+    preview_b64: str | None = None,
     child_version_ids: list[int] | None = None,
 ) -> tuple[int, int]:
     entry_id = int(sess.create("hp.entry", {"name": name, "dir_id": dir_id, "type_id": type_id}))
-    return entry_id, _create_version(sess, entry_id, dir_id, content, preview_b64, child_version_ids)
+    ver_id = _create_version(sess, entry_id, dir_id, content, preview_b64, child_version_ids)
+    return entry_id, ver_id
 
 
 def safe_permanent_delete(admin_sess: AuthenticatedSession, entry_ids: Iterable[int]) -> None:
@@ -73,7 +86,11 @@ def safe_unlink(admin_sess: AuthenticatedSession, model: str, rec_ids: Iterable[
 
 
 def ensure_hp_setting(
-    admin_sess: AuthenticatedSession, name: str, setting_type: str, value: Any, field_name: str | None = None
+    admin_sess: AuthenticatedSession,
+    name: str,
+    setting_type: str,
+    value: Any,
+    field_name: str | None = None,
 ) -> None:
     val_field = field_name or SETTINGS_VALUE_FIELDS[setting_type]
     ids = admin_sess.search("hp.settings", [("name", "=", name)], limit=1)
@@ -83,12 +100,16 @@ def ensure_hp_setting(
         admin_sess.create("hp.settings", {"name": name, "type": setting_type, val_field: value})
 
 
-def snapshot_hp_settings(admin_sess: AuthenticatedSession, names: Iterable[str]) -> dict[str, dict[str, Any]]:
+def snapshot_hp_settings(
+    admin_sess: AuthenticatedSession, names: Iterable[str]
+) -> dict[str, dict[str, Any]]:
     rows = admin_sess.search_read("hp.settings", [("name", "in", list(names))], fields=_SETTINGS_READ_FIELDS)
     return {row["name"]: row for row in rows}
 
 
-def restore_hp_settings(admin_sess: AuthenticatedSession, originals: dict[str, dict[str, Any]]) -> None:
+def restore_hp_settings(
+    admin_sess: AuthenticatedSession, originals: dict[str, dict[str, Any]]
+) -> None:
     for row in originals.values():
         stype = row.get("type") or ""
         field_name = SETTINGS_VALUE_FIELDS.get(stype)
@@ -103,9 +124,14 @@ def restore_hp_settings(admin_sess: AuthenticatedSession, originals: dict[str, d
 
 @contextmanager
 def temporary_hp_settings(
-    admin_sess: AuthenticatedSession, overrides: dict[str, tuple[str, str, Any]]
+    admin_sess: AuthenticatedSession,
+    overrides: dict[str, tuple[str, str, Any]],
 ) -> Iterator[None]:
-    """Temporarily update or create hp.settings keys and restore exact prior state on exit."""
+    """Temporarily update or create hp.settings keys and restore exact prior state on exit.
+
+    ``overrides`` maps ``setting_name -> (setting_type, field_name, new_value)``,
+    e.g. ``{"client_version": ("char", "char_value", ">=99.0.0")}``.
+    """
     by_name = snapshot_hp_settings(admin_sess, overrides.keys())
     created_ids: list[int] = []
     try:
@@ -165,10 +191,15 @@ class SeededVault:
 
 
 def _ensure_record(
-    rpc: AuthenticatedSession, model: str, domain: list[Any],
-    values: dict[str, Any], context: dict[str, Any] | None = None,
+    rpc: AuthenticatedSession,
+    model: str,
+    domain: list[Any],
+    values: dict[str, Any],
+    context: dict[str, Any] | None = None,
 ) -> int:
-    kwargs: dict[str, Any] = {"limit": 1, **({"context": context} if context else {})}
+    kwargs: dict[str, Any] = {"limit": 1}
+    if context:
+        kwargs["context"] = context
     found = rpc.search(model, domain, **kwargs)
     return int(found[0]) if found else int(rpc.create(model, values, context=context))
 
@@ -183,16 +214,24 @@ def _ensure_user(
         uid = int(found[0])
         rpc_admin.write("res.users", uid, {**common, "active": True}, context=ctx)
     else:
-        uid = int(rpc_admin.create("res.users", {**common, "login": login, "email": f"{login}@e2e.local"}, context=ctx))
+        uid = int(
+            rpc_admin.create("res.users", {**common, "login": login, "email": f"{login}@e2e.local"}, context=ctx)
+        )
     return SeededUser(uid=uid, login=login, password=password, name=name, role=role)
 
 
 def _ensure_entry_and_version(
-    rpc_admin: AuthenticatedSession, name: str, dir_id: int, type_id: int,
-    content: bytes, child_version_ids: list[int] | None = None,
+    rpc_admin: AuthenticatedSession,
+    name: str,
+    dir_id: int,
+    type_id: int,
+    content: bytes,
+    child_version_ids: list[int] | None = None,
 ) -> tuple[int, int]:
     entry_id = _ensure_record(
-        rpc_admin, "hp.entry", [("name", "=", name), ("dir_id", "=", dir_id)],
+        rpc_admin,
+        "hp.entry",
+        [("name", "=", name), ("dir_id", "=", dir_id)],
         {"name": name, "dir_id": dir_id, "type_id": type_id},
     )
     found_versions = rpc_admin.search("hp.version", [("entry_id", "=", entry_id)], limit=1, order="id desc")
@@ -214,13 +253,19 @@ def _ensure_checked_out(
 
 
 def approve_release_review(
-    sess: AuthenticatedSession, version_id: int, reviewer_uid: int,
-    note: str = "approved", release_note: str = "E2E release review", **extra: Any,
+    sess: AuthenticatedSession,
+    version_id: int,
+    reviewer_uid: int,
+    note: str = "approved",
+    release_note: str = "E2E release review",
+    **extra: Any,
 ) -> tuple[int, int]:
     """Create an hp.release.review and approve it, returning (review_id, release_id)."""
     vals = {
-        "review_release_version_id": version_id, "review_user_id": reviewer_uid,
-        "release_note": release_note, **extra,
+        "review_release_version_id": version_id,
+        "review_user_id": reviewer_uid,
+        "release_note": release_note,
+        **extra,
     }
     review_id = int(sess.create("hp.release.review", vals))
     decision = sess.execute_kw("hp.release.review", "reviewer_decision", [review_id, True, note])
@@ -228,11 +273,15 @@ def approve_release_review(
 
 
 def _ensure_approved_release(
-    rpc_admin: AuthenticatedSession, version_id: int, reviewer_uid: int
+    rpc_admin: AuthenticatedSession,
+    version_id: int,
+    reviewer_uid: int,
 ) -> tuple[int, int]:
     existing = rpc_admin.search_read(
-        "hp.release.review", [("review_release_version_id", "=", version_id)],
-        fields=["id", "reviewed", "release_id"], limit=1,
+        "hp.release.review",
+        [("review_release_version_id", "=", version_id)],
+        fields=["id", "reviewed", "release_id"],
+        limit=1,
     )
     if existing:
         review_id = int(existing[0]["id"])
@@ -250,17 +299,21 @@ def _ensure_approved_release(
 
 def seed_vault(rpc_admin: AuthenticatedSession) -> SeededVault:
     """Idempotently seed the E2E vault, RBAC users, lookups, files, release, and DAG."""
+    # 1. Create root hp.directory FIRST so id=1 (client OdooLookupCache expects id=1).
     root_dir_id = _ensure_record(
         rpc_admin, "hp.directory", [("name", "=", "root"), ("parent_id", "=", False)], {"name": "root"}
     )
     if root_dir_id != 1:
         raise RuntimeError(f"Root hp.directory must have id=1 on a fresh E2E DB, got id={root_dir_id}.")
 
+    # 2. Look up RBAC group IDs and ensure 4 RBAC roles (+ second engineer for checkout isolation).
     groups = {
         key: int(rpc_admin.lookup_xml_id(mod, xml_name))
         for key, mod, xml_name in (
-            ("viewer", "hackpdm", "group_pdm_viewer"), ("engineer", "hackpdm", "group_pdm_user"),
-            ("pdm_admin", "hackpdm", "group_pdm_admin"), ("sys_admin", "base", "group_system"),
+            ("viewer", "hackpdm", "group_pdm_viewer"),
+            ("engineer", "hackpdm", "group_pdm_user"),
+            ("pdm_admin", "hackpdm", "group_pdm_admin"),
+            ("sys_admin", "base", "group_system"),
         )
     }
     users = {
@@ -273,10 +326,13 @@ def seed_vault(rpc_admin: AuthenticatedSession) -> SeededVault:
             ("sys_admin", "e2e_sys_admin", "E2eSysAdmin!2026", "E2E Sys Admin", "sys_admin"),
         )
     }
+
+    # Verify viewer did NOT inherit group_pdm_user from base.default_user.
     viewer_groups = set(rpc_admin.read_one("res.users", users["viewer"].uid, ["groups_id"]).get("groups_id") or [])
     if groups["engineer"] in viewer_groups or groups["pdm_admin"] in viewer_groups:
         raise RuntimeError(f"e2e_viewer leaked elevated PDM groups: groups_id={sorted(viewer_groups)}")
 
+    # 3. Ensure workstation node, categories, types, properties, and name filters.
     sample_node_id = _ensure_record(rpc_admin, "hp.node", [("name", "=", "e2e-seed-node")], {"name": "e2e-seed-node"})
     sample_categories = {
         name: _ensure_record(
@@ -284,7 +340,8 @@ def seed_vault(rpc_admin: AuthenticatedSession) -> SeededVault:
             {"name": name, "cat_description": desc, "track_version": True, "track_depends": track_deps},
         )
         for name, desc, track_deps in (
-            ("CAD", "CAD parts, assemblies, and drawings", True), ("Docs", "Engineering documents", False),
+            ("CAD", "CAD parts, assemblies, and drawings", True),
+            ("Docs", "Engineering documents", False),
         )
     }
     sample_types = {
@@ -293,8 +350,10 @@ def seed_vault(rpc_admin: AuthenticatedSession) -> SeededVault:
             {"file_ext": ext, "description": desc, "cat_id": sample_categories[cat_name]},
         )
         for ext, desc, cat_name in (
-            ("txt", "Text file", "Docs"), ("sldprt", "SolidWorks part", "CAD"),
-            ("sldasm", "SolidWorks assembly", "CAD"), ("slddrw", "SolidWorks drawing", "CAD"),
+            ("txt", "Text file", "Docs"),
+            ("sldprt", "SolidWorks part", "CAD"),
+            ("sldasm", "SolidWorks assembly", "CAD"),
+            ("slddrw", "SolidWorks drawing", "CAD"),
         )
     }
     sample_properties: dict[str, int] = {}
@@ -316,8 +375,11 @@ def seed_vault(rpc_admin: AuthenticatedSession) -> SeededVault:
         )
     }
 
+    # 4. Ensure directory tree.
     def _ensure_dir(name: str, parent_id: int, deleted: bool = False) -> int:
-        vals: dict[str, Any] = {"name": name, "parent_id": parent_id, **({"deleted": True} if deleted else {})}
+        vals: dict[str, Any] = {"name": name, "parent_id": parent_id}
+        if deleted:
+            vals["deleted"] = True
         return _ensure_record(rpc_admin, "hp.directory", [("name", "=", name), ("parent_id", "=", parent_id)], vals)
 
     projects_dir_id = _ensure_dir("Projects", root_dir_id)
@@ -327,6 +389,7 @@ def seed_vault(rpc_admin: AuthenticatedSession) -> SeededVault:
     deleted_dir_id = _ensure_dir("ArchiveDeleted", root_dir_id, deleted=True)
     rpc_admin.write("hp.directory", deleted_dir_id, {"deleted": True})
 
+    # 5. Ensure sample text entries, checkouts, deleted entry, and approved release.
     sample_entries: dict[str, int] = {}
     sample_versions: dict[str, int] = {}
     for key, fname, body in (
@@ -341,12 +404,15 @@ def seed_vault(rpc_admin: AuthenticatedSession) -> SeededVault:
         )
 
     for key, role in (("checked_out_by_engineer", "engineer"), ("locked_by_other", "engineer2")):
-        _ensure_checked_out(rpc_admin, sample_entries[key], sample_versions[key], users[role], sample_node_id)
+        _ensure_checked_out(
+            rpc_admin, sample_entries[key], sample_versions[key], users[role], sample_node_id
+        )
     rpc_admin.write("hp.entry", sample_entries["deleted"], {"deleted": True})
     sample_review_id, sample_release_id = _ensure_approved_release(
         rpc_admin, sample_versions["released"], users["engineer"].uid
     )
 
+    # 6. Seed assembly dependency DAG bottom-up.
     for fname, ext, size, children in (
         ("bolt.sldprt", "sldprt", 30_000, ()),
         ("plate.sldprt", "sldprt", 400_000, ()),
@@ -355,22 +421,39 @@ def seed_vault(rpc_admin: AuthenticatedSession) -> SeededVault:
         ("frame.slddrw", "slddrw", 250_000, ("frame.sldasm",)),
     ):
         eid, vid = _ensure_entry_and_version(
-            rpc_admin, fname, assembly_dir_id, sample_types[ext],
-            fname.encode("ascii").ljust(size, b"."), child_version_ids=[sample_versions[c] for c in children],
+            rpc_admin,
+            fname,
+            assembly_dir_id,
+            sample_types[ext],
+            fname.encode("ascii").ljust(size, b"."),
+            child_version_ids=[sample_versions[c] for c in children],
         )
         sample_entries[fname] = eid
         sample_versions[fname] = vid
 
+    # 7. Ensure hp.settings key-value records.
     for sname, stype, sval in (
-        ("restrict_properties", "bool", True), ("restrict_types", "bool", True),
+        ("restrict_properties", "bool", True),
+        ("restrict_types", "bool", True),
         ("client_version", "char", ">=1.1.0, <2.0.0"),
     ):
         ensure_hp_setting(rpc_admin, sname, stype, sval)
 
     return SeededVault(
-        **users, root_dir_id=root_dir_id, projects_dir_id=projects_dir_id, sub_dir_id=sub_dir_id,
-        assembly_dir_id=assembly_dir_id, library_dir_id=library_dir_id, deleted_dir_id=deleted_dir_id,
-        sample_entries=sample_entries, sample_versions=sample_versions, sample_types=sample_types,
-        sample_properties=sample_properties, sample_categories=sample_categories, sample_filters=sample_filters,
-        sample_node_id=sample_node_id, sample_release_id=sample_release_id, sample_review_id=sample_review_id,
+        **users,
+        root_dir_id=root_dir_id,
+        projects_dir_id=projects_dir_id,
+        sub_dir_id=sub_dir_id,
+        assembly_dir_id=assembly_dir_id,
+        library_dir_id=library_dir_id,
+        deleted_dir_id=deleted_dir_id,
+        sample_entries=sample_entries,
+        sample_versions=sample_versions,
+        sample_types=sample_types,
+        sample_properties=sample_properties,
+        sample_categories=sample_categories,
+        sample_filters=sample_filters,
+        sample_node_id=sample_node_id,
+        sample_release_id=sample_release_id,
+        sample_review_id=sample_review_id,
     )

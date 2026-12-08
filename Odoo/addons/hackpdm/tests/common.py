@@ -164,7 +164,10 @@ class HackpdmCase(TransactionCase):
     def _assert_raises_all(self, exc_type, cases, fn=None):
         for case in cases:
             with self.assertRaises(exc_type, msg=repr(case)):
-                fn(case) if fn else case()
+                if fn:
+                    fn(case)
+                else:
+                    case()
 
     def _assert_args_rejected(self, exc_type, specs):
         for fn, arg_sets in specs:

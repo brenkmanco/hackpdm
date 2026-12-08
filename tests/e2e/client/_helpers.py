@@ -339,7 +339,10 @@ class ClientE2ETestCase(unittest.TestCase):
     ) -> None:
         b = self._b(bridge)
         b.call("nav.go", {"page": page})
-        b.wait_vm(vms, timeout=timeout) if isinstance(vms, str) else b.wait_vms(vms, timeout=timeout)
+        if isinstance(vms, str):
+            b.wait_vm(vms, timeout=timeout)
+        else:
+            b.wait_vms(vms, timeout=timeout)
 
     def open_graph(
         self, entry_id: int, direction: str = "Children", *, bridge: AutomationBridgeClient | None = None
@@ -418,10 +421,11 @@ class ClientE2ETestCase(unittest.TestCase):
 
     def admin_purge_and_verify(
         self, entry_id: int, absent_checks: Iterable[tuple[str, int]], *,
-        bridge: AutomationBridgeClient | None = None, proc: DesktopClientProcess | None = None,
+        login: bool = True, bridge: AutomationBridgeClient | None = None, proc: DesktopClientProcess | None = None,
     ) -> dict[str, Any]:
         b = self._b(bridge)
-        self.login_as("pdm_admin", bridge=b, proc=self._p(proc))
+        if login:
+            self.login_as("pdm_admin", bridge=b, proc=self._p(proc))
         res = b.call("pdm.permanent_delete", {"entry_ids": [entry_id]}, timeout=30.0)
         self.assertIs(res.get("deleted"), True)
         self.assert_records_absent(absent_checks)

@@ -16,7 +16,6 @@ _RESERVED_STEMS = frozenset(
     + [f"LPT{i}" for i in range(1, 10)]
 )
 MAX_NAME_LENGTH = 255
-CLEAR_CHECKOUT_VALS = {"checkout_user": False, "checkout_date": False, "checkout_node": False}
 _FIELD_AGG_PREFIX_RE = re.compile(r"^\s*([\w.]+)(?::(\w+)(?:\(([\w.]+)\))?)?")
 
 _SAFE_RES_USERS_TRAVERSAL_FIELDS = frozenset(("id", "name", "display_name", "active"))
@@ -97,6 +96,11 @@ def _require_nonempty_str(val, message):
     if not isinstance(val, str) or not val.strip():
         raise UserError(message)
     return val
+
+
+def clear_checkout_vals():
+    """Return a fresh values dict clearing all checkout fields on a version record."""
+    return {"checkout_user": False, "checkout_date": False, "checkout_node": False}
 
 
 def check_checkout_target(uid, raw_holder):
