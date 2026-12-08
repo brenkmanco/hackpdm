@@ -238,17 +238,19 @@ public sealed class QuerySearch : IQuerySearch
 	private static async Task<Result<HashSet<int>>> VersionsMatchingAllPropertiesAsync(
 		IReadOnlyList<SearchPropertiesRow> properties, CancellationToken token )
 	{
-		Task<Result<IReadOnlyList<OdooRow>>>[] queries = new Task<Result<IReadOnlyList<OdooRow>>>[ properties.Count ];
+		OdooDomain[] filters = new OdooDomain[ properties.Count ];
 		for( int i = 0; i < properties.Count; i++ )
 		{
 			SearchPropertiesRow property = properties[ i ];
 			if( !TryBuildPropertyFilterTerm( property, out string field, out object? value, out string? error ) )
 				return Result<HashSet<int>>.Fail( error ?? "Invalid property filter." );
-			OdooDomain filter = OdooDomain.Where( nameof( HpVersionProperty.prop_id ), property.ID )
+			filters[ i ] = OdooDomain.Where( nameof( HpVersionProperty.prop_id ), property.ID )
 				.And( field, property.Comparer, value );
-			queries[ i ] = OdooRpc.SearchReadAsync(
-				HpVersionProperty.ModelName, filter, PropertyResultFields, timeoutMs: OdooRpc.LongTimeout, token: token );
 		}
+
+		Task<Result<IReadOnlyList<OdooRow>>>[] queries = [ .. filters.Select( filter =>
+			OdooRpc.SearchReadAsync(
+				HpVersionProperty.ModelName, filter, PropertyResultFields, timeoutMs: OdooRpc.LongTimeout, token: token ) ) ];
 
 		Result<IReadOnlyList<OdooRow>>[] allMatches = await Task.WhenAll( queries ).ConfigureAwait( false );
 		HashSet<int>? candidates = null;

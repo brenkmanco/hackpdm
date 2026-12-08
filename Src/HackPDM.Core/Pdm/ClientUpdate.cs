@@ -269,13 +269,13 @@ public static class ClientUpdate
 		}
 	}
 
-	private static Task<HttpResponseMessage> SendGitHubGetAsync( string url, bool acceptJson, CancellationToken token )
+	private static async Task<HttpResponseMessage> SendGitHubGetAsync( string url, bool acceptJson, CancellationToken token )
 	{
 		using HttpRequestMessage req = new( HttpMethod.Get, url );
 		req.Headers.UserAgent.Add( new ProductInfoHeaderValue( "HackPDM", CurrentText ) );
 		if( acceptJson )
 			req.Headers.Accept.Add( new MediaTypeWithQualityHeaderValue( "application/vnd.github+json" ) );
-		return Http.SendAsync( req, HttpCompletionOption.ResponseHeadersRead, token );
+		return await Http.SendAsync( req, HttpCompletionOption.ResponseHeadersRead, token ).ConfigureAwait( false );
 	}
 
 	private static (string? DownloadUrl, string? ShaUrl) FindReleaseAssets( JsonElement root, string suffix )

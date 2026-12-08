@@ -57,7 +57,11 @@ public sealed class LoginSession
 
 	public IReadOnlyList<BasicStatusMessage> LastErrors
 	{
-		get { lock( _gate ) return [ .. _messages ]; }
+		get
+		{
+			lock( _gate )
+				return [ .. _messages ];
+		}
 		set
 		{
 			lock( _gate )

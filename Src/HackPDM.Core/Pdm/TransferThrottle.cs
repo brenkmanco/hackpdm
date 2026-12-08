@@ -314,8 +314,8 @@ internal sealed class InterleavedDownloadQueue
 	{
 		foreach( HpVersion v in versions )
 			( ContentTransfer.IsLarge( v.file_size ) ? _largeDescending : _inlineAscending ).Add( v );
-		_largeDescending.Sort( static ( a, b ) => CompareBySize( b, a ) );
-		_inlineAscending.Sort( static ( a, b ) => CompareBySize( a, b ) );
+		_largeDescending.Sort( static ( a, b ) => CompareBySize( a, b, sizeDescending: true ) );
+		_inlineAscending.Sort( static ( a, b ) => CompareBySize( a, b, sizeDescending: false ) );
 		_inlineLargeIndex = _inlineAscending.Count - 1;
 	}
 
@@ -348,10 +348,12 @@ internal sealed class InterleavedDownloadQueue
 		}
 	}
 
-	private static int CompareBySize( HpVersion first, HpVersion second )
+	private static int CompareBySize( HpVersion first, HpVersion second, bool sizeDescending )
 	{
 		int sizeCmp = ( first.file_size ?? 0 ).CompareTo( second.file_size ?? 0 );
-		return sizeCmp != 0 ? sizeCmp : ( first.id ?? 0 ).CompareTo( second.id ?? 0 );
+		return sizeCmp != 0
+			? ( sizeDescending ? -sizeCmp : sizeCmp )
+			: ( first.id ?? 0 ).CompareTo( second.id ?? 0 );
 	}
 
 	private List<HpVersion> TakeInlineBatchLocked( int maxCount, long byteBudget, bool fromLargeEnd )
