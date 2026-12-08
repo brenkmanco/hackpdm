@@ -38,7 +38,8 @@ public class AutomationBridgeHardeningTests
 
 		for( int i = 1; i <= 30; i++ )
 		{
-			int reqId = 1000 + i, cancelId = 2000 + i;
+			int reqId = 1000 + i;
+			int cancelId = 2000 + i;
 			await session.Client.SendInvokeAsync( reqId, "test.fast", new JsonObject { [ "ms" ] = ( i % 3 ) * 2 } );
 			await session.Client.SendCancelAsync( reqId, cancelId );
 
@@ -116,7 +117,8 @@ public class AutomationBridgeHardeningTests
 	[Fact]
 	public async Task DisposeAsync_DeletesDiscoveryFileImmediately_BeforeSlowInFlightFinishes()
 	{
-		TaskCompletionSource entered = TestKit.Tcs(), release = TestKit.Tcs();
+		TaskCompletionSource entered = TestKit.Tcs();
+		TaskCompletionSource release = TestKit.Tcs();
 		AutomationRegistry registry = CreateRegistry();
 		registry.Register( "test.unstoppable", "Unstoppable", "Ignores token until released", null, AutomationHints.ReadOnly,
 			async ( _, _, _ ) =>

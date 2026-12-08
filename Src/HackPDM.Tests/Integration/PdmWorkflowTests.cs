@@ -5,7 +5,10 @@ using HackPDM.Tests.Core;
 
 namespace HackPDM.Tests.Integration;
 
-/// <summary>User-facing PDM workflows end to end through <see cref="PdmWorkflowService"/> against a live Odoo server.</summary>
+/// <summary>
+/// The user-facing PDM workflows end to end, through <see cref="PdmWorkflowService"/>
+/// against a live Odoo server and a temporary working folder.
+/// </summary>
 [Collection( OdooCollection.Name )]
 public class PdmWorkflowTests() : LiveVaultTests( "vault-wf", "WF" ), IAsyncLifetime
 {
@@ -66,7 +69,8 @@ public class PdmWorkflowTests() : LiveVaultTests( "vault-wf", "WF" ), IAsyncLife
 	[OdooFact]
 	public async Task Commit_NewFiles_CreatesDirectoriesEntriesAndVersions()
 	{
-		string a = WriteFile( "Sub/a.txt", "alpha\n" ), b = WriteFile( "Sub/Deeper/b.txt", "bravo bravo\n" );
+		string a = WriteFile( "Sub/a.txt", "alpha\n" );
+		string b = WriteFile( "Sub/Deeper/b.txt", "bravo bravo\n" );
 		await CommitAsync( a, b );
 		AssertNoErrors();
 
@@ -110,7 +114,8 @@ public class PdmWorkflowTests() : LiveVaultTests( "vault-wf", "WF" ), IAsyncLife
 		AssertNoErrors();
 
 		OdooRow entry = await RequireEntryAsync( "big.txt" );
-		int entryId = RowId( entry ), firstVersion = LatestVersionId( entry );
+		int entryId = RowId( entry );
+		int firstVersion = LatestVersionId( entry );
 		OdooRow stored = await VersionAsync( firstVersion );
 		Assert.Equal( Sha1( a ), stored[ "checksum" ] );
 		Assert.Equal( (long)first.Length, Convert.ToInt64( stored[ "file_size" ] ) );
@@ -310,7 +315,8 @@ public class PdmWorkflowTests() : LiveVaultTests( "vault-wf", "WF" ), IAsyncLife
 		async Task<OdooRow> Latest( string name, params string[] fields )
 			=> await VersionAsync(
 				LatestVersionId( await RequireEntryAsync( $"Sw/{name}" ) ), [ "child_ids", "parent_ids", .. fields ] );
-		OdooRow asm = await Latest( "new.SLDASM", "preview_image" ), oldAsm = await Latest( "old.SLDASM" );
+		OdooRow asm = await Latest( "new.SLDASM", "preview_image" );
+		OdooRow oldAsm = await Latest( "old.SLDASM" );
 		OdooRow part = await Latest( "new.SLDPRT", "version_property_ids" );
 		OdooRow basePart = await Latest( "tmp engine 2.SLDPRT", "version_property_ids" );
 

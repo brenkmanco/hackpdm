@@ -230,12 +230,16 @@ internal static class TestKit
 		if( chunkBytes is int chunk )
 			ContentTransfer.ChunkBytes = chunk;
 		return new CallbackDisposable( () =>
-			(ContentTransfer.InlineLimitBytes, ContentTransfer.ChunkBytes) = (prevInline, prevChunk) );
+		{
+			ContentTransfer.InlineLimitBytes = prevInline;
+			ContentTransfer.ChunkBytes = prevChunk;
+		} );
 	}
 
 	public static async Task<IAsyncDisposable> HoldLockAsync( PdmOperationLock opLock, string operationName )
 	{
-		TaskCompletionSource locked = Tcs(), release = Tcs();
+		TaskCompletionSource locked = Tcs();
+		TaskCompletionSource release = Tcs();
 		Task holder;
 		using( ExecutionContext.SuppressFlow() )
 		{

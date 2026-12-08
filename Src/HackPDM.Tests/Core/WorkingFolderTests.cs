@@ -78,9 +78,11 @@ public class WorkingFolderTests
 	public void PwaPaths_IsInside_RejectsSymlinkOutsideVault()
 	{
 		using SymlinkVaultScope scope = new( "symlink-path", vaultSubPath: "real_parent/vault" );
-		string realParent = Path.Combine( scope.Root, "real_parent" ), linkParent = Path.Combine( scope.Root, "link_parent" );
+		string realParent = Path.Combine( scope.Root, "real_parent" );
+		string linkParent = Path.Combine( scope.Root, "link_parent" );
 		string outsideSecret = scope.WriteOutside( "secret.txt", "TOP_SECRET_DATA" );
-		string dirLink = Path.Combine( scope.Vault, "EscapeDir" ), fileLink = Path.Combine( scope.Vault, "leak.txt" );
+		string dirLink = Path.Combine( scope.Vault, "EscapeDir" );
+		string fileLink = Path.Combine( scope.Vault, "leak.txt" );
 		string readOnlyVaultFile = scope.WriteVault( "normal_ro.txt", "NORMAL_READONLY" );
 		File.SetAttributes( readOnlyVaultFile, File.GetAttributes( readOnlyVaultFile ) | FileAttributes.ReadOnly );
 
@@ -150,15 +152,18 @@ public class WorkingFolderTests
 			.OnRows( HpVersion.ModelName, "read",
 				OdooRows.Version( 901, "pwned.txt", "hello"u8.ToArray(), wcn: @"root\EscapeDir\pwned.txt" ) )
 			.Server();
-		string? prevUrl = OdooDefaults.Instance.OdooUrl, prevAddr = OdooDefaults.Instance.OdooAddress;
-		OdooDefaults.Instance.OdooUrl = OdooDefaults.Instance.OdooAddress = server.BaseUrl;
+		string? prevUrl = OdooDefaults.Instance.OdooUrl;
+		string? prevAddr = OdooDefaults.Instance.OdooAddress;
+		OdooDefaults.Instance.OdooUrl = server.BaseUrl;
+		OdooDefaults.Instance.OdooAddress = server.BaseUrl;
 		try
 		{
 			Assert.Null( await entryFiles.GetVersionAsync( 901 ) );
 		}
 		finally
 		{
-			(OdooDefaults.Instance.OdooUrl, OdooDefaults.Instance.OdooAddress) = (prevUrl, prevAddr);
+			OdooDefaults.Instance.OdooUrl = prevUrl;
+			OdooDefaults.Instance.OdooAddress = prevAddr;
 		}
 
 		HpVersion filterTarget = TestKit.HpVer(

@@ -2,7 +2,10 @@ using HackPDM.Tests.Operations;
 
 namespace HackPDM.Tests.Integration;
 
-/// <summary>Verifies every record in Odoo/addons/hackpdm/data/hp_settings_data.xml is loaded into Odoo.</summary>
+/// <summary>
+/// Verifies that every record declared in the hackpdm addon's data file
+/// (Odoo/addons/hackpdm/data/hp_settings_data.xml) is loaded into Odoo with the expected values.
+/// </summary>
 [Collection( OdooCollection.Name )]
 public class AddonSeedDataTests
 {

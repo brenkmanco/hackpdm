@@ -32,11 +32,14 @@ public sealed class UiSettingsTests
 	public void AppUiConfig_RoundTripsViaSourceGeneratedOptions()
 	{
 		AppUiConfig config = new();
-		(config.Theme.Palette, config.Theme.Form, config.Theme.Mode) = (PaletteName.NavyBlue, FormName.Fancy, AppThemeMode.Dark);
+		config.Theme.Palette = PaletteName.NavyBlue;
+		config.Theme.Form = FormName.Fancy;
+		config.Theme.Mode = AppThemeMode.Dark;
 		config.Theme.Dark[ "AccentFillColorDefaultBrush" ] = "#FFF2B134";
 		config.WorkspaceLayout.ApplyPreset( WorkspaceLayoutPreset.RightInspector );
-		(config.Accessibility.HighContrastText, config.Accessibility.ComfortableRowSpacing, config.Accessibility.TextSize) =
-			(true, true, TextSize.ExtraLarge);
+		config.Accessibility.HighContrastText = true;
+		config.Accessibility.ComfortableRowSpacing = true;
+		config.Accessibility.TextSize = TextSize.ExtraLarge;
 
 		AppUiConfig parsed = RoundTrip( config );
 		Assert.Equal( PaletteName.NavyBlue, parsed.Theme.Palette );
@@ -200,9 +203,10 @@ public sealed class UiSettingsTests
 		Assert.Equal( 0.5, defaults.StatusLeftSplitRatio );
 
 		AppUiConfig config = new();
-		var l = config.WorkspaceLayout;
-		(l.ShowGraphFoldersPane, l.ShowGraphFilesPane) = (false, false);
-		(l.StatusTopSplitRatio, l.StatusLeftSplitRatio) = (0.72, 0.38);
+		config.WorkspaceLayout.ShowGraphFoldersPane = false;
+		config.WorkspaceLayout.ShowGraphFilesPane = false;
+		config.WorkspaceLayout.StatusTopSplitRatio = 0.72;
+		config.WorkspaceLayout.StatusLeftSplitRatio = 0.38;
 
 		AppUiConfig parsed = RoundTrip( config );
 		Assert.False( parsed.WorkspaceLayout.ShowGraphFoldersPane );

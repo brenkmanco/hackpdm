@@ -78,7 +78,8 @@ internal sealed class MockOdooServer : IAsyncDisposable
 		{
 			MockHttpResponse r = Dispatch( bodyBytes );
 			byte[] body = Encoding.UTF8.GetBytes( r.Body );
-			bool isHttp10 = r.HttpVersion == "HTTP/1.0", close = r.CloseConnection || r.TruncateBody || isHttp10;
+			bool isHttp10 = r.HttpVersion == "HTTP/1.0";
+			bool close = r.CloseConnection || r.TruncateBody || isHttp10;
 			string conn = isHttp10 ? "" : $"Connection: {( close ? "close" : "keep-alive" )}\r\n";
 			byte[] head = Encoding.ASCII.GetBytes(
 				$"{r.HttpVersion} {r.StatusCode} {r.StatusText}\r\nContent-Type: application/json\r\n"
@@ -220,7 +221,8 @@ internal sealed class OdooMock
 			} )
 			.On( HpVersion.ModelName, "read_contents", call =>
 			{
-				int offset = call.IntArg( 6 ), len = Math.Min( call.IntArg( 7 ), store.Length - offset );
+				int offset = call.IntArg( 6 );
+				int len = Math.Min( call.IntArg( 7 ), store.Length - offset );
 				return new { data = Convert.ToBase64String( store, offset, len ), size = store.Length };
 			} )
 			.Default( (object?)null );
@@ -373,11 +375,21 @@ internal class ScopedOdooEnvironment : IDisposable
 		public void Apply()
 		{
 			OdooDefaults o = OdooDefaults.Instance;
-			(o.Settings, o.OdooAddress, o.OdooPort, o.OdooDb) = (OdooSettings, Address, Port, Db);
-			(o.OdooUseHttps, o.OdooUrl, o.OdooUser, o.OdooPass, o.OdooId, o.Lookups) = (Https, Url, User, Pass, Id, Lookups);
+			o.Settings = OdooSettings;
+			o.OdooAddress = Address;
+			o.OdooPort = Port;
+			o.OdooDb = Db;
+			o.OdooUseHttps = Https;
+			o.OdooUrl = Url;
+			o.OdooUser = User;
+			o.OdooPass = Pass;
+			o.OdooId = Id;
+			o.Lookups = Lookups;
 			HackDefaults h = HackDefaults.Instance;
-			(h.SettingsProvider, h.PwaPathAbsolute, h.PwaPathRelative, PdmConstants.TemporaryPath) =
-				(HackSettings, PwaAbs, PwaRel, TempPath);
+			h.SettingsProvider = HackSettings;
+			h.PwaPathAbsolute = PwaAbs;
+			h.PwaPathRelative = PwaRel;
+			PdmConstants.TemporaryPath = TempPath;
 		}
 	}
 

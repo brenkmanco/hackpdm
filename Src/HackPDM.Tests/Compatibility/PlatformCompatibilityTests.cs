@@ -2,7 +2,9 @@ using System.Runtime.InteropServices;
 
 namespace HackPDM.Tests.Compatibility;
 
-/// <summary>Cross-platform compatibility and adapter checks across Windows, Linux, and macOS.</summary>
+/// <summary>
+/// Cross-platform compatibility and adapter checks across Windows, Linux, and macOS.
+/// </summary>
 public sealed class PlatformCompatibilityTests : IDisposable
 {
 	private readonly TempDir _temp = new( "plat-compat" );
@@ -11,7 +13,9 @@ public sealed class PlatformCompatibilityTests : IDisposable
 	[Fact]
 	public void OperatingSystem_Detection_IdentifiesCurrentPlatformWithoutCrashing()
 	{
-		bool isWindows = OperatingSystem.IsWindows(), isLinux = OperatingSystem.IsLinux(), isMacOS = OperatingSystem.IsMacOS();
+		bool isWindows = OperatingSystem.IsWindows();
+		bool isLinux = OperatingSystem.IsLinux();
+		bool isMacOS = OperatingSystem.IsMacOS();
 		Assert.True( isWindows || isLinux || isMacOS );
 		OSPlatform expected = isWindows ? OSPlatform.Windows : isLinux ? OSPlatform.Linux : OSPlatform.OSX;
 		Assert.True( RuntimeInformation.IsOSPlatform( expected ) );

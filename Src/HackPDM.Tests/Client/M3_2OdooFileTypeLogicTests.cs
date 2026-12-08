@@ -79,6 +79,7 @@ public sealed class M3_2OdooFileTypeLogicTests
 			restore();
 		}
 
+		// ABA lookup replacement, OdooId changes, user/db/address mutations, and logout/switch must all invalidate.
 		OdooLookupCache otherCache = new() { HpSettings = [], HpTypes = [], HpCategories = [], HpEntryNameFilters = [] };
 		AssertInvalidated( () => defaults.Lookups = otherCache, () => defaults.Lookups = epoch.LookupsSnapshot );
 		AssertInvalidated( () => defaults.OdooId = 0, () => defaults.OdooId = 42 );

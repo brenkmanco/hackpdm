@@ -2,7 +2,8 @@ namespace HackPDM.Tests.Core;
 
 public class EntryStatusResolverTests
 {
-	private static readonly DateTime Older = new( 2024, 1, 1 ), Newer = new( 2025, 1, 1 );
+	private static readonly DateTime Older = new( 2024, 1, 1 );
+	private static readonly DateTime Newer = new( 2025, 1, 1 );
 
 	public static TheoryData<bool?, int?, object?, string?, DateTime?, DateTime?, FileStatus> RemoteCases => new()
 	{

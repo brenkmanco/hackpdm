@@ -176,7 +176,8 @@ public class FileManagerStateTests
 	[Fact]
 	public void GraphViewSnapshot_DefensivelyCopiesInputs()
 	{
-		List<int> roots = [ 10, 20 ], targets = [ 30, 40 ];
+		List<int> roots = [ 10, 20 ];
+		List<int> targets = [ 30, 40 ];
 		GraphViewSnapshot snapshot = new( GraphDirection.Both, roots, targets, @"root\Projects", null );
 		roots.Add( 999 );
 		targets.Clear();
@@ -195,7 +196,8 @@ public class FileManagerStateTests
 	public async Task PendingLocate_ConcurrentRequestAndTake_IsAtomicAndNeverTears()
 	{
 		FileManagerState state = new();
-		int tornCount = 0, doubleTakeCount = 0;
+		int tornCount = 0;
+		int doubleTakeCount = 0;
 
 		for( int i = 0; i < 10_000; i++ )
 		{
@@ -206,7 +208,8 @@ public class FileManagerStateTests
 			var take2 = Task.Run( state.TakePendingLocateWithOptions );
 			await Task.WhenAll( reqTask, take1, take2 );
 
-			var (r1, r2) = ( await take1, await take2 );
+			var r1 = await take1;
+			var r2 = await take2;
 			if( r1 is not null && r2 is not null )
 				doubleTakeCount++;
 			foreach( var r in new[] { r1, r2 } )

@@ -2,7 +2,10 @@ using Xunit.Abstractions;
 
 namespace HackPDM.Tests.Integration;
 
-/// <summary>Tries to break the vault through the client's own code as two non-admin users, Alice and Bob.</summary>
+/// <summary>
+/// Tries to break the vault through the client's own code as two regular (non-admin) users,
+/// Alice and Bob, each with their own working folder.
+/// </summary>
 [Collection( OdooCollection.Name )]
 public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "atk", "AT" ), IAsyncLifetime
 {
@@ -38,7 +41,8 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 
 	private static async Task LoginAsync( string login, string password, string vault )
 	{
-		(OdooDefaults.Instance.OdooUser, OdooDefaults.Instance.OdooPass) = (login, password);
+		OdooDefaults.Instance.OdooUser = login;
+		OdooDefaults.Instance.OdooPass = password;
 		OdooDefaults.Instance.OdooId = await OdooTestServer.LoginAsync();
 		UseVault( vault );
 	}
@@ -189,7 +193,8 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 		if( OperatingSystem.IsWindows() )
 			return;
 		await AsBobAsync();
-		string good = WriteVaultFile( BobVault, "good.txt", "fine\n" ), bad = WriteVaultFile( BobVault, name, "bad name\n" );
+		string good = WriteVaultFile( BobVault, "good.txt", "fine\n" );
+		string bad = WriteVaultFile( BobVault, name, "bad name\n" );
 
 		_reporter.Clear();
 		await _service.CommitAsync( [ Hack( good ), Hack( bad ) ] );

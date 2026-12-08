@@ -29,7 +29,8 @@ public sealed class HackLoggerTests : IDisposable
 	[Fact]
 	public void LogRedactor_RedactsPasswordsTokensCookiesAndBase64Payloads()
 	{
-		string fakeBase64 = new( 'A', 300 ), urlSafeBase64 = new( '-', 260 );
+		string fakeBase64 = new( 'A', 300 );
+		string urlSafeBase64 = new( '-', 260 );
 		string multilineBase64 = string.Join( "\n", Enumerable.Repeat( new string( 'C', 76 ), 4 ) ) + "==";
 		string raw = "Login failed: "
 			+ "{\"password\": \"SuperSecret!123\", \"api_key\": \"ak_live_999\", \"swdocmgr_key\": \"SWK_999\", "

@@ -18,7 +18,10 @@ public sealed class SecretServiceFactAttribute : FactAttribute
 	}
 }
 
-/// <summary>Credential store routing: system keychain when available, fallback file otherwise, and migration.</summary>
+/// <summary>
+/// Credential store routing: system keychain when available, fallback file otherwise, and
+/// migrating fallback entries into the keychain.
+/// </summary>
 [Collection( SharedStateCollection.Name )]
 public sealed class CredentialStoreTests : IDisposable
 {

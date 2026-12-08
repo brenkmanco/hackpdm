@@ -1,6 +1,13 @@
 namespace HackPDM.Tests.Integration;
 
-/// <summary>Verifies file-manager server RPC shapes against seeded Odoo smoke data (Odoo/ci/seed_smoke_data.py).</summary>
+/// <summary>
+/// The server calls the file manager makes when it opens: load the root directory,
+/// build the directory tree, list a directory's entries, read an entry's versions.
+/// These go through the same model classes the client uses, so a change in RPC argument
+/// shape (e.g. get_entries being sent [[id, flag]] instead of [id, flag]) fails here
+/// without needing the UI.
+/// Requires the data from Odoo/ci/seed_smoke_data.py (root / Projects / Parts with 3 entries).
+/// </summary>
 [Collection( OdooCollection.Name )]
 public class DirectoryNavigationTests
 {
@@ -83,6 +90,7 @@ public class DirectoryNavigationTests
 	{
 		var version = ( await HpVersion.GetRecordByIdAsync(
 			await LatestVersionIdAsync( "bracket.txt" ), excludedFields: [ "file_contents", "preview_image" ] ) )!;
+		// JSON-RPC returns base64 text; the old `as byte[]` cast always produced null
 		byte[]? contents = await version.DownloadContentsAsync();
 		Assert.NotNull( contents );
 		Assert.Equal( "hackpdm smoke test file bracket.txt\n", Encoding.UTF8.GetString( contents! ) );

@@ -4,7 +4,11 @@ using Xunit.Abstractions;
 
 namespace HackPDM.Tests.Integration;
 
-/// <summary>Full SolidWorks assembly life cycle against a live Odoo server (requires KitBot samples).</summary>
+/// <summary>
+/// Full SolidWorks assembly life cycle against a live Odoo server through
+/// <see cref="PdmWorkflowService"/> and <see cref="EntryListService"/>.
+/// Needs the gitignored KitBot samples (skipped when absent).
+/// </summary>
 [Collection( OdooCollection.Name )]
 public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveVaultTests( "sw-life", "SW" ), IAsyncLifetime
 {
@@ -111,7 +115,8 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		await CommitAssemblyAsync();
 		Assert.Contains( _reporter.Lines, l => l.Contains( "Queued commit for " + Assembly ) );
 		OdooRow entry = await RequireEntryAsync( Assembly );
-		int asmId = RowId( entry ), v1 = LatestVersionId( entry );
+		int asmId = RowId( entry );
+		int v1 = LatestVersionId( entry );
 		OdooRow v1Row = await VersionAsync( v1, "child_ids", "parent_ids" );
 		Assert.Equal( Sha1( asm ), v1Row[ "checksum" ] );
 		Assert.Equal( Parts.Length, v1Row.RefIds( "child_ids" ).Count );
@@ -189,6 +194,7 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		Assert.Contains( _reporter.Lines, l => l.Contains( "unchanged file(s): checked in without a new version" ) );
 		await ExpectAsync( Parts, FileStatus.Ok );
 
+		// 10. Nv, for real
 		Step( "10. older version in working folder while server has v2" );
 		File.Move( asm, Path.Combine( DownloadsOutside, "changed-" + Assembly ) );
 		File.Copy( Path.Combine( OriginalsOutside, Assembly ), asm );

@@ -1,6 +1,9 @@
 namespace HackPDM.Tests.Characterization;
 
-/// <summary>JSON-RPC deserialization: OdooValues.FromJson, OdooRpc.Convert, models, and DTOs.</summary>
+/// <summary>
+/// How a JSON-RPC result becomes plain values (<see cref="OdooValues.FromJson"/>), typed results
+/// (<see cref="OdooRpc.Convert{T}"/>), models (<see cref="Repository{T}.Populate"/>) and DTOs.
+/// </summary>
 public class OdooRowParsingTests
 {
 	private const string EntryRowJson = """

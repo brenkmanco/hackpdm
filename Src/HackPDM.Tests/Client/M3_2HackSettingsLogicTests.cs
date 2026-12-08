@@ -49,7 +49,8 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 	[Fact]
 	public void ArePathsOverlapping_DetectsSymlinkPointingToVaultWhenSupported()
 	{
-		string realVault = _temp.SubDir( "real_vault" ), linkTemp = _temp.Combine( "link_temp" );
+		string realVault = _temp.SubDir( "real_vault" );
+		string linkTemp = _temp.Combine( "link_temp" );
 		if( !SymlinkVaultScope.TryLinkDirectory( linkTemp, realVault ) )
 			return;
 		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkTemp ) );
@@ -60,7 +61,8 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 	public void ArePathsOverlapping_DetectsAncestorDirectorySymlinksForExistingAndMissingLeaves()
 	{
 		string caseRoot = _temp.SubDir( $"ancestor-{Guid.NewGuid():N}" );
-		string realParent = Path.Combine( caseRoot, "real_parent" ), realVault = Path.Combine( realParent, "vault" );
+		string realParent = Path.Combine( caseRoot, "real_parent" );
+		string realVault = Path.Combine( realParent, "vault" );
 		string linkParent = Path.Combine( caseRoot, "link_parent" );
 		Directory.CreateDirectory( realVault );
 		if( !SymlinkVaultScope.TryLinkDirectory( linkParent, realParent ) )

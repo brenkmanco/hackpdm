@@ -4,12 +4,17 @@ using Xunit.Abstractions;
 
 namespace HackPDM.Tests.Integration;
 
-/// <summary>Directory-tree actions and single-assembly undo checkout on KitBot samples.</summary>
+/// <summary>
+/// Directory-tree actions (commit folder, get latest with/without sub-folders, check out,
+/// undo check out, delete, restore) and single-assembly undo checkout on KitBot samples.
+/// </summary>
 [Collection( OdooCollection.Name )]
 public sealed class FolderActionsTests( ITestOutputHelper output ) : LiveVaultTests( "tree-act", "TR" ), IAsyncLifetime
 {
-	private const string TopAssembly = SwSamples.ScrewAndNutsAssembly, SubAssembly = SwSamples.ShaftAssembly;
-	private static readonly string[] TopParts = SwSamples.ScrewAndNutsParts, SubParts = SwSamples.ShaftParts;
+	private const string TopAssembly = SwSamples.ScrewAndNutsAssembly;
+	private const string SubAssembly = SwSamples.ShaftAssembly;
+	private static readonly string[] TopParts = SwSamples.ScrewAndNutsParts;
+	private static readonly string[] SubParts = SwSamples.ShaftParts;
 	private static string[] TopFiles => [ TopAssembly, .. TopParts ];
 	private static string[] SubFiles => [ SubAssembly, .. SubParts ];
 

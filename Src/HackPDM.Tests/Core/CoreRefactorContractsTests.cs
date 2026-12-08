@@ -429,9 +429,12 @@ public sealed class CoreRefactorContractsTests : IDisposable
 			return op;
 		}
 
+		// 1. Reporter cancellation returns Completed=false, runs rollback and OnCancelledAsync
 		ProbeOp sampleOp = await RunCancelledCaseAsync( "R", cancelExternal: false, expectThrow: false );
+		// 2. External token cancellation throws OperationCanceledException after single rollback & callback
 		await RunCancelledCaseAsync( "E", cancelExternal: true, expectThrow: true );
 
+		// 3. Pre-cancelled external token rejects immediately without BeginOperation
 		RecordingReporter preReporter = new();
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () =>
 			OpRunner.RunAsync( sampleOp, "P", new OpContext( preReporter ), externalToken: TestKit.Canceled ) );
@@ -443,7 +446,9 @@ public sealed class CoreRefactorContractsTests : IDisposable
 	{
 		RecordingReporter reporter = new( pausable: true );
 		ConcurrentQueue<OperationPauseState> observedStates = new();
-		TaskCompletionSource inWorkScope = TestKit.Tcs(), releaseWorkScope = TestKit.Tcs(), reachedWaitGate = TestKit.Tcs();
+		TaskCompletionSource inWorkScope = TestKit.Tcs();
+		TaskCompletionSource releaseWorkScope = TestKit.Tcs();
+		TaskCompletionSource reachedWaitGate = TestKit.Tcs();
 
 		ProbeOp pauseOp = new(
 			execute: async ( _, ctx ) =>

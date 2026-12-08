@@ -110,8 +110,10 @@ public sealed class PauseAndDownloadResumeTests
 	{
 		Dictionary<int, byte[]> payloads = MakePayloads( "adaptive-file" );
 		byte[] largeBytes = [ .. Enumerable.Range( 0, 4096 ).Select( static i => (byte)( ( i * 31 ) & 0xFF ) ) ];
-		OperationPauseController adaptivePause = new(), chunkPause = new();
-		int readBatchCount = 0, chunkCallCount = 0;
+		OperationPauseController adaptivePause = new();
+		OperationPauseController chunkPause = new();
+		int readBatchCount = 0;
+		int chunkCallCount = 0;
 
 		await using OdooTestHost host = OdooMock.Create()
 			.On( HpVersion.ModelName, "read", call =>

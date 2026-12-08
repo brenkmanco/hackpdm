@@ -75,7 +75,8 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 	public async Task PreloadAsync_LoadsSettingsAndUiConfig_AndIsIdempotent()
 	{
 		AppUiConfig seed = new();
-		(seed.Theme.Palette, seed.Theme.Form) = (PaletteName.NavyBlue, FormName.Fancy);
+		seed.Theme.Palette = PaletteName.NavyBlue;
+		seed.Theme.Form = FormName.Fancy;
 		await File.WriteAllTextAsync( SettingsPath, JsonSerializer.Serialize( new Dictionary<string, JsonElement>
 		{
 			[ AppSettingsBackend.UiConfigKey ] = JsonSerializer.SerializeToElement( seed, AppUiConfig.JsonOptions ),

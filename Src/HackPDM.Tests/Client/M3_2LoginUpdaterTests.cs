@@ -9,7 +9,8 @@ public sealed class M3_2LoginUpdaterTests
 	[Fact]
 	public void AppendCapped_CapsAt200Messages_UpdatesCounts_EvictsFiltered_AndClearsSelected()
 	{
-		List<BasicStatusMessage> oStatus = [], filtered = [];
+		List<BasicStatusMessage> oStatus = [];
+		List<BasicStatusMessage> filtered = [];
 		StatusCounts counts = default;
 		BasicStatusMessage? firstEvictedTarget = null;
 		StatusMessage[] cycle = [ StatusMessage.ERROR, StatusMessage.WARNING, StatusMessage.INFO ];
@@ -52,7 +53,8 @@ public sealed class M3_2LoginUpdaterTests
 			target.AddRange( items );
 		}
 
-		List<BasicStatusMessage> oStatus = [], filtered = [];
+		List<BasicStatusMessage> oStatus = [];
+		List<BasicStatusMessage> filtered = [];
 		StatusCounts counts = ProfileStatusRules.SyncCapped(
 			source, capped => ReplaceAll( oStatus, capped ), filt => ReplaceAll( filtered, filt ),
 			static m => m.Status == StatusMessage.ERROR, selectedMessage: source[ 0 ], out bool clearSelected );

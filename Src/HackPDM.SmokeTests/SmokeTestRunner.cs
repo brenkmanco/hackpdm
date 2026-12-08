@@ -49,8 +49,8 @@ internal sealed partial class SmokeJsonContext : JsonSerializerContext;
 
 /// <summary>
 /// End-to-end smoke test of the real client against a live Odoo server (HACKPDM_SMOKE_TEST=1).
-/// Walks login, file manager, tree, entries, history, context retention, watcher, PDM ops,
-/// dependency graph, themes, and visuals. Exits 0 on pass, 1 on fail, 2 on timeout.
+/// Walks login, file manager, directory tree, entries, history, context retention, live watcher,
+/// PDM write ops, dependency graph, themes, and visuals. Exits 0 on pass, 1 on fail, 2 on timeout.
 /// </summary>
 internal static class SmokeTestRunner
 {
@@ -106,7 +106,7 @@ internal static class SmokeTestRunner
 		Finish( 1 );
 	}
 
-	/// <summary>Starts the smoke test on the UI thread; exits when it finishes, fails, or times out.</summary>
+	/// <summary>Starts the smoke test on the UI thread; the process exits when it finishes, fails, or times out.</summary>
 	public static void Start()
 	{
 		_total.Start();
@@ -150,6 +150,8 @@ internal static class SmokeTestRunner
 		Finish( HasUnhandled() ? 1 : code );
 	}
 
+	// ------------------------------------------------------------------ step pipeline
+
 	private static async Task<bool> RunAsync()
 	{
 		RunContext ctx = new();
@@ -186,14 +188,21 @@ internal static class SmokeTestRunner
 		return true;
 	}
 
+	// ------------------------------------------------------------------ core steps
+
 	private static async Task<string> ConfigureStepAsync()
 	{
 		var odoo = OdooDefaults.Instance;
-		string address = Env( "HACKPDM_ODOO_ADDRESS", "localhost" ), port = Env( "HACKPDM_ODOO_PORT", "8069" );
+		string address = Env( "HACKPDM_ODOO_ADDRESS", "localhost" );
+		string port = Env( "HACKPDM_ODOO_PORT", "8069" );
 		string db = Env( "HACKPDM_ODOO_DB" ) ?? throw new InvalidOperationException( "HACKPDM_ODOO_DB is not set" );
-		(odoo.OdooAddress, odoo.OdooPort, odoo.OdooUrl, odoo.OdooDb, odoo.OdooId) =
-			(address, port, $"http://{address}:{port}", db, 0);
-		(odoo.OdooUser, odoo.OdooPass) = (Env( "HACKPDM_ODOO_USER", "admin" ), Env( "HACKPDM_ODOO_PASSWORD", "admin" ));
+		odoo.OdooAddress = address;
+		odoo.OdooPort = port;
+		odoo.OdooUrl = $"http://{address}:{port}";
+		odoo.OdooDb = db;
+		odoo.OdooId = 0;
+		odoo.OdooUser = Env( "HACKPDM_ODOO_USER", "admin" );
+		odoo.OdooPass = Env( "HACKPDM_ODOO_PASSWORD", "admin" );
 
 		if( Env( "HACKPDM_SMOKE_GROUPING" ) is ( "0" or "1" ) and var grp )
 			UIStorage.ColumnsInfo.GroupingEnabled = grp == "1";
@@ -363,6 +372,8 @@ internal static class SmokeTestRunner
 		return $"{edited.Name} rebuilt, {others.Count} other rows untouched, added + removed a row, badge shown";
 	}
 
+	// ------------------------------------------------------------------ perf & a11y step
+
 	private static async Task<string> EntriesResponsivenessStepAsync( HackFileManagerView page, TreeData directory )
 	{
 		var vm = page.ViewModel;
@@ -400,7 +411,8 @@ internal static class SmokeTestRunner
 	private static async Task<(long Max, long LastBusyMs)> WatchStallsAsync( int ms )
 	{
 		var sw = Stopwatch.StartNew();
-		long max = 0, lastBusy = 0;
+		long max = 0;
+		long lastBusy = 0;
 		while( sw.ElapsedMilliseconds < ms )
 		{
 			Interlocked.Exchange( ref _maxUiStallMs, 0 );
@@ -456,6 +468,8 @@ internal static class SmokeTestRunner
 		}
 		return realized;
 	}
+
+	// ------------------------------------------------------------------ PDM write ops step
 
 	private static async Task<string> PdmWriteOperationsStepAsync( HackFileManagerView page )
 	{
@@ -541,12 +555,15 @@ internal static class SmokeTestRunner
 			?? "txt";
 	}
 
+	// ------------------------------------------------------------------ visual & panel checks step
+
 	private static async Task<string> CaptureAffectedVisualsAsync()
 	{
 		if( Env( ThemeService.SmokeThemeVariable ) is { Length: > 0 } )
 			return "skipped (theme matrix run)";
 
 		List<string> saved = [];
+		// File Manager visuals + loading overlay + File Types window
 		HackFileManagerView fmPage = await NavigateToAsync<HackFileManagerView>(
 			NavigatePageMenu.HackFileManager, "HackFileManager shown with entries", fm => fm.ViewModel.IsListLoaded );
 		await SnapToAsync( saved, WindowRoot, "shell-nav" );
@@ -560,11 +577,15 @@ internal static class SmokeTestRunner
 		fmPage.ShowTopTab( changes: false );
 
 		var fmVm = fmPage.ViewModel;
-		(fmVm.TreeLoadingStatus, fmVm.IsTreeLoading) = ("Syncing local workspace folders…", true);
-		(fmVm.EntriesLoadingStatus, fmVm.IsEntriesProgressIndeterminate, fmVm.EntriesLoadingPercent, fmVm.IsEntriesLoading) =
-			("Comparing local files (640 / 1,280)…", false, 50, true);
+		fmVm.TreeLoadingStatus = "Syncing local workspace folders…";
+		fmVm.IsTreeLoading = true;
+		fmVm.EntriesLoadingStatus = "Comparing local files (640 / 1,280)…";
+		fmVm.IsEntriesProgressIndeterminate = false;
+		fmVm.EntriesLoadingPercent = 50;
+		fmVm.IsEntriesLoading = true;
 		await SnapToAsync( saved, fmPage, "file-manager-loading", 150 );
-		fmVm.IsEntriesLoading = fmVm.IsTreeLoading = false;
+		fmVm.IsEntriesLoading = false;
+		fmVm.IsTreeLoading = false;
 
 		var (typesPage, typesWindow) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>(
 			presetName: WindowHelper.Presets.OdooFileTypeManagerView );
@@ -583,6 +604,7 @@ internal static class SmokeTestRunner
 
 	private static async Task CaptureProfileSettingsAndLocateAsync( List<string> saved )
 	{
+		// Profile Manager, Configuration, Settings, and Graph -> FileManager locate
 		ProfileManagerView pmPage = await NavigateToAsync<ProfileManagerView>(
 			NavigatePageMenu.ProfileManager, "ProfileManager shown" );
 		var pmVm = pmPage.ViewModel;
@@ -601,9 +623,11 @@ internal static class SmokeTestRunner
 		pmVm.SelectedCategoryFilterIndex = 0;
 		await SnapToAsync( saved, pmPage, "profile-manager" );
 
-		(pmVm.LoginStatusText, pmVm.IsLoggingIn) = ("Loading workspace metadata (nodes, users, types, settings)…", true);
+		pmVm.LoginStatusText = "Loading workspace metadata (nodes, users, types, settings)…";
+		pmVm.IsLoggingIn = true;
 		await SnapToAsync( saved, pmPage, "profile-manager-loading", 150 );
-		(pmVm.IsLoggingIn, pmVm.LoginStatusText) = (false, string.Empty);
+		pmVm.IsLoggingIn = false;
+		pmVm.LoginStatusText = string.Empty;
 
 		saved.Add( await NavigateAndSnapAsync<ConfigurationView>( NavigatePageMenu.Configuration, "configuration", 200 ) );
 
@@ -629,6 +653,7 @@ internal static class SmokeTestRunner
 
 	private static async Task CaptureStatusAndSearchPanelsAsync( List<string> saved )
 	{
+		// Docked, minimal, hover-popup, and detached Status & Search panels
 		var statusVm = AppComposition.StatusLog;
 		statusVm.AutoClose = false;
 		statusVm.ResetProgress( 5 );
@@ -688,6 +713,7 @@ internal static class SmokeTestRunner
 		await WaitUntil( () => !statusPage.IsMinimalMode && !searchPage.IsMinimalMode,
 			"Full Status and Search restored from minimal mode" );
 
+		// Status panel detach -> minimal/hover -> re-dock -> close
 		await dialogs.DetachStatusWindowAsync();
 		await WaitUntil( () => statusPage.ParentWindow is not null && statusPage.IsLoaded, "StatusDialogView detached" );
 		await SnapToAsync( saved, statusPage, "status-dialog" );
@@ -702,6 +728,7 @@ internal static class SmokeTestRunner
 		dialogs.CloseStatusWindow();
 		await WaitUntil( () => Home is { IsStatusDrawerOpen: false }, "StatusDialogView closed" );
 
+		// Search panel detach -> re-dock -> close
 		await dialogs.DetachSearchWindowAsync();
 		await WaitUntil( () => dialogs.CurrentSearchPage is { IsLoaded: true }, "SearchOdooView detached" );
 		await SnapToAsync( saved, searchPage, "search" );
@@ -716,6 +743,8 @@ internal static class SmokeTestRunner
 			() => ActiveFrame.Content is HackFileManagerView { IsLoaded: true } fm && fm.ViewModel.IsListLoaded
 				&& fm.ViewModel.SelectedEntries.Any( e => string.Equals( e.Name, fileName, StringComparison.OrdinalIgnoreCase ) ),
 			what );
+
+	// ------------------------------------------------------------------ dependency graph & themes step
 
 	private static async Task<string> DependencyGraphStepAsync()
 	{
@@ -893,6 +922,8 @@ internal static class SmokeTestRunner
 		return "; themes: " + string.Join( ", ", seen );
 	}
 
+	// ------------------------------------------------------------------ navigation, capture & timing helpers
+
 	private static EntryRow? FindEntry( HackFileManagerViewModel vm, string name )
 		=> vm.Entries.FirstOrDefault( e => e.Name == name );
 
@@ -977,7 +1008,8 @@ internal static class SmokeTestRunner
 	private static async Task WaitStable( Func<int> value, int quietMs = 750 )
 	{
 		int last = value();
-		Stopwatch quiet = Stopwatch.StartNew(), total = Stopwatch.StartNew();
+		Stopwatch quiet = Stopwatch.StartNew();
+		Stopwatch total = Stopwatch.StartNew();
 		while( quiet.ElapsedMilliseconds < quietMs && total.Elapsed < StepTimeout )
 		{
 			await Task.Delay( 100 );

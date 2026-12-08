@@ -66,6 +66,7 @@ public sealed class M4_2StatusLogicTests
 			Assert.Equal( outcome, s.LastOutcome );
 		}
 
+		// Operation 1 completes 5/5 -> reaches 100%
 		Assert.True( model.SetInProcess( true, token: 1 ).Changed );
 		model.ResetProgress( 5, expectedToken: 1 );
 		Assert.Equal( 5, model.CaptureSnapshot().MaxCount );
@@ -73,15 +74,18 @@ public sealed class M4_2StatusLogicTests
 		Assert.True( model.CompleteProgress( expectedToken: 1 ).Applied );
 		AssertSnap( model, max: 5, processed: 5, OperationOutcome.Succeeded );
 
+		// Operation 2 starts with indeterminate progress -> stale counters reset (S3-09)
 		Assert.True( model.SetInProcess( true, token: 2 ).Changed );
 		AssertSnap( model, max: 0, processed: 0, OperationOutcome.None );
 
+		// Operation 2 cancelled halfway must NOT snap to 100% (S3-09)
 		model.ResetProgress( 10, expectedToken: 2 );
 		Assert.Equal( 10, model.CaptureSnapshot().MaxCount );
 		Assert.True( model.Advance( 4, 0, expectedToken: 2 ) );
 		model.CompleteProgress( expectedToken: 2, wasCancelled: true );
 		AssertSnap( model, max: 10, processed: 4, OperationOutcome.Cancelled );
 
+		// Operation 3 with error logged does NOT snap to 100%
 		StartOp( model, token: 3, maxCount: 8 );
 		model.Advance( 2, 0, expectedToken: 3 );
 		model.RecordLogOutcome( StatusMessage.ERROR );
@@ -96,10 +100,12 @@ public sealed class M4_2StatusLogicTests
 		model.BeginOuterScope();
 		StartOp( model, token: 10, maxCount: 6 );
 
+		// Stale token 9 updates ignored (S3-20)
 		Assert.False( model.ResetProgress( 99, expectedToken: 9 ) );
 		Assert.False( model.Advance( 5, 0, expectedToken: 9 ) );
 		Assert.False( model.AddDownloadedBytes( 4096, allowTimer: false, expectedToken: 9 ).Accepted );
 
+		// Phase 1 completes with a warning, then Phase 2 runs inside same outer scope (S3-08)
 		model.RecordLogOutcome( StatusMessage.WARNING );
 		model.CompleteProgress( expectedToken: 10 );
 		Assert.False( model.CanAutoClose( autoCloseEnabled: true ) );
@@ -111,6 +117,7 @@ public sealed class M4_2StatusLogicTests
 		model.EndOuterScope();
 		Assert.False( model.CanAutoClose( autoCloseEnabled: true ) );
 
+		// Clean single-phase outer scope can auto-close when enabled
 		model.BeginOuterScope();
 		StartOp( model, token: 12, maxCount: 1 );
 		model.CompleteProgress( expectedToken: 12 );
@@ -144,6 +151,7 @@ public sealed class M4_2StatusLogicTests
 	{
 		TransferProgressModel model = new();
 
+		// Probe 1A.13: stale or unknown SetInProcess(false, token) must NOT clear active token
 		model.SetInProcess( true, token: 1 );
 		model.CompleteProgress( expectedToken: 1 );
 		model.SetInProcess( true, token: 2 );
@@ -156,6 +164,7 @@ public sealed class M4_2StatusLogicTests
 		model.CompleteProgress( expectedToken: 2 );
 		Assert.False( model.IsInProcess );
 
+		// Probe 1A.14a: op1 starts, op2 overlaps, op1 finishes first, then op2 finishes
 		model.SetInProcess( true, token: 10 );
 		model.SetInProcess( true, token: 20 );
 		Assert.Equal( 20, model.ActiveToken );
@@ -164,6 +173,7 @@ public sealed class M4_2StatusLogicTests
 		Assert.False( model.CompleteProgress( expectedToken: 10 ).Applied );
 		AssertComplete( model, token: 20, expectInProcess: false, expectStillCompleted: true );
 
+		// Probe 1A.14b: op2 finishes first -> op1 promoted and completes cleanly
 		StartOp( model, token: 30, maxCount: 4 );
 		model.SetInProcess( true, token: 40 );
 		Assert.True( model.CompleteProgress( expectedToken: 40 ).Applied );
@@ -172,6 +182,7 @@ public sealed class M4_2StatusLogicTests
 		Assert.True( model.Advance( 2, 0, expectedToken: 30 ) );
 		AssertComplete( model, token: 30, expectInProcess: false, expectStillCompleted: true );
 
+		// Overlapping SetInProcess(false, op1) keeps op2 active until op2 clears
 		model.SetInProcess( true, token: 50 );
 		model.SetInProcess( true, token: 60 );
 		Assert.False( model.SetInProcess( false, token: 50 ).Changed );
@@ -184,6 +195,7 @@ public sealed class M4_2StatusLogicTests
 	[Fact]
 	public void LogDrainBuffer_PreservesFoundDuringBurstAndCapsNonTransientStatusToIncrementalLimit()
 	{
+		// Probe 1D.8b: FOUND is priority (goes to Info) and must not be evicted by PROCESSING burst
 		LogDrainBuffer burstBuffer = new();
 		Enqueue( burstBuffer, StatusMessage.FOUND, "42 entries", history: 10 );
 		EnqueueMany( burstBuffer, 100, StatusMessage.PROCESSING, "Item", history: 10 );
@@ -194,6 +206,7 @@ public sealed class M4_2StatusLogicTests
 		Assert.Equal( "42 entries", info.Message );
 		Assert.True( foundBatch.Status.Count <= LogDrainBuffer.IncrementalBatchCap );
 
+		// Probe 1D.8: 15 SUCCESS + 50 PROCESSING drain in <= 10 chunks without losing SUCCESS or Reset
 		LogDrainBuffer buffer = new();
 		EnqueueMany( buffer, 15, StatusMessage.SUCCESS, "Ok" );
 		EnqueueMany( buffer, 50, StatusMessage.PROCESSING, "Proc" );

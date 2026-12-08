@@ -183,7 +183,8 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 	public async Task ConcurrentMultiInstanceSet_PreservesAllKeysAcrossInstances()
 	{
 		const int rounds = 30;
-		JsonFileSettingsProvider first = Open(), second = Open();
+		JsonFileSettingsProvider first = Open();
+		JsonFileSettingsProvider second = Open();
 		for( int i = 0; i < rounds; i++ )
 		{
 			int round = i;

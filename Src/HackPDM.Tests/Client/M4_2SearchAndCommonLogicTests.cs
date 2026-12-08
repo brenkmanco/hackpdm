@@ -38,7 +38,8 @@ public sealed class M4_2SearchAndCommonLogicTests
 		Assert.Equal( "1 file found",
 			SearchRules.FormatSearchStatusText( Result<List<SearchRow>>.Success( [ new() { Name = "a" } ] ) ) );
 
-		object lookupsA = new(), lookupsB = new();
+		object lookupsA = new();
+		object lookupsB = new();
 		Assert.False( SearchRules.HasSessionOrLookupsChanged( "u1@db1", "U1@DB1", lookupsA, lookupsA ) );
 		Assert.True( SearchRules.HasSessionOrLookupsChanged( "u1@db1", "u2@db1", lookupsA, lookupsA ) );
 		Assert.True( SearchRules.HasSessionOrLookupsChanged( "u1@db1", "u1@db1", lookupsA, lookupsB ) );
@@ -47,7 +48,10 @@ public sealed class M4_2SearchAndCommonLogicTests
 	[Fact]
 	public void TreeBranchGeometry_ComputesTrunkActivationAndPassThroughSegments()
 	{
-		object root = new(), parentA = new(), parentB = new(), childSelected = new();
+		object root = new();
+		object parentA = new();
+		object parentB = new();
+		object childSelected = new();
 		BranchAncestorNode[] rowAncestors = [ new( root, null, 0 ), new( parentA, root, 0 ) ];
 		BranchAncestorNode[] selectedAncestors =
 			[ new( root, null, 0 ), new( parentB, root, 2 ), new( childSelected, parentB, 0 ) ];

@@ -46,9 +46,13 @@ public sealed class OdooFactAttribute : FactAttribute
 	}
 }
 
-/// <summary>Live-Odoo large-file test; runs only when <c>HACKPDM_BIG_FILE_MB</c> gives the size in MB.</summary>
+/// <summary>
+/// A live-Odoo test that moves a very large file; it runs only when <c>HACKPDM_BIG_FILE_MB</c>
+/// gives the size in MB.
+/// </summary>
 public sealed class BigFileFactAttribute : FactAttribute
 {
+	/// <summary>The file size to test with, in MB; 0 when the test is not enabled.</summary>
 	public static int SizeMb => int.TryParse( Environment.GetEnvironmentVariable( "HACKPDM_BIG_FILE_MB" ), out int mb ) && mb > 0 ? mb : 0;
 
 	public BigFileFactAttribute()
@@ -76,11 +80,15 @@ public sealed class OdooCollection
 	public const string Name = "Live Odoo server";
 }
 
-/// <summary>Exercises <see cref="OdooRpc"/> against a live Odoo 16.0 server with hackpdm installed.</summary>
+/// <summary>
+/// Exercises the real JSON-RPC client (<see cref="OdooRpc"/>) against an Odoo 16.0 server
+/// with the hackpdm addon installed.
+/// </summary>
 [Collection( OdooCollection.Name )]
 public class OdooIntegrationTests
 {
-	private const string Settings = "hp.settings", Category = "hp.category";
+	private const string Settings = "hp.settings";
+	private const string Category = "hp.category";
 
 	public OdooIntegrationTests() => OdooTestServer.ConfigureClient();
 
@@ -110,6 +118,7 @@ public class OdooIntegrationTests
 	public async Task ServerError_IsReportedWithOdooMessage()
 	{
 		await OdooTestServer.LoginAsync();
+		// Odoo's JSON-RPC error has an integer code and the real text in data.message
 		Result<object?> result = await OdooRpc.ExecuteAsync<object?>( Settings, "no_such_method", [] );
 		Assert.False( result.Ok );
 		Assert.Contains( "no_such_method", result.Error );

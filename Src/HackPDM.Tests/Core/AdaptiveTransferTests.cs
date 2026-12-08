@@ -2,7 +2,8 @@ namespace HackPDM.Tests.Core;
 
 public sealed class AdaptiveTransferTests
 {
-	private const long KiB = 1024, MiB = 1024 * 1024;
+	private const long KiB = 1024;
+	private const long MiB = 1024 * 1024;
 	private static HpVersion Version( int id, long size ) => new() { id = id, name = $"file_{id}.sldprt", file_size = (int)size };
 	private static TransferThrottle Throttle( int maxBatch = 50, Func<long>? ramBytes = null )
 		=> new( maxBatchCount: maxBatch, effectiveRamBatchBytes: ramBytes ?? ( static () => 16 * MiB ) );

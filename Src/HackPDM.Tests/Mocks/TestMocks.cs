@@ -68,7 +68,9 @@ internal sealed class RecordingReporter( bool pausable = false ) : IOperationRep
 
 	public void RestoreProgress( int total, int processed, int skipped, long downloadedBytes )
 	{
-		(Total, Processed, Skipped) = (total, processed, skipped);
+		Total = total;
+		Processed = processed;
+		Skipped = skipped;
 		DownloadedBytes += downloadedBytes;
 	}
 

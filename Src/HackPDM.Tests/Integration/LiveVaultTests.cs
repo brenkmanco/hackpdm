@@ -3,8 +3,9 @@ using HackPDM.Tests.Core;
 namespace HackPDM.Tests.Integration;
 
 /// <summary>
-/// Shared plumbing for live-Odoo tests in a temporary working folder: remembers replaced settings and
-/// working folder, points the client at the test server, provides shared RPC/vault helpers, and restores state.
+/// Shared plumbing for the live-Odoo tests that work in a temporary working folder: remembers the
+/// settings and working folder they replace, points the client at the test server, provides common
+/// RPC/vault helpers, and puts everything back afterwards.
 /// </summary>
 public abstract class LiveVaultTests
 {
@@ -46,6 +47,10 @@ public abstract class LiveVaultTests
 			File.Copy( SwSamples.KitBot( name ), Path.Combine( destDir, name ) );
 	}
 
+	/// <summary>
+	/// Configures the client for the test server with in-memory settings and, when given,
+	/// <paramref name="vault"/> as the working folder.
+	/// </summary>
 	protected static void UseTestServer( string? vault )
 	{
 		OdooTestServer.ConfigureClient();
@@ -60,6 +65,7 @@ public abstract class LiveVaultTests
 		HackDefaults.Instance.PwaPathAbsolute = vault;
 	}
 
+	/// <summary>Logs in as the test user and loads the client defaults; returns the user id.</summary>
 	protected static async Task<int> LoginAndInitializeAsync()
 	{
 		int me = await OdooTestServer.LoginAsync();
@@ -68,6 +74,7 @@ public abstract class LiveVaultTests
 		return me;
 	}
 
+	/// <summary>Puts the settings and working folder back and deletes the temporary directory.</summary>
 	protected void RestoreAndDispose()
 	{
 		HackDefaults.Instance.SettingsProvider = _previousSettings;

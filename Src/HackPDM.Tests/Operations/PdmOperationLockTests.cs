@@ -64,13 +64,19 @@ public sealed class PdmOperationLockTests
 		PdmWorkflowService workflow = host.Workflow( opLock: opLock );
 
 		Task<TResult> primaryTask = Task.Run( () => runPrimary( opLock, workflow, host ) );
-		gate.WaitStarted( $"{expectedOpName} did not reach RPC" );
-		Assert.True( opLock.IsLocked );
-		Assert.Equal( expectedOpName, opLock.ActiveOperation );
+		try
+		{
+			gate.WaitStarted( $"{expectedOpName} did not reach RPC" );
+			Assert.True( opLock.IsLocked );
+			Assert.Equal( expectedOpName, opLock.ActiveOperation );
 
-		await whileLocked( opLock, workflow, host );
+			await whileLocked( opLock, workflow, host );
+		}
+		finally
+		{
+			gate.Release();
+		}
 
-		gate.Release();
 		TResult outcome = await primaryTask.Wait5s();
 		assertResult?.Invoke( outcome, host );
 		Assert.False( opLock.IsLocked );
@@ -224,7 +230,8 @@ public sealed class PdmOperationLockTests
 	public async Task PdmOperationLock_ConcurrentAcquireRace_AllowsExactlyOneWinner()
 	{
 		PdmOperationLock opLock = new();
-		using ManualResetEventSlim go = new( false ), releaseWinner = new( false );
+		using ManualResetEventSlim go = new( false );
+		using ManualResetEventSlim releaseWinner = new( false );
 		int winners = 0;
 
 		Task[] racers = [ .. Enumerable.Range( 0, 32 ).Select( i => Task.Run( () =>

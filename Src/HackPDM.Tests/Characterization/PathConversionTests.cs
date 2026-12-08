@@ -3,6 +3,8 @@ namespace HackPDM.Tests.Characterization;
 /// <summary>
 /// The path conversions between Odoo directory names ("root / a / b"), server names and tree
 /// paths ("root\a\b"), and local paths under the working folder (PWA), all in <see cref="PwaPaths"/>.
+/// These pinned the old FileOperations / HackDefaults conversions before Phase 3 merged them; the
+/// expectations are unchanged except where noted.
 /// </summary>
 [Collection( SharedStateCollection.Name )]
 public sealed class PathConversionTests : IDisposable
@@ -13,6 +15,8 @@ public sealed class PathConversionTests : IDisposable
 
 	private static string Join( string segments )
 		=> segments.Length == 0 ? "" : string.Join( S, segments.Split( '|' ) );
+
+	// ---- Odoo directory name ("root / a / b") -> local path
 
 	[Theory]
 	[InlineData( "root / Projects / Parts", "Projects|Parts" )]
@@ -28,7 +32,12 @@ public sealed class PathConversionTests : IDisposable
 
 	[Fact]
 	public void DirectoryName_OnlySplitsOnSpacedSlash()
-		=> Assert.Equal( "a/b", PwaPaths.ToRelative( "root / a/b" ) );
+	{
+		// "a/b" without spaces is one segment in Odoo complete names
+		Assert.Equal( "a/b", PwaPaths.ToRelative( "root / a/b" ) );
+	}
+
+	// ---- server name / tree path ("root\a\b" or "root/a/b") -> local path
 
 	[Theory]
 	[InlineData( @"root\Projects\Parts", "Projects|Parts" )]
@@ -55,6 +64,8 @@ public sealed class PathConversionTests : IDisposable
 	public void FolderOf_DropsRootAndFileName( string serverName, string expectedSegments )
 		=> Assert.Equal( Join( expectedSegments ), PwaPaths.FolderOf( serverName ) );
 
+	// ---- local path -> server forms
+
 	[Fact]
 	public void LocalPath_ToServerForms()
 	{
@@ -80,6 +91,7 @@ public sealed class PathConversionTests : IDisposable
 	{
 		Assert.True( PwaPaths.IsInside( Path.Combine( _pwa.Absolute, "a.txt" ) ) );
 		Assert.False( PwaPaths.IsInside( Path.Combine( Path.GetTempPath(), "a.txt" ) ) );
+		// changed in Phase 3: the old prefix test (InPWAFolder) accepted a sibling folder "PWA2"
 		Assert.False( PwaPaths.IsInside( _pwa.Absolute + "2" + S + "a.txt" ) );
 		Assert.False( PwaPaths.IsInside( null ) );
 	}

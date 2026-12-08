@@ -63,8 +63,10 @@ public sealed class M4_2FileManagerPolicyTests
 			[ new IndexRange( 1, 3 ), new IndexRange( 7, 1 ), new IndexRange( 10, 2 ) ],
 			SelectionRules.ComputeContiguousRanges( [ 1, 2, 3, 7, 10, 11 ] ) );
 
-		EntryRow oldA = new() { Name = "a.sldprt" }, newA = new() { Name = "a.sldprt", Size = 42 };
-		EntryRow keptB = new() { Name = "b.slddrw" }, removedC = new() { Name = "c.sldasm" };
+		EntryRow oldA = new() { Name = "a.sldprt" };
+		EntryRow newA = new() { Name = "a.sldprt", Size = 42 };
+		EntryRow keptB = new() { Name = "b.slddrw" };
+		EntryRow removedC = new() { Name = "c.sldasm" };
 		HashSet<EntryRow> current = [ newA, keptB ];
 		Dictionary<EntryRow, EntryRow?> replacements = new() { [ oldA ] = newA, [ removedC ] = null };
 		Assert.Equal( [ newA, keptB ], SelectionRules.ReconcileSelection( [ oldA, keptB, removedC ], current, replacements ) );
@@ -233,6 +235,7 @@ public sealed class M4_2FileManagerPolicyTests
 			Assert.True( check( false ) );
 			Assert.False( check( true ) );
 		}
+		// Read-only graph inspection remains allowed regardless of operation lock.
 		Assert.True( ActionRules.CanShowInGraph( selection ) );
 	}
 

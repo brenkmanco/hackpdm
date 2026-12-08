@@ -231,8 +231,10 @@ public class GraphLayoutTests
 			Node( 1, 100 ), Node( 2, 100 ), Node( 4, 100_000_000 ) );
 		GraphLayoutResult r = GraphLayout.Arrange( graph, GraphDirection.Children, new LayoutOptions { Margin = 5, ColumnGap = 120 } );
 
-		NodeBox tiny = r.Find( 1 )!, huge = r.Find( 4 )!;
-		double colLeft = Math.Min( tiny.X, huge.X ), colRight = Math.Max( tiny.X + tiny.Width, huge.X + huge.Width );
+		NodeBox tiny = r.Find( 1 )!;
+		NodeBox huge = r.Find( 4 )!;
+		double colLeft = Math.Min( tiny.X, huge.X );
+		double colRight = Math.Max( tiny.X + tiny.Width, huge.X + huge.Width );
 		EdgeRoute back = r.Edges.Single( e => e.Edge.Parent == 4 && e.Edge.Child == 1 );
 		Assert.NotEmpty( back.BendPoints );
 		Assert.All( back.BendPoints, bp =>

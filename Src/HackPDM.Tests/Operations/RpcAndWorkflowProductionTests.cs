@@ -310,7 +310,8 @@ public sealed class RpcAndWorkflowProductionTests
 	[Fact]
 	public async Task PdmWorkflowService_ChangeCheckoutAsync_LogsErrorAndNotifies_WhenEntrySearchReadFails()
 	{
-		bool failFirst = true, failOthers = false;
+		bool failFirst = true;
+		bool failOthers = false;
 		await using OdooTestHost host = OdooMock.Create()
 			.On( HpEntry.ModelName, "get_recursive_dependency_entries_by_entries", new[] { 10 } )
 			.On( HpEntry.ModelName, "search_read", call => failFirst
@@ -335,7 +336,8 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.Contains( host.Calls, c => c.Is( HpEntry.ModelName, "search_read" ) );
 		await RunCaseAsync( s => s.UnCheckoutAsync( [ 10 ] ), "UnCheckout Files", "entry lookup denied",
 			c => c.ModelMethod == "write" );
-		(failFirst, failOthers) = (false, true);
+		failFirst = false;
+		failOthers = true;
 		await RunCaseAsync( s => s.UnCheckoutAsync( [ 10 ] ), "UnCheckout Files", "holder lookup failed",
 			c => c.ModelMethod == "write" );
 	}
@@ -431,7 +433,8 @@ public sealed class RpcAndWorkflowProductionTests
 			.Default( call => call.ModelMethod == "search" ? new[] { 901 } : true )
 			.Host();
 
-		HpEntry e1 = new() { id = 1, name = "ok.txt" }, e2 = new() { id = 2, name = "held.txt" };
+		HpEntry e1 = new() { id = 1, name = "ok.txt" };
+		HpEntry e2 = new() { id = 2, name = "held.txt" };
 		MockStatusLogger log = new();
 
 		Assert.False( await OpDelete.SetDeletedAsync( [ e1, e2 ], deleted: true, log ) );
@@ -632,7 +635,8 @@ public sealed class RpcAndWorkflowProductionTests
 	public void EntryFileService_CountFilesIsRecursive_AndDeleteFilesSkipsLockedFiles()
 	{
 		using ScopedOdooEnvironment env = new();
-		string f1 = env.WriteVaultText( "Sub/a.txt", "1" ), f2 = env.WriteVaultText( "Sub/Inner/b.txt", "2" );
+		string f1 = env.WriteVaultText( "Sub/a.txt", "1" );
+		string f2 = env.WriteVaultText( "Sub/Inner/b.txt", "2" );
 
 		EntryFileService files = new();
 		Assert.Equal( 2, files.CountFiles( Path.Combine( env.Vault, "Sub" ) ) );
@@ -716,7 +720,8 @@ public sealed class RpcAndWorkflowProductionTests
 	[Fact]
 	public async Task LocalFileWatcher_SwitchVault_And_ErrorRecoveryDoesNotRecreateDeletedVault()
 	{
-		using TempDir root1 = new( "w1", create: false ), root2 = new( "w2", create: false );
+		using TempDir root1 = new( "w1", create: false );
+		using TempDir root2 = new( "w2", create: false );
 		ConcurrentQueue<LocalFileChange> seen = new();
 		using LocalFileWatcher watcher = new();
 		watcher.Changed += batch =>
@@ -770,7 +775,8 @@ public sealed class RpcAndWorkflowProductionTests
 	[Fact]
 	public async Task VersionFileService_DownloadAllAsync_DownloadsInlineAndRemoteVersionsParallelSafe()
 	{
-		byte[] inlineData = "inline-data"u8.ToArray(), remoteData = "remote-data"u8.ToArray();
+		byte[] inlineData = "inline-data"u8.ToArray();
+		byte[] remoteData = "remote-data"u8.ToArray();
 		await using OdooTestHost host = OdooMock.Create()
 			.OnRows( HpVersion.ModelName, "read",
 				OdooRows.Version( 502, "remote.txt", remoteData, wcn: @"root\Sub\remote.txt", includeContents: true ) )

@@ -42,7 +42,8 @@ public sealed class M4_1CoreHardeningTests
 	[Fact]
 	public async Task CheckoutAndUnCheckout_DefaultToSelectedOnly_AndExpandOnlyWhenRequested()
 	{
-		List<int[]> checkoutVersionCalls = [], uncheckoutEntryIds = [];
+		List<int[]> checkoutVersionCalls = [];
+		List<int[]> uncheckoutEntryIds = [];
 		(int Id, string Name, int VerId)[] catalog =
 			[ ( 10, "asm.sldasm", 110 ), ( 20, "part.sldprt", 120 ), ( 30, "bolt.sldprt", 130 ) ];
 
@@ -89,7 +90,8 @@ public sealed class M4_1CoreHardeningTests
 	[Fact]
 	public async Task UnCheckoutAsync_KeepsLocallyModifiedFilesWritableWithWarning_AndRevertsWhenRequested()
 	{
-		byte[] serverBytes = "server-v1"u8.ToArray(), localEditedBytes = "local-uncommitted-edit"u8.ToArray();
+		byte[] serverBytes = "server-v1"u8.ToArray();
+		byte[] localEditedBytes = "local-uncommitted-edit"u8.ToArray();
 		await using OdooTestHost host = OdooMock.Create()
 			.On( HpEntry.ModelName, "search_read", call => call.DomainJson.Contains( "!=" )
 				? Array.Empty<object>()
@@ -117,7 +119,8 @@ public sealed class M4_1CoreHardeningTests
 	[Fact]
 	public async Task InlineDownload_RejectsChecksumMismatch_InDownloadOperationsAndVersionFileService()
 	{
-		byte[] goodBytes = "expected-content"u8.ToArray(), corruptBytes = "corrupted-content"u8.ToArray();
+		byte[] goodBytes = "expected-content"u8.ToArray();
+		byte[] corruptBytes = "corrupted-content"u8.ToArray();
 		string expectedSha = TestKit.Sha1Hex( goodBytes );
 		await using OdooTestHost host = OdooMock.Create()
 			.OnRows( HpVersion.ModelName, "read", OdooRows.Version( 701, "check.txt", checksum: expectedSha,
@@ -137,7 +140,8 @@ public sealed class M4_1CoreHardeningTests
 	[Fact]
 	public async Task HistoricalDownload_KeepsFileWritableOnlyWhenParentEntryCheckedOutToCurrentUser()
 	{
-		byte[] v1Owned = "v1-owned"u8.ToArray(), v1Unowned = "v1-unowned"u8.ToArray();
+		byte[] v1Owned = "v1-owned"u8.ToArray();
+		byte[] v1Unowned = "v1-unowned"u8.ToArray();
 		static object ReadEntryCheckout( RpcCall call )
 		{
 			List<object> rows = [];
@@ -160,7 +164,8 @@ public sealed class M4_1CoreHardeningTests
 
 		Assert.Empty( await host.Workflow().DownloadVersionsAsync( [ 101, 102 ] ) );
 
-		string ownedPath = Path.Combine( host.Vault, "owned.txt" ), unownedPath = Path.Combine( host.Vault, "unowned.txt" );
+		string ownedPath = Path.Combine( host.Vault, "owned.txt" );
+		string unownedPath = Path.Combine( host.Vault, "unowned.txt" );
 		Assert.False( new FileInfo( ownedPath ).IsReadOnly );
 		Assert.True( new FileInfo( unownedPath ).IsReadOnly );
 
@@ -245,7 +250,8 @@ public sealed class M4_1CoreHardeningTests
 
 		host.WriteVaultText( "UPPER_Case_Part.txt", "local" );
 		await using MockOdooServer emptyRemote = OdooMock.Create().Server();
-		(OdooDefaults.Instance.OdooAddress, OdooDefaults.Instance.OdooUrl) = (emptyRemote.BaseUrl, emptyRemote.BaseUrl);
+		OdooDefaults.Instance.OdooAddress = emptyRemote.BaseUrl;
+		OdooDefaults.Instance.OdooUrl = emptyRemote.BaseUrl;
 		List<SearchRow> localHits = await search.SearchAsync(
 			new EntrySearchQuery( "case_part", "ilike", false, false, LocalOnly: true, 50, [] ) );
 		Assert.Equal( "UPPER_Case_Part.txt", Assert.Single( localHits ).Name );
