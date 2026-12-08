@@ -283,7 +283,8 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		return false;
 	}
 
-	private static Dictionary<string, JsonElement> Load( string filePath, List<string> errors, out bool writeProtected, out FileStamp diskStamp )
+	private static Dictionary<string, JsonElement> Load(
+		string filePath, List<string> errors, out bool writeProtected, out FileStamp diskStamp )
 	{
 		writeProtected = false;
 		diskStamp = GetFileStamp( filePath );
@@ -321,7 +322,8 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		}
 	}
 
-	private static (Dictionary<string, JsonElement>? Values, Exception? Error, bool IsCorruptJson) ReadJsonObject( string filePath )
+	private static (Dictionary<string, JsonElement>? Values, Exception? Error, bool IsCorruptJson) ReadJsonObject(
+		string filePath )
 	{
 		try
 		{
@@ -365,8 +367,14 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 
 	private static string GetCanonicalPath( string filePath )
 	{
-		try { return Path.GetFullPath( filePath ); }
-		catch { return filePath; }
+		try
+		{
+			return Path.GetFullPath( filePath );
+		}
+		catch
+		{
+			return filePath;
+		}
 	}
 
 	private static Mutex? TryAcquireCrossProcessMutex( string canonicalPath, out bool owned, out Exception? timeoutError )
@@ -380,8 +388,14 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			string hash = Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( normalized ) ) );
 			string mutexName = OperatingSystem.IsWindows() ? $"Local\\HackPDM_Settings_{hash}" : $"HackPDM_Settings_{hash}";
 			mutex = new Mutex( initiallyOwned: false, name: mutexName );
-			try { owned = mutex.WaitOne( TimeSpan.FromSeconds( 30 ) ); }
-			catch( AbandonedMutexException ) { owned = true; }
+			try
+			{
+				owned = mutex.WaitOne( TimeSpan.FromSeconds( 30 ) );
+			}
+			catch( AbandonedMutexException )
+			{
+				owned = true;
+			}
 			if( !owned )
 			{
 				timeoutError = new TimeoutException( $"Timed out waiting for cross-process lock on settings file '{canonicalPath}'." );
@@ -495,8 +509,13 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	{
 		if( mutex is null || !owned )
 			return;
-		try { mutex.ReleaseMutex(); }
-		catch( ApplicationException ) { }
+		try
+		{
+			mutex.ReleaseMutex();
+		}
+		catch( ApplicationException )
+		{
+		}
 	}
 
 	private string? RecordUnreadableProtectionError()

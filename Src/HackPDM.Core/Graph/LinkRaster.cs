@@ -192,8 +192,10 @@ public static class LinkRaster
 	private sealed class Rasterizer( byte[] coverage, int width, int height, double layoutX, double layoutY, double scale, double widthPx ) : ILinkPathSink
 	{
 		// the line drawing puts pixel i's center at i; in the image pixel i spans i..i+1, so shift by half a pixel
-		private readonly double _originX = layoutX + 0.5 / scale, _originY = layoutY + 0.5 / scale;
-		private double _x, _y;
+		private readonly double _originX = layoutX + 0.5 / scale;
+		private readonly double _originY = layoutY + 0.5 / scale;
+		private double _x;
+		private double _y;
 
 		[MethodImpl( MethodImplOptions.AggressiveInlining )]
 		private (double X, double Y) ToPx( double x, double y ) => ( ( x - _originX ) * scale, ( y - _originY ) * scale );
@@ -204,44 +206,62 @@ public static class LinkRaster
 		{
 			(double px, double py) = ToPx( x, y );
 			Segment( _x, _y, px, py );
-			( _x, _y ) = ( px, py );
+			_x = px;
+			_y = py;
 		}
 
 		public void CubicTo( double x1, double y1, double x2, double y2, double x3, double y3 )
 		{
-			(double ax, double ay) = ( _x, _y );
+			double ax = _x;
+			double ay = _y;
 			(double bx, double by) = ToPx( x1, y1 );
 			(double cx, double cy) = ToPx( x2, y2 );
 			(double dx, double dy) = ToPx( x3, y3 );
-			( _x, _y ) = ( dx, dy );
+			_x = dx;
+			_y = dy;
 			if( OutsideTogether( ax, ay, bx, by, cx, cy, dx, dy ) )
 				return;
-			int steps = (int)Math.Clamp( Math.Ceiling( ( Dist( ax, ay, bx, by ) + Dist( bx, by, cx, cy ) + Dist( cx, cy, dx, dy ) ) / 6 ), 1, 64 );
-			double px = ax, py = ay;
+			double length = Dist( ax, ay, bx, by ) + Dist( bx, by, cx, cy ) + Dist( cx, cy, dx, dy );
+			int steps = (int)Math.Clamp( Math.Ceiling( length / 6 ), 1, 64 );
+			double px = ax;
+			double py = ay;
 			for( int i = 1; i <= steps; i++ )
 			{
-				double t = (double)i / steps, u = 1 - t;
-				double a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
-				double nx = a * ax + b * bx + c * cx + d * dx, ny = a * ay + b * by + c * cy + d * dy;
+				double t = (double)i / steps;
+				double u = 1 - t;
+				double a = u * u * u;
+				double b = 3 * u * u * t;
+				double c = 3 * u * t * t;
+				double d = t * t * t;
+				double nx = a * ax + b * bx + c * cx + d * dx;
+				double ny = a * ay + b * by + c * cy + d * dy;
 				Segment( px, py, nx, ny );
-				( px, py ) = ( nx, ny );
+				px = nx;
+				py = ny;
 			}
 		}
 
 		public void QuadTo( double x1, double y1, double x2, double y2 )
 		{
-			(double ax, double ay) = ( _x, _y );
+			double ax = _x;
+			double ay = _y;
 			(double bx, double by) = ToPx( x1, y1 );
 			(double cx, double cy) = ToPx( x2, y2 );
-			( _x, _y ) = ( cx, cy );
-			int steps = (int)Math.Clamp( Math.Ceiling( ( Dist( ax, ay, bx, by ) + Dist( bx, by, cx, cy ) ) / 6 ), 1, 16 );
-			double px = ax, py = ay;
+			_x = cx;
+			_y = cy;
+			double length = Dist( ax, ay, bx, by ) + Dist( bx, by, cx, cy );
+			int steps = (int)Math.Clamp( Math.Ceiling( length / 6 ), 1, 16 );
+			double px = ax;
+			double py = ay;
 			for( int i = 1; i <= steps; i++ )
 			{
-				double t = (double)i / steps, u = 1 - t;
-				double nx = u * u * ax + 2 * u * t * bx + t * t * cx, ny = u * u * ay + 2 * u * t * by + t * t * cy;
+				double t = (double)i / steps;
+				double u = 1 - t;
+				double nx = u * u * ax + 2 * u * t * bx + t * t * cx;
+				double ny = u * u * ay + 2 * u * t * by + t * t * cy;
 				Segment( px, py, nx, ny );
-				( px, py ) = ( nx, ny );
+				px = nx;
+				py = ny;
 			}
 		}
 

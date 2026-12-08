@@ -500,7 +500,20 @@ public static partial class CoreAutomationCommands
 			if( !p.TryGetProperty( "property_id", out JsonElement idEl ) || idEl.ValueKind != JsonValueKind.Number || !idEl.TryGetInt32( out int id ) )
 				throw AutomationArgs.Invalid( "properties", "objects with an integer 'property_id'" );
 			AutomationArgs item = new( p );
-			Operators op = item.Enum<Operators>( "operator" ) ?? Operators.ILike;
+			Operators op = Operators.ILike;
+			if( item.TryGet( "operator", out JsonElement o ) )
+			{
+				string? rawOp = o.ValueKind == JsonValueKind.String ? o.GetString() : null;
+				if( string.IsNullOrWhiteSpace( rawOp )
+					|| !Enum.TryParse( rawOp, true, out op )
+					|| !Enum.IsDefined( op )
+					|| !string.Equals( Enum.GetName( op ), rawOp.Trim(), StringComparison.OrdinalIgnoreCase ) )
+				{
+					throw AutomationArgs.Invalid(
+						"properties",
+						$"valid operator ({string.Join( ", ", Enum.GetNames<Operators>() )})" );
+				}
+			}
 			SearchPropertiesRow? meta = known.GetValueOrDefault( id );
 			props.Add( new SearchPropertiesRow
 			{

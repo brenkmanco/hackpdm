@@ -58,19 +58,32 @@ public sealed class HpDirectory : HpRecord<HpDirectory>, IOdooModel<HpDirectory>
 		return directories;
 	}
 
-	public async Task<Result<SubdirectoryDto>> GetSubdirectoriesAsync( bool withEntries = true, CancellationToken token = default )
+	public async Task<Result<SubdirectoryDto>> GetSubdirectoriesAsync(
+		bool withEntries = true,
+		CancellationToken token = default )
 	{
 		if( !IsRecord || id is not int directoryId )
 			return Result<SubdirectoryDto>.Fail( "not a directory read from the server" );
 		Result<OdooRow> tree = await OdooRpc.ExecuteAsync<OdooRow>(
-			ModelName, "get_children_directories_by_id", [ directoryId, withEntries ], OdooRpc.LongTimeout, token ).ConfigureAwait( false );
+			ModelName,
+			"get_children_directories_by_id",
+			[ directoryId, withEntries ],
+			OdooRpc.LongTimeout,
+			token ).ConfigureAwait( false );
 		return tree.Map( static row => SubdirectoryDto.FromRow( row ?? [] ) );
 	}
 
-	public static async Task<Result<IReadOnlyList<RemoteEntryDto>>> GetEntriesAsync( int directoryId, bool showInActive = false, CancellationToken token = default )
+	public static async Task<Result<IReadOnlyList<RemoteEntryDto>>> GetEntriesAsync(
+		int directoryId,
+		bool showInActive = false,
+		CancellationToken token = default )
 	{
 		Result<OdooRow> entries = await OdooRpc.ExecuteAsync<OdooRow>(
-			ModelName, "get_entries", [ new object?[] { directoryId, showInActive } ], OdooRpc.LongTimeout, token ).ConfigureAwait( false );
+			ModelName,
+			"get_entries",
+			[ new object?[] { directoryId, showInActive } ],
+			OdooRpc.LongTimeout,
+			token ).ConfigureAwait( false );
 		return entries.Map( RemoteEntryDto.ListFrom );
 	}
 

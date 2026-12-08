@@ -160,16 +160,26 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 	private static void SafeCancel( CancellationTokenSource cts )
 	{
-		try { cts.Cancel(); }
-		catch( ObjectDisposedException ) { }
+		try
+		{
+			cts.Cancel();
+		}
+		catch( ObjectDisposedException )
+		{
+		}
 	}
 
 	private static async Task SafeWaitAsync( Task? task, int seconds )
 	{
 		if( task is null )
 			return;
-		try { await task.WaitAsync( TimeSpan.FromSeconds( seconds ) ).ConfigureAwait( false ); }
-		catch { }
+		try
+		{
+			await task.WaitAsync( TimeSpan.FromSeconds( seconds ) ).ConfigureAwait( false );
+		}
+		catch
+		{
+		}
 	}
 
 	internal void CleanupDiscoveryFile() => DeleteDiscoveryFile();

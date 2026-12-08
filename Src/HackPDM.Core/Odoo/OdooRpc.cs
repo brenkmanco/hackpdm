@@ -242,7 +242,11 @@ public static class OdooRpc
 	}
 
 	public static ValueTask<Result<IReadOnlyList<OdooRow>>> ReadAsync(
-		string model, IReadOnlyList<int> ids, IReadOnlyList<string>? fields = null, int? timeoutMs = null, CancellationToken token = default )
+		string model,
+		IReadOnlyList<int> ids,
+		IReadOnlyList<string>? fields = null,
+		int? timeoutMs = null,
+		CancellationToken token = default )
 		=> ids.Count == 0
 			? ValueTask.FromResult( Result<IReadOnlyList<OdooRow>>.Success( [] ) )
 			: new( ExecuteAsync<IReadOnlyList<OdooRow>>( model, "read", [ ids, fields ?? [] ], timeoutMs, token ) );

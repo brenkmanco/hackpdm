@@ -50,7 +50,12 @@ public static class OdooValues
 		};
 
 	private static Dictionary<string, object?> FromJsonObject( JsonElement element )
-		=> element.EnumerateObject().ToDictionary( static p => p.Name, static p => FromJson( p.Value ) );
+	{
+		Dictionary<string, object?> dict = new( StringComparer.Ordinal );
+		foreach( JsonProperty prop in element.EnumerateObject() )
+			dict[ prop.Name ] = FromJson( prop.Value );
+		return dict;
+	}
 
 	private static List<object?> FromJsonArray( JsonElement element )
 		=> [ .. element.EnumerateArray().Select( FromJson ) ];

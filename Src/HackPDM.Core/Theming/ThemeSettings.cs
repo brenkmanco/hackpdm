@@ -123,15 +123,27 @@ public sealed class ThemeSettings
 	/// The base light/dark theme. With no <see cref="Palette"/>, <see cref="AppThemeMode.System"/> (the default) follows
 	/// the operating system's light/dark setting; Light and Dark come from settings saved before the presets.
 	/// </summary>
-	public AppThemeMode Mode { get; set => field = EnumPresets.ValidOr( value, AppThemeMode.System ); } = AppThemeMode.System;
+	public AppThemeMode Mode
+	{
+		get;
+		set => field = EnumPresets.ValidOr( value, AppThemeMode.System );
+	} = AppThemeMode.System;
 
 	/// <summary>The color preset the user chose; null to follow <see cref="Mode"/> (by default the system setting).</summary>
 	[JsonConverter( typeof( NullableSafeEnumJsonConverter<PaletteName> ) )]
-	public PaletteName? Palette { get; set => field = value is { } p && Enum.IsDefined( p ) ? p : null; }
+	public PaletteName? Palette
+	{
+		get;
+		set => field = value is { } p && Enum.IsDefined( p ) ? p : null;
+	}
 
 	/// <summary>The shape preset.</summary>
 	[JsonConverter( typeof( FormNameJsonConverter ) )]
-	public FormName Form { get; set => field = EnumPresets.ValidOr( value, FormName.Default ); } = FormName.Default;
+	public FormName Form
+	{
+		get;
+		set => field = EnumPresets.ValidOr( value, FormName.Default );
+	} = FormName.Default;
 
 	/// <summary>Whether folder trees draw branching guide lines connecting parent and child folders.</summary>
 	public bool ShowTreeBranchLines { get; set; } = true;

@@ -151,7 +151,10 @@ public static unsafe partial class CrossPlatformCredentialManager
 			UpdateFallback( customFilePath, createIfMissing: false, dict => dict.Remove( target ) );
 	}
 
-	private static void UpdateFallback( string? customFilePath, bool createIfMissing, Func<Dictionary<string, CredentialEntry>, bool> update )
+	private static void UpdateFallback(
+		string? customFilePath,
+		bool createIfMissing,
+		Func<Dictionary<string, CredentialEntry>, bool> update )
 	{
 		string filePath = customFilePath ?? FallbackFile;
 		lock( FallbackGate )

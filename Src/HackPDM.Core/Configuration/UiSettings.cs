@@ -287,13 +287,21 @@ public sealed class WindowConfigData
 	public bool HasSavedPosition { get; set; }
 	public bool HasSavedSize { get; set; }
 	public bool IsMaximized { get; set; }
-	public WindowKind WindowKind { get; set => field = EnumPresets.ValidOr( value, WindowKind.Overlapped ); } = WindowKind.Overlapped;
+	public WindowKind WindowKind
+	{
+		get;
+		set => field = EnumPresets.ValidOr( value, WindowKind.Overlapped );
+	} = WindowKind.Overlapped;
 }
 
 public sealed class WindowSettingsData
 {
 	[JsonPropertyName( "Windows" )]
-	public Dictionary<string, WindowConfigData> PresetWindowConfig { get; set => field = SanitizePresets( value ); } = DefaultPresets();
+	public Dictionary<string, WindowConfigData> PresetWindowConfig
+	{
+		get;
+		set => field = SanitizePresets( value );
+	} = DefaultPresets();
 
 	private static Dictionary<string, WindowConfigData> SanitizePresets( Dictionary<string, WindowConfigData>? value )
 	{
@@ -357,7 +365,11 @@ public sealed class WindowSettingsData
 public sealed class WorkspaceLayoutSettings
 {
 	public bool ShowFoldersPane { get; set; } = true;
-	public FolderDockSide FoldersDock { get; set => field = EnumPresets.ValidOr( value, FolderDockSide.Left ); } = FolderDockSide.Left;
+	public FolderDockSide FoldersDock
+	{
+		get;
+		set => field = EnumPresets.ValidOr( value, FolderDockSide.Left );
+	} = FolderDockSide.Left;
 	public double FoldersPaneWidth { get; set; } = 278;
 
 	public bool ShowDetailsPane { get; set; } = true;
@@ -386,11 +398,23 @@ public sealed class WorkspaceLayoutSettings
 	public int GraphMaxBreadth { get; set => field = Math.Clamp( value, 0, 999 ); }
 	public int GraphMaxBranchDepth { get; set => field = Math.Clamp( value, 0, 99 ); }
 
-	public FolderDockSide SearchDock { get; set => field = EnumPresets.ValidOr( value, FolderDockSide.Right ); } = FolderDockSide.Right;
+	public FolderDockSide SearchDock
+	{
+		get;
+		set => field = EnumPresets.ValidOr( value, FolderDockSide.Right );
+	} = FolderDockSide.Right;
 	public double SearchDrawerWidth { get; set; } = 460;
 	public double StatusDrawerHeight { get; set; } = 280;
-	public double StatusTopSplitRatio { get; set => field = ClampSplitRatio( value, 0.6 ); } = 0.6;
-	public double StatusLeftSplitRatio { get; set => field = ClampSplitRatio( value, 0.5 ); } = 0.5;
+	public double StatusTopSplitRatio
+	{
+		get;
+		set => field = ClampSplitRatio( value, 0.6 );
+	} = 0.6;
+	public double StatusLeftSplitRatio
+	{
+		get;
+		set => field = ClampSplitRatio( value, 0.5 );
+	} = 0.5;
 	public bool SearchMinimalMode { get; set; }
 	public bool StatusMinimalMode { get; set; }
 
@@ -440,7 +464,11 @@ public sealed class AccessibilitySettings
 	/// <summary>Taller rows in the folder tree, entry lists and tables (<see cref="ComfortableRowExtra"/> more each).</summary>
 	public bool ComfortableRowSpacing { get; set; }
 
-	public TextSize TextSize { get; set => field = EnumPresets.ValidOr( value, TextSize.Medium ); } = TextSize.Medium;
+	public TextSize TextSize
+	{
+		get;
+		set => field = EnumPresets.ValidOr( value, TextSize.Medium );
+	} = TextSize.Medium;
 
 	/// <summary>Pixels a row grows by with <see cref="ComfortableRowSpacing"/> on.</summary>
 	public const double ComfortableRowExtra = 8;

@@ -220,7 +220,12 @@ public static class GraphFilter
 	// ------------------------------------------------------------------ helpers
 
 	private static Dictionary<int, GraphNode> Index( DependencyGraph graph )
-		=> graph.Nodes.ToDictionary( static n => n.Id );
+	{
+		Dictionary<int, GraphNode> byId = new( graph.Nodes.Count );
+		for( int i = 0; i < graph.Nodes.Count; i++ )
+			byId[ graph.Nodes[ i ].Id ] = graph.Nodes[ i ];
+		return byId;
+	}
 
 	/// <summary>The outward adjacency per side (neighbors sorted by name), and whether outward follows parent → child.</summary>
 	private static IEnumerable<(Dictionary<int, List<int>> Outward, bool Forward)> Sides( DependencyGraph graph, GraphDirection direction, Dictionary<int, GraphNode> byId )

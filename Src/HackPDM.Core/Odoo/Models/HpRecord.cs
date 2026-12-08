@@ -476,7 +476,11 @@ public sealed record RemoteEntryDto(
 }
 
 [Bindable( true )]
-public sealed record SubdirectoryDto( int Id, string Name, IReadOnlyList<SubdirectoryDto> Directories, IReadOnlyList<RemoteEntryDto> Entries )
+public sealed record SubdirectoryDto(
+	int Id,
+	string Name,
+	IReadOnlyList<SubdirectoryDto> Directories,
+	IReadOnlyList<RemoteEntryDto> Entries )
 {
 	internal static SubdirectoryDto FromRow( IReadOnlyDictionary<string, object?> row )
 		=> new(

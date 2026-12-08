@@ -446,8 +446,13 @@ public static class HackLogger
 	{
 		foreach( FileInfo file in orderedFiles.Skip( _maxRetainedFiles ) )
 		{
-			try { file.Delete(); }
-			catch { }
+			try
+			{
+				file.Delete();
+			}
+			catch
+			{
+			}
 		}
 	}
 

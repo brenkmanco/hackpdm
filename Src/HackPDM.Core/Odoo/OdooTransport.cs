@@ -337,9 +337,17 @@ public static class OdooTransport
 				? [ .. args.EnumerateArray().Select( OdooValues.FromJson ) ]
 				: null,
 			Context = TryKind( data, "context", JsonValueKind.Object, out JsonElement ctx )
-				? ctx.EnumerateObject().ToDictionary( static p => p.Name, static p => p.Value.Clone() )
+				? CloneObjectProperties( ctx )
 				: null,
 		};
+
+	private static Dictionary<string, JsonElement> CloneObjectProperties( JsonElement obj )
+	{
+		Dictionary<string, JsonElement> dict = new( StringComparer.Ordinal );
+		foreach( JsonProperty prop in obj.EnumerateObject() )
+			dict[ prop.Name ] = prop.Value.Clone();
+		return dict;
+	}
 
 	private static bool TryKind( JsonElement obj, string property, JsonValueKind kind, out JsonElement value )
 		=> obj.TryGetProperty( property, out value ) && value.ValueKind == kind;

@@ -12,7 +12,13 @@ namespace HackPDM.Core.Odoo;
 public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 {
 	private ISettingsProvider? _settings = settings;
-	private string? _user, _pass, _address, _port, _db, _url, _credentialTarget;
+	private string? _user;
+	private string? _pass;
+	private string? _address;
+	private string? _port;
+	private string? _db;
+	private string? _url;
+	private string? _credentialTarget;
 	private bool? _useHttps;
 
 	public ISettingsProvider? Settings
@@ -23,7 +29,13 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 			if( ReferenceEquals( _settings, value ) )
 				return;
 			_settings = value;
-			_user = _pass = _address = _port = _db = _url = _credentialTarget = null;
+			_user = null;
+			_pass = null;
+			_address = null;
+			_port = null;
+			_db = null;
+			_url = null;
+			_credentialTarget = null;
 			_useHttps = null;
 		}
 	}
