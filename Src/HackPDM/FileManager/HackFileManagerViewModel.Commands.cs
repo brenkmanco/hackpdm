@@ -68,33 +68,12 @@ public sealed partial class HackFileManagerViewModel
 	private bool CanUseSavedDownload() => ActionRules.CanResumeSavedDownload( HasResumableDownload, IsOperationBusy );
 	private bool CanRunHistoryAction() => ActionRules.CanRunHistoryAction( IsOperationBusy );
 
-	private Task ShowBusyDialogAsync( string operationName )
-		=> Dialogs.ShowMessageAsync(
-			_workflow.OperationLock.FormatBusyMessage( operationName ),
-			"Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
-
-	private async Task<bool> EnsureNotLockedAsync( string attemptedOperation )
-	{
-		if( !_workflow.OperationLock.IsLocked || _workflow.OperationLock.IsHeldByCurrentFlow )
-			return true;
-		await ShowBusyDialogAsync( attemptedOperation );
-		return false;
-	}
-
 	private async Task<bool> RunSerializedOperationAsync( string operationName, Func<Task> work )
-	{
-		if( IsDisposed )
-			return false;
-		using IDisposable? lease = _workflow.OperationLock.TryAcquire( operationName );
-		if( lease is null )
+		=> !IsDisposed && await RunWithLockAsync( operationName, () =>
 		{
-			await ShowBusyDialogAsync( operationName );
-			return false;
-		}
-		SyncOperationLockState();
-		await work();
-		return true;
-	}
+			SyncOperationLockState();
+			return work();
+		} );
 
 	private void RefreshOrMarkStale( FileManagerRefresh scope )
 	{

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Threading.Tasks;
 
+using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
@@ -165,27 +166,17 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		_ => WarningsPill,
 	};
 
+	private static readonly TableColumnSpec[] LogTableCols =
+	[
+		new( "Time", "StatusTimestampCellTemplate", 86, SortMemberPath: "Timestamp" ),
+		new( "Action", "StatusActionCellTemplate", 128, SortMemberPath: "Status" ),
+		new( "Description", "StatusMessageCellTemplate", SortMemberPath: "Message" ),
+	];
+
 	private void ConfigureLogTables( params ReadOnlySpan<TableView> tables )
 	{
-		(GridLength Width, string Key, string Header, string Sort)[] cols =
-		[
-			( new GridLength( 86 ), "StatusTimestampCellTemplate", "Time", "Timestamp" ),
-			( new GridLength( 128 ), "StatusActionCellTemplate", "Action", "Status" ),
-			( new GridLength( 1, GridUnitType.Star ), "StatusMessageCellTemplate", "Description", "Message" ),
-		];
 		foreach( TableView table in tables )
-		{
-			foreach( var (width, key, header, sort) in cols )
-			{
-				table.Columns.Add( new TableViewTemplateColumn
-				{
-					Width = width,
-					CellTemplate = Resources[ key ] as DataTemplate,
-					Header = header,
-					SortMemberPath = sort,
-				} );
-			}
-		}
+			TableColumns.Populate( table, null, LogTableCols );
 	}
 
 	private void ApplySplitRatios()

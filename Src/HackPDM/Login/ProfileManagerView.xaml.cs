@@ -2,11 +2,12 @@ using System;
 using System.ComponentModel;
 using System.Threading;
 
-using HackPDM.Core.Configuration;
+using HackPDM.Controls;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -15,12 +16,21 @@ namespace HackPDM.Login;
 
 public sealed partial class ProfileManagerView : Page
 {
-	public static readonly DependencyProperty IsStatusTableLoadedProperty = DependencyProperty.Register(
-		nameof( IsStatusTableLoaded ), typeof( bool ), typeof( ProfileManagerView ), new PropertyMetadata( false ) );
+	public static readonly DependencyProperty IsStatusTableLoadedProperty =
+		PageHelpers.RegisterBoolDp<ProfileManagerView>( nameof( IsStatusTableLoaded ) );
 
 	private static readonly SolidColorBrush NoBrush = new();
 
+	private static readonly TableColumnSpec[] StatusCols =
+	[
+		new( "Time", "StatusTimestampCellTemplate", 86, SortMemberPath: "TimestampText" ),
+		new( "Level", "StatusActionCellTemplate", 92, SortMemberPath: "Status" ),
+		new( "Area", "StatusAreaCellTemplate", 118, SortMemberPath: "Category" ),
+		new( "Message", "StatusMessageCellTemplate", SortMemberPath: "Message" ),
+	];
+
 	private CancellationTokenSource? _loadCts;
+	private EntryTableView? _wiredStatusTable;
 
 	public ProfileManagerViewModel ViewModel { get; } = AppComposition.CreateProfileManager();
 
@@ -37,34 +47,27 @@ public sealed partial class ProfileManagerView : Page
 		Unloaded += OnUnloaded;
 	}
 
-	private async void OnLoaded( object sender, RoutedEventArgs e )
+	private void OnLoaded( object sender, RoutedEventArgs e )
 	{
 		ViewModel.PropertyChanged -= ViewModel_PropertyChanged;
 		ViewModel.PropertyChanged += ViewModel_PropertyChanged;
 		AppComposition.Theme.ThemeChanged -= UpdateBannerLook;
 		AppComposition.Theme.ThemeChanged += UpdateBannerLook;
 
-		CancellationToken token = CtsHelper.Replace( ref _loadCts ).Token;
-		try
-		{
-			await UiDispatcher.YieldSliceAsync( token );
-			if( !IsLoaded || token.IsCancellationRequested )
-				return;
-			ViewModel.Attach();
-			ViewModel.RefreshConnectionSummary();
-			UpdateBannerLook();
+		_ = PageHelpers.RunPhasedLoadAsync(
+			this, CtsHelper.Replace( ref _loadCts ).Token, nameof( ProfileManagerView ), "Deferred profile manager init",
+			async token =>
+			{
+				ViewModel.Attach();
+				ViewModel.RefreshConnectionSummary();
+				UpdateBannerLook();
 
-			await UiDispatcher.YieldSliceAsync( token );
-			if( IsLoaded && !token.IsCancellationRequested )
+				if( !await PageHelpers.WaitPhaseAsync( this, 0, token, DispatcherQueuePriority.Normal ) )
+					return;
 				IsStatusTableLoaded = true;
-		}
-		catch( OperationCanceledException )
-		{
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( nameof( ProfileManagerView ), $"Deferred profile manager init failed: {ex.Message}", ex );
-		}
+				EnsureStatusTableWired();
+			},
+			DispatcherQueuePriority.Normal );
 	}
 
 	private void OnUnloaded( object sender, RoutedEventArgs e )
@@ -102,14 +105,17 @@ public sealed partial class ProfileManagerView : Page
 
 	private void DismissBanner_Click( object sender, RoutedEventArgs e ) => ViewModel.HasBanner = false;
 
-	private void ProfileManStatusList_SelectionChanged( object sender, SelectionChangedEventArgs e )
+	private void EnsureStatusTableWired()
 	{
-		if( !ProfileManStatusList.IsUpdatingSelection )
-			ViewModel.SelectedStatusMessage = ProfileManStatusList.SelectedItem as BasicStatusMessage;
+		if( ProfileManStatusList is null || ReferenceEquals( _wiredStatusTable, ProfileManStatusList ) )
+			return;
+		_wiredStatusTable = ProfileManStatusList;
+		TableColumns.Populate( ProfileManStatusList, null, StatusCols );
+		ProfileManStatusList.WireSelection(
+			() => ViewModel.SelectedStatusMessage = ProfileManStatusList.SelectedItem as BasicStatusMessage );
 	}
 
-	private void ProfileManStatusList_SelectionBatchCompleted( object? sender, EventArgs e )
-		=> ViewModel.SelectedStatusMessage = ProfileManStatusList.SelectedItem as BasicStatusMessage;
+	private void ProfileManStatusList_Loaded( object sender, RoutedEventArgs e ) => EnsureStatusTableWired();
 
 	private void OpenStatusLog_Click( object sender, RoutedEventArgs e ) => AppComposition.Dialogs.ShowStatusWindow();
 }

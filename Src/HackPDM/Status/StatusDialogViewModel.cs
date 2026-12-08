@@ -21,7 +21,7 @@ namespace HackPDM.Status;
 
 /// <summary>Tracks operation log entries, transfer counters, and progress with coalesced UI-thread updates.</summary>
 [Bindable]
-public sealed partial class StatusDialogViewModel : ObservableObject, IDisposable
+public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 {
 	private const string HistoryLengthSettingKey = "StatusHistoryLength";
 	private const string AutoCloseSettingKey = "StatusAutoClose";
@@ -48,7 +48,6 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 	private readonly Func<Task>? _resumeSavedDownload;
 	private readonly Action? _clearSavedDownload;
 	private readonly Func<DownloadResumeState?>? _getResumableDownload;
-	private readonly OperationLockGate _lockGate;
 	private readonly IDialogService _dialogs;
 	private readonly UiFlushScheduler _uiFlush;
 	private readonly Timer _rateRefreshTimer;
@@ -103,6 +102,7 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		Action? clearSavedDownload = null,
 		Func<DownloadResumeState?>? getResumableDownload = null,
 		IPdmOperationLock? operationLock = null )
+		: base( operationLock, attachImmediately: true )
 	{
 		_dialogs = dialogs;
 		_cancelOperation = cancelOperation;
@@ -111,8 +111,6 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		_resumeSavedDownload = resumeSavedDownload;
 		_clearSavedDownload = clearSavedDownload;
 		_getResumableDownload = getResumableDownload;
-		_lockGate = new OperationLockGate( operationLock, OnOperationLockStateChanged );
-		_lockGate.Attach();
 
 		AutoClose = HackDefaults.Instance.SettingsProvider?.Get( AutoCloseSettingKey, false ) ?? false;
 		LatestProcessingMessage = "Idle";
@@ -154,7 +152,7 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		OperationPauseState.Paused => "Resume",
 		_ => "Pause",
 	};
-	public bool IsOperationLocked => _lockGate.Lock?.IsLocked ?? false;
+	public override bool IsOperationLocked => LockGate.Lock?.IsLocked ?? false;
 	public bool ShowResumableDownloadBanner => !_ui.IsInProcess && !IsOperationLocked && HasResumableDownload;
 	public bool IsIndeterminate => _ui.IsIndeterminate;
 	public int MaxCount => _ui.Snapshot.MaxCount;
@@ -254,7 +252,7 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 	[RelayCommand( CanExecute = nameof( CanResumeSavedDownload ) )]
 	private async Task ResumeSavedDownloadAsync()
 	{
-		if( !await _lockGate.EnsureNotLockedAsync( _dialogs, "Resume Download" )
+		if( !await LockGate.EnsureNotLockedAsync( _dialogs, "Resume Download" )
 			|| _resumeSavedDownload is not { } resume )
 			return;
 		try
@@ -273,9 +271,9 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 	[RelayCommand( CanExecute = nameof( CanClearSavedDownload ) )]
 	private void ClearSavedDownload()
 	{
-		using( IDisposable? lease = _lockGate.Lock?.TryAcquire( "Clear Saved Download" ) )
+		using( IDisposable? lease = LockGate.Lock?.TryAcquire( "Clear Saved Download" ) )
 		{
-			if( _lockGate.Lock is not null && lease is null )
+			if( LockGate.Lock is not null && lease is null )
 				return;
 			_clearSavedDownload?.Invoke();
 		}
@@ -423,11 +421,11 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 			odooDb: defaults.OdooDb );
 	}
 
-	public void Dispose()
+	public override void Dispose()
 	{
 		if( Interlocked.Exchange( ref _disposed, 1 ) != 0 )
 			return;
-		_lockGate.Dispose();
+		base.Dispose();
 		_uiFlush.Dispose();
 		_rateRefreshTimer.Dispose();
 	}
@@ -438,11 +436,11 @@ public sealed partial class StatusDialogViewModel : ObservableObject, IDisposabl
 		ApplyProgress( accepted, startRate: startRate );
 	}
 
-	private void OnOperationLockStateChanged()
+	protected override void OnOperationLockChanged()
 	{
 		if( IsDisposed )
 			return;
-		Notify( nameof( IsOperationLocked ), nameof( ShowResumableDownloadBanner ) );
+		OnPropertyChanged( nameof( ShowResumableDownloadBanner ) );
 		ResumeSavedDownloadCommand.NotifyCanExecuteChanged();
 		ClearSavedDownloadCommand.NotifyCanExecuteChanged();
 	}

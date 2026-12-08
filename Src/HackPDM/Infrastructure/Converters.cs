@@ -24,6 +24,12 @@ public abstract class OneWayConverter : IValueConverter
 		=> throw new NotSupportedException();
 }
 
+public sealed partial class ValueTextConverter : OneWayConverter
+{
+	public override object? Convert( object? value, Type targetType, object? parameter, string language )
+		=> value?.ToString() ?? string.Empty;
+}
+
 public sealed partial class FileSizeConverter : OneWayConverter
 {
 	public override object? Convert( object? value, Type targetType, object? parameter, string language ) => value switch

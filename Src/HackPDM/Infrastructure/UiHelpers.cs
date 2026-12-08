@@ -1,16 +1,19 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading;
 using System.Threading.Tasks;
 
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Theming;
 
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -20,6 +23,8 @@ using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
+
+using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
 
 namespace HackPDM.Infrastructure;
 
@@ -142,6 +147,9 @@ public static class CtsHelper
 	public static void CancelAndDispose( ref CancellationTokenSource? slot )
 		=> CancelAndDisposeInternal( Interlocked.Exchange( ref slot, null ) );
 
+	public static void CancelAndDispose( CancellationTokenSource? cts )
+		=> CancelAndDisposeInternal( cts );
+
 	private static void CancelAndDisposeInternal( CancellationTokenSource? cts )
 	{
 		if( cts is null )
@@ -251,23 +259,94 @@ internal static class PopupPositioner
 	}
 }
 
-/// <summary>Null-safe, heterogeneous-type-safe comparer shared by grouping and observable sorting.</summary>
-public sealed class SafeComparableComparer : IComparer, IComparer<IComparable?>
+/// <summary>Re-entrancy guard and shared phased-load / input helpers for pages.</summary>
+public static class UiGuards
 {
-	public static readonly SafeComparableComparer Instance = new();
-
-	public int Compare( object? x, object? y )
+	public static void RunSuppressed( ref bool flag, Action action )
 	{
-		if( ReferenceEquals( x, y ) )
-			return 0;
-		if( x is null )
-			return -1;
-		if( y is null )
-			return 1;
-		return x.GetType() == y.GetType() && x is IComparable cx
-			? cx.CompareTo( y )
-			: string.CompareOrdinal( x.ToString(), y.ToString() );
+		flag = true;
+		try
+		{
+			action();
+		}
+		finally
+		{
+			flag = false;
+		}
+	}
+}
+
+/// <summary>Shared page lifecycle helpers: phased loading, boolean DPs, and Enter-key command execution.</summary>
+public static class PageHelpers
+{
+	public static DependencyProperty RegisterBoolDp<TOwner>( string name, bool defaultValue = false )
+		=> DependencyProperty.Register( name, typeof( bool ), typeof( TOwner ), new PropertyMetadata( defaultValue ) );
+
+	public static async Task<bool> RunPhasedLoadAsync(
+		CancellationToken token,
+		Func<bool> isCancelled,
+		Action[] stages )
+	{
+		foreach( Action stage in stages )
+		{
+			await UiDispatcher.YieldSliceAsync( token );
+			if( isCancelled() )
+				return false;
+			stage();
+		}
+		return true;
 	}
 
-	public int Compare( IComparable? x, IComparable? y ) => Compare( (object?)x, (object?)y );
+	public static async Task RunPhasedLoadAsync(
+		FrameworkElement host,
+		CancellationToken token,
+		string logCategory,
+		string actionLabel,
+		Func<CancellationToken, Task> work,
+		DispatcherQueuePriority priority = DispatcherQueuePriority.Low )
+	{
+		try
+		{
+			await UiDispatcher.YieldAsync( priority, token );
+			if( !host.IsLoaded || token.IsCancellationRequested )
+				return;
+			await work( token );
+		}
+		catch( OperationCanceledException ) { }
+		catch( Exception ex )
+		{
+			HackLogger.Warn( logCategory, $"{actionLabel} failed: {ex.Message}", ex );
+		}
+	}
+
+	public static async Task<bool> WaitPhaseAsync(
+		FrameworkElement host,
+		int delayMs,
+		CancellationToken token,
+		DispatcherQueuePriority priority = DispatcherQueuePriority.Low )
+	{
+		if( delayMs > 0 )
+			await Task.Delay( delayMs, token );
+		await UiDispatcher.YieldAsync( priority, token );
+		return host.IsLoaded && !token.IsCancellationRequested;
+	}
+
+	public static async Task ExecuteOnEnterAsync(
+		KeyRoutedEventArgs e,
+		IAsyncRelayCommand command,
+		string logCategory,
+		string actionName )
+	{
+		if( e.Key != VirtualKey.Enter || !command.CanExecute( null ) )
+			return;
+		e.Handled = true;
+		try
+		{
+			await command.ExecuteAsync( null );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( logCategory, $"{actionName} failed: {ex.Message}", ex );
+		}
+	}
 }

@@ -1,3 +1,5 @@
+using HackPDM.Infrastructure;
+
 using Microsoft.UI.Xaml.Controls;
 
 namespace HackPDM.Settings;
@@ -10,6 +12,6 @@ public sealed partial class AboutUpdatesView : Page
 	public AboutUpdatesView()
 	{
 		InitializeComponent();
-		SettingsViewModelBase.BindLifecycle( this, ViewModel );
+		OperationLockedViewModelBase.BindLifecycle( this, ViewModel );
 	}
 }

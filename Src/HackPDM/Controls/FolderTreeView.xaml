@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+	x:Class="HackPDM.Controls.FolderTreeView"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:controls="using:HackPDM.Controls"
+	xmlns:ut="using:Uno.Themes">
+
+	<Border Style="{StaticResource HackPaneTintedStyle}">
+		<Grid RowDefinitions="Auto,Auto,*,Auto">
+			<Grid Grid.Row="0" Padding="16,12,8,4" ColumnDefinitions="*,Auto">
+				<TextBlock
+					x:Name="DefaultTitleText"
+					Grid.Column="0"
+					Style="{StaticResource HackPaneTitleStyle}"
+					Text="Folders" />
+				<ContentPresenter
+					x:Name="HeaderHost"
+					Grid.Column="0"
+					Visibility="Collapsed" />
+				<StackPanel
+					Grid.Column="1"
+					VerticalAlignment="Center"
+					Orientation="Horizontal">
+					<ToggleButton
+						x:Name="BranchLinesToggle"
+						Click="BranchLinesToggle_Click"
+						Style="{StaticResource PaneIconToggleButtonStyle}"
+						ToolTipService.ToolTip="Show or hide tree branching guide lines">
+						<FontIcon FontSize="14" Glyph="&#xE8FD;" />
+						<ut:ControlExtensions.AlternateContent>
+							<FontIcon
+								FontSize="14"
+								Foreground="{ThemeResource PrimaryBrush}"
+								Glyph="&#xE8FD;" />
+						</ut:ControlExtensions.AlternateContent>
+					</ToggleButton>
+					<Button
+						Click="ExpandAll_Click"
+						Style="{StaticResource PaneIconButtonStyle}"
+						ToolTipService.ToolTip="Expand all folders">
+						<FontIcon FontSize="14" Glyph="&#xE70D;" />
+					</Button>
+					<Button
+						Click="CollapseAll_Click"
+						Style="{StaticResource PaneIconButtonStyle}"
+						ToolTipService.ToolTip="Collapse all folders">
+						<FontIcon FontSize="14" Glyph="&#xE70E;" />
+					</Button>
+					<ContentPresenter x:Name="ExtraActionsHost" Visibility="Collapsed" />
+				</StackPanel>
+			</Grid>
+
+			<ContentPresenter
+				x:Name="FilterHost"
+				Grid.Row="1"
+				Visibility="Collapsed" />
+
+			<Grid Grid.Row="2">
+				<TreeView
+					x:Name="FolderTree"
+					Padding="4,4"
+					VerticalAlignment="Stretch"
+					CanDragItems="False"
+					SelectionMode="Single"
+					Style="{StaticResource HackFolderTreeViewStyle}">
+					<TreeView.ItemTemplate>
+						<DataTemplate x:DataType="controls:TreeData">
+							<TreeViewItem
+								controls:RowSizing.BaseFontSize="14"
+								controls:RowSizing.BaseHeight="32"
+								CornerRadius="16"
+								IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
+								Loaded="TreeViewItem_Loaded"
+								Style="{StaticResource HackFolderTreeViewItemStyle}"
+								ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
+								<StackPanel VerticalAlignment="Stretch" Orientation="Horizontal">
+									<controls:TreeBranchGuides
+										VerticalAlignment="Stretch"
+										BranchRevision="{x:Bind BranchRevision, Mode=OneWay}"
+										IndentWidth="16"
+										NodeData="{x:Bind}" />
+									<controls:FolderIcon
+										Margin="0,0,6,0"
+										VerticalAlignment="Center"
+										IconSize="18"
+										IsOpen="{x:Bind IsExpanded, Mode=OneWay}"
+										IsRoot="{x:Bind IsRootNode, Mode=OneWay}"
+										Origin="{x:Bind Origin, Mode=OneWay}" />
+									<TextBlock
+										Margin="0,0,6,0"
+										VerticalAlignment="Center"
+										FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
+										Text="{x:Bind Name}" />
+									<Border
+										Margin="0,0,5,0"
+										Padding="6,0"
+										VerticalAlignment="Center"
+										Background="{ThemeResource HackSurfaceContainerHighBrush}"
+										CornerRadius="8"
+										Visibility="{x:Bind SubfolderCountVisibility, Mode=OneWay}">
+										<TextBlock
+											FontSize="11"
+											Foreground="{ThemeResource OnSurfaceVariantBrush}"
+											Text="{x:Bind SubfolderCountText, Mode=OneWay}" />
+									</Border>
+								</StackPanel>
+							</TreeViewItem>
+						</DataTemplate>
+					</TreeView.ItemTemplate>
+				</TreeView>
+
+				<ContentPresenter x:Name="EmptyHost" Visibility="Collapsed" />
+
+				<Border
+					x:Name="TreeLoadingOverlay"
+					x:Load="{x:Bind IsLoading, Mode=OneWay}"
+					Background="{ThemeResource HackSurfaceContainerLowBrush}"
+					CornerRadius="{ThemeResource HackPanelCornerRadius}"
+					Loaded="TreeLoadingOverlay_Loaded">
+					<Grid RowDefinitions="Auto,*">
+						<ProgressBar
+							Grid.Row="0"
+							Margin="6,6,6,0"
+							IsIndeterminate="{x:Bind IsLoading, Mode=OneWay}" />
+						<StackPanel
+							Grid.Row="1"
+							Padding="16"
+							HorizontalAlignment="Center"
+							VerticalAlignment="Center"
+							Spacing="10">
+							<ProgressRing
+								Width="28"
+								Height="28"
+								HorizontalAlignment="Center"
+								IsActive="{x:Bind IsLoading, Mode=OneWay}" />
+							<TextBlock
+								HorizontalAlignment="Center"
+								Foreground="{ThemeResource OnSurfaceVariantBrush}"
+								Style="{StaticResource TitleSmall}"
+								Text="Loading Folders…" />
+							<TextBlock
+								x:Name="LoadingStatusText"
+								HorizontalAlignment="Center"
+								Foreground="{ThemeResource OnSurfaceVariantBrush}"
+								Text="{x:Bind LoadingStatus, Mode=OneWay}"
+								TextAlignment="Center"
+								TextWrapping="Wrap"
+								Visibility="Collapsed" />
+						</StackPanel>
+					</Grid>
+				</Border>
+			</Grid>
+
+			<ContentPresenter
+				x:Name="FooterHost"
+				Grid.Row="3"
+				Visibility="Collapsed" />
+		</Grid>
+	</Border>
+</UserControl>

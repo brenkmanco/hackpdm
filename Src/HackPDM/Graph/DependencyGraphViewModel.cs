@@ -32,16 +32,6 @@ using GraphIndex = (
 
 namespace HackPDM.Graph;
 
-/// <summary>Converts any non-null boxed property value to its display string without reflection.</summary>
-public sealed partial class ValueTextConverter : IValueConverter
-{
-	public object Convert( object? value, Type targetType, object? parameter, string language )
-		=> value?.ToString() ?? string.Empty;
-
-	public object ConvertBack( object? value, Type targetType, object? parameter, string language )
-		=> throw new NotSupportedException();
-}
-
 /// <summary>A file in the dependency page's list.</summary>
 [Bindable]
 public sealed class GraphEntryItem( int id, string name )
@@ -102,6 +92,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		_details = details;
 		_previews = previews;
 		_state = state;
+		DetailStore = new EntryDetailStore( details );
 		RestoreFromState();
 	}
 
@@ -113,11 +104,12 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 
 	public RangeObservableCollection<TreeData> BreadcrumbPath { get; } = [];
 	public RangeObservableCollection<GraphEntryItem> Entries { get; } = [];
-	public RangeObservableCollection<HistoryRow> HistoryRows { get; } = [];
-	public RangeObservableCollection<ParentRow> ParentRows { get; } = [];
-	public RangeObservableCollection<ChildrenRow> ChildRows { get; } = [];
-	public RangeObservableCollection<PropertiesRow> PropertyRows { get; } = [];
-	public RangeObservableCollection<VersionRow> VersionRows { get; } = [];
+	public EntryDetailStore DetailStore { get; }
+	public RangeObservableCollection<HistoryRow> HistoryRows => DetailStore.History;
+	public RangeObservableCollection<ParentRow> ParentRows => DetailStore.Parents;
+	public RangeObservableCollection<ChildrenRow> ChildRows => DetailStore.Children;
+	public RangeObservableCollection<PropertiesRow> PropertyRows => DetailStore.Properties;
+	public RangeObservableCollection<VersionRow> VersionRows => DetailStore.Versions;
 
 	public SolidColorBrush InfoHeaderBrush { get; } = new();
 
@@ -626,7 +618,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		if( same )
 			return DetailsLoad ?? Task.CompletedTask;
 
-		ClearDetailTables();
+		DetailStore.Clear();
 		long previewGen = Interlocked.Increment( ref _previewGeneration );
 		return DetailsLoad = Task.WhenAll( LoadDetailTabForNodeAsync( node ), LoadPreviewAsync( node, previewGen ) );
 	}
@@ -635,7 +627,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	{
 		if( IsDisposed )
 			return Task.CompletedTask;
-		ClearDetailTables();
+		DetailStore.Clear();
 		if( _detailNode is not { } node )
 		{
 			CancelOp( OpSlot.Detail );
@@ -647,28 +639,12 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private Task LoadDetailTabForNodeAsync( GraphNode node )
 	{
 		GraphDetailTab tab = _selectedDetailTab;
+		string tabName = EntryDetailStore.TabNames[ (int)tab ];
 		DetailRow row = new() { Id = node.Id, LatestId = node.VersionId > 0 ? node.VersionId : null };
 		return RunOpAsync(
 			OpSlot.Detail,
-			async ( token, opCts ) =>
-			{
-				await ( tab switch
-				{
-					GraphDetailTab.History => ApplyAsync( HistoryRows, _details.GetHistoryAsync( row, token ) ),
-					GraphDetailTab.WhereUsed => ApplyAsync( ParentRows, _details.GetParentsAsync( row, token ) ),
-					GraphDetailTab.Dependents => ApplyAsync( ChildRows, _details.GetChildrenAsync( row, token ) ),
-					GraphDetailTab.Properties => ApplyAsync( PropertyRows, _details.GetPropertiesAsync( row, token ) ),
-					GraphDetailTab.Info => ApplyAsync( VersionRows, _details.GetVersionInfoAsync( row, token ) ),
-					_ => Task.CompletedTask,
-				} );
-
-				async Task ApplyAsync<T>( RangeObservableCollection<T> target, Task<List<T>> fetch )
-				{
-					List<T> rows = await fetch;
-					if( IsActive( token ) && IsCurrent( OpSlot.Detail, opCts ) && _detailNode?.Id == node.Id )
-						target.ReplaceAll( rows );
-				}
-			},
+			( token, opCts ) => DetailStore.LoadTabAsync(
+				tabName, row, token, () => IsActive( token ) && IsCurrent( OpSlot.Detail, opCts ) && _detailNode?.Id == node.Id ),
 			$"{tab} of '{node.Name}' failed" );
 	}
 
@@ -771,15 +747,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	{
 		if( _state is not { PendingGraphRoots: null, SavedGraph: { Roots.Count: > 0 } saved } )
 			return;
-		_suppressDirectionReload = true;
-		try
-		{
-			Direction = saved.Direction;
-		}
-		finally
-		{
-			_suppressDirectionReload = false;
-		}
+		UiGuards.RunSuppressed( ref _suppressDirectionReload, () => Direction = saved.Direction );
 
 		_roots = [ .. saved.Roots ];
 		_pathTargets = [ .. saved.PathTargets ];
@@ -827,15 +795,6 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		ShowHint = showHint;
 		CloseDetails();
 		GraphArranged?.Invoke( GraphLayoutResult.Empty, _currentTheme );
-	}
-
-	private void ClearDetailTables()
-	{
-		HistoryRows.ClearIfNonEmpty();
-		ParentRows.ClearIfNonEmpty();
-		ChildRows.ClearIfNonEmpty();
-		PropertyRows.ClearIfNonEmpty();
-		VersionRows.ClearIfNonEmpty();
 	}
 
 	private async Task<T?> RunOpAsync<T>(
@@ -904,14 +863,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 		if( IsDisposed )
 			return;
 		IsDisposed = true;
-		try
-		{
-			_lifetimeCts.Cancel();
-		}
-		finally
-		{
-			_lifetimeCts.Dispose();
-		}
+		CtsHelper.CancelAndDispose( _lifetimeCts );
 		for( int i = 0; i < _opSlots.Length; i++ )
 			CtsHelper.CancelAndDispose( ref _opSlots[ i ] );
 		GC.SuppressFinalize( this );

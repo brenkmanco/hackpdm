@@ -7,10 +7,27 @@
 	x:Class="HackPDM.Controls.DetailCellTemplates"
 	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-	xmlns:graph="using:HackPDM.Graph"
 	xmlns:rep="using:HackPDM.Core.Services">
 
-	<graph:ValueTextConverter x:Key="ValueFormatter" />
+	<!--  Status message cells (Status Dialog & Profile Manager)  -->
+	<DataTemplate x:Key="StatusTimestampCellTemplate" x:DataType="rep:BasicStatusMessage">
+		<TextBlock
+			Style="{StaticResource EntryCellTextBlockStyle}"
+			Text="{x:Bind TimestampText}"
+			ToolTipService.ToolTip="{x:Bind Timestamp}" />
+	</DataTemplate>
+	<DataTemplate x:Key="StatusActionCellTemplate" x:DataType="rep:BasicStatusMessage">
+		<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Status}" />
+	</DataTemplate>
+	<DataTemplate x:Key="StatusAreaCellTemplate" x:DataType="rep:BasicStatusMessage">
+		<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Category}" />
+	</DataTemplate>
+	<DataTemplate x:Key="StatusMessageCellTemplate" x:DataType="rep:BasicStatusMessage">
+		<TextBlock
+			Style="{StaticResource EntryCellTextBlockStyle}"
+			Text="{x:Bind Message}"
+			ToolTipService.ToolTip="{x:Bind Message}" />
+	</DataTemplate>
 
 	<!--  Entry icon (File Manager table & grouped list)  -->
 	<DataTemplate x:Key="IconCellTemplate" x:DataType="rep:EntryRow">

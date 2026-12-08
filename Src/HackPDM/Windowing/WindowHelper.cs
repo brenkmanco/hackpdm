@@ -273,15 +273,6 @@ public static partial class WindowHelper
 		return EnsureMinimumSize( window, reqW, reqH ) || sizeChanging;
 	}
 
-	public static void TrackWindow( Window window, string presetKey )
-		=> WindowStateTracker.TrackWindow( window, presetKey );
-
-	public static void RetargetTrackedWindow( Window window, string newPresetKey )
-		=> WindowStateTracker.RetargetTrackedWindow( window, newPresetKey );
-
-	public static void CaptureAllTrackedWindows()
-		=> WindowStateTracker.CaptureAllTrackedLayouts();
-
 	internal static (int Width, int Height) GetClientDipSize( Window window, AppWindow appWindow )
 	{
 		double scale = GetDpiScale( window );
@@ -500,5 +491,15 @@ public static class WindowExtensions
 		Grid.SetColumn( element, column );
 		Grid.SetRowSpan( element, rowspan );
 		Grid.SetColumnSpan( element, columnspan );
+	}
+
+	public static void SetGridTracks( this Grid grid, ReadOnlySpan<GridLength> rows, ReadOnlySpan<GridLength> cols )
+	{
+		grid.RowDefinitions.Clear();
+		grid.ColumnDefinitions.Clear();
+		foreach( GridLength h in rows )
+			grid.RowDefinitions.Add( new RowDefinition { Height = h } );
+		foreach( GridLength w in cols )
+			grid.ColumnDefinitions.Add( new ColumnDefinition { Width = w } );
 	}
 }

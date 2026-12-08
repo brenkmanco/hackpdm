@@ -7,7 +7,6 @@
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:local="using:HackPDM.Graph"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-	xmlns:tv="using:WinUI.TableView"
 	xmlns:ut="using:Uno.Themes"
 	xmlns:utu="using:Uno.Toolkit.UI"
 	Background="{ThemeResource BackgroundBrush}"
@@ -29,13 +28,6 @@
 			<Setter Property="SmallChange" Value="1" />
 			<Setter Property="LargeChange" Value="5" />
 			<Setter Property="SpinButtonPlacementMode" Value="Inline" />
-		</Style>
-		<Style x:Key="DirectionChipStyle" BasedOn="{StaticResource FilterChipStyle}" TargetType="utu:Chip">
-			<Setter Property="CanRemove" Value="False" />
-		</Style>
-		<Style x:Key="GraphDetailTableStyle" TargetType="tv:TableView">
-			<Setter Property="AutoGenerateColumns" Value="False" />
-			<Setter Property="IsReadOnly" Value="True" />
 		</Style>
 	</Page.Resources>
 
@@ -119,131 +111,10 @@
 			</Grid.ColumnDefinitions>
 
 			<!--  Folders pane  -->
-			<Border
+			<controls:FolderTreeView
 				x:Name="GraphFoldersCard"
 				Grid.Column="0"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackPaneTintedStyle}">
-				<Grid RowDefinitions="Auto,*">
-					<Grid Grid.Row="0" Padding="16,12,8,4" ColumnDefinitions="*,Auto">
-						<TextBlock
-							Grid.Column="0"
-							Style="{StaticResource HackPaneTitleStyle}"
-							Text="Folders" />
-						<StackPanel
-							Grid.Column="1"
-							VerticalAlignment="Center"
-							Orientation="Horizontal">
-							<ToggleButton
-								x:Name="GraphBranchLinesToggle"
-								Click="BranchLinesToggle_Click"
-								Style="{StaticResource PaneIconToggleButtonStyle}"
-								ToolTipService.ToolTip="Show or hide tree branching guide lines">
-								<FontIcon FontSize="14" Glyph="&#xE8FD;" />
-								<ut:ControlExtensions.AlternateContent>
-									<FontIcon
-										FontSize="14"
-										Foreground="{ThemeResource PrimaryBrush}"
-										Glyph="&#xE8FD;" />
-								</ut:ControlExtensions.AlternateContent>
-							</ToggleButton>
-							<Button
-								Click="ExpandAllFolders_Click"
-								Style="{StaticResource PaneIconButtonStyle}"
-								ToolTipService.ToolTip="Expand all folders">
-								<FontIcon FontSize="14" Glyph="&#xE70D;" />
-							</Button>
-							<Button
-								Click="CollapseAllFolders_Click"
-								Style="{StaticResource PaneIconButtonStyle}"
-								ToolTipService.ToolTip="Collapse all folders">
-								<FontIcon FontSize="14" Glyph="&#xE70E;" />
-							</Button>
-						</StackPanel>
-					</Grid>
-					<Grid Grid.Row="1">
-						<TreeView
-							x:Name="FolderTree"
-							Padding="4,4"
-							VerticalAlignment="Stretch"
-							SelectionMode="Single"
-							Style="{StaticResource HackFolderTreeViewStyle}">
-							<TreeView.ItemTemplate>
-								<DataTemplate x:DataType="controls:TreeData">
-									<TreeViewItem
-										controls:RowSizing.BaseFontSize="14"
-										controls:RowSizing.BaseHeight="30"
-										IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
-										Style="{StaticResource HackFolderTreeViewItemStyle}"
-										ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
-										<StackPanel VerticalAlignment="Stretch" Orientation="Horizontal">
-											<controls:TreeBranchGuides
-												VerticalAlignment="Stretch"
-												BranchRevision="{x:Bind BranchRevision, Mode=OneWay}"
-												IndentWidth="16"
-												NodeData="{x:Bind}" />
-											<controls:FolderIcon
-												Margin="0,0,6,0"
-												VerticalAlignment="Center"
-												IconSize="18"
-												IsOpen="{x:Bind IsExpanded, Mode=OneWay}"
-												IsRoot="{x:Bind IsRootNode, Mode=OneWay}"
-												Origin="{x:Bind Origin, Mode=OneWay}" />
-											<TextBlock
-												Margin="0,0,6,0"
-												VerticalAlignment="Center"
-												FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
-												Text="{x:Bind Name}" />
-											<Border
-												Margin="0,0,5,0"
-												Padding="6,0"
-												VerticalAlignment="Center"
-												Background="{ThemeResource HackSurfaceContainerHighBrush}"
-												CornerRadius="8"
-												Visibility="{x:Bind SubfolderCountVisibility, Mode=OneWay}">
-												<TextBlock
-													FontSize="11"
-													Foreground="{ThemeResource OnSurfaceVariantBrush}"
-													Text="{x:Bind SubfolderCountText, Mode=OneWay}" />
-											</Border>
-										</StackPanel>
-									</TreeViewItem>
-								</DataTemplate>
-							</TreeView.ItemTemplate>
-						</TreeView>
-
-						<Border
-							x:Name="TreeLoadingOverlay"
-							x:Load="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}"
-							Background="{ThemeResource HackSurfaceContainerLowBrush}"
-							CornerRadius="{StaticResource HackPanelCornerRadius}">
-							<Grid RowDefinitions="Auto,*">
-								<ProgressBar
-									Grid.Row="0"
-									Margin="6,6,6,0"
-									IsIndeterminate="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}" />
-								<StackPanel
-									Grid.Row="1"
-									Padding="16"
-									HorizontalAlignment="Center"
-									VerticalAlignment="Center"
-									Spacing="10">
-									<ProgressRing
-									Width="28"
-									Height="28"
-									HorizontalAlignment="Center"
-									IsActive="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}" />
-									<TextBlock
-										HorizontalAlignment="Center"
-										Foreground="{ThemeResource OnSurfaceVariantBrush}"
-										Style="{StaticResource LabelLarge}"
-										Text="Loading Folders…" />
-								</StackPanel>
-							</Grid>
-						</Border>
-					</Grid>
-				</Grid>
-			</Border>
+				IsLoading="{x:Bind ViewModel.IsTreeLoading, Mode=OneWay}" />
 
 			<controls:PaneSplitter
 				x:Name="GraphFoldersSplitter"
@@ -256,8 +127,6 @@
 			<Border
 				x:Name="GraphFilesCard"
 				Grid.Column="2"
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
 				Style="{StaticResource HackPaneOutlinedStyle}">
 				<Grid RowDefinitions="Auto,*,Auto">
 					<Grid
@@ -350,21 +219,21 @@
 						Click="DirectionChip_Click"
 						Content="Children"
 						IsChecked="{x:Bind ViewModel.IsChildrenDirection, Mode=OneWay}"
-						Style="{StaticResource DirectionChipStyle}"
+						Style="{StaticResource HackFilterChipStyle}"
 						Tag="Children" />
 					<utu:Chip
 						x:Name="DirectionParentsChip"
 						Click="DirectionChip_Click"
 						Content="Parents"
 						IsChecked="{x:Bind ViewModel.IsParentsDirection, Mode=OneWay}"
-						Style="{StaticResource DirectionChipStyle}"
+						Style="{StaticResource HackFilterChipStyle}"
 						Tag="Parents" />
 					<utu:Chip
 						x:Name="DirectionBothChip"
 						Click="DirectionChip_Click"
 						Content="Both"
 						IsChecked="{x:Bind ViewModel.IsBothDirection, Mode=OneWay}"
-						Style="{StaticResource DirectionChipStyle}"
+						Style="{StaticResource HackFilterChipStyle}"
 						Tag="Both" />
 					<Border
 						Width="1"
@@ -472,11 +341,7 @@
 						IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" />
 				</StackPanel>
 
-				<Border
-					Grid.Row="1"
-					BorderThickness="{StaticResource HackPanelBorderThickness}"
-					CornerRadius="{StaticResource HackPanelCornerRadius}"
-					Style="{StaticResource HackPaneOutlinedStyle}">
+				<Border Grid.Row="1" Style="{StaticResource HackPaneOutlinedStyle}">
 					<Grid>
 						<local:NodeGraphView x:Name="Graph" />
 						<TextBlock
@@ -529,7 +394,7 @@
 							Padding="12"
 							VerticalAlignment="Bottom"
 							Background="{ThemeResource HackSurfaceContainerHighBrush}"
-							CornerRadius="{StaticResource HackPanelCornerRadius}">
+							CornerRadius="{ThemeResource HackPanelCornerRadius}">
 							<Grid ColumnDefinitions="310,*" ColumnSpacing="16">
 								<Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
 									<Border
@@ -609,78 +474,14 @@
 									</StackPanel>
 								</Grid>
 
-								<TabView
+								<controls:EntryDetailTabs
 									x:Name="DetailTabs"
 									Grid.Column="1"
 									Margin="0,0,40,0"
-									IsAddTabButtonVisible="False"
+									CompactLayout="True"
+									DetailSource="{x:Bind ViewModel.DetailStore}"
 									Loaded="DetailTabs_Loaded"
-									SelectionChanged="DetailTabs_SelectionChanged"
-									TabWidthMode="SizeToContent">
-									<TabView.Resources>
-										<StaticResource x:Key="TabViewItemHeaderForegroundSelected" ResourceKey="HackSecondaryTabForegroundSelectedBrush" />
-										<Thickness x:Key="TabViewItemHeaderPadding">12,0,12,0</Thickness>
-									</TabView.Resources>
-									<TabViewItem x:Name="HistoryTab" Header="History" IsClosable="False">
-										<tv:TableView ItemsSource="{x:Bind ViewModel.HistoryRows}" Style="{StaticResource GraphDetailTableStyle}">
-											<tv:TableView.Columns>
-												<tv:TableViewTemplateColumn Width="80" CellTemplate="{StaticResource HistoryVersionCellTemplate}" Header="Version" />
-												<tv:TableViewTemplateColumn Width="96" CellTemplate="{StaticResource HistoryModUserCellTemplate}" Header="Mod User" />
-												<tv:TableViewTemplateColumn Width="156" CellTemplate="{StaticResource HistoryModDateCellTemplate}" Header="Mod Date" />
-												<tv:TableViewTemplateColumn Width="80" CellTemplate="{StaticResource HistorySizeCellTemplate}" Header="Size" />
-												<tv:TableViewTemplateColumn
-													Width="*"
-													MinWidth="88"
-													CellTemplate="{StaticResource HistoryRelDateCellTemplate}"
-													Header="Rel Date" />
-											</tv:TableView.Columns>
-										</tv:TableView>
-									</TabViewItem>
-									<TabViewItem x:Name="ParentTab" Header="Where Used" IsClosable="False">
-										<tv:TableView ItemsSource="{x:Bind ViewModel.ParentRows}" Style="{StaticResource GraphDetailTableStyle}">
-											<tv:TableView.Columns>
-												<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource ParentVersionCellTemplate}" Header="Version" />
-												<tv:TableViewTemplateColumn Width="200" CellTemplate="{StaticResource ParentNameCellTemplate}" Header="Name" />
-												<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ParentPathCellTemplate}" Header="Folder Path" />
-											</tv:TableView.Columns>
-										</tv:TableView>
-									</TabViewItem>
-									<TabViewItem x:Name="ChildTab" Header="Dependents" IsClosable="False">
-										<tv:TableView ItemsSource="{x:Bind ViewModel.ChildRows}" Style="{StaticResource GraphDetailTableStyle}">
-											<tv:TableView.Columns>
-												<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource ChildVersionCellTemplate}" Header="Version" />
-												<tv:TableViewTemplateColumn Width="200" CellTemplate="{StaticResource ChildNameCellTemplate}" Header="Name" />
-												<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ChildPathCellTemplate}" Header="Folder Path" />
-											</tv:TableView.Columns>
-										</tv:TableView>
-									</TabViewItem>
-									<TabViewItem x:Name="PropertiesTab" Header="Properties" IsClosable="False">
-										<tv:TableView ItemsSource="{x:Bind ViewModel.PropertyRows}" Style="{StaticResource GraphDetailTableStyle}">
-											<tv:TableView.Columns>
-												<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyVersionCellTemplate}" Header="Version" />
-												<tv:TableViewTemplateColumn Width="150" CellTemplate="{StaticResource PropertyNameCellTemplate}" Header="Property" />
-												<tv:TableViewTemplateColumn Width="140" CellTemplate="{StaticResource PropertyConfigurationCellTemplate}" Header="Configuration" />
-												<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource PropertyTypeCellTemplate}" Header="Type" />
-												<tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource PropertyValueCellTemplate}" Header="Value" />
-											</tv:TableView.Columns>
-										</tv:TableView>
-									</TabViewItem>
-									<TabViewItem x:Name="InfoTab" Header="Info" IsClosable="False">
-										<tv:TableView ItemsSource="{x:Bind ViewModel.VersionRows}" Style="{StaticResource GraphDetailTableStyle}">
-											<tv:TableView.Columns>
-												<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource VersionIdCellTemplate}" Header="Version Id" />
-												<tv:TableViewTemplateColumn Width="105" CellTemplate="{StaticResource VersionFileSizeCellTemplate}" Header="File Size" />
-												<tv:TableViewTemplateColumn Width="115" CellTemplate="{StaticResource VersionDirectoryIdCellTemplate}" Header="Directory Id" />
-												<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource VersionNodeIdCellTemplate}" Header="Node Id" />
-												<tv:TableViewTemplateColumn Width="95" CellTemplate="{StaticResource VersionEntryIdCellTemplate}" Header="Entry Id" />
-												<tv:TableViewTemplateColumn Width="125" CellTemplate="{StaticResource VersionAttachmentIdCellTemplate}" Header="Attachment Id" />
-												<tv:TableViewTemplateColumn Width="155" CellTemplate="{StaticResource VersionModifyDateCellTemplate}" Header="Modify Date" />
-												<tv:TableViewTemplateColumn Width="180" CellTemplate="{StaticResource VersionChecksumCellTemplate}" Header="Checksum" />
-												<tv:TableViewTemplateColumn Width="260" CellTemplate="{StaticResource VersionOdooPathCellTemplate}" Header="Odoo Complete Path" />
-											</tv:TableView.Columns>
-										</tv:TableView>
-									</TabViewItem>
-								</TabView>
+									TabSelectionChanged="DetailTabs_SelectionChanged" />
 
 								<Button
 									Grid.Column="1"

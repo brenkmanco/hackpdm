@@ -1,5 +1,7 @@
 using System;
 
+using HackPDM.Controls;
+using HackPDM.Infrastructure;
 using HackPDM.Windowing;
 
 using Microsoft.UI.Xaml;
@@ -13,6 +15,21 @@ namespace HackPDM.Settings;
 /// <summary>Displays the Odoo server's registered <c>hp.type</c> extensions/categories and <c>hp.entry.name.filter</c> ignore rules.</summary>
 public sealed partial class OdooFileTypeManagerView : Page
 {
+	private static readonly TableColumnSpec[] TypeCols =
+	[
+		new( "Extension", "TypeExtensionCell", 115, SortMemberPath: "Extension" ),
+		new( "Category", "TypeCategoryCell", 170, SortMemberPath: "Category" ),
+		new( "Regex", "TypeRegexCell", 220, SortMemberPath: "RegEx" ),
+		new( "Description", "TypeDescriptionCell", SortMemberPath: "Description" ),
+	];
+
+	private static readonly TableColumnSpec[] FilterCols =
+	[
+		new( "Pattern", "FilterProtoCell", 160, SortMemberPath: "Proto" ),
+		new( "Regular Expression", "FilterRegexCell", 240, SortMemberPath: "RegEx" ),
+		new( "Description", "FilterDescriptionCell", SortMemberPath: "Description" ),
+	];
+
 	private WeakReference<Window>? _windowRef;
 
 	public OdooFileTypeManagerViewModel ViewModel { get; } = new( AppComposition.Session, AppComposition.OperationLock );
@@ -20,8 +37,10 @@ public sealed partial class OdooFileTypeManagerView : Page
 	public OdooFileTypeManagerView()
 	{
 		InitializeComponent();
+		TableColumns.Populate( FileTypesTable, Resources, TypeCols );
+		TableColumns.Populate( EntryFiltersTable, Resources, FilterCols );
 		KeyDown += OnPageKeyDown;
-		SettingsViewModelBase.BindLifecycle(
+		OperationLockedViewModelBase.BindLifecycle(
 			this,
 			ViewModel,
 			onLoaded: () => _ = ViewModel.LoadFromCacheAsync(),

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
+using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
@@ -22,7 +23,7 @@ namespace HackPDM.FileManager;
 
 /// <summary>View model for the Hack File Manager page: tree, entries, grouping, sorting, details, preview, and PDM commands.</summary>
 [Bindable]
-public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisposable
+public sealed partial class HackFileManagerViewModel : OperationViewModel
 {
 	private const int SettingsSaveDebounceMs = 300;
 	private const int EntryInitialSeedCount = 3;
@@ -73,7 +74,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		IQueryTree directoryTree,
 		IQueryEntryList entryList,
 		ILocalFileWatcher localFiles,
-		IFilePickerService? pickers = null ) : base( dialogs, reporter )
+		IFilePickerService? pickers = null ) : base( dialogs, reporter, workflow.OperationLock )
 	{
 		_state = state;
 		_workflow = workflow;
@@ -83,6 +84,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		_entryList = entryList;
 		_localFiles = localFiles;
 		_pickers = pickers;
+		DetailStore = new EntryDetailStore( details );
 
 		_settingsSaveTimer = new Timer(
 			static s => UiDispatcher.Post( ( (HackFileManagerViewModel)s! ).FlushPendingSettingsSave ),
@@ -90,7 +92,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			Timeout.Infinite,
 			Timeout.Infinite );
 		InitializeWatcher();
-		InitializeDetailTabs();
 
 		_restoring = true;
 		if( state.GroupField is null )
@@ -110,9 +111,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		_selectionFolder = state.SelectedPath;
 		_restoring = false;
 
-		IsOperationBusy = _workflow.OperationLock.IsLocked;
+		IsOperationBusy = LockGate.IsLocked;
 		ActiveOperationName = _workflow.OperationLock.ActiveOperation;
-		_workflow.OperationLock.StateChanged += OnOperationLockStateChanged;
 	}
 
 	public event Action<FileManagerRefresh>? RefreshRequested;
@@ -233,12 +233,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	[ObservableProperty] public partial string RemoteChangesHeader { get; set; } = "Server Updates (0)";
 	[ObservableProperty] public partial bool IsFlatTableLoaded { get; set; }
 	[ObservableProperty] public partial bool IsGroupedListLoaded { get; set; }
-	[ObservableProperty] public partial bool IsHistoryTabLoaded { get; set; }
 	[ObservableProperty] public partial bool IsChangesTabLoaded { get; set; }
-	[ObservableProperty] public partial bool IsParentTabLoaded { get; set; }
-	[ObservableProperty] public partial bool IsChildTabLoaded { get; set; }
-	[ObservableProperty] public partial bool IsPropertiesTabLoaded { get; set; }
-	[ObservableProperty] public partial bool IsInfoTabLoaded { get; set; }
 	[ObservableProperty] public partial bool IsInspectorLoaded { get; set; }
 	public bool IsChangesTabSelected { get; set; }
 	public int LocalChangesCount
@@ -286,11 +281,12 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	public RangeObservableCollection<EntryRow> FlatEntries { get; } = [];
 	public RangeObservableCollection<EntryRow> LocalChanges { get; } = [];
 	public RangeObservableCollection<EntryRow> RemoteChanges { get; } = [];
-	public RangeObservableCollection<HistoryRow> OHistories { get; } = [];
-	public RangeObservableCollection<ParentRow> OParents { get; } = [];
-	public RangeObservableCollection<ChildrenRow> OChildren { get; } = [];
-	public RangeObservableCollection<PropertiesRow> OProperties { get; } = [];
-	public RangeObservableCollection<VersionRow> OVersions { get; } = [];
+	public EntryDetailStore DetailStore { get; }
+	public RangeObservableCollection<HistoryRow> OHistories => DetailStore.History;
+	public RangeObservableCollection<ParentRow> OParents => DetailStore.Parents;
+	public RangeObservableCollection<ChildrenRow> OChildren => DetailStore.Children;
+	public RangeObservableCollection<PropertiesRow> OProperties => DetailStore.Properties;
+	public RangeObservableCollection<VersionRow> OVersions => DetailStore.Versions;
 
 	public Func<EntryRow, IComparable?>? ActiveGroupKey => IsGroupingEnabled ? _groupKey : null;
 	public string ActiveGroupFieldName => GroupField ?? nameof( EntryRow.Status );
@@ -403,17 +399,15 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			UIStorage.SaveSafe();
 	}
 
-	public void Dispose()
+	public override void Dispose()
 	{
 		if( IsDisposed )
 			return;
 		FlushPendingSettingsSave();
 		IsDisposed = true;
-		_workflow.OperationLock.StateChanged -= OnOperationLockStateChanged;
 		if( _active )
 			SetActiveSubscriptions( false );
-		try { _pageCancellation.Cancel(); }
-		finally { _pageCancellation.Dispose(); }
+		CtsHelper.CancelAndDispose( _pageCancellation );
 		_settingsSaveTimer.Dispose();
 		_treeLoadedTcs.TrySetCanceled();
 		_listLoadedTcs.TrySetCanceled();
@@ -422,7 +416,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
 		DisposeInspector();
 		DisposeWatcher();
-		GC.SuppressFinalize( this );
+		base.Dispose();
 	}
 
 	public void RefreshFromServer()
@@ -744,11 +738,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			UiDispatcher.Post( DispatchPendingStaleRefresh );
 	}
 
-	private void OnOperationLockStateChanged()
-	{
-		if( !IsDisposed )
-			UiDispatcher.RunOrPost( SyncOperationLockState );
-	}
+	protected override void OnOperationLockChanged() => SyncOperationLockState();
 
 	private void SyncOperationLockState()
 	{

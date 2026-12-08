@@ -115,9 +115,9 @@ public sealed partial class HackApp : Application
 		await RunSafeAsync( "capture layout state before update exit", async () =>
 		{
 			if( UiDispatcher.Current.HasThreadAccess )
-				WindowHelper.CaptureAllTrackedWindows();
+				WindowStateTracker.CaptureAllTrackedLayouts();
 			else
-				await UiDispatcher.Current.RunAsync( WindowHelper.CaptureAllTrackedWindows, ct ).ConfigureAwait( false );
+				await UiDispatcher.Current.RunAsync( WindowStateTracker.CaptureAllTrackedLayouts, ct ).ConfigureAwait( false );
 		} );
 		await FlushAndStopServicesAsync( "before update exit", disposeLocalFiles: true, ct ).ConfigureAwait( false );
 	}
@@ -330,7 +330,7 @@ public sealed partial class HackApp : Application
 		try
 		{
 			HomePage?.CaptureLayoutState();
-			WindowHelper.CaptureAllTrackedWindows();
+			WindowStateTracker.CaptureAllTrackedLayouts();
 		}
 		catch( Exception ex )
 		{

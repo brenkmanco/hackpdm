@@ -10,11 +10,6 @@
 	Background="{ThemeResource BackgroundBrush}"
 	mc:Ignorable="d">
 	<Page.Resources>
-		<Style x:Key="ReadOnlyTableStyle" TargetType="tv:TableView">
-			<Setter Property="AutoGenerateColumns" Value="False" />
-			<Setter Property="BorderThickness" Value="0" />
-			<Setter Property="IsReadOnly" Value="True" />
-		</Style>
 		<DataTemplate x:Key="TypeExtensionCell" x:DataType="rep:FileTypeRow">
 			<TextBlock Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Extension}" />
 		</DataTemplate>
@@ -83,11 +78,7 @@
 			</Button>
 		</Grid>
 
-		<Border
-			Grid.Row="2"
-			BorderThickness="{StaticResource HackPanelBorderThickness}"
-			CornerRadius="{StaticResource HackPanelCornerRadius}"
-			Style="{StaticResource HackPaneOutlinedStyle}">
+		<Border Grid.Row="2" Style="{StaticResource HackPaneOutlinedStyle}">
 			<TabView
 				Margin="8,0,8,8"
 				IsAddTabButtonVisible="False"
@@ -96,30 +87,10 @@
 					<TabViewItem.IconSource>
 						<FontIconSource Glyph="&#xE8A5;" />
 					</TabViewItem.IconSource>
-					<tv:TableView ItemsSource="{x:Bind ViewModel.FilteredTypes, Mode=OneWay}" Style="{StaticResource ReadOnlyTableStyle}">
-						<tv:TableView.Columns>
-							<tv:TableViewTemplateColumn
-								Width="115"
-								CellTemplate="{StaticResource TypeExtensionCell}"
-								Header="Extension"
-								SortMemberPath="Extension" />
-							<tv:TableViewTemplateColumn
-								Width="170"
-								CellTemplate="{StaticResource TypeCategoryCell}"
-								Header="Category"
-								SortMemberPath="Category" />
-							<tv:TableViewTemplateColumn
-								Width="220"
-								CellTemplate="{StaticResource TypeRegexCell}"
-								Header="Regex"
-								SortMemberPath="RegEx" />
-							<tv:TableViewTemplateColumn
-								Width="*"
-								CellTemplate="{StaticResource TypeDescriptionCell}"
-								Header="Description"
-								SortMemberPath="Description" />
-						</tv:TableView.Columns>
-					</tv:TableView>
+					<tv:TableView
+						x:Name="FileTypesTable"
+						ItemsSource="{x:Bind ViewModel.FilteredTypes, Mode=OneWay}"
+						Style="{StaticResource HackReadOnlyTableStyle}" />
 				</TabViewItem>
 
 				<TabViewItem Header="{x:Bind ViewModel.FiltersTabHeader, Mode=OneWay}" IsClosable="False">
@@ -127,26 +98,9 @@
 						<FontIconSource Glyph="&#xE71C;" />
 					</TabViewItem.IconSource>
 					<tv:TableView
+						x:Name="EntryFiltersTable"
 						ItemsSource="{x:Bind ViewModel.FilteredEntryFilters, Mode=OneWay}"
-						Style="{StaticResource ReadOnlyTableStyle}">
-						<tv:TableView.Columns>
-							<tv:TableViewTemplateColumn
-								Width="160"
-								CellTemplate="{StaticResource FilterProtoCell}"
-								Header="Pattern"
-								SortMemberPath="Proto" />
-							<tv:TableViewTemplateColumn
-								Width="240"
-								CellTemplate="{StaticResource FilterRegexCell}"
-								Header="Regular Expression"
-								SortMemberPath="RegEx" />
-							<tv:TableViewTemplateColumn
-								Width="*"
-								CellTemplate="{StaticResource FilterDescriptionCell}"
-								Header="Description"
-								SortMemberPath="Description" />
-						</tv:TableView.Columns>
-					</tv:TableView>
+						Style="{StaticResource HackReadOnlyTableStyle}" />
 				</TabViewItem>
 			</TabView>
 		</Border>
@@ -156,8 +110,7 @@
 			ColumnDefinitions="*,Auto"
 			ColumnSpacing="12">
 			<TextBlock
-				VerticalAlignment="Center"
-				Style="{StaticResource HackCaptionStyle}"
+				Style="{StaticResource HackCaptionCenteredStyle}"
 				Text="{x:Bind ViewModel.CountSummaryText, Mode=OneWay}" />
 			<Button
 				Grid.Column="1"

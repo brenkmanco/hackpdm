@@ -21,10 +21,7 @@
 					Text="Manage Odoo server credentials and local workspace folders." />
 			</StackPanel>
 
-			<Border
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackSettingsCardStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="16">
 					<StackPanel Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Odoo Connection" />
@@ -34,10 +31,7 @@
 				</StackPanel>
 			</Border>
 
-			<Border
-				BorderThickness="{StaticResource HackPanelBorderThickness}"
-				CornerRadius="{StaticResource HackPanelCornerRadius}"
-				Style="{StaticResource HackSettingsCardStyle}">
+			<Border Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="16">
 					<StackPanel Spacing="2">
 						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Local Folders" />

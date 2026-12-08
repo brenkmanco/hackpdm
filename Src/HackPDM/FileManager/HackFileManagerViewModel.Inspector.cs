@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,22 +14,13 @@ namespace HackPDM.FileManager;
 
 public sealed partial class HackFileManagerViewModel
 {
-	private Dictionary<string, Func<EntryRow, CancellationToken, Task>> _detailTabs = null!;
 	private CancellationTokenSource? _detailsCancellation;
 	private CancellationTokenSource? _previewCancellation;
 	private int _previewVersionGeneration;
 	private EntryRow? _currentDetailEntry;
+	private bool _isClearingDetails;
 
-	internal bool IsClearingDetails { get; private set; }
-
-	private void InitializeDetailTabs() => _detailTabs = new()
-	{
-		[ PdmConstants.HistoryTab ] = DetailTab( _details.GetHistoryAsync, OHistories ),
-		[ PdmConstants.ParentTab ] = DetailTab( _details.GetParentsAsync, OParents ),
-		[ PdmConstants.ChildTab ] = DetailTab( _details.GetChildrenAsync, OChildren ),
-		[ PdmConstants.PropertiesTab ] = DetailTab( _details.GetPropertiesAsync, OProperties ),
-		[ PdmConstants.InfoTab ] = DetailTab( _details.GetVersionInfoAsync, OVersions ),
-	};
+	internal bool IsClearingDetails => _isClearingDetails;
 
 	private void DisposeInspector()
 	{
@@ -44,23 +34,11 @@ public sealed partial class HackFileManagerViewModel
 		ClearDetailCollections();
 	}
 
-	private void ClearDetailCollections()
+	private void ClearDetailCollections() => UiGuards.RunSuppressed( ref _isClearingDetails, () =>
 	{
-		IsClearingDetails = true;
-		try
-		{
-			SelectedHistory = null;
-			OHistories.ClearIfNonEmpty();
-			OParents.ClearIfNonEmpty();
-			OChildren.ClearIfNonEmpty();
-			OProperties.ClearIfNonEmpty();
-			OVersions.ClearIfNonEmpty();
-		}
-		finally
-		{
-			IsClearingDetails = false;
-		}
-	}
+		SelectedHistory = null;
+		DetailStore.Clear();
+	} );
 
 	public async Task ShowEntryDetailsAsync( EntryRow? entry )
 	{
@@ -81,10 +59,10 @@ public sealed partial class HackFileManagerViewModel
 			versionId is > 0 || !string.IsNullOrEmpty( localPath ),
 			async token =>
 			{
-				byte[]? bytes = versionId is > 0 ? await _details.GetPreviewImageAsync( versionId.Value, token ) : null;
-				token.ThrowIfCancellationRequested();
-				if( bytes is not { Length: > 0 } && !string.IsNullOrEmpty( localPath ) && await Task.Run( () => File.Exists( localPath ), token ) )
-					bytes = await _details.GetLocalPreviewImageAsync( localPath, token );
+				(byte[]? bytes, _) = await FetchPreviewBytesAsync(
+					versionId,
+					() => !string.IsNullOrEmpty( localPath ) && File.Exists( localPath ) ? localPath : null,
+					token );
 				return bytes is { Length: > 0 } ? new EntryPreview( bytes, null ) : null;
 			},
 			$"version {versionId}" );
@@ -94,23 +72,32 @@ public sealed partial class HackFileManagerViewModel
 			entry is not null,
 			async token =>
 			{
-				byte[]? image = entry!.LatestId is int versionId ? await _details.GetPreviewImageAsync( versionId, token ) : null;
-				token.ThrowIfCancellationRequested();
-
-				string? localPath = null;
-				if( image is not { Length: > 0 } )
-				{
-					localPath = await Task.Run( () => entry.LocalFile is { Exists: true } local ? local.FullName : null, token );
-					token.ThrowIfCancellationRequested();
-					if( localPath is not null )
-						image = await _details.GetLocalPreviewImageAsync( localPath, token );
-				}
-
+				(byte[]? image, string? localPath) = await FetchPreviewBytesAsync(
+					entry!.LatestId,
+					() => entry.LocalFile is { Exists: true } local ? local.FullName : null,
+					token );
 				return image is { Length: > 0 }
 					? new EntryPreview( image, null )
 					: entry.Status is FileStatus.Lo ? new EntryPreview( null, localPath ) : null;
 			},
 			$"'{entry?.Name}'" );
+
+	private async Task<(byte[]? Bytes, string? LocalPath)> FetchPreviewBytesAsync(
+		int? versionId,
+		Func<string?> resolveLocalPath,
+		CancellationToken token )
+	{
+		byte[]? bytes = versionId is > 0 ? await _details.GetPreviewImageAsync( versionId.Value, token ) : null;
+		token.ThrowIfCancellationRequested();
+		if( bytes is { Length: > 0 } )
+			return (bytes, null);
+
+		string? localPath = await Task.Run( resolveLocalPath, token );
+		token.ThrowIfCancellationRequested();
+		if( localPath is not null )
+			bytes = await _details.GetLocalPreviewImageAsync( localPath, token );
+		return (bytes, localPath);
+	}
 
 	private async Task LoadDetailsAsync( EntryRow? entry, bool clearFirst, string actionLabel )
 	{
@@ -129,8 +116,7 @@ public sealed partial class HackFileManagerViewModel
 			IsDetailsLoading = true;
 			try
 			{
-				if( SelectedDetailTab is { } tab && _detailTabs.TryGetValue( tab, out Func<EntryRow, CancellationToken, Task>? fill ) )
-					await fill( entry, token );
+				await DetailStore.LoadTabAsync( SelectedDetailTab, entry, token, () => !IsDisposed );
 			}
 			finally
 			{
@@ -242,14 +228,4 @@ public sealed partial class HackFileManagerViewModel
 		Preview = new EntryPreview( bytes, null );
 		Reporter.Log( StatusMessage.SUCCESS, $"Updated preview image for {entry?.Name ?? $"version {versionId}"} (v{versionId})." );
 	}
-
-	private static Func<EntryRow, CancellationToken, Task> DetailTab<TRow>(
-		Func<EntryRow, CancellationToken, Task<List<TRow>>> load,
-		RangeObservableCollection<TRow> target )
-		=> async ( entry, ct ) =>
-		{
-			List<TRow> rows = await load( entry, ct );
-			ct.ThrowIfCancellationRequested();
-			target.ReplaceAll( rows );
-		};
 }

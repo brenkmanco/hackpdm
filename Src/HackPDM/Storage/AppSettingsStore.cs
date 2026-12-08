@@ -31,14 +31,10 @@ public static class AppSettingsStore
 		importPackagedSettings: ImportPackagedSettings,
 		onGlobalDataChanged: StatusBrushes.InvalidateCache );
 
-	public static bool IsPreloaded => Backend.IsPreloaded;
 	public static void StartPreload() => Backend.StartPreload();
-	public static Task<JsonFileSettingsProvider> PreloadAsync( CancellationToken ct = default )
-		=> Backend.PreloadAsync( ct );
 	public static Task<JsonFileSettingsProvider> EnsureLoadedAsync( CancellationToken ct = default )
 		=> Backend.EnsureLoadedAsync( ct );
 	public static JsonFileSettingsProvider GetOrOpen() => Backend.GetOrOpen();
-	public static JsonFileSettingsProvider Open() => Backend.GetOrOpen();
 	internal static AppUiConfig LoadUiConfig() => Backend.LoadUiConfig();
 
 	private static void ImportPackagedSettings( JsonFileSettingsProvider settings )
@@ -80,8 +76,6 @@ public static class UIStorage
 	public static Dictionary<string, OdooEntryColumnID?> Columns => GlobalData.ColumnsSettings.Columns;
 	public static WorkspaceLayoutSettings WorkspaceLayout => GlobalData.WorkspaceLayout;
 
-	public static Task PreloadAsync( CancellationToken ct = default ) => AppSettingsStore.PreloadAsync( ct );
-	public static Task EnsureLoadedAsync( CancellationToken ct = default ) => AppSettingsStore.EnsureLoadedAsync( ct );
 	public static void Save() => AppSettingsStore.Backend.SaveUiConfig( GlobalData );
 	public static Task SaveAsync( CancellationToken ct = default )
 		=> AppSettingsStore.Backend.SaveUiConfigAsync( GlobalData, ct );
@@ -99,18 +93,6 @@ public static class UIStorage
 		catch( Exception e )
 		{
 			HackLogger.Warn( "Settings", $"Could not save UI config: {e.Message}", e );
-		}
-	}
-
-	public static void Flush()
-	{
-		try
-		{
-			AppSettingsStore.Backend.FlushUiConfig( GlobalData );
-		}
-		catch( Exception e )
-		{
-			HackLogger.Warn( "Settings", $"Could not flush UI config: {e.Message}", e );
 		}
 	}
 }

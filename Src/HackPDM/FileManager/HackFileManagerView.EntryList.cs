@@ -98,8 +98,7 @@ public sealed partial class HackFileManagerView
 		table.DefaultGroupState = info.GroupCollapsed ? TableViewGroupState.Collapsed : TableViewGroupState.Expanded;
 #endif
 
-		_applyingColumns = true;
-		try
+		UiGuards.RunSuppressed( ref _applyingColumns, () =>
 		{
 			Dictionary<string, OdooEntryColumnID?> defaults = new OdooEntryColumns().Columns;
 			foreach( TableViewColumn column in table.Columns )
@@ -134,11 +133,7 @@ public sealed partial class HackFileManagerView
 				table.ColumnReordered += OnColumnsReordered;
 				_columnTrackingAttached = true;
 			}
-		}
-		finally
-		{
-			_applyingColumns = false;
-		}
+		} );
 	}
 
 	private void SaveColumnSettings()
@@ -367,17 +362,7 @@ public sealed partial class HackFileManagerView
 	}
 
 	private void WithSyncingGroupedSelection( Action action )
-	{
-		_syncingGroupedSelection = true;
-		try
-		{
-			action();
-		}
-		finally
-		{
-			_syncingGroupedSelection = false;
-		}
-	}
+		=> UiGuards.RunSuppressed( ref _syncingGroupedSelection, action );
 
 	private void ApplyGroupedSelectionIndices( HashSet<EntryRow> targetSet, List<EntryRow> selectedOut )
 	{

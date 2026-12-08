@@ -1,3 +1,5 @@
+using HackPDM.Infrastructure;
+
 using Microsoft.UI.Xaml.Controls;
 
 namespace HackPDM.Settings;
@@ -9,6 +11,6 @@ public sealed partial class StatusSettingsView : Page
 	public StatusSettingsView()
 	{
 		InitializeComponent();
-		SettingsViewModelBase.BindLifecycle( this, ViewModel, disposeOnUnload: true );
+		OperationLockedViewModelBase.BindLifecycle( this, ViewModel, disposeOnUnload: true );
 	}
 }

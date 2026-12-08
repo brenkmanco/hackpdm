@@ -207,7 +207,7 @@ public sealed class DialogService : IDialogService
 			CurrentPage?.SetMinimalMode( minimal );
 			if( _window is { } win )
 			{
-				WindowHelper.RetargetTrackedWindow( win, ActivePresetKey( minimal ) );
+				WindowStateTracker.RetargetTrackedWindow( win, ActivePresetKey( minimal ) );
 				WindowHelper.ApplyPreset( win, PresetFor( minimal ), forceRestoreIfMaximized: minimal );
 			}
 			else if( HackApp.HomePage is { } home && home.IsDrawerOpen( spec.Kind ) )

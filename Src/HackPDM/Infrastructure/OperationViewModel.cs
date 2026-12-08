@@ -12,8 +12,13 @@ using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Dialogs;
+using HackPDM.FileManager;
 
 using CommunityToolkit.Mvvm.ComponentModel;
+
+using Microsoft.UI.Xaml.Controls;
+
+using BindableAttribute = Microsoft.UI.Xaml.Data.BindableAttribute;
 
 namespace HackPDM.Infrastructure;
 
@@ -226,54 +231,151 @@ public sealed class OperationLockGate( IPdmOperationLock? operationLock, Action 
 	}
 }
 
-/// <summary>Base view model for pages that run PDM operations reporting into the status window.</summary>
-[Microsoft.UI.Xaml.Data.Bindable]
-public abstract class OperationViewModel( IDialogService dialogs, IOperationReporter reporter ) : ObservableObject
+/// <summary>Shared base for view models gated by <see cref="IPdmOperationLock"/> with attach/detach lifecycle.</summary>
+[Bindable]
+public abstract class OperationLockedViewModelBase : ObservableObject, IDisposable
 {
-	protected IDialogService Dialogs { get; } = dialogs;
-	protected IOperationReporter Reporter { get; } = reporter;
+	protected OperationLockGate LockGate { get; }
 
-	protected virtual bool IsShuttingDown => false;
-
-	protected async Task RunOperationAsync( Func<Task> operation, string? completedMessage = null )
+	protected OperationLockedViewModelBase( IPdmOperationLock? operationLock, bool attachImmediately = false )
 	{
-		Reporter.ShowWindow();
-		if( await TryRunAsync( "Operation", operation ) && completedMessage is not null )
-			await ShowSafelyAsync( completedMessage );
+		LockGate = new OperationLockGate( operationLock, HandleOperationLockChanged );
+		if( attachImmediately )
+			LockGate.Attach();
 	}
 
-	/// <summary>Runs a command so a cancel or failure is reported instead of reaching the fatal crash handler.</summary>
-	protected Task GuardAsync( string what, Func<Task> body ) => TryRunAsync( what, body );
+	public static void BindLifecycle(
+		Page page,
+		OperationLockedViewModelBase viewModel,
+		Action? onLoaded = null,
+		Action? onUnloaded = null,
+		bool disposeOnUnload = false )
+	{
+		page.Loaded += ( _, _ ) =>
+		{
+			viewModel.Attach();
+			onLoaded?.Invoke();
+		};
+		page.Unloaded += ( _, _ ) =>
+		{
+			if( disposeOnUnload )
+				viewModel.Dispose();
+			else
+				viewModel.Detach();
+			onUnloaded?.Invoke();
+		};
+	}
 
-	protected async Task ShowSafelyAsync(
+	public virtual bool IsOperationLocked => LockGate.IsLocked;
+	public bool IsNotOperationLocked => !IsOperationLocked;
+
+	public void Attach()
+	{
+		if( LockGate.IsAttached )
+			return;
+		LockGate.Attach();
+		OnAttached();
+	}
+
+	public void Detach()
+	{
+		if( !LockGate.IsAttached )
+			return;
+		LockGate.Detach();
+		OnDetached();
+	}
+
+	public virtual void Dispose()
+	{
+		Detach();
+		GC.SuppressFinalize( this );
+	}
+
+	protected virtual void OnAttached() { }
+	protected virtual void OnDetached() { }
+	protected virtual void OnOperationLockChanged() { }
+
+	private void HandleOperationLockChanged()
+	{
+		OnPropertyChanged( nameof( IsOperationLocked ) );
+		OnPropertyChanged( nameof( IsNotOperationLocked ) );
+		OnOperationLockChanged();
+	}
+
+	protected async Task<bool> RunWithLockAsync( IDialogService dialogs, string actionName, Func<Task> body )
+	{
+		(bool acquired, IDisposable? lease) = await LockGate.TryAcquireAsync( dialogs, actionName );
+		if( !acquired )
+			return false;
+		using( lease )
+			await body();
+		return true;
+	}
+
+	protected static async Task ShowDialogSafeAsync(
+		IDialogService dialogs,
+		string logCategory,
 		string message,
 		string? caption = null,
 		MessageBoxIcon icon = MessageBoxIcon.Information )
 	{
 		try
 		{
-			await Dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.OK, icon );
+			await dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.OK, icon );
 		}
 		catch( Exception ex )
 		{
-			HackLogger.Warn( "Dialogs", $"Could not show message '{message}': {ex.Message}", ex );
+			HackLogger.Warn( logCategory, $"Could not display dialog: {ex.Message}", ex );
 		}
 	}
 
-	protected Task RunOnIdsAsync(
-		IReadOnlyList<int> ids,
-		Func<IReadOnlyList<int>, Task> operation,
-		string? completedMessage = null )
-		=> ids.Count == 0 ? Task.CompletedTask : RunOperationAsync( () => operation( ids ), completedMessage );
+	protected static Task ShowErrorSafeAsync(
+		IDialogService dialogs,
+		string logCategory,
+		string title,
+		string message )
+		=> ShowDialogSafeAsync( dialogs, logCategory, message, title, MessageBoxIcon.Error );
+}
+
+/// <summary>Base view model for pages that run lock-gated PDM operations reporting into the status window.</summary>
+[Bindable]
+public abstract class OperationViewModel : OperationLockedViewModelBase
+{
+	protected OperationViewModel(
+		IDialogService dialogs,
+		IOperationReporter reporter,
+		IPdmOperationLock? operationLock = null )
+		: base( operationLock, attachImmediately: true )
+	{
+		Dialogs = dialogs;
+		Reporter = reporter;
+	}
+
+	protected IDialogService Dialogs { get; }
+	protected IOperationReporter Reporter { get; }
+
+	protected virtual bool IsShuttingDown => false;
+
+	protected Task<bool> EnsureNotLockedAsync( string actionName )
+		=> LockGate.EnsureNotLockedAsync( Dialogs, actionName );
+
+	protected Task<bool> RunWithLockAsync( string actionName, Func<Task> body )
+		=> RunWithLockAsync( Dialogs, actionName, body );
+
+	protected Task ShowSafelyAsync(
+		string message,
+		string? caption = null,
+		MessageBoxIcon icon = MessageBoxIcon.Information )
+		=> ShowDialogSafeAsync( Dialogs, "Dialogs", message, caption, icon );
 
 	protected static int[] RemoteIds( IEnumerable<int?> ids ) => [ .. ids.OfType<int>().Where( id => id != 0 ) ];
 
-	private async Task<bool> TryRunAsync( string what, Func<Task> body )
+	/// <summary>Runs a command so a cancel or failure is reported instead of reaching the fatal crash handler.</summary>
+	protected async Task GuardAsync( string what, Func<Task> body )
 	{
 		try
 		{
 			await body();
-			return true;
 		}
 		catch( PdmOperationInProgressException ex )
 		{
@@ -293,6 +395,5 @@ public abstract class OperationViewModel( IDialogService dialogs, IOperationRepo
 			Reporter.Log( StatusMessage.ERROR, $"{what} failed: {ex.Message}" );
 			await ShowSafelyAsync( $"{what} failed: {ex.Message}", "Error", MessageBoxIcon.Error );
 		}
-		return false;
 	}
 }

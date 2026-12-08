@@ -14,7 +14,6 @@ using Microsoft.UI.Xaml.Media;
 
 using Windows.System;
 using Windows.UI;
-using Windows.UI.Core;
 
 using WinUI.TableView;
 
@@ -125,6 +124,39 @@ public sealed partial class EntryTableView : TableView
 
 	/// <summary>Clears cached row highlight brushes so they rebuild against the active theme palette on next render.</summary>
 	public static void InvalidateHighlightBrushes() => s_highlightCacheDirty = true;
+
+	/// <summary>Wires selection sync across both single-item and batched selection events.</summary>
+	public void WireSelection( Action sync )
+	{
+		SelectionChanged += ( _, _ ) =>
+		{
+			if( !IsUpdatingSelection )
+				sync();
+		};
+		SelectionBatchCompleted += ( _, _ ) => sync();
+	}
+
+	/// <summary>Wires typed selection extraction once per realized <see cref="EntryTableView"/> instance.</summary>
+	public static bool WireSelection<TRow>(
+		EntryTableView? table,
+		ref EntryTableView? wiredSlot,
+		Action<IReadOnlyList<TRow>> applySelection )
+		where TRow : class
+	{
+		if( table is null || ReferenceEquals( wiredSlot, table ) )
+			return false;
+		wiredSlot = table;
+		table.WireSelection( () => applySelection( table.SelectedItems.ExtractSelected<TRow>() ) );
+		return true;
+	}
+
+	/// <summary>Invokes <paramref name="action"/> when a data row (not a header/scrollbar) is double-tapped.</summary>
+	public static void OnRowDoubleTapped( TableView table, Action action )
+		=> table.DoubleTapped += ( _, e ) =>
+		{
+			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( table ) is not null )
+				action();
+		};
 
 	/// <summary>
 	/// Replaces <see cref="ListViewBase.SelectedItems"/> in a single guarded batch, firing <see cref="SelectionBatchCompleted"/> once.
@@ -447,15 +479,7 @@ public sealed partial class EntryTableView : TableView
 
 	private void MutateSelectionBatch( Action mutate, Func<bool>? notify = null )
 	{
-		_isUpdatingSelection = true;
-		try
-		{
-			mutate();
-		}
-		finally
-		{
-			_isUpdatingSelection = false;
-		}
+		UiGuards.RunSuppressed( ref _isUpdatingSelection, mutate );
 
 		if( notify is null || notify() )
 		{
@@ -723,8 +747,7 @@ public sealed partial class EntryTableView : TableView
 	}
 
 	private static bool IsKeyDown( PointerRoutedEventArgs e, VirtualKeyModifiers modifierFlag, VirtualKey key )
-		=> ( e.KeyModifiers & modifierFlag ) != 0
-			|| ( InputKeyboardSource.GetKeyStateForCurrentThread( key ) & CoreVirtualKeyStates.Down ) != 0;
+		=> ( e.KeyModifiers & modifierFlag ) != 0 || KeyboardHelper.IsDown( key );
 
 	private TableViewRow? FindAncestorRow( DependencyObject? source )
 	{

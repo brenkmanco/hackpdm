@@ -17,7 +17,7 @@ namespace HackPDM.Settings;
 
 /// <summary>View model for <see cref="OdooFileTypeManagerView"/>: registered file types, ignore filters, debounced search, and cancellable refresh.</summary>
 [Bindable]
-public sealed partial class OdooFileTypeManagerViewModel : SettingsViewModelBase
+public sealed partial class OdooFileTypeManagerViewModel : OperationLockedViewModelBase
 {
 	private const int FilterDebounceMs = 180;
 	private const string LogCategory = "FileTypes";
