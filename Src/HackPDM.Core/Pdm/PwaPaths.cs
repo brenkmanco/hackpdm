@@ -17,7 +17,7 @@ public static class PwaPaths
 	public static readonly StringComparison PathComparison =
 		OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-	private static readonly char[] AnySeparator = [ '\\', '/' ];
+	internal static readonly char[] AnySeparator = [ '\\', '/' ];
 	private static readonly string[] MixedSeparators = [ DirectorySeparator, "\\", "/" ];
 	private static readonly char[] OsSeparators = Path.DirectorySeparatorChar == Path.AltDirectorySeparatorChar
 		? [ Path.DirectorySeparatorChar ]
@@ -132,9 +132,7 @@ public static class PwaPaths
 	}
 
 	internal static bool IsLexicallyInsideVault( string? localPath )
-		=> !string.IsNullOrWhiteSpace( localPath ) && !string.IsNullOrWhiteSpace( Vault )
-			&& Path.IsPathFullyQualified( localPath ) && Path.IsPathFullyQualified( Vault )
-			&& TryGetLexicalRelative( localPath, Vault, useVaultCache: true, out _, out _ );
+		=> TryGetLexicalVaultRelative( localPath, out _, out _, out _ );
 
 	internal static bool IsInsideDirectory(
 		[NotNullWhen( true )] string? candidatePath, string? rootDirectory, bool allowRoot = false )
@@ -243,15 +241,21 @@ public static class PwaPaths
 		return sb.ToString();
 	}
 
-	private static string? TryGetRelativeToVault( string? localPath )
+	private static bool TryGetLexicalVaultRelative(
+		string? localPath, out string vault, out string normalizedRoot, out string relative )
 	{
-		string vault = Vault;
-		if( string.IsNullOrWhiteSpace( localPath ) || string.IsNullOrWhiteSpace( vault )
-			|| !Path.IsPathFullyQualified( localPath ) || !Path.IsPathFullyQualified( vault )
-			|| !TryGetLexicalRelative( localPath, vault, true, out string normalizedRoot, out string relative ) )
-			return null;
-		return HasDisallowedSymlinkInUncollapsedPath( localPath, normalizedRoot, vault, relative ) ? null : relative;
+		vault = Vault;
+		normalizedRoot = string.Empty;
+		relative = string.Empty;
+		return !string.IsNullOrWhiteSpace( localPath ) && !string.IsNullOrWhiteSpace( vault )
+			&& Path.IsPathFullyQualified( localPath ) && Path.IsPathFullyQualified( vault )
+			&& TryGetLexicalRelative( localPath, vault, useVaultCache: true, out normalizedRoot, out relative );
 	}
+
+	private static string? TryGetRelativeToVault( string? localPath )
+		=> TryGetLexicalVaultRelative( localPath, out string vault, out string normalizedRoot, out string relative )
+			&& !HasDisallowedSymlinkInUncollapsedPath( localPath!, normalizedRoot, vault, relative )
+			? relative : null;
 
 	private static bool TryGetLexicalRelative(
 		string candidatePath, string rootDirectory, bool useVaultCache, out string normalizedRoot, out string relative )

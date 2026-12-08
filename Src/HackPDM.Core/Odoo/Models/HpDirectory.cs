@@ -34,7 +34,7 @@ public sealed class HpDirectory : HpRecord<HpDirectory>, IOdooModel<HpDirectory>
 		if( nextIndex >= path.Count )
 			return await GetRecordByIdAsync( last.DirectoryId, token: token ).ConfigureAwait( false ) is { } existing ? [ existing ] : null;
 
-		Many2One? defaultCategory = OdooDefaults.Instance.HpCategories?.Any( c => c.id == 1 ) is true ? 1 : null;
+		Many2One? defaultCategory = OdooDefaults.Instance.Lookups.HpCategories?.Any( c => c.id == 1 ) is true ? 1 : null;
 		HpDirectory[] directories = new HpDirectory[ path.Count - nextIndex ];
 		int lastParentId = last.DirectoryId;
 

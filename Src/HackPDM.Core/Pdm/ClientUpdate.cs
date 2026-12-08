@@ -159,7 +159,7 @@ public static class ClientUpdate
 			using JsonDocument doc = await JsonDocument.ParseAsync( stream, cancellationToken: token ).ConfigureAwait( false );
 			JsonElement root = doc.RootElement;
 
-			string tag = root.TryGetProperty( "tag_name", out JsonElement tagEl ) ? tagEl.GetString() ?? "" : "";
+			string tag = OdooTransport.OptionalString( root, "tag_name" ) ?? "";
 			string versionText = tag.TrimStart( 'v', 'V' ).Split( '-', 2 )[ 0 ];
 			if( !IsOutdated( Current, versionText ) )
 				return Result<UpdateInfo?>.Success( null );
@@ -176,7 +176,7 @@ public static class ClientUpdate
 			if( sha256 is null )
 				return Result<UpdateInfo?>.Fail( $"Release {tag} checksum file could not be parsed." );
 
-			string? htmlUrl = root.TryGetProperty( "html_url", out JsonElement urlEl ) ? urlEl.GetString() : null;
+			string? htmlUrl = OdooTransport.OptionalString( root, "html_url" );
 			return Result<UpdateInfo?>.Success(
 				new UpdateInfo( versionText, downloadUrl, sha256, htmlUrl, "GitHub Releases", IsMandatory: false ) );
 		}
@@ -283,12 +283,12 @@ public static class ClientUpdate
 		string shaSuffix = suffix + ".sha256";
 		string? downloadUrl = null;
 		string? shaUrl = null;
-		if( !root.TryGetProperty( "assets", out JsonElement assetsEl ) || assetsEl.ValueKind != JsonValueKind.Array )
+		if( !OdooTransport.TryKind( root, "assets", JsonValueKind.Array, out JsonElement assetsEl ) )
 			return ( null, null );
 		foreach( JsonElement asset in assetsEl.EnumerateArray() )
 		{
-			string name = asset.TryGetProperty( "name", out JsonElement nameEl ) ? nameEl.GetString() ?? "" : "";
-			string url = asset.TryGetProperty( "browser_download_url", out JsonElement dlEl ) ? dlEl.GetString() ?? "" : "";
+			string name = OdooTransport.OptionalString( asset, "name" ) ?? "";
+			string url = OdooTransport.OptionalString( asset, "browser_download_url" ) ?? "";
 			if( string.IsNullOrEmpty( url ) )
 				continue;
 			if( name.EndsWith( suffix, StringComparison.OrdinalIgnoreCase ) )

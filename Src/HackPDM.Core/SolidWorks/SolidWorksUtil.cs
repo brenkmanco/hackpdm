@@ -31,7 +31,8 @@ public class SolidWorksUtil
 				if( _isExplicit && _docMgr is not null )
 					return _docMgr;
 
-				string currentKey = OperatingSystem.IsWindows() ? ( OdooDefaults.Instance?.SwApi ?? string.Empty ) : string.Empty;
+				string currentKey = OperatingSystem.IsWindows()
+					? ( OdooDefaults.Instance?.Lookups.SwApi ?? string.Empty ) : string.Empty;
 				if( _docMgr is null || !string.Equals( _initializedSwApi, currentKey, StringComparison.Ordinal ) )
 				{
 					_docMgr = CreateReader( currentKey );

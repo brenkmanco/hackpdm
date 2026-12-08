@@ -78,8 +78,10 @@ public sealed class OpDownloadResume( string? filePath = null )
 		=> $"{odooUrl ?? ""}|{odooDb ?? ""}|{odooUser ?? ""}|{pwaPath ?? ""}";
 
 	public static string CurrentAccountKey()
-		=> BuildAccountKey( OdooDefaults.Instance?.OdooUrl, OdooDefaults.Instance?.OdooDb,
-			OdooDefaults.Instance?.OdooUser, HackDefaults.Instance?.PwaPathAbsolute );
+	{
+		OdooConnectionSettings? conn = OdooDefaults.Instance?.Connection;
+		return BuildAccountKey( conn?.OdooUrl, conn?.OdooDb, conn?.OdooUser, HackDefaults.Instance?.PwaPathAbsolute );
+	}
 
 	public static DownloadResumeState? GetStoredForCurrentAccount( OpDownloadResume? store = null )
 		=> ( HackDefaults.Instance?.PersistDownloadResume ?? true )
@@ -232,7 +234,7 @@ internal sealed class DownloadCheckpointTracker
 	public bool HasWork()
 	{
 		lock( _gate )
-			return !_cleared && ( _remainingVersionIds.Count > 0 || _state.PendingEntryIds.Length > 0 );
+			return HasWorkLocked();
 	}
 
 	public void FlushSync() => CaptureAndWrite( fromAsync: false );
@@ -251,8 +253,11 @@ internal sealed class DownloadCheckpointTracker
 			_store.Clear();
 	}
 
-	private static int[] PositiveIds( IEnumerable<int>? ids )
+	internal static int[] PositiveIds( IEnumerable<int>? ids )
 		=> ids is null ? [] : [ .. ids.Where( static id => id > 0 ).Distinct() ];
+
+	private bool HasWorkLocked()
+		=> !_cleared && ( _remainingVersionIds.Count > 0 || _state.PendingEntryIds.Length > 0 );
 
 	private void ReplaceRemainingIdsLocked( IEnumerable<int> ids )
 	{
@@ -279,7 +284,7 @@ internal sealed class DownloadCheckpointTracker
 					_dirtyItems = 0;
 					_lastFlushTick = Environment.TickCount64;
 				}
-				if( _cleared || ( _remainingVersionIds.Count == 0 && _state.PendingEntryIds.Length == 0 ) )
+				if( !HasWorkLocked() )
 					return;
 				snapshot = _state.Snapshot( [ .. _remainingVersionIds ] );
 				seq = ++_latestStateSeq;

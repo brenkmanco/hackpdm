@@ -33,20 +33,19 @@ internal sealed class DeltaProgressCoalescer( Action<int, int>? target, int item
 	{
 		if( target is null || ( !force && addProcessed == 0 && addSkipped == 0 ) )
 			return;
-		int flushProcessed = 0;
-		int flushSkipped = 0;
+		int flushProcessed;
+		int flushSkipped;
 		lock( _gate )
 		{
 			_processed += addProcessed;
 			_skipped += addSkipped;
-			if( force || _processed + _skipped >= itemThreshold || Environment.TickCount64 - _lastFlushTick >= intervalMs )
-			{
-				flushProcessed = _processed;
-				flushSkipped = _skipped;
-				_processed = 0;
-				_skipped = 0;
-				_lastFlushTick = Environment.TickCount64;
-			}
+			if( !force && _processed + _skipped < itemThreshold && Environment.TickCount64 - _lastFlushTick < intervalMs )
+				return;
+			flushProcessed = _processed;
+			flushSkipped = _skipped;
+			_processed = 0;
+			_skipped = 0;
+			_lastFlushTick = Environment.TickCount64;
 		}
 		if( flushProcessed != 0 || flushSkipped != 0 )
 			target( flushProcessed, flushSkipped );
@@ -83,7 +82,8 @@ public static class VersionFileService
 	};
 
 	private enum FilterSlotKind { Skipped, Ready, Conflict, Failed }
-	private readonly record struct FilterSlot( FilterSlotKind Kind, string? Path = null, string? Checksum = null );
+	private readonly record struct FilterSlot(
+		FilterSlotKind Kind, string? Path = null, string? ServerPath = null, string? Checksum = null );
 
 	private sealed record BatchTransferContext(
 		CancellationToken Token, int MaxAttempts, Action<StatusMessage, string>? Log,
@@ -105,16 +105,27 @@ public static class VersionFileService
 		}
 	}
 
-	internal static int RpcParallelism =>
-		Math.Clamp( OdooDefaults.Instance?.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 2, 4 );
-
-	internal static bool IsEmptyInlineVersion( HpVersion version )
-		=> version.file_size == 0 && ( string.IsNullOrEmpty( version.checksum ) || version.checksum == "False" );
-
 	internal static string? ExpectedChecksum( HpVersion version )
-		=> IsEmptyInlineVersion( version )
-			? Checksums.EmptySha1
-			: ( !string.IsNullOrEmpty( version.checksum ) && version.checksum != "False" ? version.checksum : null );
+		=> !string.IsNullOrEmpty( version.checksum ) && version.checksum != "False"
+			? version.checksum
+			: version.file_size == 0 ? Checksums.EmptySha1 : null;
+
+	internal static bool HasUnsafeServerPath( HpVersion version )
+		=> version.windows_complete_name is { Length: > 0 } wcn && PwaPaths.ToAbsolute( wcn ) is null;
+
+	internal static int ClampedBatchSize()
+		=> Math.Clamp(
+			OdooDefaults.Instance?.Lookups.DownloadBatchSize ?? OdooLookupCache.DefaultBatchSize,
+			1, TransferThrottle.MaxAdaptiveBatchCount );
+
+	internal static bool TryThrottleTick( ref long lastTick, long intervalMs )
+	{
+		long now = Environment.TickCount64;
+		if( now - Volatile.Read( ref lastTick ) < intervalMs )
+			return false;
+		Volatile.Write( ref lastTick, now );
+		return true;
+	}
 
 	internal static string DisplayPath( HpVersion version )
 		=> Path.Combine( version.WinPathway ?? "", version.name ?? $"version {version.id}" );
@@ -150,8 +161,7 @@ public static class VersionFileService
 			OdooRpc.BulkTimeout, token ).ConfigureAwait( false );
 		if( !raw.Ok || raw.Value.ValueKind != JsonValueKind.Array || raw.Value.GetArrayLength() == 0
 			|| raw.Value[ 0 ].ValueKind != JsonValueKind.Object
-			|| !raw.Value[ 0 ].TryGetProperty( FileContents, out JsonElement data )
-			|| data.ValueKind != JsonValueKind.String )
+			|| !OdooTransport.TryKind( raw.Value[ 0 ], FileContents, JsonValueKind.String, out JsonElement data ) )
 			return null;
 
 		if( !ContentTransfer.TryDecodeBase64Bytes( data, out byte[]? decoded, out string? error ) )
@@ -181,11 +191,9 @@ public static class VersionFileService
 
 	public static async Task<bool> DownloadFileAsync( this HpVersion version, string? toPath, CancellationToken token = default )
 	{
-		if( !LocalFileWriter.IsSingleSafeFileName( version.name ) || string.IsNullOrWhiteSpace( toPath ) )
-			return false;
-		if( version.windows_complete_name is { Length: > 0 } full && PwaPaths.ToAbsolute( full ) is null )
-			return false;
-		if( ResolveAllowedDownloadRoot( toPath ) is not { } allowedRoot )
+		if( !LocalFileWriter.IsSingleSafeFileName( version.name ) || string.IsNullOrWhiteSpace( toPath )
+			|| HasUnsafeServerPath( version )
+			|| ResolveAllowedDownloadRoot( toPath ) is not { } allowedRoot )
 			return false;
 
 		token.ThrowIfCancellationRequested();
@@ -245,11 +253,9 @@ public static class VersionFileService
 			if( ready.Count > 0 )
 			{
 				Lock failedGate = new();
-				int maxBatch = Math.Clamp(
-					OdooDefaults.Instance?.DownloadBatchSize ?? OdooLookupCache.DefaultBatchSize,
-					1, TransferThrottle.MaxAdaptiveBatchCount );
+				int maxBatch = ClampedBatchSize();
 				int maxConcurrency = Math.Clamp(
-					OdooDefaults.Instance?.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 1, 4 );
+					OdooDefaults.Instance?.Lookups.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 1, 4 );
 				await DownloadAdaptiveCoreAsync(
 					ready, token,
 					onSucceeded: ( ver, bytes ) =>
@@ -286,67 +292,21 @@ public static class VersionFileService
 		CancellationToken token, OperationPauseController? pause = null, Action<StatusMessage, string>? log = null )
 	{
 		FilterSlot[] slots = new FilterSlot[ versions.Count ];
-		ParallelOptions diskOpts = new() { MaxDegreeOfParallelism = FileOps.DiskParallelism, CancellationToken = token };
-		Parallel.For( 0, versions.Count, diskOpts, i =>
-		{
-			HpVersion version = versions[ i ];
-			string? expectedChecksum = ExpectedChecksum( version );
-			if( strictLatest && expectedChecksum is null )
-			{
-				onSkip( VersionSkipReason.MissingChecksum, version, null );
-				return;
-			}
-			string? localPath = strictLatest
-				? ResolveVersionLocalPath( version )
-				: version.LocalDirectory() is { } dir && LocalFileWriter.IsSingleSafeFileName( version.name )
-					? PwaPaths.ResolveInsideRoot( dir, version.name, allowRoot: false ) : null;
-			if( localPath is null )
-			{
-				slots[ i ] = new( FilterSlotKind.Failed );
-				onSkip( VersionSkipReason.BadPath, version, null );
-				return;
-			}
-			if( !File.Exists( localPath ) )
-			{
-				slots[ i ] = new( FilterSlotKind.Ready );
-				return;
-			}
-
-			string? localChecksum = Checksums.OfFile( localPath );
-			if( expectedChecksum is { Length: > 0 } && localChecksum is { Length: > 0 }
-				&& string.Equals( localChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) )
-			{
-				onSkip( VersionSkipReason.UpToDate, version, localPath );
-				return;
-			}
-			if( localChecksum is not null )
-				slots[ i ] = new( FilterSlotKind.Conflict, localPath, localChecksum );
-			else if( !strictLatest )
-			{
-				slots[ i ] = new( FilterSlotKind.Failed );
-				onSkip( VersionSkipReason.UnreadableLocal, version, localPath );
-			}
-			else
-				slots[ i ] = new( FilterSlotKind.Ready );
-		} );
+		Parallel.For( 0, versions.Count, AsyncHelper.ParallelOptions( FileOps.DiskParallelism, token ),
+			i => slots[ i ] = ClassifyLocalSlot( versions[ i ], strictLatest, onSkip ) );
 
 		List<HpVersion> ready = new( versions.Count );
-		List<(HpVersion Version, string LocalPath, string LocalChecksum)> conflicts = [];
+		List<(HpVersion Version, string LocalPath, string? ServerPath, string LocalChecksum)> conflicts = [];
 		List<HpVersion> failed = [];
 		for( int i = 0; i < versions.Count; i++ )
 		{
-			switch( slots[ i ].Kind )
-			{
-				case FilterSlotKind.Ready:
-					ready.Add( versions[ i ] );
-					break;
-				case FilterSlotKind.Conflict:
-					conflicts.Add( ( versions[ i ], slots[ i ].Path!, slots[ i ].Checksum! ) );
-					break;
-				case FilterSlotKind.Failed:
-					failed.Add( versions[ i ] );
-					break;
-			}
+			FilterSlot slot = slots[ i ];
+			if( slot.Kind == FilterSlotKind.Ready )
+				ready.Add( versions[ i ] );
+			else if( slot.Kind == FilterSlotKind.Conflict )
+				conflicts.Add( ( versions[ i ], slot.Path!, slot.ServerPath, slot.Checksum! ) );
+			else if( slot.Kind == FilterSlotKind.Failed )
+				failed.Add( versions[ i ] );
 		}
 
 		if( conflicts.Count > 0 )
@@ -355,10 +315,7 @@ public static class VersionFileService
 			try
 			{
 				known = await OperationPauseController.RunScopedAsync( pause,
-					() => FetchVaultChecksumsForPathsAsync(
-						conflicts.Select( c => c.Version.windows_complete_name
-							?? ( strictLatest ? null : PwaPaths.ToServerName( c.LocalPath ) ) ),
-						token, log ),
+					() => FetchVaultChecksumsForPathsAsync( conflicts.Select( static c => c.ServerPath ), token, log ),
 					token ).ConfigureAwait( false );
 			}
 			catch( Exception ex ) when( !strictLatest && ex is not OperationCanceledException )
@@ -374,11 +331,9 @@ public static class VersionFileService
 
 			if( known is not null )
 			{
-				foreach( var (version, localPath, localChecksum) in conflicts )
+				foreach( var (version, localPath, serverPath, localChecksum) in conflicts )
 				{
 					token.ThrowIfCancellationRequested();
-					string? serverPath = version.windows_complete_name
-						?? ( strictLatest ? null : PwaPaths.ToServerName( localPath ) );
 					if( serverPath is null || !known.Contains( $"{serverPath}\0{localChecksum}" ) )
 					{
 						onSkip( VersionSkipReason.LocalModified, version, localPath );
@@ -392,6 +347,46 @@ public static class VersionFileService
 		return ( ready, failed );
 	}
 
+	private static FilterSlot ClassifyLocalSlot(
+		HpVersion version, bool strictLatest, Action<VersionSkipReason, HpVersion, string?> onSkip )
+	{
+		string? expectedChecksum = ExpectedChecksum( version );
+		if( strictLatest && expectedChecksum is null )
+		{
+			onSkip( VersionSkipReason.MissingChecksum, version, null );
+			return default;
+		}
+		string? localPath = strictLatest
+			? ResolveVersionLocalPath( version )
+			: version.LocalDirectory() is { } dir && LocalFileWriter.IsSingleSafeFileName( version.name )
+				? PwaPaths.ResolveInsideRoot( dir, version.name, allowRoot: false ) : null;
+		if( localPath is null )
+		{
+			onSkip( VersionSkipReason.BadPath, version, null );
+			return new( FilterSlotKind.Failed );
+		}
+		if( !File.Exists( localPath ) )
+			return new( FilterSlotKind.Ready );
+
+		string? localChecksum = Checksums.OfFile( localPath );
+		if( expectedChecksum is { Length: > 0 } && localChecksum is { Length: > 0 }
+			&& string.Equals( localChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) )
+		{
+			onSkip( VersionSkipReason.UpToDate, version, localPath );
+			return default;
+		}
+		if( localChecksum is not null )
+		{
+			string? serverPath = version.windows_complete_name
+				?? ( strictLatest ? null : PwaPaths.ToServerName( localPath ) );
+			return new( FilterSlotKind.Conflict, localPath, serverPath, localChecksum );
+		}
+		if( strictLatest )
+			return new( FilterSlotKind.Ready );
+		onSkip( VersionSkipReason.UnreadableLocal, version, localPath );
+		return new( FilterSlotKind.Failed );
+	}
+
 	internal static async Task<HashSet<string>> FetchVaultChecksumsForPathsAsync(
 		IEnumerable<string?> serverPaths, CancellationToken cToken, Action<StatusMessage, string>? log )
 	{
@@ -400,27 +395,18 @@ public static class VersionFileService
 		if( paths.Length == 0 )
 			return known;
 
-		HpVersion[][] pages = await OdooRpc.FetchChunksAsync(
-			paths, VaultChecksumLookupChunkSize, pause: null,
-			async ( chunk, ct ) =>
-			{
-				Result<HpVersion[]> versions = await Repository<HpVersion>.SearchReadAsync(
-					OdooDomain.Where( $"{nameof( HpVersion.entry_id )}.{nameof( HpEntry.windows_complete_name )}",
-						Operators.In, chunk ),
-					FieldSelection.Only( nameof( HpVersion.checksum ), nameof( HpVersion.windows_complete_name ),
-						nameof( HpVersion.file_size ) ),
-					timeoutMs: VaultChecksumLookupTimeoutMs, token: ct ).ConfigureAwait( false );
-				if( !versions.Ok || versions.Value is null )
-				{
-					string reason = versions.Error ?? "no data returned";
-					log?.Invoke( StatusMessage.ERROR,
-						$"Could not verify vault version history for {chunk.Count} local file(s): {reason}" );
-					throw new OdooException( $"Could not verify vault version history: {reason}" );
-				}
-				return versions.Value;
-			}, cToken ).ConfigureAwait( false );
+		HpVersion[] versions = await Repository<HpVersion>.SearchReadChunksOrThrowAsync(
+			paths, VaultChecksumLookupChunkSize,
+			static chunk => OdooDomain.Where(
+				$"{nameof( HpVersion.entry_id )}.{nameof( HpEntry.windows_complete_name )}", Operators.In, chunk ),
+			FieldSelection.Only(
+				nameof( HpVersion.checksum ), nameof( HpVersion.windows_complete_name ), nameof( HpVersion.file_size ) ),
+			"Could not verify vault version history", VaultChecksumLookupTimeoutMs,
+			onChunkError: ( count, reason ) => log?.Invoke( StatusMessage.ERROR,
+				$"Could not verify vault version history for {count} local file(s): {reason}" ),
+			token: cToken ).ConfigureAwait( false );
 
-		foreach( HpVersion v in OdooRpc.Flatten( pages ) )
+		foreach( HpVersion v in versions )
 		{
 			if( v.windows_complete_name is { Length: > 0 } path && ExpectedChecksum( v ) is { } checksum )
 				known.Add( $"{path}\0{checksum}" );
@@ -460,11 +446,7 @@ public static class VersionFileService
 
 			if( preloadedInline is { Count: > 0 } )
 			{
-				ParallelOptions opts = new()
-				{
-					MaxDegreeOfParallelism = Math.Max( 1, maxConcurrency ),
-					CancellationToken = cToken,
-				};
+				ParallelOptions opts = AsyncHelper.ParallelOptions( Math.Max( 1, maxConcurrency ), cToken );
 				await Parallel.ForEachAsync( preloadedInline, opts, async ( version, ct ) =>
 				{
 					bool ok = await OperationPauseController
@@ -621,12 +603,8 @@ public static class VersionFileService
 	private static void LogBatchIfDue(
 		List<HpVersion> batch, int totalVersions, ref long lastLogTick, Action<StatusMessage, string>? log )
 	{
-		if( log is null )
+		if( log is null || ( totalVersions > 20 && !TryThrottleTick( ref lastLogTick, 100 ) ) )
 			return;
-		long now = Environment.TickCount64;
-		if( totalVersions > 20 && now - Volatile.Read( ref lastLogTick ) < 100 )
-			return;
-		Volatile.Write( ref lastLogTick, now );
 		log( StatusMessage.PROCESSING, batch.Count == 1
 			? $"Downloading {DisplayPath( batch[ 0 ] )}"
 			: $"Downloading batch of {batch.Count} file(s)..." );
@@ -641,21 +619,17 @@ public static class VersionFileService
 				[ id ], FieldSelection.Only( LargeFileFields ), OdooRpc.LongTimeout, token: ctx.Token ).AsTask(),
 			ctx.Token ).ConfigureAwait( false );
 
-		string? error;
 		if( read.Value is not [ { } version, .. ] )
 		{
-			error = read.Error ?? "the version could not be read";
+			ctx.Fail( large, read.Error ?? "the version could not be read" );
+			return;
 		}
-		else
-		{
-			version.IsEntryCheckedOutToCurrentUser ??= large.IsEntryCheckedOutToCurrentUser;
-			error = version.windows_complete_name is { Length: > 0 } wcn && PwaPaths.ToAbsolute( wcn ) is null
-				? "the version path is invalid or points outside the vault"
-				: await PlaceLargeToDiskAsync(
-					version, null, null, ctx.Token, ctx.OnBytesDownloaded, ctx.Controller, ctx.Pause )
-					.ConfigureAwait( false );
-		}
-
+		version.IsEntryCheckedOutToCurrentUser ??= large.IsEntryCheckedOutToCurrentUser;
+		string? error = HasUnsafeServerPath( version )
+			? "the version path is invalid or points outside the vault"
+			: await PlaceLargeToDiskAsync(
+				version, null, null, ctx.Token, ctx.OnBytesDownloaded, ctx.Controller, ctx.Pause )
+				.ConfigureAwait( false );
 		if( error is not null )
 			ctx.Fail( large, error );
 		else
@@ -675,15 +649,16 @@ public static class VersionFileService
 		for( int attempt = 1; attempt <= ctx.MaxAttempts && pending.Count > 0; attempt++ )
 		{
 			ctx.Token.ThrowIfCancellationRequested();
-			if( attempt > 1 )
-				ctx.Log?.Invoke( StatusMessage.INFO,
-					$"Retrying {pending.Count} file(s) individually (attempt {attempt} of {ctx.MaxAttempts})" );
-
-			List<List<HpVersion>> groups = attempt == 1
-				? [ [ .. pending.Values ] ]
-				: [ .. pending.Values.Select( static v => new List<HpVersion> { v } ) ];
-			foreach( List<HpVersion> group in groups )
-				await DownloadInlineGroupAsync( group, attempt, pending, lastError, ctx ).ConfigureAwait( false );
+			if( attempt == 1 )
+			{
+				await DownloadInlineGroupAsync( [ .. pending.Values ], attempt, pending, lastError, ctx )
+					.ConfigureAwait( false );
+				continue;
+			}
+			ctx.Log?.Invoke( StatusMessage.INFO,
+				$"Retrying {pending.Count} file(s) individually (attempt {attempt} of {ctx.MaxAttempts})" );
+			foreach( HpVersion v in pending.Values.ToArray() )
+				await DownloadInlineGroupAsync( [ v ], attempt, pending, lastError, ctx ).ConfigureAwait( false );
 		}
 
 		foreach( HpVersion version in pending.Values )
@@ -745,8 +720,8 @@ public static class VersionFileService
 			got.WinPathway ??= requested.WinPathway;
 			got.windows_complete_name ??= requested.windows_complete_name;
 			got.IsEntryCheckedOutToCurrentUser ??= requested.IsEntryCheckedOutToCurrentUser;
-			bool safePath = got.windows_complete_name is not { Length: > 0 } wcn || PwaPaths.ToAbsolute( wcn ) is not null;
-			bool wroteOk = safePath && await LocalFileWriter.WriteAsync( got.ToHackFile() ).ConfigureAwait( false );
+			bool wroteOk = !HasUnsafeServerPath( got )
+				&& await LocalFileWriter.WriteAsync( got.ToHackFile() ).ConfigureAwait( false );
 			got.file_contents = null;
 			pending.Remove( id );
 

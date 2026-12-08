@@ -146,7 +146,7 @@ public sealed class HackFile
 		if( entry.LocalFile is null )
 			return;
 
-		FullPath = entry.ReprType is EntryReprType.Local ? entry.FullName : PwaPaths.ToAbsolute( entry.FullName );
+		FullPath = entry.ResolveLocalPath();
 		FileInfo? existing = null;
 		if( !string.IsNullOrEmpty( FullPath ) )
 		{

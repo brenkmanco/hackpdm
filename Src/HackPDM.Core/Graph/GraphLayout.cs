@@ -205,7 +205,7 @@ public static class GraphLayout
 		for( int v = 0; v < g.RealIds.Count; v++ )
 		{
 			int id = g.RealIds[ v ];
-			int gc = g.MinGlobalCol + g.VertCol[ v ];
+			int gc = g.GlobalCol( v );
 			NodeBox box = CreateBox( id, gc, centerY[ v ] - ctx.Sizes[ id ].Height * 0.5, ctx );
 			boxes.Add( box );
 			byId[ id ] = box;
@@ -275,6 +275,8 @@ internal sealed class ComponentGraph
 			AddVertex( ctx.LayerToCol[ ctx.Layer[ id ] ] - minCol, ctx.Sizes[ id ].Height, isDummy: false );
 		}
 	}
+
+	public int GlobalCol( int vert ) => MinGlobalCol + VertCol[ vert ];
 
 	public int AddDummy( int col ) => AddVertex( col, 0.0, isDummy: true );
 

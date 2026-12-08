@@ -44,17 +44,17 @@ public static class ProfileStore
 
 	public static SavedProfileData Current( bool includePassword )
 	{
-		OdooDefaults odoo = OdooDefaults.Instance;
+		OdooConnectionSettings conn = OdooDefaults.Instance.Connection;
 		return new()
 		{
-			OdooAddress = odoo.OdooAddress ?? "",
-			OdooPort = odoo.OdooPort ?? "",
-			OdooUseHttps = odoo.OdooUseHttps,
-			OdooDb = odoo.OdooDb ?? "",
-			OdooCredentialTarget = odoo.OdooCredentialTarget ?? "",
+			OdooAddress = conn.OdooAddress ?? "",
+			OdooPort = conn.OdooPort ?? "",
+			OdooUseHttps = conn.OdooUseHttps,
+			OdooDb = conn.OdooDb ?? "",
+			OdooCredentialTarget = conn.OdooCredentialTarget ?? "",
 			PWAPathAbsolute = HackDefaults.Instance.PwaPathAbsolute,
-			Username = odoo.OdooUser ?? "",
-			Password = includePassword ? odoo.OdooPass ?? "" : null,
+			Username = conn.OdooUser ?? "",
+			Password = includePassword ? conn.OdooPass ?? "" : null,
 		};
 	}
 
@@ -64,15 +64,16 @@ public static class ProfileStore
 		lock( ApplyGate )
 		{
 			OdooDefaults odoo = OdooDefaults.Instance;
+			OdooConnectionSettings conn = odoo.Connection;
 			string? credTarget = profile.OdooCredentialTarget is null
 				? null
 				: profile.OdooCredentialTarget.Length == 0 ? PdmConstants.DefaultOdooCredentials : profile.OdooCredentialTarget;
 
 			List<KeyValuePair<string, object?>> batch = new( 6 );
-			odoo.Connection.ApplyBatch(
+			conn.ApplyBatch(
 				profile.OdooAddress, profile.OdooPort, profile.OdooDb, profile.OdooUseHttps, credTarget, batch );
 
-			ISettingsProvider? odooSettings = odoo.Settings;
+			ISettingsProvider? odooSettings = conn.Settings;
 			if( profile.PWAPathAbsolute is not null )
 			{
 				if( ReferenceEquals( odooSettings, HackDefaults.Instance.SettingsProvider ) )
@@ -89,14 +90,14 @@ public static class ProfileStore
 			if( batch.Count > 0 )
 				odooSettings?.SetMany( batch );
 
-			odoo.OdooUrl = null;
+			conn.OdooUrl = null;
 			odoo.OdooId = 0;
 			odoo.Lookups = OdooLookupCache.Empty;
 
-			if( FirstNonEmpty( profile.Username, odoo.OdooUser ) is { } username )
-				odoo.OdooUser = username;
-			if( FirstNonEmpty( profile.Password, odoo.OdooPass ) is { } password )
-				odoo.OdooPass = password;
+			if( FirstNonEmpty( profile.Username, conn.OdooUser ) is { } username )
+				conn.OdooUser = username;
+			if( FirstNonEmpty( profile.Password, conn.OdooPass ) is { } password )
+				conn.OdooPass = password;
 		}
 	}
 

@@ -20,7 +20,7 @@ public sealed class QueryTree : IQueryTree
 	{
 		try
 		{
-			if( OdooDefaults.Instance.HpDirectoryRoot is not HpDirectory remoteRoot )
+			if( OdooDefaults.Instance.Lookups.HpDirectoryRoot is not HpDirectory remoteRoot )
 				return null;
 
 			string rootName = remoteRoot.name is { Length: > 0 } rn ? rn : PwaPaths.Root;

@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
+using HackPDM.Core.Pdm;
 using HackPDM.Core.SolidWorks.Format;
 
 namespace HackPDM.Core.SolidWorks;
@@ -13,7 +14,6 @@ namespace HackPDM.Core.SolidWorks;
 /// </summary>
 public sealed partial class SwFileReader : ISwDocumentReader
 {
-	private static ReadOnlySpan<byte> PngSignature => [ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A ];
 
 	/// <summary>One custom property read from a SolidWorks file.</summary>
 	/// <param name="Configuration">The configuration name, or "" for a file-level property.</param>
@@ -25,8 +25,12 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	/// <summary>Lists the direct file references of a SolidWorks document (excluding virtual components and self).</summary>
 	public List<string[]>? GetDependencies( string fileName, bool deep = false, bool noInterrupt = false )
 		=> OpenStore( fileName, noInterrupt ) is { } store
-			? [ .. GetReferences( store, Path.GetFileName( fileName ) ).Select( static path => new[] { SwReferenceResolver.FileName( path ), path } ) ]
+			? FormatDependencyPairs( store, fileName )
 			: null;
+
+	internal static List<string[]> FormatDependencyPairs( SwStreamStore store, string fileName )
+		=> [ .. GetReferences( store, Path.GetFileName( fileName ) )
+			.Select( static path => new[] { SwReferenceResolver.FileName( path ), path } ) ];
 
 	/// <summary>Reads file-level and per-configuration custom properties straight from the file.</summary>
 	public List<Tuple<string, string, string, object>>? GetProperties( string fileName )
@@ -40,7 +44,7 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 	/// <summary>Gets the "PreviewPNG" stream when it starts with the PNG signature.</summary>
 	public static byte[]? GetPreviewPng( SwStreamStore store )
-		=> store.Get( "PreviewPNG" ) is { } png && png.AsSpan().StartsWith( PngSignature ) ? png : null;
+		=> store.Get( "PreviewPNG" ) is { } png && PreviewImageValidator.IsPng( png ) ? png : null;
 
 	/// <summary>Extracts referenced document paths in stored order, skipping duplicates, virtual components, and self.</summary>
 	public static List<string> GetReferences( SwStreamStore store, string? ownFileName = null )
@@ -151,7 +155,7 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 	// Open & read helpers
 
-	private static SwStreamStore? OpenStore( string fileName, bool noInterrupt )
+	internal static SwStreamStore? OpenStore( string fileName, bool noInterrupt )
 	{
 		if( !SwDocumentTypes.IsSolidWorks( fileName ) )
 			return null;

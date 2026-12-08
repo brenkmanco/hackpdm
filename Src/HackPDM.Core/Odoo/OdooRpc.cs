@@ -59,7 +59,8 @@ public static class OdooRpc
 		int? timeoutMs = null,
 		CancellationToken token = default )
 	{
-		if( OdooEndpoint.InsecureReason( Settings.OdooUrl, allowPlainHttp: !Settings.OdooUseHttps ) is { } insecure )
+		OdooConnectionSettings conn = Settings.Connection;
+		if( OdooEndpoint.InsecureReason( conn.OdooUrl, allowPlainHttp: !conn.OdooUseHttps ) is { } insecure )
 			return Result<JsonElement>.Fail( insecure );
 
 		JsonRpcRequest request = new()
@@ -73,7 +74,7 @@ public static class OdooRpc
 			try
 			{
 				JsonRpcResponse? response = await request.SendJsonAsync(
-					Settings.OdooUrl + JsonRpcEndpoint,
+					conn.OdooUrl + JsonRpcEndpoint,
 					timeoutMs ?? ObjectTimeout,
 					token: token ).ConfigureAwait( false );
 				if( response is null )
@@ -109,10 +110,11 @@ public static class OdooRpc
 		int? timeoutMs = null,
 		CancellationToken token = default )
 	{
+		OdooConnectionSettings conn = Settings.Connection;
 		Result<JsonElement> raw = await CallAsync(
 			"object",
 			"execute",
-			[ Settings.OdooDb, Settings.OdooId, Settings.OdooPass, model, method, .. args ],
+			[ conn.OdooDb, Settings.OdooId, conn.OdooPass, model, method, .. args ],
 			timeoutMs,
 			token ).ConfigureAwait( false );
 		return raw.Ok ? Convert<T>( raw.Value ) : Result<T>.Fail( raw.Error );
@@ -120,25 +122,26 @@ public static class OdooRpc
 
 	public static async Task<Result<int>> LoginAsync( int? timeoutMs = null, CancellationToken token = default )
 	{
-		if( string.IsNullOrEmpty( Settings.OdooDb )
-			|| string.IsNullOrEmpty( Settings.OdooUser )
-			|| string.IsNullOrEmpty( Settings.OdooPass ) )
+		static Result<int> FailLogin( string error )
 		{
 			Settings.OdooId = 0;
-			return Result<int>.Fail( "the database, user name and password must be set" );
+			return Result<int>.Fail( error );
 		}
+
+		OdooConnectionSettings conn = Settings.Connection;
+		if( string.IsNullOrEmpty( conn.OdooDb )
+			|| string.IsNullOrEmpty( conn.OdooUser )
+			|| string.IsNullOrEmpty( conn.OdooPass ) )
+			return FailLogin( "the database, user name and password must be set" );
 
 		Result<JsonElement> raw = await CallAsync(
 			"common",
 			"login",
-			[ Settings.OdooDb, Settings.OdooUser, Settings.OdooPass ],
+			[ conn.OdooDb, conn.OdooUser, conn.OdooPass ],
 			timeoutMs ?? CommonTimeout,
 			token ).ConfigureAwait( false );
 		if( !raw.Ok )
-		{
-			Settings.OdooId = 0;
-			return Result<int>.Fail( raw.Error );
-		}
+			return FailLogin( raw.Error );
 
 		int uid = raw.Value.ValueKind switch
 		{
@@ -147,10 +150,7 @@ public static class OdooRpc
 			_ => 0,
 		};
 		if( uid <= 0 )
-		{
-			Settings.OdooId = 0;
-			return Result<int>.Fail( "login username or password failed" );
-		}
+			return FailLogin( "login username or password failed" );
 
 		Settings.OdooId = uid;
 		return Result<int>.Success( uid );
@@ -186,7 +186,8 @@ public static class OdooRpc
 	}
 
 	/// <summary>How many chunked lookups run at once: the server's concurrency setting, kept between 2 and 4.</summary>
-	public static int ChunkParallelism => Math.Clamp( OdooDefaults.Instance?.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 2, 4 );
+	public static int ChunkParallelism
+		=> Math.Clamp( OdooDefaults.Instance?.Lookups.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 2, 4 );
 
 	/// <summary>
 	/// Fetches <paramref name="items"/> in chunks of at most <paramref name="chunkSize"/> and returns one page per chunk, in order.
@@ -203,24 +204,31 @@ public static class OdooRpc
 		int? parallelism = null )
 	{
 		if( items.Count <= chunkSize )
-		{
-			await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
-			token.ThrowIfCancellationRequested();
-			using( OperationPauseController.EnterScope( pause ) )
-				return [ await fetch( items, token ).ConfigureAwait( false ) ];
-		}
+			return [ await OperationPauseController.RunScopedAsync( pause, () => fetch( items, token ), token )
+				.ConfigureAwait( false ) ];
 
 		TPage[] pages = new TPage[ ( items.Count + chunkSize - 1 ) / chunkSize ];
 		await Parallel.ForEachAsync(
 			Enumerable.Range( 0, pages.Length ),
-			new ParallelOptions { MaxDegreeOfParallelism = parallelism ?? ChunkParallelism, CancellationToken = token },
-			async ( chunkIndex, ct ) =>
-			{
-				await OperationPauseController.WaitIfPausedAsync( pause, ct ).ConfigureAwait( false );
-				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
-				pages[ chunkIndex ] = await fetch( SliceChunk( items, chunkIndex * chunkSize, chunkSize ), ct ).ConfigureAwait( false );
-			} ).ConfigureAwait( false );
+			AsyncHelper.ParallelOptions( parallelism ?? ChunkParallelism, token ),
+			async ( chunkIndex, ct ) => pages[ chunkIndex ] = await OperationPauseController.RunScopedAsync(
+				pause, () => fetch( SliceChunk( items, chunkIndex * chunkSize, chunkSize ), ct ), ct ).ConfigureAwait( false ) )
+			.ConfigureAwait( false );
 		return pages;
+	}
+
+	internal static async Task<T[]> FetchFlatChunksAsync<TItem, T>(
+		IReadOnlyList<TItem> items,
+		int chunkSize,
+		OperationPauseController? pause,
+		Func<IReadOnlyList<TItem>, CancellationToken, Task<T[]?>> fetch,
+		CancellationToken token,
+		int? parallelism = null )
+	{
+		if( items.Count == 0 )
+			return [];
+		T[]?[] pages = await FetchChunksAsync( items, chunkSize, pause, fetch, token, parallelism ).ConfigureAwait( false );
+		return pages.Length == 1 ? pages[ 0 ] ?? [] : Flatten( pages );
 	}
 
 	/// <summary>Joins the non-null <paramref name="pages"/> into one array, in order.</summary>
@@ -281,7 +289,7 @@ public static class OdooRpc
 
 	public static Task<Result<int>> CreateCommitAsync( int? timeoutMs = null, CancellationToken token = default )
 	{
-		Dictionary<string, object?> values = Settings.MyNode?.id is int nodeId and > 0
+		Dictionary<string, object?> values = Settings.Lookups.MyNode?.id is int nodeId and > 0
 			? new Dictionary<string, object?> { [ nameof( HpPDMCommit.node_by ) ] = nodeId }
 			: [];
 		return CreateAsync( HpPDMCommit.ModelName, values, timeoutMs, token );
@@ -334,11 +342,5 @@ public static class OdooRpc
 			? []
 			: [ .. json.EnumerateArray().Where( static e => e.ValueKind == JsonValueKind.Object ).Select( Row ) ];
 
-	private static OdooRow Row( JsonElement json )
-	{
-		OdooRow row = [];
-		foreach( JsonProperty property in json.EnumerateObject() )
-			row[ property.Name ] = OdooValues.FromJson( property.Value );
-		return row;
-	}
+	private static OdooRow Row( JsonElement json ) => OdooValues.FillJsonObject( new OdooRow(), json );
 }

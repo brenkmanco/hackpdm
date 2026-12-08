@@ -78,8 +78,10 @@ public static class OdooTransport
 			( proxy, pooled ),
 			static key => new Lazy<HttpClient>( () => CreateHttpClient( key.Proxy, key.Pooled ), LazyThreadSafetyMode.ExecutionAndPublication ) ).Value;
 
+	private static string AuthorityOf( string url ) => new Uri( url ).GetLeftPart( UriPartial.Authority );
+
 	internal static bool ServerClosesConnections( string url )
-		=> !ClosesConnections.IsEmpty && ClosesConnections.ContainsKey( new Uri( url ).GetLeftPart( UriPartial.Authority ) );
+		=> !ClosesConnections.IsEmpty && ClosesConnections.ContainsKey( AuthorityOf( url ) );
 
 	private static void NoteConnectionReuse( string url, HttpResponseMessage response )
 	{
@@ -87,7 +89,7 @@ public static class OdooTransport
 			? response.Headers.ConnectionClose != true
 			: response.Headers.Connection.Contains( "keep-alive", StringComparer.OrdinalIgnoreCase );
 		if( !keepAlive )
-			ClosesConnections.TryAdd( new Uri( url ).GetLeftPart( UriPartial.Authority ), true );
+			ClosesConnections.TryAdd( AuthorityOf( url ), true );
 	}
 
 	private static CancellationTokenSource RequestTimeout( int timeoutMs )
@@ -207,17 +209,14 @@ public static class OdooTransport
 		protected override Task SerializeToStreamAsync( Stream stream, TransportContext? context )
 			=> SerializeToStreamAsync( stream, context, CancellationToken.None );
 
+		private byte[] BufferOrThrow()
+			=> Volatile.Read( ref _buffer ) ?? throw new ObjectDisposedException( nameof( PooledJsonContent ) );
+
 		protected override Task SerializeToStreamAsync( Stream stream, TransportContext? context, CancellationToken cancellationToken )
-		{
-			byte[] buf = Volatile.Read( ref _buffer ) ?? throw new ObjectDisposedException( nameof( PooledJsonContent ) );
-			return stream.WriteAsync( buf.AsMemory( 0, _length ), cancellationToken ).AsTask();
-		}
+			=> stream.WriteAsync( BufferOrThrow().AsMemory( 0, _length ), cancellationToken ).AsTask();
 
 		protected override Task<Stream> CreateContentReadStreamAsync( CancellationToken cancellationToken )
-		{
-			byte[] buf = Volatile.Read( ref _buffer ) ?? throw new ObjectDisposedException( nameof( PooledJsonContent ) );
-			return Task.FromResult<Stream>( new MemoryStream( buf, 0, _length, writable: false ) );
-		}
+			=> Task.FromResult<Stream>( new MemoryStream( BufferOrThrow(), 0, _length, writable: false ) );
 
 		protected override bool TryComputeLength( out long length )
 		{
@@ -341,7 +340,7 @@ public static class OdooTransport
 				: null,
 		};
 
-	private static Dictionary<string, JsonElement> CloneObjectProperties( JsonElement obj )
+	internal static Dictionary<string, JsonElement> CloneObjectProperties( JsonElement obj )
 	{
 		Dictionary<string, JsonElement> dict = new( StringComparer.Ordinal );
 		foreach( JsonProperty prop in obj.EnumerateObject() )
@@ -349,9 +348,9 @@ public static class OdooTransport
 		return dict;
 	}
 
-	private static bool TryKind( JsonElement obj, string property, JsonValueKind kind, out JsonElement value )
+	internal static bool TryKind( JsonElement obj, string property, JsonValueKind kind, out JsonElement value )
 		=> obj.TryGetProperty( property, out value ) && value.ValueKind == kind;
 
-	private static string? OptionalString( JsonElement obj, string property )
+	internal static string? OptionalString( JsonElement obj, string property )
 		=> TryKind( obj, property, JsonValueKind.String, out JsonElement el ) ? el.GetString() : null;
 }

@@ -445,15 +445,7 @@ public static class HackLogger
 	private static void PruneFiles( IEnumerable<FileInfo> orderedFiles )
 	{
 		foreach( FileInfo file in orderedFiles.Skip( _maxRetainedFiles ) )
-		{
-			try
-			{
-				file.Delete();
-			}
-			catch
-			{
-			}
-		}
+			AtomicFileStore.TryDelete( file.FullName );
 	}
 
 	private static (int DateKey, int Rotation) ParseLogSortKey( string fileName )

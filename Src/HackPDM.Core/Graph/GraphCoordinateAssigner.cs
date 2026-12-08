@@ -63,9 +63,8 @@ internal static class GraphCoordinateAssigner
 
 		// Combine by average median: provably preserves y[i+1] - y[i] >= Sep(i, i+1) for variable heights
 		double[] y = new double[ vertCount ];
-		double[] y0 = layouts[ 0 ], y1 = layouts[ 1 ], y2 = layouts[ 2 ], y3 = layouts[ 3 ];
 		for( int v = 0; v < vertCount; v++ )
-			y[ v ] = AverageMedian4( y0[ v ], y1[ v ], y2[ v ], y3[ v ] );
+			y[ v ] = AverageMedian4( layouts[ 0 ][ v ], layouts[ 1 ][ v ], layouts[ 2 ][ v ], layouts[ 3 ][ v ] );
 
 		// 1-pass safe hub centering (fixes median bias on asymmetric 3+ child/parent fan-outs while preserving all separations)
 		CenterHubsSafely( g, columns, y, direction, Sep );
@@ -143,65 +142,33 @@ internal static class GraphCoordinateAssigner
 		for( int c = 1; c + 1 < columns.Length - 1; c++ )
 		{
 			List<int> col = columns[ c ];
-			int n = col.Count;
-			if( n == 0 )
-				continue;
-
-			bool hasInner = false;
-			int[] minRvAt = new int[ n ];
-			int[] maxRvAt = new int[ n ];
-			Array.Fill( minRvAt, int.MaxValue );
-			Array.Fill( maxRvAt, -1 );
-
-			for( int i = 0; i < n; i++ )
-			{
-				int u = col[ i ];
-				if( !g.IsDummy[ u ] )
-					continue;
-				foreach( int v in g.RightAdj[ u ] )
-				{
-					if( !g.IsDummy[ v ] )
-						continue;
-					int rv = pos[ v ];
-					minRvAt[ i ] = Math.Min( minRvAt[ i ], rv );
-					maxRvAt[ i ] = Math.Max( maxRvAt[ i ], rv );
-					hasInner = true;
-				}
-			}
-			if( !hasInner )
-				continue;
-
-			// Prefix max of inner rv for lu < pa; suffix min of inner rv for lu > pa -> O(1) conflict test per edge
-			int[] prefixMaxRv = new int[ n ];
-			int[] suffixMinRv = new int[ n ];
 			int runningMax = -1;
-			int runningMin = int.MaxValue;
-			for( int i = 0; i < n; i++ )
-			{
-				prefixMaxRv[ i ] = runningMax;
-				runningMax = Math.Max( runningMax, maxRvAt[ i ] );
-				int j = n - 1 - i;
-				suffixMinRv[ j ] = runningMin;
-				runningMin = Math.Min( runningMin, minRvAt[ j ] );
-			}
+			for( int i = 0; i < col.Count; i++ )
+				SweepColumnConflicts( g, col[ i ], pos, conflicts, isForward: true, ref runningMax );
+			if( runningMax < 0 )
+				continue;
 
-			for( int i = 0; i < n; i++ )
-			{
-				int a = col[ i ];
-				bool aDummy = g.IsDummy[ a ];
-				int pMax = prefixMaxRv[ i ];
-				int sMin = suffixMinRv[ i ];
-				foreach( int b in g.RightAdj[ a ] )
-				{
-					if( aDummy && g.IsDummy[ b ] )
-						continue;
-					int pb = pos[ b ];
-					if( pb > sMin || pb < pMax )
-						conflicts.Add( ( a, b ) );
-				}
-			}
+			int runningMin = int.MaxValue;
+			for( int i = col.Count - 1; i >= 0; i-- )
+				SweepColumnConflicts( g, col[ i ], pos, conflicts, isForward: false, ref runningMin );
 		}
 		return conflicts;
+	}
+
+	private static void SweepColumnConflicts(
+		ComponentGraph g, int a, int[] pos, HashSet<(int Left, int Right)> conflicts, bool isForward, ref int bound )
+	{
+		bool aDummy = g.IsDummy[ a ];
+		int nextBound = bound;
+		foreach( int b in g.RightAdj[ a ] )
+		{
+			int pb = pos[ b ];
+			if( aDummy && g.IsDummy[ b ] )
+				nextBound = isForward ? Math.Max( nextBound, pb ) : Math.Min( nextBound, pb );
+			else if( isForward ? pb < bound : pb > bound )
+				conflicts.Add( ( a, b ) );
+		}
+		bound = nextBound;
 	}
 
 	private static int[] AlignBlocks(

@@ -109,9 +109,9 @@ public sealed class QueryEntryList : IQueryEntryList
 
 	internal static EntryRow ShapeRemoteRow( RemoteEntryDto entry, HackFile? local, OdooDefaults defaults )
 	{
-		HpUser? checkout = entry.CheckoutUserId is int userId ? defaults.IdToUser.GetValueOrDefault( userId ) : null;
-		object latestChecksum = entry.LatestChecksum
-			?? ( entry.LatestVersionId is > 0 && entry.Size == 0 ? (object)Checksums.EmptySha1 : false );
+		OdooLookupCache lookups = defaults.Lookups;
+		HpUser? checkout = entry.CheckoutUserId is int userId ? lookups.IdToUser.GetValueOrDefault( userId ) : null;
+		object latestChecksum = (object?)ResolveRemoteChecksum( entry ) ?? false;
 		FileStatus status = EntryStatusResolver.ResolveRemote(
 			entry.Deleted, entry.CheckoutUserId, defaults.OdooId, latestChecksum,
 			local?.Checksum, entry.LatestDate ?? default, local?.ModifiedDate );
@@ -129,7 +129,7 @@ public sealed class QueryEntryList : IQueryEntryList
 			RemoteDate = entry.LatestDate,
 			LocalDate = local?.ModifiedDate.Year is null or 1 ? null : local?.ModifiedDate,
 			Status = status,
-			Category = ResolveCategory( entry.Category, defaults ),
+			Category = ResolveCategory( entry.Category, lookups ),
 			FullName = entry.FullName,
 			LocalFile = local?.Exists is true ? local.Info : null,
 			Remote = entry,
@@ -138,10 +138,11 @@ public sealed class QueryEntryList : IQueryEntryList
 
 	internal static EntryRow ShapeLocalRow( HackFile file, bool filterUnknownTypes, OdooDefaults defaults )
 	{
+		OdooLookupCache lookups = defaults.Lookups;
 		string extension = file.TypeExt?.ToLowerInvariant() ?? "";
 		FileStatus status = EntryStatusResolver.ResolveLocal(
-			defaults.RestrictTypes is true, filterUnknownTypes,
-			defaults.ExtToType.ContainsKey( extension ), EntryStatusResolver.IsFilteredName( file.Name ) );
+			lookups.RestrictTypes is true, filterUnknownTypes,
+			lookups.ExtToType.ContainsKey( extension ), EntryStatusResolver.IsFilteredName( file.Name ) );
 
 		return new EntryRow
 		{
@@ -153,12 +154,15 @@ public sealed class QueryEntryList : IQueryEntryList
 			RemoteDate = null,
 			Status = status,
 			Checkout = null,
-			Category = defaults.ExtToCat.GetValueOrDefault( extension ),
+			Category = lookups.ExtToCat.GetValueOrDefault( extension ),
 			FullName = file.FullPath,
 			LocalFile = file.Exists is true ? file.Info : null,
 			ReprType = EntryReprType.Local,
 		};
 	}
+
+	private static string? ResolveRemoteChecksum( RemoteEntryDto entry )
+		=> entry.LatestChecksum ?? ( entry.LatestVersionId is > 0 && entry.Size == 0 ? Checksums.EmptySha1 : null );
 
 	private static async Task<IReadOnlyList<RemoteEntryDto>?> FetchRemoteEntriesAsync(
 		int? directoryId, bool includeDeleted, IProgress<EntryLoadProgress>? progress, CancellationToken token )
@@ -201,8 +205,7 @@ public sealed class QueryEntryList : IQueryEntryList
 			}
 
 			matchedPaths.Add( localInfo.FullName );
-			bool hasChecksum = entry.LatestChecksum is string || ( entry.LatestVersionId is > 0 && entry.Size == 0 );
-			if( !entry.Deleted && entry.CheckoutUserId is null or 0 && hasChecksum )
+			if( !entry.Deleted && entry.CheckoutUserId is null or 0 && ResolveRemoteChecksum( entry ) is not null )
 				toHash.Add( ( i, localInfo ) );
 			else
 				resolved[ i ] = CreateHackFile( localInfo, folderRelPath, computeChecksum: false );
@@ -215,7 +218,7 @@ public sealed class QueryEntryList : IQueryEntryList
 			progress?.Report( new EntryLoadProgress(
 				$"Comparing {total} local file{( total == 1 ? "" : "s" )}…", 0, total ) );
 
-			ParallelOptions opts = new() { MaxDegreeOfParallelism = FileOps.DiskParallelism, CancellationToken = token };
+			ParallelOptions opts = AsyncHelper.ParallelOptions( FileOps.DiskParallelism, token );
 			await Parallel.ForEachAsync( toHash, opts, ( item, ct ) =>
 			{
 				ct.ThrowIfCancellationRequested();
@@ -230,13 +233,13 @@ public sealed class QueryEntryList : IQueryEntryList
 		return resolved;
 	}
 
-	private static HpCategory? ResolveCategory( string? category, OdooDefaults defaults )
+	private static HpCategory? ResolveCategory( string? category, OdooLookupCache lookups )
 	{
 		if( category is null )
 			return null;
-		if( defaults.NameToCategory.TryGetValue( category, out HpCategory? found ) )
+		if( lookups.NameToCategory.TryGetValue( category, out HpCategory? found ) )
 			return found;
-		return defaults.NameToCategory.Count == 0 && defaults.HpCategories is { } cats
+		return lookups.NameToCategory.Count == 0 && lookups.HpCategories is { } cats
 			? Array.Find( cats, c => string.Equals( c.name, category, StringComparison.Ordinal ) ) : null;
 	}
 

@@ -36,15 +36,12 @@ internal static class GraphCrossingMinimizer
 		int? zeroLocal = ctx.Direction == GraphDirection.Both && ctx.LayerToCol.TryGetValue( 0, out int zeroGlobal )
 			? zeroGlobal - g.MinGlobalCol
 			: null;
+		int ColKey( int v ) => zeroLocal is int z
+			? Math.Abs( g.VertCol[ v ] - z )
+			: ctx.Direction == GraphDirection.Parents ? -g.VertCol[ v ] : g.VertCol[ v ];
 		startOrder.Sort( ( a, b ) =>
 		{
-			int colA = zeroLocal is int zA
-				? Math.Abs( g.VertCol[ a ] - zA )
-				: ctx.Direction == GraphDirection.Parents ? -g.VertCol[ a ] : g.VertCol[ a ];
-			int colB = zeroLocal is int zB
-				? Math.Abs( g.VertCol[ b ] - zB )
-				: ctx.Direction == GraphDirection.Parents ? -g.VertCol[ b ] : g.VertCol[ b ];
-			int cmp = colA.CompareTo( colB );
+			int cmp = ColKey( a ).CompareTo( ColKey( b ) );
 			return cmp != 0 ? cmp : CompareVerts( a, b );
 		} );
 

@@ -63,7 +63,7 @@ public sealed class QuerySearch : IQuerySearch
 	}
 
 	public IEnumerable<SearchPropertiesRow> GetSearchableProperties()
-		=> OdooDefaults.Instance.IdToProp.Select( pair => new SearchPropertiesRow
+		=> OdooDefaults.Instance.Lookups.IdToProp.Select( pair => new SearchPropertiesRow
 		{
 			Name = pair.Value.name,
 			ID = pair.Key,
@@ -105,7 +105,7 @@ public sealed class QuerySearch : IQuerySearch
 	internal static bool TryBuildPropertyFilterTerm(
 		SearchPropertiesRow property, out string field, out object? value, out string? error )
 	{
-		HpProperty? propDef = OdooDefaults.Instance.IdToProp.GetValueOrDefault( property.ID );
+		HpProperty? propDef = OdooDefaults.Instance.Lookups.IdToProp.GetValueOrDefault( property.ID );
 		string propName = property.Name ?? propDef?.name ?? $"#{property.ID}";
 		string? raw = property.Value;
 
@@ -121,8 +121,7 @@ public sealed class QuerySearch : IQuerySearch
 			"date" => !string.IsNullOrWhiteSpace( raw )
 				&& DateTime.TryParse(
 					raw.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out DateTime date )
-				? ( nameof( HpVersionProperty.date_value ),
-					date.ToString( "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture ), null )
+				? ( nameof( HpVersionProperty.date_value ), OdooValues.OutDateTime( date ), null )
 				: ( string.Empty, null, $"Property '{propName}' requires a valid date." ),
 			_ => ( nameof( HpVersionProperty.text_value ), raw ?? string.Empty, null ),
 		};

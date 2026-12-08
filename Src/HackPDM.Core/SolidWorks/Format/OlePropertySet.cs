@@ -24,26 +24,20 @@ public static class OlePropertySet
 	/// </returns>
 	/// <remarks>Strings use the section's code page; code pages other than UTF-8, UTF-16 and those built into .NET are read as Latin-1.</remarks>
 	/// <exception cref="ArgumentException">A VT_DATE value is not a valid OLE Automation date.</exception>
-	private static ushort U16( ReadOnlySpan<byte> data, int offset = 0 )
-		=> BinaryPrimitives.ReadUInt16LittleEndian( data[ offset.. ] );
-
-	private static uint U32( ReadOnlySpan<byte> data, int offset = 0 )
-		=> BinaryPrimitives.ReadUInt32LittleEndian( data[ offset.. ] );
-
 	public static List<(string Name, ushort VarType, object? Value)> ReadUserDefined( byte[] stream )
 	{
 		List<(string, ushort, object?)> result = [];
 		ReadOnlySpan<byte> data = stream.AsSpan();
-		if( data.Length < 28 || U16( data ) != 0xFFFE )
+		if( data.Length < 28 || SwStreamStore.U16( data ) != 0xFFFE )
 			return result;
 
-		uint sections = U32( data, 24 );
+		uint sections = SwStreamStore.U32( data, 24 );
 		for( int s = 0; s < sections && 28 + s * 20 + 20 <= data.Length; s++ )
 		{
 			int off = 28 + s * 20;
 			if( new Guid( data.Slice( off, 16 ) ) != UserDefined )
 				continue;
-			uint rawStart = U32( data, off + 16 );
+			uint rawStart = SwStreamStore.U32( data, off + 16 );
 			if( rawStart < (uint)data.Length )
 				ReadSection( data, (int)rawStart, result );
 		}
@@ -54,17 +48,19 @@ public static class OlePropertySet
 	{
 		if( start < 0 || start + 8 > data.Length )
 			return;
-		uint count = U32( data, start + 4 );
+		uint count = SwStreamStore.U32( data, start + 4 );
 		Dictionary<uint, int> offsets = new( (int)Math.Min( count, 4096 ) );
 		for( int i = 0; i < count && start + 8 + i * 8 + 8 <= data.Length; i++ )
 		{
 			int entry = start + 8 + i * 8;
-			long target = (long)start + U32( data, entry + 4 );
+			long target = (long)start + SwStreamStore.U32( data, entry + 4 );
 			if( target <= data.Length )
-				offsets[ U32( data, entry ) ] = (int)target;
+				offsets[ SwStreamStore.U32( data, entry ) ] = (int)target;
 		}
 
-		int codePage = offsets.TryGetValue( PidCodePage, out int cpAt ) && cpAt + 6 <= data.Length ? U16( data, cpAt + 4 ) : 1252;
+		int codePage = offsets.TryGetValue( PidCodePage, out int cpAt ) && cpAt + 6 <= data.Length
+			? SwStreamStore.U16( data, cpAt + 4 )
+			: 1252;
 		Encoding encoding = EncodingFor( codePage );
 		if( !offsets.TryGetValue( PidDictionary, out int dictAt ) )
 			return;
@@ -84,13 +80,13 @@ public static class OlePropertySet
 	{
 		if( at + 4 > data.Length )
 			return [];
-		uint count = U32( data, at );
+		uint count = SwStreamStore.U32( data, at );
 		List<(uint, string)> names = new( (int)Math.Min( count, 4096 ) );
 		int pos = at + 4;
 		for( int i = 0; i < count && pos + 8 <= data.Length; i++ )
 		{
-			uint pid = U32( data, pos );
-			uint rawLen = U32( data, pos + 4 );
+			uint pid = SwStreamStore.U32( data, pos );
+			uint rawLen = SwStreamStore.U32( data, pos + 4 );
 			pos += 8;
 			long bytes = codePage == 1200 ? (long)rawLen * 2 : rawLen;
 			if( bytes > data.Length - pos )
@@ -107,7 +103,7 @@ public static class OlePropertySet
 	{
 		if( at + 4 > data.Length )
 			return ( 0, null );
-		ushort type = U16( data, at );
+		ushort type = SwStreamStore.U16( data, at );
 		ReadOnlySpan<byte> v = data[ ( at + 4 ).. ];
 		try
 		{
@@ -115,7 +111,7 @@ public static class OlePropertySet
 			{
 				VarType.I2 => BinaryPrimitives.ReadInt16LittleEndian( v ),
 				VarType.I4 or VarType.Int => BinaryPrimitives.ReadInt32LittleEndian( v ),
-				VarType.UI4 or VarType.UInt => U32( v ),
+				VarType.UI4 or VarType.UInt => SwStreamStore.U32( v ),
 				VarType.I8 => BinaryPrimitives.ReadInt64LittleEndian( v ),
 				VarType.R4 => BinaryPrimitives.ReadSingleLittleEndian( v ),
 				VarType.R8 => BinaryPrimitives.ReadDoubleLittleEndian( v ),
@@ -136,7 +132,7 @@ public static class OlePropertySet
 
 	private static string ReadLengthPrefixedString( ReadOnlySpan<byte> v, bool unicode, Encoding encoding )
 	{
-		uint count = U32( v );
+		uint count = SwStreamStore.U32( v );
 		long bytes = unicode ? (long)count * 2 : count;
 		if( bytes > v.Length - 4 )
 			throw new ArgumentOutOfRangeException( nameof( v ) );

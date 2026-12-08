@@ -45,6 +45,15 @@ public sealed class OpContext(
 	public OperationPauseController.WorkScope EnterWorkScope() => OperationPauseController.EnterScope( Pause );
 	internal Task<T> RunScopedAsync<T>( Func<Task<T>> work ) => OperationPauseController.RunScopedAsync( Pause, work, Token );
 	internal Task RunScopedAsync( Func<Task> work ) => OperationPauseController.RunScopedAsync( Pause, work, Token );
+
+	internal DisposeAction TrackTransfer( bool upload )
+	{
+		if( upload )
+			Reporter.BeginUploadTransfer();
+		else
+			Reporter.BeginDownloadTransfer();
+		return new DisposeAction( upload ? Reporter.EndUploadTransfer : Reporter.EndDownloadTransfer );
+	}
 }
 
 /// <summary>Centralizes operation locking, pause/resume wiring, cancellation linking, watcher suspension, and rollback.</summary>
@@ -89,19 +98,13 @@ public static class OpRunner
 				result = await op.FinishAsync( outcome, context ).ConfigureAwait( false );
 			}, options.Caption, cancellation ).ConfigureAwait( false );
 
-			if( !completed )
-			{
-				await HandleCancellationAsync().ConfigureAwait( false );
-				externalToken.ThrowIfCancellationRequested();
-				return new OpRunResult<TRes>( false, default );
-			}
-			return new OpRunResult<TRes>( true, result );
+			return completed
+				? new OpRunResult<TRes>( true, result )
+				: await CompleteCancelledAsync().ConfigureAwait( false );
 		}
 		catch( OperationCanceledException )
 		{
-			await HandleCancellationAsync().ConfigureAwait( false );
-			externalToken.ThrowIfCancellationRequested();
-			return new OpRunResult<TRes>( false, default );
+			return await CompleteCancelledAsync().ConfigureAwait( false );
 		}
 		catch
 		{
@@ -120,15 +123,18 @@ public static class OpRunner
 			context.Reporter.Complete();
 		}
 
-		async Task HandleCancellationAsync()
+		async Task<OpRunResult<TRes>> CompleteCancelledAsync()
 		{
-			if( rollbackHandled )
-				return;
-			rollbackHandled = true;
-			if( hasPlan )
-				await SafeRollbackAsync( op, plan!, context ).ConfigureAwait( false );
-			if( options.OnCancelledAsync is not null )
-				await options.OnCancelledAsync( externalToken ).ConfigureAwait( false );
+			if( !rollbackHandled )
+			{
+				rollbackHandled = true;
+				if( hasPlan )
+					await SafeRollbackAsync( op, plan!, context ).ConfigureAwait( false );
+				if( options.OnCancelledAsync is not null )
+					await options.OnCancelledAsync( externalToken ).ConfigureAwait( false );
+			}
+			externalToken.ThrowIfCancellationRequested();
+			return new OpRunResult<TRes>( false, default );
 		}
 	}
 
