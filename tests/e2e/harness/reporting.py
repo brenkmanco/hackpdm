@@ -12,48 +12,59 @@ import unittest
 
 
 VALID_TIERS = frozenset({1, 2, 3, 4})
+_STATUS_BUCKET_KEY = {"passed": "passed", "failed": "failed", "skipped": "skipped"}
+
+
+def _tag_decorator(attr: str, value: Any) -> Callable[[Any], Any]:
+    def _decorator(obj: Any) -> Any:
+        setattr(obj, attr, value)
+        return obj
+
+    return _decorator
 
 
 def tier(level: int) -> Callable[[Any], Any]:
     """Tag a test class or test method with E2E tier 1..4."""
     if level not in VALID_TIERS:
         raise ValueError(f"E2E tier must be one of {sorted(VALID_TIERS)}, got {level!r}.")
-
-    def _decorator(obj: Any) -> Any:
-        setattr(obj, "_e2e_tier", level)
-        return obj
-
-    return _decorator
+    return _tag_decorator("_e2e_tier", level)
 
 
 def feature(name: str) -> Callable[[Any], Any]:
     """Tag a test class or test method with an E2E feature identifier (e.g. 'F2')."""
     if not name or not isinstance(name, str):
         raise ValueError("Feature tag must be a non-empty string.")
+    return _tag_decorator("_e2e_feature", name)
 
-    def _decorator(obj: Any) -> Any:
-        setattr(obj, "_e2e_feature", name)
-        return obj
 
-    return _decorator
+def _get_test_attr(test: unittest.TestCase, attr: str) -> Any:
+    method_name = getattr(test, "_testMethodName", None)
+    if method_name:
+        method = getattr(type(test), method_name, None)
+        if method is not None and hasattr(method, attr):
+            return getattr(method, attr)
+    return getattr(type(test), attr, None)
 
 
 def get_test_tier(test: unittest.TestCase) -> int | None:
-    method_name = getattr(test, "_testMethodName", None)
-    if method_name:
-        method = getattr(type(test), method_name, None)
-        if method is not None and hasattr(method, "_e2e_tier"):
-            return getattr(method, "_e2e_tier")
-    return getattr(type(test), "_e2e_tier", None)
+    return _get_test_attr(test, "_e2e_tier")
 
 
 def get_test_feature(test: unittest.TestCase) -> str | None:
-    method_name = getattr(test, "_testMethodName", None)
-    if method_name:
-        method = getattr(type(test), method_name, None)
-        if method is not None and hasattr(method, "_e2e_feature"):
-            return getattr(method, "_e2e_feature")
-    return getattr(type(test), "_e2e_feature", None)
+    return _get_test_attr(test, "_e2e_feature")
+
+
+def _format_breakdown(title: str, bucket: dict[str, dict[str, int]]) -> list[str]:
+    if not bucket:
+        return []
+    lines = [f"{title}:"]
+    for key in sorted(bucket):
+        s = bucket[key]
+        lines.append(
+            f"  {key}: total={s['total']} passed={s['passed']} "
+            f"failed={s['failed']} skipped={s['skipped']} errors={s['errors']}"
+        )
+    return lines
 
 
 @dataclass
@@ -103,23 +114,9 @@ class E2ESuiteReport:
             f"Total: {self.total} | Passed: {self.passed} | Failed: {self.failed} "
             f"| Skipped: {self.skipped} | Errors: {self.errors} | Duration: {self.duration_s:.2f}s"
             + (" [BASELINE MODE]" if self.baseline_mode else ""),
+            *_format_breakdown("Per-tier breakdown", self.by_tier),
+            *_format_breakdown("Per-feature breakdown", self.by_feature),
         ]
-        if self.by_tier:
-            lines.append("Per-tier breakdown:")
-            for tier_key in sorted(self.by_tier):
-                stats = self.by_tier[tier_key]
-                lines.append(
-                    f"  {tier_key}: total={stats['total']} passed={stats['passed']} "
-                    f"failed={stats['failed']} skipped={stats['skipped']} errors={stats['errors']}"
-                )
-        if self.by_feature:
-            lines.append("Per-feature breakdown:")
-            for feat_key in sorted(self.by_feature):
-                stats = self.by_feature[feat_key]
-                lines.append(
-                    f"  {feat_key}: total={stats['total']} passed={stats['passed']} "
-                    f"failed={stats['failed']} skipped={stats['skipped']} errors={stats['errors']}"
-                )
         return "\n".join(lines)
 
 
@@ -134,12 +131,9 @@ class _RecordingTestResult(unittest.TestResult):
         super().startTest(test)
         self._start_times[test.id()] = time.perf_counter()
 
-    def _elapsed(self, test: unittest.TestCase) -> float:
-        t0 = self._start_times.pop(test.id(), None)
-        return (time.perf_counter() - t0) if t0 is not None else 0.0
-
     def _record(self, test: unittest.TestCase, status: str, message: str = "") -> None:
-        dur = self._elapsed(test)
+        t0 = self._start_times.pop(test.id(), None)
+        dur = (time.perf_counter() - t0) if t0 is not None else 0.0
         t_lvl = get_test_tier(test)
         feat = get_test_feature(test)
         self.records.append(
@@ -154,11 +148,8 @@ class _RecordingTestResult(unittest.TestResult):
         )
         if self.stream_verbose:
             tag = f"[T{t_lvl or '?'}{'/' + feat if feat else ''}]"
-            suffix = f" ({dur:.2f}s)"
-            if message:
-                first_line = message.strip().splitlines()[-1]
-                suffix += f" - {first_line[:160]}"
-            print(f"  {status.upper():7s} {tag} {test.id()}{suffix}", flush=True)
+            detail = f" - {message.strip().splitlines()[-1][:160]}" if message else ""
+            print(f"  {status.upper():7s} {tag} {test.id()} ({dur:.2f}s){detail}", flush=True)
 
     def addSuccess(self, test: unittest.TestCase) -> None:
         super().addSuccess(test)
@@ -186,11 +177,8 @@ class TestRegistry:
     def discover(self, start_dir: Path, top_level_dir: Path, pattern: str = "test_*.py") -> None:
         if not start_dir.is_dir():
             return
-        loader = unittest.TestLoader()
-        suite = loader.discover(
-            start_dir=str(start_dir),
-            pattern=pattern,
-            top_level_dir=str(top_level_dir),
+        suite = unittest.TestLoader().discover(
+            start_dir=str(start_dir), pattern=pattern, top_level_dir=str(top_level_dir)
         )
         self._suites.append(suite)
 
@@ -212,17 +200,14 @@ class TestRegistry:
         name_filter: str | None = None,
     ) -> unittest.TestSuite:
         out = unittest.TestSuite()
+        needle = name_filter.lower() if name_filter else None
         for suite in self._suites:
             for case in self._iter_cases(suite):
-                if tiers is not None:
-                    case_tier = get_test_tier(case)
-                    if case_tier not in tiers:
-                        continue
-                if features is not None:
-                    case_feat = get_test_feature(case)
-                    if case_feat not in features:
-                        continue
-                if name_filter and name_filter.lower() not in case.id().lower():
+                if tiers is not None and get_test_tier(case) not in tiers:
+                    continue
+                if features is not None and get_test_feature(case) not in features:
+                    continue
+                if needle and needle not in case.id().lower():
                     continue
                 out.addTest(case)
         return out
@@ -245,48 +230,35 @@ class E2ERunner:
         baseline_mode: bool = False,
         metadata: dict[str, Any] | None = None,
     ) -> E2ESuiteReport:
-        passed = sum(1 for r in records if r.status == "passed")
-        failed = sum(1 for r in records if r.status == "failed")
-        skipped = sum(1 for r in records if r.status == "skipped")
-        errors = sum(1 for r in records if r.status == "error")
-
+        totals = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
         by_tier: dict[str, dict[str, int]] = {}
         by_feature: dict[str, dict[str, int]] = {}
 
-        def _bump(bucket: dict[str, dict[str, int]], key: str, status: str) -> None:
+        def _bump(bucket: dict[str, dict[str, int]], key: str, status_key: str) -> None:
             entry = bucket.setdefault(
                 key, {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "errors": 0}
             )
             entry["total"] += 1
-            if status == "passed":
-                entry["passed"] += 1
-            elif status == "failed":
-                entry["failed"] += 1
-            elif status == "skipped":
-                entry["skipped"] += 1
-            else:
-                entry["errors"] += 1
+            entry[status_key] += 1
 
         for rec in records:
-            tier_key = f"Tier {rec.tier}" if rec.tier is not None else "Untagged"
-            _bump(by_tier, tier_key, rec.status)
+            status_key = _STATUS_BUCKET_KEY.get(rec.status, "errors")
+            totals[status_key] += 1
+            _bump(by_tier, f"Tier {rec.tier}" if rec.tier is not None else "Untagged", status_key)
             if rec.feature:
-                _bump(by_feature, rec.feature, rec.status)
+                _bump(by_feature, rec.feature, status_key)
 
         return E2ESuiteReport(
             suite=suite_name,
             started_at=started_at,
             duration_s=round(duration_s, 3),
             total=len(records),
-            passed=passed,
-            failed=failed,
-            skipped=skipped,
-            errors=errors,
             baseline_mode=baseline_mode,
             by_tier=by_tier,
             by_feature=by_feature,
             cases=records,
             metadata=metadata or {},
+            **totals,
         )
 
     def run_suite(
@@ -298,12 +270,11 @@ class E2ERunner:
         t0 = time.perf_counter()
         result = _RecordingTestResult(stream_verbose=self.verbose)
         suite.run(result)
-        duration_s = time.perf_counter() - t0
         return self.aggregate_report(
             suite_name=self.suite_name,
             records=result.records,
             started_at=started_at,
-            duration_s=duration_s,
+            duration_s=time.perf_counter() - t0,
             baseline_mode=self.baseline_mode,
             metadata=metadata,
         )

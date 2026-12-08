@@ -12,6 +12,26 @@ from urllib.parse import urlparse
 
 FORBIDDEN_CONTAINER_SUBSTRINGS = ("hackpdm-dev", "hackpdm-smoke", "hub-postgres", "algotrader")
 FORBIDDEN_MANAGED_PORTS = frozenset({8069, 5432})
+DEFAULT_ODOO_PORT = 28069
+DEFAULT_ODOO_URL = f"http://127.0.0.1:{DEFAULT_ODOO_PORT}"
+
+_ENV_STR_DEFAULTS = (
+    ("db_name", "HACKPDM_E2E_DB", "e2e_hackpdm"),
+    ("admin_login", "HACKPDM_E2E_ADMIN_LOGIN", "admin"),
+    ("admin_password", "HACKPDM_E2E_ADMIN_PASSWORD", "admin"),
+    ("container_prefix", "HACKPDM_E2E_CONTAINER_PREFIX", "e2e_hackpdm"),
+    ("odoo_image", "HACKPDM_E2E_ODOO_IMAGE", "hackpdm-odoo:16.0"),
+    ("pg_image", "HACKPDM_E2E_PG_IMAGE", "postgres:15"),
+)
+_ENV_BOOL_FIELDS = (
+    ("headless_ok", "HACKPDM_E2E_HEADLESS_OK"),
+    ("skip_client_build", "HACKPDM_E2E_SKIP_CLIENT_BUILD"),
+    ("keep_stack", "HACKPDM_E2E_KEEP_STACK"),
+    ("baseline_mode", "HACKPDM_E2E_BASELINE_MODE"),
+    ("build_odoo_image", "HACKPDM_E2E_BUILD_ODOO_IMAGE"),
+    ("prefer_xvfb", "HACKPDM_E2E_PREFER_XVFB"),
+)
+_ARG_BOOL_FLAGS = ("skip_client_build", "keep_stack", "baseline_mode", "headless_ok")
 
 
 def detect_repo_root() -> Path:
@@ -27,13 +47,17 @@ def _parse_bool(value: str | bool | None, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _optional_path(raw: str | Path | None) -> Path | None:
+    return Path(raw) if raw else None
+
+
 @dataclass
 class E2EConfig:
     """Runtime configuration for ephemeral Docker Odoo + Desktop client E2E runs."""
 
     repo_root: Path = field(default_factory=detect_repo_root)
-    odoo_url: str = "http://127.0.0.1:28069"
-    odoo_port: int = 28069
+    odoo_url: str = DEFAULT_ODOO_URL
+    odoo_port: int = DEFAULT_ODOO_PORT
     db_name: str = "e2e_hackpdm"
     admin_login: str = "admin"
     admin_password: str = "admin"
@@ -54,17 +78,15 @@ class E2EConfig:
     def __post_init__(self) -> None:
         self.repo_root = Path(self.repo_root).resolve()
         self.odoo_url = self.odoo_url.rstrip("/")
-        if not self.external_odoo and self.odoo_url == "http://127.0.0.1:28069" and self.odoo_port != 28069:
+        if not self.external_odoo and self.odoo_url == DEFAULT_ODOO_URL and self.odoo_port != DEFAULT_ODOO_PORT:
             self.odoo_url = f"http://127.0.0.1:{self.odoo_port}"
         if self.artifacts_dir is None:
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             self.artifacts_dir = self.repo_root / "TestResults" / "e2e" / stamp
         else:
             self.artifacts_dir = Path(self.artifacts_dir).resolve()
-
         if self.client_bin is not None:
             self.client_bin = Path(self.client_bin).resolve()
-
         self.validate_safety()
 
     @property
@@ -72,14 +94,7 @@ class E2EConfig:
         if self.client_bin is not None:
             return self.client_bin
         return (
-            self.repo_root
-            / "Src"
-            / "HackPDM"
-            / "bin"
-            / "x64"
-            / "Debug"
-            / "net10.0-desktop"
-            / "HackPDM.dll"
+            self.repo_root / "Src" / "HackPDM" / "bin" / "x64" / "Debug" / "net10.0-desktop" / "HackPDM.dll"
         )
 
     @property
@@ -96,25 +111,24 @@ class E2EConfig:
         lowered = prefix.lower()
         for bad in FORBIDDEN_CONTAINER_SUBSTRINGS:
             if bad in lowered:
-                raise ValueError(
-                    f"Unsafe container_prefix {prefix!r}: forbidden substring {bad!r}."
-                )
+                raise ValueError(f"Unsafe container_prefix {prefix!r}: forbidden substring {bad!r}.")
 
-        if not self.external_odoo:
-            if self.odoo_port in FORBIDDEN_MANAGED_PORTS:
-                raise ValueError(
-                    f"Refusing to manage an ephemeral Docker Odoo stack on forbidden host port {self.odoo_port} "
-                    f"(dev/Postgres ports {sorted(FORBIDDEN_MANAGED_PORTS)} are reserved)."
-                )
-            parsed = urlparse(self.odoo_url)
-            if parsed.port in FORBIDDEN_MANAGED_PORTS:
-                raise ValueError(
-                    f"Refusing managed Docker Odoo URL {self.odoo_url!r} using forbidden port {parsed.port}."
-                )
-            if parsed.hostname not in (None, "127.0.0.1", "localhost"):
-                raise ValueError(
-                    f"Managed Docker Odoo URL must bind to loopback (127.0.0.1/localhost), got {parsed.hostname!r}."
-                )
+        if self.external_odoo:
+            return
+        if self.odoo_port in FORBIDDEN_MANAGED_PORTS:
+            raise ValueError(
+                f"Refusing to manage an ephemeral Docker Odoo stack on forbidden host port {self.odoo_port} "
+                f"(dev/Postgres ports {sorted(FORBIDDEN_MANAGED_PORTS)} are reserved)."
+            )
+        parsed = urlparse(self.odoo_url)
+        if parsed.port in FORBIDDEN_MANAGED_PORTS:
+            raise ValueError(
+                f"Refusing managed Docker Odoo URL {self.odoo_url!r} using forbidden port {parsed.port}."
+            )
+        if parsed.hostname not in (None, "127.0.0.1", "localhost"):
+            raise ValueError(
+                f"Managed Docker Odoo URL must bind to loopback (127.0.0.1/localhost), got {parsed.hostname!r}."
+            )
 
     @classmethod
     def from_env_and_args(
@@ -124,76 +138,43 @@ class E2EConfig:
     ) -> "E2EConfig":
         """Build an E2EConfig from defaults -> HACKPDM_E2E_* env vars -> CLI args."""
         environ = os.environ if env is None else env
-        repo_root = Path(environ.get("HACKPDM_E2E_REPO_ROOT") or detect_repo_root()).resolve()
-
-        odoo_port = int(environ.get("HACKPDM_E2E_ODOO_PORT", "28069"))
+        odoo_port = int(environ.get("HACKPDM_E2E_ODOO_PORT", str(DEFAULT_ODOO_PORT)))
         env_odoo_url = environ.get("HACKPDM_E2E_ODOO_URL")
-        external_odoo = bool(env_odoo_url)
-        odoo_url = env_odoo_url or f"http://127.0.0.1:{odoo_port}"
 
-        db_name = environ.get("HACKPDM_E2E_DB", "e2e_hackpdm")
-        admin_login = environ.get("HACKPDM_E2E_ADMIN_LOGIN", "admin")
-        admin_password = environ.get("HACKPDM_E2E_ADMIN_PASSWORD", "admin")
-        container_prefix = environ.get("HACKPDM_E2E_CONTAINER_PREFIX", "e2e_hackpdm")
-        artifacts_env = environ.get("HACKPDM_E2E_ARTIFACTS_DIR")
-        artifacts_dir = Path(artifacts_env) if artifacts_env else None
-        client_bin_env = environ.get("HACKPDM_E2E_CLIENT_BIN")
-        client_bin = Path(client_bin_env) if client_bin_env else None
-        display = environ.get("DISPLAY")
-        headless_ok = _parse_bool(environ.get("HACKPDM_E2E_HEADLESS_OK"), False)
-        skip_client_build = _parse_bool(environ.get("HACKPDM_E2E_SKIP_CLIENT_BUILD"), False)
-        keep_stack = _parse_bool(environ.get("HACKPDM_E2E_KEEP_STACK"), False)
-        baseline_mode = _parse_bool(environ.get("HACKPDM_E2E_BASELINE_MODE"), False)
-        odoo_image = environ.get("HACKPDM_E2E_ODOO_IMAGE", "hackpdm-odoo:16.0")
-        pg_image = environ.get("HACKPDM_E2E_PG_IMAGE", "postgres:15")
-        build_odoo_image = _parse_bool(environ.get("HACKPDM_E2E_BUILD_ODOO_IMAGE"), False)
-        prefer_xvfb = _parse_bool(environ.get("HACKPDM_E2E_PREFER_XVFB"), False)
+        cfg: dict[str, Any] = {
+            "repo_root": Path(environ.get("HACKPDM_E2E_REPO_ROOT") or detect_repo_root()).resolve(),
+            "odoo_port": odoo_port,
+            "external_odoo": bool(env_odoo_url),
+            "odoo_url": env_odoo_url or f"http://127.0.0.1:{odoo_port}",
+            "artifacts_dir": _optional_path(environ.get("HACKPDM_E2E_ARTIFACTS_DIR")),
+            "client_bin": _optional_path(environ.get("HACKPDM_E2E_CLIENT_BIN")),
+            "display": environ.get("DISPLAY"),
+        }
+        for attr, env_key, default in _ENV_STR_DEFAULTS:
+            cfg[attr] = environ.get(env_key, default)
+        for attr, env_key in _ENV_BOOL_FIELDS:
+            cfg[attr] = _parse_bool(environ.get(env_key), False)
 
         if args is not None:
             arg_url = getattr(args, "odoo_url", None)
             if arg_url:
-                odoo_url = arg_url
-                external_odoo = True
+                cfg["odoo_url"] = arg_url
+                cfg["external_odoo"] = True
                 parsed = urlparse(arg_url)
                 if parsed.port is not None:
-                    odoo_port = parsed.port
+                    cfg["odoo_port"] = parsed.port
             if getattr(args, "odoo_port", None) is not None:
-                odoo_port = int(args.odoo_port)
+                cfg["odoo_port"] = int(args.odoo_port)
                 if not arg_url and not env_odoo_url:
-                    odoo_url = f"http://127.0.0.1:{odoo_port}"
+                    cfg["odoo_url"] = f"http://127.0.0.1:{cfg['odoo_port']}"
             if getattr(args, "db", None):
-                db_name = args.db
-            if getattr(args, "artifacts_dir", None):
-                artifacts_dir = Path(args.artifacts_dir)
-            if getattr(args, "client_bin", None):
-                client_bin = Path(args.client_bin)
-            if getattr(args, "skip_client_build", False):
-                skip_client_build = True
-            if getattr(args, "keep_stack", False):
-                keep_stack = True
-            if getattr(args, "baseline_mode", False):
-                baseline_mode = True
-            if getattr(args, "headless_ok", False):
-                headless_ok = True
+                cfg["db_name"] = args.db
+            for attr in ("artifacts_dir", "client_bin"):
+                if getattr(args, attr, None):
+                    cfg[attr] = Path(getattr(args, attr))
+            for attr in _ARG_BOOL_FLAGS:
+                if getattr(args, attr, False):
+                    cfg[attr] = True
 
-        return cls(
-            repo_root=repo_root,
-            odoo_url=odoo_url.rstrip("/"),
-            odoo_port=odoo_port,
-            db_name=db_name,
-            admin_login=admin_login,
-            admin_password=admin_password,
-            container_prefix=container_prefix,
-            artifacts_dir=artifacts_dir,
-            client_bin=client_bin,
-            display=display,
-            headless_ok=headless_ok,
-            skip_client_build=skip_client_build,
-            keep_stack=keep_stack,
-            baseline_mode=baseline_mode,
-            odoo_image=odoo_image,
-            pg_image=pg_image,
-            external_odoo=external_odoo,
-            build_odoo_image=build_odoo_image,
-            prefer_xvfb=prefer_xvfb,
-        )
+        cfg["odoo_url"] = cfg["odoo_url"].rstrip("/")
+        return cls(**cfg)
