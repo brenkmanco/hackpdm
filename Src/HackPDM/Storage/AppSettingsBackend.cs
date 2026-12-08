@@ -416,7 +416,7 @@ internal sealed class AppSettingsBackend
 			work = _pendingUiConfig;
 			_pendingUiConfig = null;
 		}
-		if( work is not { Seq: var seq, Snapshot: var snapshot } )
+		if( work is not { Seq: long seq, Snapshot: JsonElement snapshot } )
 			return false;
 		if( seq > Volatile.Read( ref _lastWrittenSeq ) )
 		{

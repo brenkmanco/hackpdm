@@ -128,7 +128,7 @@ public static unsafe partial class CrossPlatformCredentialManager
 			return null;
 		lock( FallbackGate )
 		{
-			return TryLoadFile( customFilePath ?? FallbackFile ) is { } dict && dict.TryGetValue( target, out var entry )
+			return TryLoadFile( customFilePath ?? FallbackFile ) is { } dict && dict.TryGetValue( target, out CredentialEntry? entry )
 				? (entry.UserName, entry.Password)
 				: null;
 		}
@@ -141,7 +141,7 @@ public static unsafe partial class CrossPlatformCredentialManager
 		string filePath = customFilePath ?? FallbackFile;
 		lock( FallbackGate )
 		{
-			var dict = TryLoadFile( filePath ) ?? [];
+			Dictionary<string, CredentialEntry> dict = TryLoadFile( filePath ) ?? [];
 			dict[ target ] = new CredentialEntry( username, password );
 			SaveFile( filePath, dict );
 		}

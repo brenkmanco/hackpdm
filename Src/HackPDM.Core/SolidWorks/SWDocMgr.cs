@@ -243,7 +243,13 @@ public class SwDocMgr : ISwDocumentReader
 
 	private static bool SafeToBool( IConvertible conv )
 	{
-		try { return conv.ToBoolean( CultureInfo.InvariantCulture ); }
-		catch { return false; }
+		try
+		{
+			return conv.ToBoolean( CultureInfo.InvariantCulture );
+		}
+		catch
+		{
+			return false;
+		}
 	}
 }

@@ -325,8 +325,14 @@ public sealed class HackFile
 					: null;
 			if( path is null )
 				return _identityPath = null;
-			try { return _identityPath = Path.GetFullPath( path ); }
-			catch { return _identityPath = path; }
+			try
+			{
+				return _identityPath = Path.GetFullPath( path );
+			}
+			catch
+			{
+				return _identityPath = path;
+			}
 		}
 	}
 

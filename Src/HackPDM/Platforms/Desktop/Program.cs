@@ -35,7 +35,11 @@ public sealed class Program
 			}
 			catch { }
 
-			try { AppComposition.DisposeLocalFilesIfCreated(); } catch { }
+			try
+			{
+				AppComposition.DisposeLocalFilesIfCreated();
+			}
+			catch { }
 			Environment.Exit( 1 );
 		}
 	}

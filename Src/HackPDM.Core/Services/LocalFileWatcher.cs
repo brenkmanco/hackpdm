@@ -139,8 +139,13 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			{
 				if( _watcher is not null )
 				{
-					try { _watcher.EnableRaisingEvents = false; }
-					catch( ObjectDisposedException ) { }
+					try
+					{
+						_watcher.EnableRaisingEvents = false;
+					}
+					catch( ObjectDisposedException )
+					{
+					}
 				}
 				_batcher.Clear();
 				_burstActive = false;
@@ -171,8 +176,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 				catch( Exception e )
 				{
 					HackLogger.Warn( "FileWatcher", $"Could not resume watcher for '{_folder}': {e.Message}", e );
-					try { _watcher.Dispose(); } catch { }
-					_watcher = null;
+					DisposeWatcherLocked();
 				}
 			}
 			if( !string.IsNullOrEmpty( _folder ) )
@@ -296,8 +300,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			suspended = Volatile.Read( ref _suspendCount ) > 0;
 			if( !_disposed && ReferenceEquals( _watcher, failedWatcher ) )
 			{
-				try { _watcher.Dispose(); } catch { }
-				_watcher = null;
+				DisposeWatcherLocked();
 				shouldRecover = !suspended;
 			}
 			if( !suspended && !_disposed )
@@ -518,5 +521,17 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			_flush.Dispose();
 			_burstSettle.Dispose();
 		}
+	}
+
+	private void DisposeWatcherLocked()
+	{
+		try
+		{
+			_watcher?.Dispose();
+		}
+		catch
+		{
+		}
+		_watcher = null;
 	}
 }

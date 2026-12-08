@@ -122,8 +122,14 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					HackLogger.Debug( "Automation", $"Bridge accept error: {e.Message}" );
 				else
 					HackLogger.Warn( "Automation", $"Bridge accept loop error: {e.Message}", e );
-				try { await Task.Delay( e is IOException ? 500 : 1000, token ).ConfigureAwait( false ); }
-				catch( OperationCanceledException ) when( token.IsCancellationRequested ) { break; }
+				try
+				{
+					await Task.Delay( e is IOException ? 500 : 1000, token ).ConfigureAwait( false );
+				}
+				catch( OperationCanceledException ) when( token.IsCancellationRequested )
+				{
+					break;
+				}
 			}
 			finally
 			{

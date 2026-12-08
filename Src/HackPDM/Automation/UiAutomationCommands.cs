@@ -118,7 +118,13 @@ internal static partial class UiAutomationCommands
 						"toggle" => RunSync( isStatus ? d.ToggleStatusWindow : d.ToggleSearchWindow ),
 						"detach" => isStatus ? d.DetachStatusWindowAsync( token ) : d.DetachSearchWindowAsync( token ),
 						"dock" => RunSync( isStatus ? d.DockStatusWindow : d.DockSearchWindow ),
-						"minimal" => RunSync( () => { if( isStatus ) d.SetStatusMinimalMode( true ); else d.SetSearchMinimalMode( true ); } ),
+						"minimal" => RunSync( () =>
+						{
+							if( isStatus )
+								d.SetStatusMinimalMode( true );
+							else
+								d.SetSearchMinimalMode( true );
+						} ),
 						"full" => RunSync( isStatus ? d.ShowFullStatusWindow : d.ShowFullSearchWindow ),
 						_ => throw AutomationArgs.Invalid( "action", "show, close, toggle, detach, dock, minimal or full" ),
 					}, token );

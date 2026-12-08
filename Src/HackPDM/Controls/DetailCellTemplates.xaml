@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
 	Cell templates for the entry detail tables (History, Where Used, Dependents, Properties, Info) and entry icon
-	cell, shared by the file manager and the dependency graph. Merged into App.xaml after Converters.xaml.
+	cell, shared by the file manager and the dependency graph. Merged into App.xaml after the global value converters.
 -->
 <ResourceDictionary
 	x:Class="HackPDM.Controls.DetailCellTemplates"

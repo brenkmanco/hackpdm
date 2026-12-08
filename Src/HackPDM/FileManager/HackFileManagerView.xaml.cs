@@ -514,7 +514,11 @@ public sealed partial class HackFileManagerView : Page
 
 	private static void WireTableSelection( EntryTableView table, Action sync )
 	{
-		table.SelectionChanged += ( _, _ ) => { if( !table.IsUpdatingSelection ) sync(); };
+		table.SelectionChanged += ( _, _ ) =>
+		{
+			if( !table.IsUpdatingSelection )
+				sync();
+		};
 		table.SelectionBatchCompleted += ( _, _ ) => sync();
 	}
 

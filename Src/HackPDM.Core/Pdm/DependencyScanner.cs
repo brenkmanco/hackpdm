@@ -237,7 +237,13 @@ public static class DependencyScanner
 
 	private static string TryFullPath( string path )
 	{
-		try { return Path.GetFullPath( path ); }
-		catch { return path; }
+		try
+		{
+			return Path.GetFullPath( path );
+		}
+		catch
+		{
+			return path;
+		}
 	}
 }

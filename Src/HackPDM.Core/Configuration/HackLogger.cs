@@ -482,8 +482,13 @@ public static class HackLogger
 		{
 			if( index++ < _maxRetainedFiles )
 				continue;
-			try { file.Delete(); }
-			catch { }
+			try
+			{
+				file.Delete();
+			}
+			catch
+			{
+			}
 		}
 	}
 

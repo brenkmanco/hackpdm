@@ -22,7 +22,7 @@ namespace HackPDM.Settings;
 [Bindable]
 public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposable
 {
-	private sealed class UpdateCoordinator
+	private sealed class UpdateController
 	{
 		private readonly Lock _gate = new();
 		private CancellationTokenSource? _updateCts;
@@ -157,7 +157,7 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 			=> UiDispatcher.RunOrPost( () => StateChanged?.Invoke() );
 	}
 
-	private static readonly UpdateCoordinator Coordinator = new();
+	private static readonly UpdateController Controller = new();
 
 	private readonly OperationLockGate _lockGate;
 	private string _releaseNotesUrl = UpdateRules.DefaultReleaseNotesUrl;
@@ -196,8 +196,8 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 		if( _lockGate.IsAttached )
 			return;
 		_lockGate.Attach();
-		Coordinator.StateChanged += OnCoordinatorStateChanged;
-		SyncFromCoordinator();
+		Controller.StateChanged += OnControllerStateChanged;
+		SyncFromController();
 		RefreshServerPolicy();
 	}
 
@@ -206,7 +206,7 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 		if( !_lockGate.IsAttached )
 			return;
 		_lockGate.Detach();
-		Coordinator.StateChanged -= OnCoordinatorStateChanged;
+		Controller.StateChanged -= OnControllerStateChanged;
 	}
 
 	public void Dispose() => Detach();
@@ -232,17 +232,17 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 		};
 	}
 
-	public void CancelPendingUpdates() => Coordinator.Cancel();
+	public void CancelPendingUpdates() => Controller.Cancel();
 
-	private void OnCoordinatorStateChanged()
+	private void OnControllerStateChanged()
 	{
 		if( _lockGate.IsAttached )
-			SyncFromCoordinator();
+			SyncFromController();
 	}
 
-	private void SyncFromCoordinator()
+	private void SyncFromController()
 	{
-		Coordinator.Snapshot( out bool isUpdating, out UpdateInfo? available, out string status, out string releaseNotes, out string? policy );
+		Controller.Snapshot( out bool isUpdating, out UpdateInfo? available, out string status, out string releaseNotes, out string? policy );
 		IsUpdating = isUpdating;
 		AvailableUpdate = available;
 		UpdateStatusText = status;
@@ -252,7 +252,7 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 	}
 
 	[RelayCommand( CanExecute = nameof( CanCheckUpdates ) )]
-	private Task CheckUpdatesAsync() => Coordinator.CheckUpdatesAsync( FormatServerPolicy );
+	private Task CheckUpdatesAsync() => Controller.CheckUpdatesAsync( FormatServerPolicy );
 
 	[RelayCommand( CanExecute = nameof( CanInstallUpdate ) )]
 	private async Task InstallUpdateAsync()
@@ -261,7 +261,7 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 		if( !acquired )
 			return;
 		using( lease )
-			await Coordinator.InstallUpdateAsync();
+			await Controller.InstallUpdateAsync();
 	}
 
 	[RelayCommand]

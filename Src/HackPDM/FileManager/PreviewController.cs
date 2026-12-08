@@ -160,8 +160,14 @@ internal sealed class PreviewController(
 			return;
 
 		byte[] bytes;
-		try { bytes = await File.ReadAllBytesAsync( filePath, pageCancellation.Token ); }
-		catch( OperationCanceledException ) { return; }
+		try
+		{
+			bytes = await File.ReadAllBytesAsync( filePath, pageCancellation.Token );
+		}
+		catch( OperationCanceledException )
+		{
+			return;
+		}
 		catch( Exception ex )
 		{
 			await dialogs.ShowMessageAsync( $"Could not read the selected image: {ex.Message}", "Upload Preview Image", MessageBoxButtons.OK, MessageBoxIcon.Error );
@@ -183,8 +189,14 @@ internal sealed class PreviewController(
 				await ShowOperationBusyAsync();
 				return;
 			}
-			try { result = await details.UploadPreviewImageAsync( versionId, bytes, CancellationToken.None ); }
-			catch( OperationCanceledException ) { return; }
+			try
+			{
+				result = await details.UploadPreviewImageAsync( versionId, bytes, CancellationToken.None );
+			}
+			catch( OperationCanceledException )
+			{
+				return;
+			}
 		}
 		if( !result.Ok || !result.Value )
 		{

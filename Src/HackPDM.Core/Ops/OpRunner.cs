@@ -83,6 +83,7 @@ public static class OpRunner
 
 		TPlan? plan = default;
 		bool hasPlan = false;
+		bool rollbackHandled = false;
 		try
 		{
 			options.BeforeRun?.Invoke( context );
@@ -97,10 +98,7 @@ public static class OpRunner
 
 			if( !completed )
 			{
-				if( hasPlan )
-					await SafeRollbackAsync( op, plan!, context ).ConfigureAwait( false );
-				if( options.OnCancelledAsync is not null )
-					await options.OnCancelledAsync( externalToken ).ConfigureAwait( false );
+				await HandleCancellationAsync().ConfigureAwait( false );
 				externalToken.ThrowIfCancellationRequested();
 				return new OpRunResult<TRes>( false, default );
 			}
@@ -108,17 +106,17 @@ public static class OpRunner
 		}
 		catch( OperationCanceledException )
 		{
-			if( hasPlan )
-				await SafeRollbackAsync( op, plan!, context ).ConfigureAwait( false );
-			if( options.OnCancelledAsync is not null )
-				await options.OnCancelledAsync( externalToken ).ConfigureAwait( false );
+			await HandleCancellationAsync().ConfigureAwait( false );
 			externalToken.ThrowIfCancellationRequested();
 			return new OpRunResult<TRes>( false, default );
 		}
 		catch
 		{
-			if( hasPlan )
+			if( hasPlan && !rollbackHandled )
+			{
+				rollbackHandled = true;
 				await SafeRollbackAsync( op, plan!, context ).ConfigureAwait( false );
+			}
 			throw;
 		}
 		finally
@@ -127,6 +125,17 @@ public static class OpRunner
 				pause.StateChanged -= options.OnPauseChanged;
 			options.FinallyAction?.Invoke();
 			context.Reporter.Complete();
+		}
+
+		async Task HandleCancellationAsync()
+		{
+			if( rollbackHandled )
+				return;
+			rollbackHandled = true;
+			if( hasPlan )
+				await SafeRollbackAsync( op, plan!, context ).ConfigureAwait( false );
+			if( options.OnCancelledAsync is not null )
+				await options.OnCancelledAsync( externalToken ).ConfigureAwait( false );
 		}
 	}
 

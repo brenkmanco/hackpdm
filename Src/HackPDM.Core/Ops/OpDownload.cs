@@ -412,7 +412,7 @@ public static class OpDownload
 			i =>
 			{
 				HpVersion version = versions[ i ];
-				if( TryClassifyVersion( version, summary, log, progress, out var candidate ) )
+				if( TryClassifyVersion( version, summary, log, progress, out (HpVersion Version, string LocalChecksum)? candidate ) )
 					directDownloads[ i ] = version;
 				else if( candidate is { } changed )
 					changedCandidates[ i ] = changed;

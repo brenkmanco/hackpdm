@@ -19,6 +19,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
 using Windows.Foundation;
+using Windows.Storage.Streams;
 
 namespace HackPDM.Automation;
 
@@ -499,7 +500,7 @@ internal static partial class UiInspector
 		RenderTargetBitmap bitmap = new();
 		await bitmap.RenderAsync( element );
 		await UiDispatcher.YieldSliceAsync();
-		var pixels = await bitmap.GetPixelsAsync();
+		IBuffer pixels = await bitmap.GetPixelsAsync();
 		await UiDispatcher.YieldSliceAsync();
 		byte[] bgra = WindowsRuntimeBufferExtensions.ToArray( pixels );
 		int width = bitmap.PixelWidth;

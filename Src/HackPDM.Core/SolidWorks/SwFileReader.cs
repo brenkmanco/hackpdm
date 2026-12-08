@@ -211,8 +211,14 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	{
 		if( xml is null )
 			return null;
-		try { return XDocument.Parse( xml ); }
-		catch( System.Xml.XmlException ) { return null; }
+		try
+		{
+			return XDocument.Parse( xml );
+		}
+		catch( System.Xml.XmlException )
+		{
+			return null;
+		}
 	}
 
 	// Pure mapping helpers
