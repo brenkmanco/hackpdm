@@ -27,7 +27,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 	private const string DefaultMaxResults = "100";
 	private const string LogCategory = "Search";
 
-	private readonly record struct ActionAlert( string? Message, string Title = "Error", MessageBoxIcon Icon = MessageBoxIcon.Error );
+	private readonly record struct ActionAlert( string? Message, string? Title = "Error", MessageBoxIcon Icon = MessageBoxIcon.Error );
 
 	private static readonly OperatorsRow[] SharedOperators =
 		[ .. Enum.GetValues<Operators>().Select( static op => new OperatorsRow { Operator = op } ) ];
@@ -315,7 +315,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 	private Task OpenAsync() => RunSelectedActionAsync(
 		"Open",
 		warnIfEmpty: false,
-		( selected, token ) => ExecuteOpenCoreAsync( selected, token ) );
+		selected => ExecuteOpenCoreAsync( selected, CtsHelper.Replace( ref _actionCts ).Token ) );
 
 	[RelayCommand]
 	private async Task LocateAsync( SearchRow? row )
@@ -338,16 +338,27 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 	private Task RunCheckoutActionAsync( bool checkout, bool openAfter )
 	{
 		string opName = checkout ? "Checkout" : "Undo Checkout";
-		return RunSelectedActionAsync( opName, warnIfEmpty: true, async ( selected, token ) =>
+		return RunSelectedActionAsync( opName, warnIfEmpty: true, async selected =>
 		{
 			int[] ids = RemoteIds( selected.Select( static r => r.Id ) );
 			if( ids.Length == 0 )
-				return new ActionAlert( checkout ? "Can't checkout local only entries" : "Can't uncheckout local only entries" );
+			{
+				return new ActionAlert(
+					checkout ? "Can't checkout local only entries" : "Can't uncheckout local only entries",
+					Title: null,
+					Icon: MessageBoxIcon.Information );
+			}
 
 			using IDisposable? lease = _workflow.OperationLock.TryAcquire( opName );
 			if( lease is null )
-				return new ActionAlert( _workflow.OperationLock.FormatBusyMessage( opName ), "Operation In Progress", MessageBoxIcon.Information );
+			{
+				return new ActionAlert(
+					_workflow.OperationLock.FormatBusyMessage( opName ),
+					"Operation In Progress",
+					MessageBoxIcon.Information );
+			}
 
+			CancellationToken token = CtsHelper.Replace( ref _actionCts ).Token;
 			(bool ok, ActionAlert checkoutAlert) = await ExecuteCheckoutCoreAsync( ids, checkout, token );
 			return ok && openAfter ? await ExecuteOpenCoreAsync( selected, token ) : checkoutAlert;
 		} );
@@ -356,7 +367,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 	private async Task RunSelectedActionAsync(
 		string opName,
 		bool warnIfEmpty,
-		Func<SearchRow[], CancellationToken, Task<ActionAlert>> work )
+		Func<SearchRow[], Task<ActionAlert>> work )
 	{
 		if( !await _lockGate.EnsureNotLockedAsync( Dialogs, opName ) )
 			return;
@@ -368,7 +379,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel, IDisposabl
 			return;
 		}
 
-		ActionAlert alert = await work( selected, CtsHelper.Replace( ref _actionCts ).Token );
+		ActionAlert alert = await work( selected );
 		if( alert.Message is not null )
 			await ShowSafelyAsync( alert.Message, alert.Title, alert.Icon );
 	}

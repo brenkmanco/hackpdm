@@ -79,15 +79,25 @@ public sealed partial class AboutUpdatesViewModel : SettingsViewModelBase
 
 	private void SyncFromSharedState()
 	{
+		bool updating;
+		UpdateInfo? available;
+		string status;
+		string releaseNotesUrl;
+		string? policyOverride;
 		lock( StateGate )
 		{
-			IsUpdating = _sharedUpdating;
-			AvailableUpdate = _sharedUpdate;
-			UpdateStatusText = _sharedStatus;
-			_releaseNotesUrl = _sharedReleaseNotesUrl;
-			if( _sharedPolicyOverride is not null )
-				ServerPolicyText = _sharedPolicyOverride;
+			updating = _sharedUpdating;
+			available = _sharedUpdate;
+			status = _sharedStatus;
+			releaseNotesUrl = _sharedReleaseNotesUrl;
+			policyOverride = _sharedPolicyOverride;
 		}
+		IsUpdating = updating;
+		AvailableUpdate = available;
+		UpdateStatusText = status;
+		_releaseNotesUrl = releaseNotesUrl;
+		if( policyOverride is not null )
+			ServerPolicyText = policyOverride;
 	}
 
 	private static string FormatServerPolicy()

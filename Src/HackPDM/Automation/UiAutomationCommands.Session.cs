@@ -99,13 +99,18 @@ internal static partial class UiAutomationCommands
 	private static bool ApplyLoginOverrides( AutomationArgs a )
 	{
 		OdooDefaults odoo = OdooDefaults.Instance;
-		odoo.OdooAddress = a.String( "address" ) ?? odoo.OdooAddress;
-		odoo.OdooPort = a.String( "port" ) ?? odoo.OdooPort;
+		if( a.String( "address" ) is { } address )
+			odoo.OdooAddress = address;
+		if( a.String( "port" ) is { } port )
+			odoo.OdooPort = port;
 		if( a.Bool( "https" ) is bool useHttps )
 			odoo.OdooUseHttps = useHttps;
-		odoo.OdooDb = a.String( "database" ) ?? odoo.OdooDb;
-		odoo.OdooUser = a.String( "user" ) ?? odoo.OdooUser;
-		odoo.OdooPass = a.String( "password" ) ?? odoo.OdooPass;
+		if( a.String( "database" ) is { } database )
+			odoo.OdooDb = database;
+		if( a.String( "user" ) is { } user )
+			odoo.OdooUser = user;
+		if( a.String( "password" ) is { } password )
+			odoo.OdooPass = password;
 		if( a.Has( "address" ) || a.Has( "port" ) || a.Has( "https" ) )
 			odoo.OdooUrl = OdooEndpoint.BuildUrl( odoo.OdooAddress?.Trim() ?? "", odoo.OdooPort?.Trim() ?? "", odoo.OdooUseHttps );
 
