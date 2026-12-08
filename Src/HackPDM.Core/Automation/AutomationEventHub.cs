@@ -1,28 +1,23 @@
 using System.Text.Json.Nodes;
 
+using HackPDM.Core.Services;
+
 namespace HackPDM.Core.Automation;
 
-/// <summary>One event raised inside the client (a log line, a navigation, a dialog opening, an operation finishing …).</summary>
-/// <param name="Sequence">Monotonic number; pass the last one seen to <see cref="AutomationEventHub.Since"/> to poll.</param>
-/// <param name="Kind">Dotted event kind, e.g. <c>status.log</c>, <c>ui.navigated</c>, <c>dialog.opened</c>.</param>
+/// <summary>One event raised inside the client (a log line, navigation, dialog, or operation event).</summary>
 public sealed record AutomationEvent( long Sequence, DateTimeOffset Timestamp, string Kind, JsonNode? Payload, string? CallId )
 {
-	public JsonObject ToJson()
-		=> new()
-		{
-			[ "seq" ] = Sequence,
-			[ "time" ] = Timestamp.ToString( "O" ),
-			[ "kind" ] = Kind,
-			[ "callId" ] = CallId,
-			[ "payload" ] = Payload?.DeepClone(),
-		};
+	public JsonObject ToJson() => new()
+	{
+		[ "seq" ] = Sequence,
+		[ "time" ] = Timestamp.ToString( "O" ),
+		[ "kind" ] = Kind,
+		[ "callId" ] = CallId,
+		[ "payload" ] = Payload?.DeepClone(),
+	};
 }
 
-/// <summary>
-/// Fan-out of client events to automation subscribers, plus a bounded backlog so a caller can poll
-/// (<c>events.poll</c>) instead of holding a subscription.
-/// </summary>
-/// <remarks>Thread-safe. Subscribers run synchronously on the publishing thread and must not block; exceptions are swallowed.</remarks>
+/// <summary>Thread-safe fan-out and bounded backlog for client automation events.</summary>
 public sealed class AutomationEventHub( int capacity = 2000 )
 {
 	private readonly Lock _gate = new();
@@ -46,22 +41,21 @@ public sealed class AutomationEventHub( int capacity = 2000 )
 			subscribers = [ .. _subscribers ];
 		}
 		foreach( Action<AutomationEvent> subscriber in subscribers )
-		{
-			try { subscriber( evt ); }
-			catch { }
-		}
+			AutomationSafe.RunQuiet( () => subscriber( evt ) );
 		return evt;
 	}
 
-	/// <summary>Subscribes; dispose the result to unsubscribe.</summary>
 	public IDisposable Subscribe( Action<AutomationEvent> handler )
 	{
 		lock( _gate )
 			_subscribers.Add( handler );
-		return new Subscription( this, handler );
+		return new DisposeAction( () =>
+		{
+			lock( _gate )
+				_subscribers.Remove( handler );
+		} );
 	}
 
-	/// <summary>Events with a sequence greater than <paramref name="afterSequence"/>, optionally filtered by kind prefix.</summary>
 	public IReadOnlyList<AutomationEvent> Since( long afterSequence, int max = 200, string? kindPrefix = null )
 	{
 		lock( _gate )
@@ -74,8 +68,11 @@ public sealed class AutomationEventHub( int capacity = 2000 )
 		}
 	}
 
-	/// <summary>Waits for the first event after <paramref name="afterSequence"/> matching <paramref name="predicate"/>.</summary>
-	public async Task<AutomationEvent?> WaitForAsync( long afterSequence, Func<AutomationEvent, bool> predicate, TimeSpan timeout, CancellationToken token = default )
+	internal List<JsonNode?> PayloadsSince( long afterSequence, int max, string kindPrefix )
+		=> Since( afterSequence, max, kindPrefix ).Select( static e => e.Payload ).ToList();
+
+	public async Task<AutomationEvent?> WaitForAsync(
+		long afterSequence, Func<AutomationEvent, bool> predicate, TimeSpan timeout, CancellationToken token = default )
 	{
 		TaskCompletionSource<AutomationEvent> tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
 		using IDisposable sub = Subscribe( e =>
@@ -94,23 +91,6 @@ public sealed class AutomationEventHub( int capacity = 2000 )
 		catch( OperationCanceledException ) when( !token.IsCancellationRequested )
 		{
 			return null;
-		}
-	}
-
-	private void Unsubscribe( Action<AutomationEvent> handler )
-	{
-		lock( _gate )
-			_subscribers.Remove( handler );
-	}
-
-	private sealed class Subscription( AutomationEventHub hub, Action<AutomationEvent> handler ) : IDisposable
-	{
-		private int _disposed;
-
-		public void Dispose()
-		{
-			if( Interlocked.Exchange( ref _disposed, 1 ) == 0 )
-				hub.Unsubscribe( handler );
 		}
 	}
 }

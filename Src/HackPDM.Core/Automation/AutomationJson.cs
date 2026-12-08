@@ -12,12 +12,6 @@ namespace HackPDM.Core.Automation;
 /// <summary>
 /// Turns arbitrary .NET objects (DTOs, row models, view-model state, anonymous objects) into JSON for automation callers.
 /// </summary>
-/// <remarks>
-/// A reflection walker rather than <see cref="JsonSerializer"/>: view models and row models hold cycles, UI objects,
-/// lazily-evaluated file-system properties and large collections that would make the serializer throw or hang.
-/// The walker caps depth and collection sizes, catches getter exceptions and skips delegates, commands, UI and
-/// reflection types, so it always produces something.
-/// </remarks>
 public static class AutomationJson
 {
 	public static JsonSerializerOptions Options { get; } = CreateOptions();
@@ -70,6 +64,10 @@ public static class AutomationJson
 	public static string Serialize( object? value, SnapshotLimits? limits = null )
 		=> ToNode( value, limits )?.ToJsonString( Options ) ?? "null";
 
+	internal static JsonArray ToJsonArray( IEnumerable<JsonNode?> nodes ) => [ .. nodes ];
+	internal static JsonArray ToValueArray<T>( IEnumerable<T> values )
+		=> [ .. values.Select( static v => (JsonNode?)JsonValue.Create( v ) ) ];
+
 	/// <summary>Whether a value of <paramref name="type"/> is written as a JSON scalar.</summary>
 	public static bool IsScalar( Type type )
 	{
@@ -80,7 +78,8 @@ public static class AutomationJson
 	/// <summary>Types the walker never descends into (UI, reflection, threading, streams, delegates, commands).</summary>
 	public static bool IsOpaque( Type type )
 		=> Array.Exists( OpaqueBaseTypes, b => b.IsAssignableFrom( type ) )
-			|| ( type.Namespace is { } ns && Array.Exists( OpaqueNamespacePrefixes, p => ns.StartsWith( p, StringComparison.Ordinal ) ) );
+			|| ( type.Namespace is { } ns
+				&& Array.Exists( OpaqueNamespacePrefixes, p => ns.StartsWith( p, StringComparison.Ordinal ) ) );
 
 	private static JsonNode? Walk( object? value, int depth, SnapshotLimits limits, HashSet<object> visiting )
 	{
@@ -209,18 +208,15 @@ public static class AutomationJson
 	public static PropertyInfo[] PropertiesOf( Type type )
 		=> PropertyCache.GetOrAdd( type, static t => t
 			.GetProperties( BindingFlags.Public | BindingFlags.Instance )
-			.Where( p => p.CanRead
+			.Where( static p => p.CanRead
 				&& p.GetIndexParameters().Length == 0
 				&& p.GetMethod is { IsPublic: true }
 				&& p.GetCustomAttribute<JsonIgnoreAttribute>() is not { Condition: JsonIgnoreCondition.Always } )
-			.OrderBy( p => p.Name, StringComparer.Ordinal )
+			.OrderBy( static p => p.Name, StringComparer.Ordinal )
 			.ToArray() );
 
 	private static string SafeToString( object value )
-	{
-		try { return value.ToString() ?? value.GetType().Name; }
-		catch { return value.GetType().Name; }
-	}
+		=> AutomationSafe.TryGet( () => value.ToString() ) ?? value.GetType().Name;
 
 	/// <summary>Converts a JSON value to an instance of <paramref name="target"/> (for property setters and command parameters).</summary>
 	public static object? ConvertTo( JsonElement value, Type target )
@@ -230,9 +226,9 @@ public static class AutomationJson
 			return target.IsValueType && Nullable.GetUnderlyingType( target ) is null ? Activator.CreateInstance( target ) : null;
 		if( underlying.IsEnum )
 		{
-			if( value.ValueKind == JsonValueKind.Number )
-				return Enum.ToObject( underlying, value.GetInt64() );
-			return Enum.Parse( underlying, value.GetString() ?? "", ignoreCase: true );
+			return value.ValueKind == JsonValueKind.Number
+				? Enum.ToObject( underlying, value.GetInt64() )
+				: Enum.Parse( underlying, value.GetString() ?? "", ignoreCase: true );
 		}
 		if( underlying == typeof( object ) )
 			return Odoo.OdooValues.FromJson( value );

@@ -52,14 +52,15 @@ internal static class AutomationHost
 
 			CoreAutomationCommands.Register( registry, new CoreAutomationServices
 			{
-				Workflow = () => AppComposition.Workflow,
+				Workflow = static () => AppComposition.Workflow,
 				EntryDetails = AppComposition.EntryDetails,
 				EntryFiles = AppComposition.EntryFiles,
 				Settings = AppComposition.Settings,
 				Session = AppComposition.Session,
 				TrackOperation = TrackOperationAsync,
 				CancelOperation = static () => AppComposition.Reporter.CancelSilent(),
-				AfterStateChange = () => UiDispatcher.RunOrPost( () => AppComposition.FileManagerState.MarkStale( FileManagerRefresh.All ) ),
+				AfterStateChange = static () => UiDispatcher.RunOrPost(
+					static () => AppComposition.FileManagerState.MarkStale( FileManagerRefresh.All ) ),
 			} );
 			UiAutomationCommands.Register( registry );
 
@@ -102,16 +103,7 @@ internal static class AutomationHost
 		{
 			if( _stopTask is not null )
 			{
-				_ = Task.Run( async () =>
-				{
-					try
-					{
-						await bridge.DisposeAsync().ConfigureAwait( false );
-					}
-					catch
-					{
-					}
-				} );
+				_ = Task.Run( () => AutomationSafe.WaitQuietAsync( bridge.DisposeAsync().AsTask(), 2 ) );
 				return;
 			}
 			_bridge = bridge;
@@ -138,7 +130,7 @@ internal static class AutomationHost
 			EnqueueStart();
 		};
 		home.Loaded += onLoaded;
-		if( !TryRegisterDetach( [ () => UiDispatcher.RunOrPost( () => TryIgnore( () => home.Loaded -= onLoaded ) ) ] ) )
+		if( !TryRegisterDetach( [ DetachOnUi( () => home.Loaded -= onLoaded ) ] ) )
 			home.Loaded -= onLoaded;
 	}
 
@@ -180,22 +172,22 @@ internal static class AutomationHost
 		RunWarned( Shutdown.Cancel, "Error cancelling automation shutdown", ignoreDisposed: true );
 
 		if( bridge is not null )
+			await Task.Run( () => DisposeBridgeAsync( bridge ) ).ConfigureAwait( false );
+	}
+
+	private static async Task DisposeBridgeAsync( AutomationBridgeServer bridge )
+	{
+		try
 		{
-			await Task.Run( async () =>
-			{
-				try
-				{
-					await bridge.DisposeAsync().AsTask().WaitAsync( TimeSpan.FromSeconds( 2 ) ).ConfigureAwait( false );
-				}
-				catch( TimeoutException ex )
-				{
-					HackLogger.Warn( LogCategory, $"Timed out stopping automation bridge: {ex.Message}" );
-				}
-				catch( Exception ex )
-				{
-					HackLogger.Warn( LogCategory, $"Error stopping automation bridge: {ex.Message}", ex );
-				}
-			} ).ConfigureAwait( false );
+			await bridge.DisposeAsync().AsTask().WaitAsync( TimeSpan.FromSeconds( 2 ) ).ConfigureAwait( false );
+		}
+		catch( TimeoutException ex )
+		{
+			HackLogger.Warn( LogCategory, $"Timed out stopping automation bridge: {ex.Message}" );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( LogCategory, $"Error stopping automation bridge: {ex.Message}", ex );
 		}
 	}
 
@@ -218,15 +210,15 @@ internal static class AutomationHost
 		}
 
 		Sub<Action<StatusMessage, string>>(
-			h => AppComposition.Reporter.Logged += h, h => AppComposition.Reporter.Logged -= h,
+			static h => AppComposition.Reporter.Logged += h, static h => AppComposition.Reporter.Logged -= h,
 			( status, message ) => events.Publish( "status.log", new { status = status.ToString(), message } ) );
 
 		Sub<Action<BasicStatusMessage>>(
-			h => AppComposition.Session.MessageLogged += h, h => AppComposition.Session.MessageLogged -= h,
+			static h => AppComposition.Session.MessageLogged += h, static h => AppComposition.Session.MessageLogged -= h,
 			m => events.Publish( "session.message", new { status = m.Status.ToString(), m.Category, m.Message } ) );
 
 		Sub<Action<MessageBox.OpenDialog, bool, DialogResult?>>(
-			h => MessageBox.DialogChanged += h, h => MessageBox.DialogChanged -= h,
+			static h => MessageBox.DialogChanged += h, static h => MessageBox.DialogChanged -= h,
 			( dialog, opened, result ) => events.Publish(
 				opened ? "dialog.opened" : "dialog.closed",
 				opened
@@ -234,25 +226,25 @@ internal static class AutomationHost
 					: new { id = dialog.Id, caption = dialog.Caption, result = result?.ToString() } ) );
 
 		Sub<Action<int, Window, bool>>(
-			h => AutomationWindows.Changed += h, h => AutomationWindows.Changed -= h,
+			static h => AutomationWindows.Changed += h, static h => AutomationWindows.Changed -= h,
 			( id, window, opened ) => events.Publish(
 				opened ? "window.opened" : "window.closed",
-				new { windowId = id, title = UiInspector.SafeGet( () => window.Title ) } ) );
+				new { windowId = id, title = AutomationSafe.TryGet( () => window.Title ) } ) );
 
 		if( HackApp.HomePage is { } home )
 		{
 			NavigatedEventHandler onNavigated = ( _, e ) => events.Publish(
 				"ui.navigated", new { page = e.SourcePageType?.Name, railItem = home.CurrentMenu.ToString() } );
 			home.ContentFrame.Navigated += onNavigated;
-			detach.Add( () => UiDispatcher.RunOrPost( () => TryIgnore( () => home.ContentFrame.Navigated -= onNavigated ) ) );
+			detach.Add( DetachOnUi( () => home.ContentFrame.Navigated -= onNavigated ) );
 		}
 
 		Sub<Action<IReadOnlyList<LocalFileChange>>>(
-			h => AppComposition.LocalFiles.Changed += h, h => AppComposition.LocalFiles.Changed -= h,
+			static h => AppComposition.LocalFiles.Changed += h, static h => AppComposition.LocalFiles.Changed -= h,
 			batch => events.Publish( "vault.changed", new
 			{
 				count = batch.Count,
-				changes = batch.Take( 25 ).Select( c => new { kind = c.Kind.ToString(), path = c.FullPath } ).ToList(),
+				changes = batch.Take( 25 ).Select( static c => new { kind = c.Kind.ToString(), path = c.FullPath } ).ToList(),
 			} ) );
 
 		Sub<Action<AutomationCommandInfo, AutomationContext, AutomationResult>>(
@@ -271,9 +263,12 @@ internal static class AutomationHost
 		if( !TryRegisterDetach( detach ) )
 		{
 			foreach( Action action in detach )
-				TryIgnore( action );
+				AutomationSafe.RunQuiet( action );
 		}
 	}
+
+	private static Action DetachOnUi( Action remove )
+		=> () => UiDispatcher.RunOrPost( () => AutomationSafe.RunQuiet( remove ) );
 
 	private static bool TryRegisterDetach( IEnumerable<Action> detach )
 	{
@@ -298,17 +293,6 @@ internal static class AutomationHost
 		catch( Exception ex )
 		{
 			HackLogger.Warn( LogCategory, $"{prefix}: {ex.Message}", ex );
-		}
-	}
-
-	private static void TryIgnore( Action action )
-	{
-		try
-		{
-			action();
-		}
-		catch
-		{
 		}
 	}
 }
