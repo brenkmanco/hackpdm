@@ -435,7 +435,12 @@ internal static class ViewModelAutomation
 			?.GetGenericArguments()[ 0 ];
 
 	public static string FriendlyName( Type type )
-		=> Nullable.GetUnderlyingType( type ) is { } inner ? FriendlyName( inner ) + "?"
-			: !type.IsGenericType ? type.Name
-			: $"{type.Name[ ..type.Name.IndexOf( '`' ) ]}<{string.Join( ", ", type.GetGenericArguments().Select( FriendlyName ) )}>";
+	{
+		if( Nullable.GetUnderlyingType( type ) is { } inner )
+			return FriendlyName( inner ) + "?";
+		if( !type.IsGenericType )
+			return type.Name;
+		string name = type.Name[ ..type.Name.IndexOf( '`' ) ];
+		return $"{name}<{string.Join( ", ", type.GetGenericArguments().Select( FriendlyName ) )}>";
+	}
 }

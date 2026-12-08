@@ -3,6 +3,9 @@ using System.Text.Json.Nodes;
 namespace HackPDM.Core.Automation;
 
 /// <summary>Fluent builder for the JSON Schema of a command's <c>arguments</c> object.</summary>
+/// <example><code>
+/// s => s.Integer( "entry_id", "Entry id (hp.entry)", required: true ).Boolean( "recursive", "Include subfolders", @default: false )
+/// </code></example>
 public sealed class SchemaBuilder
 {
 	private readonly JsonObject _properties = [];
@@ -49,18 +52,22 @@ public sealed class SchemaBuilder
 		return Add( name, p, required );
 	}
 
+	/// <summary>An arbitrary JSON array (e.g. an Odoo domain or positional RPC arguments).</summary>
 	public SchemaBuilder Array( string name, string description, bool required = false )
 		=> Add( name, new JsonObject { [ "type" ] = "array", [ "description" ] = description }, required );
 
+	/// <summary>An arbitrary JSON object (e.g. Odoo field values or keyword arguments).</summary>
 	public SchemaBuilder Object( string name, string description, bool required = false )
 		=> Add( name, new JsonObject
 		{
 			[ "type" ] = "object", [ "description" ] = description, [ "additionalProperties" ] = true,
 		}, required );
 
+	/// <summary>Any JSON value.</summary>
 	public SchemaBuilder Any( string name, string description, bool required = false )
 		=> Add( name, new JsonObject { [ "description" ] = description }, required );
 
+	/// <summary>Allows keys not declared in the schema.</summary>
 	public SchemaBuilder AllowAdditional()
 	{
 		_additionalProperties = true;

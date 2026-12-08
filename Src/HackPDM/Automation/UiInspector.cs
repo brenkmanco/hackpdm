@@ -45,7 +45,7 @@ internal sealed record UiQuery(
 
 /// <summary>
 /// Reads and drives the live visual tree for automation: stable element ids, flat/nested snapshots,
-/// selector search, capture, and element actions. All members must run on the UI thread.
+/// selector search, and actions. All members must run on the UI thread unless noted otherwise.
 /// </summary>
 internal static class UiInspector
 {
@@ -225,10 +225,17 @@ internal static class UiInspector
 	}
 
 	private static void Flatten(
-		DependencyObject node, UIElement windowRoot, UiQuery q, int depth, List<string> path, JsonArray output, ref int budget )
+		DependencyObject node,
+		UIElement windowRoot,
+		UiQuery q,
+		int depth,
+		List<string> path,
+		JsonArray output,
+		ref int budget )
 	{
 		if( !CanVisitNode( node, q, depth, budget ) )
 			return;
+
 		bool pushed = false;
 		if( node is FrameworkElement fe )
 		{
@@ -248,6 +255,7 @@ internal static class UiInspector
 				pushed = true;
 			}
 		}
+
 		if( !IsCompositeControl( node ) )
 		{
 			foreach( DependencyObject child in ChildrenOf( node ) )
@@ -261,6 +269,7 @@ internal static class UiInspector
 	{
 		if( !CanVisitNode( node, q, depth, budget ) )
 			return null;
+
 		JsonArray children = [];
 		if( !IsCompositeControl( node ) )
 		{
@@ -270,6 +279,7 @@ internal static class UiInspector
 					children.Add( c );
 			}
 		}
+
 		IReadOnlyList<string>? actions = node is FrameworkElement fe ? ActionsOf( fe ) : null;
 		if( node is not FrameworkElement element || !ShouldIncludeInSnapshot( element, q, actions! ) )
 		{
@@ -280,6 +290,7 @@ internal static class UiInspector
 				_ => new JsonObject { [ "type" ] = node.GetType().Name, [ "children" ] = children },
 			};
 		}
+
 		budget--;
 		JsonObject json = Describe( element, windowRoot, actions );
 		if( children.Count > 0 )
@@ -287,7 +298,7 @@ internal static class UiInspector
 		return json;
 	}
 
-	// ------------------------------------------------------------------ describe & capture
+	// ------------------------------------------------------------------ describe
 
 	public static JsonObject DescribeWindow( int id, Window window )
 	{
@@ -428,6 +439,8 @@ internal static class UiInspector
 		return actions.Length > 0 && fe is Control { IsEnabled: false } ? [ "disabled" ] : actions;
 	}
 
+	// ------------------------------------------------------------------ capture
+
 	public static async Task<(byte[] Bgra, int Width, int Height)> CapturePixelsAsync( UIElement element )
 	{
 		await UiDispatcher.YieldSliceAsync();
@@ -446,6 +459,7 @@ internal static class UiInspector
 
 	// ------------------------------------------------------------------ element actions
 
+	/// <summary>Performs <paramref name="action"/> on <paramref name="fe"/> and returns the updated element snapshot.</summary>
 	public static async Task<JsonObject> PerformAsync( FrameworkElement fe, string action, JsonElement value )
 	{
 		if( fe is Control { IsEnabled: false } )

@@ -10,9 +10,15 @@ namespace HackPDM.Core.Automation;
 /// <summary>What automation callers may do. Set once by the host (see <see cref="AutomationOptions"/>).</summary>
 public sealed record AutomationPolicy
 {
+	/// <summary>Only commands with <see cref="AutomationHints.ReadOnly"/> may run.</summary>
 	public bool ReadOnly { get; init; }
+
+	/// <summary>Commands with <see cref="AutomationHints.Destructive"/> may run.</summary>
 	public bool AllowDestructive { get; init; } = true;
+
+	/// <summary>Command names or <c>category.*</c> patterns that are refused even when otherwise allowed.</summary>
 	public IReadOnlySet<string> Denied { get; init; } = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+
 	public static AutomationPolicy Default { get; } = new();
 
 	public string? Refusal( AutomationCommandInfo info )
@@ -54,7 +60,15 @@ internal readonly struct CommandGroup(
 		=> Add( name, title, desc, null, handler, hints );
 }
 
-/// <summary>Thread-safe catalog of all automation commands exposed by the client.</summary>
+/// <summary>
+/// The single catalog of everything an external agent can do in the client. Commands are registered by the core
+/// (<see cref="CoreAutomationCommands"/>) and by the desktop app (UI commands), then listed/invoked by a transport
+/// such as <see cref="AutomationBridgeServer"/> or an in-process plugin.
+/// </summary>
+/// <remarks>
+/// Thread-safe. <see cref="InvokeAsync(string, AutomationArgs, string, CancellationToken)"/> never throws for command
+/// failures; it returns an <see cref="AutomationResult"/> with an error code instead.
+/// </remarks>
 public sealed class AutomationRegistry
 {
 	private static readonly Lazy<AutomationRegistry> SharedInstance =
@@ -71,9 +85,10 @@ public sealed class AutomationRegistry
 		RegisterBuiltIns();
 	}
 
+	/// <summary>The process-wide registry the desktop app fills at startup.</summary>
 	public static AutomationRegistry Shared => SharedInstance.Value;
+
 	public AutomationEventHub Events { get; }
-	public event Action<AutomationCommandInfo, AutomationContext, AutomationResult>? Invoked;
 
 	public AutomationPolicy Policy
 	{
@@ -81,17 +96,22 @@ public sealed class AutomationRegistry
 		set => _policy = value ?? AutomationPolicy.Default;
 	}
 
+	/// <summary>Reports whether a signed-in Odoo session exists; checked before <see cref="AutomationHints.RequiresLogin"/> commands.</summary>
 	public Func<bool> IsLoggedIn
 	{
 		get => _isLoggedIn;
 		set => _isLoggedIn = value ?? ( static () => false );
 	}
 
+	/// <summary>Reports whether the desktop UI is up; checked before <see cref="AutomationHints.RequiresUi"/> commands.</summary>
 	public Func<bool> IsUiAvailable
 	{
 		get => _isUiAvailable;
 		set => _isUiAvailable = value ?? ( static () => false );
 	}
+
+	/// <summary>Raised after every invocation (for auditing).</summary>
+	public event Action<AutomationCommandInfo, AutomationContext, AutomationResult>? Invoked;
 
 	public int Count
 	{
@@ -124,12 +144,14 @@ public sealed class AutomationRegistry
 		return command;
 	}
 
+	/// <summary>Async overload for handlers returning a concrete type.</summary>
 	public IAutomationCommand Register<T>(
 		string name, string title, string description, Action<SchemaBuilder>? schema,
 		AutomationHints hints, Func<AutomationArgs, AutomationContext, CancellationToken, Task<T>> handler )
 		=> Register( name, title, description, schema, hints,
 			async ( a, c, t ) => (object?)await handler( a, c, t ).ConfigureAwait( false ) );
 
+	/// <summary>Synchronous-handler overload.</summary>
 	public IAutomationCommand Register(
 		string name, string title, string description, Action<SchemaBuilder>? schema,
 		AutomationHints hints, Func<AutomationArgs, AutomationContext, object?> handler )

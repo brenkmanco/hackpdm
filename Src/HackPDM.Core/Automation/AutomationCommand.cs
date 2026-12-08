@@ -3,21 +3,37 @@ using System.Text.Json.Nodes;
 
 namespace HackPDM.Core.Automation;
 
-/// <summary>Behavior hints mirroring MCP tool annotations (readOnly/destructive/idempotent/openWorld).</summary>
+/// <summary>
+/// Behavior hints for an automation command. They mirror the MCP tool annotations
+/// (readOnlyHint / destructiveHint / idempotentHint / openWorldHint) so an MCP adapter can copy them 1:1.
+/// </summary>
 [Flags]
 public enum AutomationHints
 {
 	None = 0,
+	/// <summary>Only reads state; never changes the server, the vault, settings, or the UI.</summary>
 	ReadOnly = 1 << 0,
+	/// <summary>May delete or overwrite data (server records, local files) in a way that is hard to undo.</summary>
 	Destructive = 1 << 1,
+	/// <summary>Calling it again with the same arguments has no additional effect.</summary>
 	Idempotent = 1 << 2,
+	/// <summary>Talks to the Odoo server or other systems outside this process.</summary>
 	OpenWorld = 1 << 3,
+	/// <summary>Needs a signed-in Odoo session.</summary>
 	RequiresLogin = 1 << 4,
+	/// <summary>Needs the desktop UI (runs on the UI thread, fails in a headless host).</summary>
 	RequiresUi = 1 << 5,
+	/// <summary>Changes what the user sees (navigation, panels, selection) without changing data.</summary>
 	ChangesUi = 1 << 6,
 }
 
-/// <summary>Static description of an automation command.</summary>
+/// <summary>Static description of a command: what an MCP adapter turns into a tool definition.</summary>
+/// <param name="Name">Stable, dotted, snake_case name (e.g. <c>odoo.search_read</c>). Never reuse a name for a different behavior.</param>
+/// <param name="Title">Short human title.</param>
+/// <param name="Description">What it does, when to use it, and what it returns. Written for an LLM agent.</param>
+/// <param name="Category">Grouping (odoo, pdm, ui, session, …).</param>
+/// <param name="InputSchema">JSON Schema (draft 2020-12 subset) of the <c>arguments</c> object.</param>
+/// <param name="Hints">Behavior hints.</param>
 public sealed record AutomationCommandInfo(
 	string Name, string Title, string Description, string Category, JsonObject InputSchema, AutomationHints Hints )
 {
@@ -26,6 +42,7 @@ public sealed record AutomationCommandInfo(
 	public bool RequiresUi => Hints.HasFlag( AutomationHints.RequiresUi );
 	public bool RequiresLogin => Hints.HasFlag( AutomationHints.RequiresLogin );
 
+	/// <summary>JSON form used by <c>automation.describe</c> and the bridge.</summary>
 	public JsonObject ToJson() => new()
 	{
 		[ "name" ] = Name,
@@ -50,10 +67,12 @@ public sealed record AutomationCommandInfo(
 public interface IAutomationCommand
 {
 	AutomationCommandInfo Info { get; }
+
+	/// <summary>Runs the command. The returned value is serialized with <see cref="AutomationJson.ToNode"/>.</summary>
 	Task<object?> ExecuteAsync( AutomationArgs args, AutomationContext context, CancellationToken token );
 }
 
-/// <summary>Delegate-backed <see cref="IAutomationCommand"/>.</summary>
+/// <summary>Delegate-backed command; what <see cref="AutomationRegistry.Register(string,string,string,Action{SchemaBuilder},AutomationHints,Func{AutomationArgs,AutomationContext,CancellationToken,Task{object?}})"/> creates.</summary>
 public sealed class DelegateAutomationCommand(
 	AutomationCommandInfo info,
 	Func<AutomationArgs, AutomationContext, CancellationToken, Task<object?>> handler ) : IAutomationCommand
@@ -67,15 +86,21 @@ public sealed class DelegateAutomationCommand(
 public sealed class AutomationContext
 {
 	public required AutomationRegistry Registry { get; init; }
+
+	/// <summary>Who is calling (e.g. "bridge:client-name", "in-process", "test"). For logging only.</summary>
 	public string Caller { get; init; } = "in-process";
+
+	/// <summary>Correlates the call with log lines and events.</summary>
 	public string CallId { get; init; } = Guid.NewGuid().ToString( "N" )[ ..12 ];
 
+	/// <summary>Publishes an event to subscribers (the bridge forwards them as notifications).</summary>
 	public void Emit( string kind, object? payload = null ) => Registry.Events.Publish( kind, payload, CallId );
 }
 
 /// <summary>Raised by a command for an expected failure; its <see cref="Code"/> is passed to the caller unchanged.</summary>
 public sealed class AutomationException( string code, string message, object? data = null ) : Exception( message )
 {
+	/// <summary>Machine-readable error code (see <see cref="AutomationErrorCodes"/>).</summary>
 	public string Code { get; } = code;
 	public object? Details { get; } = data;
 
@@ -248,6 +273,7 @@ public sealed class AutomationArgs
 			? (TNode)JsonNode.Parse( el.GetRawText() )!
 			: null;
 
+	/// <summary>Converts the argument to plain .NET values (Dictionary / List / string / int / long / double / bool / null).</summary>
 	public object? Plain( string name ) => TryGet( name, out JsonElement v ) ? Odoo.OdooValues.FromJson( v ) : null;
 	public T? Deserialize<T>( string name )
 		=> TryGet( name, out JsonElement v ) ? v.Deserialize<T>( AutomationJson.Options ) : default;

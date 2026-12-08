@@ -12,11 +12,31 @@ using HackPDM.Core.Configuration;
 namespace HackPDM.Core.Automation;
 
 /// <summary>
-/// Local, opt-in JSON-RPC 2.0 named-pipe transport exposing <see cref="AutomationRegistry"/> to same-user
-/// external processes using newline-delimited UTF-8 JSON and a discovery token handshake.
+/// Local, opt-in transport that lets another process (e.g. a separate MCP server) drive the client through the
+/// <see cref="AutomationRegistry"/>. This is deliberately NOT an MCP server: it is a thin JSON-RPC 2.0 pipe that an
+/// MCP adapter maps onto MCP tools/notifications.
 /// </summary>
+/// <remarks>
+/// <para><b>Transport.</b> A named pipe (<see cref="NamedPipeServerStream"/>; a Unix domain socket on Linux/macOS),
+/// created with <see cref="PipeOptions.CurrentUserOnly"/> so only the same OS user can connect. Messages are UTF-8
+/// JSON objects, one per line (<c>\n</c>-delimited), like MCP's stdio framing.</para>
+/// <para><b>Discovery.</b> While running, the server writes <c>&lt;data&gt;/automation/bridge-&lt;pid&gt;.json</c>
+/// (<see cref="AutomationOptions.DiscoveryDirectory"/>) with the pipe name, the token, the protocol version and the pid.
+/// It is removed on shutdown.</para>
+/// <para><b>Handshake.</b> The first request on a connection must be <c>initialize</c> with <c>{"token": "…"}</c>;
+/// anything else is refused and the connection closed.</para>
+/// <para><b>Methods.</b>
+/// <c>initialize</c>, <c>ping</c>,
+/// <c>commands.list</c> <c>{category?, search?}</c>,
+/// <c>commands.invoke</c> <c>{name, arguments?, timeoutMs?}</c> → <see cref="AutomationResult.ToJson"/>,
+/// <c>events.subscribe</c> <c>{kindPrefix?}</c> (server then sends <c>{"jsonrpc":"2.0","method":"event","params":…}</c> notifications),
+/// <c>events.unsubscribe</c>,
+/// <c>$/cancelRequest</c> <c>{id}</c> (cancels an in-flight <c>commands.invoke</c>).</para>
+/// <para>Requests on one connection run concurrently; responses carry the request id.</para>
+/// </remarks>
 public sealed class AutomationBridgeServer : IAsyncDisposable
 {
+	/// <summary>Bumped when the wire protocol changes incompatibly.</summary>
 	public const string ProtocolVersion = "1.0";
 
 	private const int MaxLineBytes = 32 * 1024 * 1024;
@@ -55,9 +75,13 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 	}
 
 	public string PipeName => _options.PipeName;
+
+	/// <summary>Path of this run's discovery file.</summary>
 	public string DiscoveryFile { get; }
+
 	public int ActiveConnections => _connections.Count;
 
+	/// <summary>Starts accepting connections in the background and writes the discovery file.</summary>
 	public void Start()
 	{
 		ObjectDisposedException.ThrowIf( Volatile.Read( ref _disposed ) != 0, this );
@@ -187,6 +211,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		}
 	}
 
+	/// <summary>Removes discovery files whose process is gone (left behind by a crash).</summary>
 	private static void CleanStaleDiscoveryFiles( string discoveryDirectory )
 		=> AutomationSafe.RunQuiet( () =>
 		{
@@ -256,6 +281,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 					if( !_authenticated )
 					{
+						// the handshake runs inline so nothing else can slip in before it
 						if( !await HandshakeAsync( request, connToken ).ConfigureAwait( false ) )
 							break;
 						continue;

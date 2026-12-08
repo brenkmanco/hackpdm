@@ -25,17 +25,27 @@ public sealed class CoreAutomationServices
 	public ISettingsProvider? Settings { get; init; }
 	public LoginSession? Session { get; init; }
 
+	/// <summary>
+	/// Runs a workflow call inside the host's operation tracking (status window, error/cancel capture).
+	/// Default: runs it and reports success unless it throws.
+	/// </summary>
 	public Func<Func<Task>, Task<OperationOutcome>> TrackOperation { get; init; } = static async op =>
 	{
 		await op().ConfigureAwait( false );
 		return new OperationOutcome( true, false, false );
 	};
 
+	/// <summary>Cancels the currently tracked PDM operation without raising confirmation UI (used when an automation token cancels).</summary>
 	public Action? CancelOperation { get; init; }
+
+	/// <summary>Called after an operation that changed server or vault state, so open views can refresh.</summary>
 	public Action? AfterStateChange { get; init; }
 }
 
-/// <summary>Registers UI-independent automation commands: Odoo RPC, PDM workflows, entries, search, graph, settings and logs.</summary>
+/// <summary>
+/// Registers the commands that need no UI: raw Odoo access, PDM workflows, entries, search, dependency graph,
+/// paths, settings and logs.
+/// </summary>
 public static partial class CoreAutomationCommands
 {
 	private const AutomationHints Read = AutomationHints.ReadOnly | AutomationHints.Idempotent;
@@ -82,7 +92,10 @@ public static partial class CoreAutomationCommands
 		RegisterPathsSettingsLogs( registry, services );
 	}
 
-	/// <summary>Runs a workflow call with dialog capture and operation tracking, returning outcome, dialogs and status log.</summary>
+	/// <summary>
+	/// Runs a workflow call with the requested dialog policy and the host's operation tracking, and returns the outcome
+	/// together with the status log lines and dialogs it produced.
+	/// </summary>
 	public static async Task<object> RunOperationAsync(
 		AutomationArgs a, AutomationContext ctx, CoreAutomationServices services,
 		Func<Task> operation, object? subject, CancellationToken token = default, string? operationName = null )
@@ -223,7 +236,12 @@ public static partial class CoreAutomationCommands
 				.StringArray( "fields", "Fields to return (default: all — avoid, it can be large)" )
 				.SearchPaging( 80, "Maximum records", "Sort, e.g. 'name asc, id desc'", 100_000 )
 				.OdooContext( "Odoo context (e.g. {\"active_test\": false} to include archived records)" ),
-			static a => ("search_read", [], Kwargs( a, defaultLimit: 80, domain: DomainNode( a ), fields: a.StringList( "fields" ), includeEmptyFields: true )) );
+			static a => (
+				"search_read",
+				[],
+				Kwargs(
+					a, defaultLimit: 80, domain: DomainNode( a ),
+					fields: a.StringList( "fields" ), includeEmptyFields: true )) );
 
 		Kw( "search", "Search record ids",
 			"Odoo search: ids of 'model' records matching 'domain'.",

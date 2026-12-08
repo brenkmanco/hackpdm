@@ -12,6 +12,12 @@ namespace HackPDM.Core.Automation;
 /// <summary>
 /// Turns arbitrary .NET objects (DTOs, row models, view-model state, anonymous objects) into JSON for automation callers.
 /// </summary>
+/// <remarks>
+/// A reflection walker rather than <see cref="JsonSerializer"/>: view models and row models hold cycles, UI objects,
+/// lazily-evaluated file-system properties and large collections that would make the serializer throw or hang.
+/// The walker caps depth and collection sizes, catches getter exceptions and skips delegates, commands, UI and
+/// reflection types, so it always produces something.
+/// </remarks>
 public static class AutomationJson
 {
 	public static JsonSerializerOptions Options { get; } = CreateOptions();
