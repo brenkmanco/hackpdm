@@ -24,11 +24,7 @@ class OdooRpcFault(Exception):
     """Raised when Odoo /jsonrpc returns a JSON-RPC 2.0 error payload."""
 
     def __init__(
-        self,
-        code: int | None,
-        message: str,
-        data: Any = None,
-        raw_error: dict[str, Any] | None = None,
+        self, code: int | None, message: str, data: Any = None, raw_error: dict[str, Any] | None = None
     ) -> None:
         self.code = code
         self.message = message
@@ -68,13 +64,8 @@ class AuthenticatedSession:
         self, model: str, method: str, args: list[Any] | None = None, kwargs: dict[str, Any] | None = None
     ) -> Any:
         return self.client.execute_kw(
-            self.uid,
-            self.password,
-            model,
-            method,
-            args=[] if args is None else args,
-            kwargs=kwargs,
-            db_override=self.db,
+            self.uid, self.password, model, method,
+            args=[] if args is None else args, kwargs=kwargs, db_override=self.db,
         )
 
     def execute(self, model: str, method: str, *args: Any) -> Any:
@@ -149,8 +140,7 @@ class OdooJsonRpcClient:
     ) -> bytes:
         if raw_payload is None:
             payload = {
-                "jsonrpc": "2.0",
-                "method": "call",
+                "jsonrpc": "2.0", "method": "call",
                 "params": {"service": service, "method": method, "args": [] if args is None else args},
                 "id": next(self._id_counter) if req_id is None else req_id,
             }
@@ -160,14 +150,9 @@ class OdooJsonRpcClient:
         return (raw_payload if isinstance(raw_payload, str) else json.dumps(raw_payload)).encode("utf-8")
 
     def raw_jsonrpc(
-        self,
-        service: str | None = None,
-        method: str | None = None,
-        args: list[Any] | None = None,
-        req_id: int | str | None = None,
-        raw_payload: dict[str, Any] | bytes | str | None = None,
-        timeout: float | None = None,
-        headers: dict[str, str] | None = None,
+        self, service: str | None = None, method: str | None = None, args: list[Any] | None = None,
+        req_id: int | str | None = None, raw_payload: dict[str, Any] | bytes | str | None = None,
+        timeout: float | None = None, headers: dict[str, str] | None = None,
     ) -> Any:
         """Send a JSON-RPC 2.0 request (or arbitrary raw payload) to /jsonrpc."""
         body = self._encode_body(service, method, args, req_id, raw_payload)
@@ -211,8 +196,7 @@ class OdooJsonRpcClient:
         args: list[Any] | None = None, kwargs: dict[str, Any] | None = None, db_override: str | None = None,
     ) -> Any:
         return self.raw_jsonrpc(
-            "object",
-            "execute_kw",
+            "object", "execute_kw",
             [db_override or self.db, uid, password, model, method, [] if args is None else args, kwargs or {}],
         )
 

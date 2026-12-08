@@ -155,8 +155,16 @@ class hp_entry(models.Model):
             hp_guard.require_str(vals.get("name"), "file")
             if vals.get("name"):
                 self._check_name_filters(vals["name"])
-        if "type_id" in vals and vals["type_id"] is not False and vals["type_id"] is not None:
+        if hp_guard.has_val(vals, "type_id"):
             self._validate_type_id(vals["type_id"])
+
+    def _check_checkout_state(self, check_deleted=True):
+        """Ensure entry and its ancestor directories are active before checking out."""
+        self.ensure_one()
+        if check_deleted and self.deleted:
+            raise UserError(f"'{self.name}' is deleted and cannot be checked out.")
+        if self._has_deleted_directory():
+            raise UserError(f"Directory of '{self.name}' has been deleted and cannot be checked out.")
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -193,7 +201,7 @@ class hp_entry(models.Model):
                 eff_type = vals["type_id"] if "type_id" in vals else rec.type_id.id
                 self._check_restricted_type(eff_name, eff_type)
         if "is_checked_out" in vals and not vals["is_checked_out"]:
-            vals = dict(vals, checkout_user=False, checkout_node=False, checkout_date=False)
+            vals = {**vals, **hp_guard.CLEAR_CHECKOUT_VALS}
         return super().write(vals)
 
     @staticmethod
@@ -213,15 +221,9 @@ class hp_entry(models.Model):
         new_holder = hp_guard.check_checkout_target(uid, vals.get("checkout_user"))
         checking_out = bool(vals.get("is_checked_out") or new_holder)
         for rec in self:
-            holder = rec.checkout_user
-            if holder and holder.id != uid:
-                raise UserError(
-                    f"'{rec.name}' is checked out to {holder.name}; only they or an administrator can change it."
-                )
-            if checking_out and rec.deleted and vals.get("deleted", True):
-                raise UserError(f"'{rec.name}' is deleted and cannot be checked out.")
-            if checking_out and rec._has_deleted_directory():
-                raise UserError(f"Directory of '{rec.name}' has been deleted and cannot be checked out.")
+            hp_guard.check_checkout_holder(uid, rec.checkout_user, rec.name)
+            if checking_out:
+                rec._check_checkout_state(check_deleted=bool(vals.get("deleted", True)))
 
     @api.depends("version_ids.checkout_user")
     def _compute_is_checked_out(self):
@@ -231,7 +233,7 @@ class hp_entry(models.Model):
     def _inverse_is_checked_out(self):
         for rec in self:
             if not rec.is_checked_out and rec.latest_version_id:
-                rec.latest_version_id.write({"checkout_user": False, "checkout_date": False, "checkout_node": False})
+                rec.latest_version_id.write(hp_guard.CLEAR_CHECKOUT_VALS)
 
     def _search_is_checked_out(self, operator, value):
         if operator not in ("=", "!="):

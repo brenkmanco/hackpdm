@@ -12,17 +12,15 @@ from . import hp_guard
 
 _logger = logging.getLogger(__name__)
 
-_IMMUTABLE_VERSION_FIELDS = frozenset((
-    "entry_id", "file_contents", "attachment_id", "node_id",
-    "child_ids", "parent_ids", "version_property_ids", "release_id", "node_latest_ids",
-))
 _CREATE_FORBIDDEN_VERSION_FIELDS = frozenset((
     "attachment_id", "child_ids", "parent_ids", "version_property_ids", "release_id", "node_latest_ids",
 ))
+_IMMUTABLE_VERSION_FIELDS = _CREATE_FORBIDDEN_VERSION_FIELDS | frozenset(("entry_id", "file_contents", "node_id"))
 _CHECKOUT_VERSION_FIELDS = frozenset(("checkout_user", "checkout_date", "checkout_node"))
 _MAX_PREVIEW_IMAGE_BYTES = 4 * 1024 * 1024
 _IMAGE_PREFIXES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"BM")
 
+_VERSION_SEED_CTE = "dependency_versions (version_id) AS (SELECT id FROM hp_version WHERE id = ANY(%s)"
 _DEPENDENCY_RECURSION_SQL = """
     SELECT c.child_id
     FROM dependency_versions p
@@ -143,9 +141,9 @@ class hp_version(models.Model):
             if entry_id in seen_entries:
                 raise UserError("Cannot create multiple versions for the same entry in a single batch.")
             seen_entries.add(entry_id)
-        if "file_contents" in vals and vals["file_contents"] is not False and vals["file_contents"] is not None:
+        if hp_guard.has_val(vals, "file_contents"):
             _validate_base64_contents(vals["file_contents"])
-        if "node_id" in vals and vals["node_id"] is not False and vals["node_id"] is not None:
+        if hp_guard.has_val(vals, "node_id"):
             self._validate_node_id(vals["node_id"])
         if vals.get("preview_image"):
             self._validate_preview_image_payload(vals["preview_image"])
@@ -177,7 +175,7 @@ class hp_version(models.Model):
             if rec.entry_id:
                 held = rec.entry_id.version_ids.filtered(lambda v: v.checkout_user and v != rec)
                 if held:
-                    held.sudo().write({"checkout_user": False, "checkout_date": False, "checkout_node": False})
+                    held.sudo().write(hp_guard.CLEAR_CHECKOUT_VALS)
 
     def _check_entry_accepts_version(self, entry_id, check_user_rules=True):
         """Require an existing active entry; enforce non-deleted and checkout rules for non-admins."""
@@ -230,21 +228,15 @@ class hp_version(models.Model):
 
     def _check_checkout_write(self, vals):
         new_holder = hp_guard.check_checkout_target(self.env.uid, vals.get("checkout_user"))
-        if "checkout_node" in vals and vals["checkout_node"] is not False and vals["checkout_node"] is not None:
+        if hp_guard.has_val(vals, "checkout_node"):
             self._validate_node_id(vals["checkout_node"], "checkout node")
         for rec in self:
             if not rec.entry_id or rec != rec.entry_id.latest_version_id:
                 raise UserError("Only the latest version of an entry can be checked out or checked in.")
             for holder in (rec.checkout_user, rec.entry_id.checkout_user):
-                if holder and holder.id != self.env.uid:
-                    raise UserError(
-                        f"'{rec.entry_id.name}' is checked out to {holder.name}; "
-                        f"only they or an administrator can change it."
-                    )
-            if new_holder and rec.entry_id.deleted:
-                raise UserError(f"'{rec.entry_id.name}' is deleted and cannot be checked out.")
-            if new_holder and rec.entry_id._has_deleted_directory():
-                raise UserError(f"Directory of '{rec.entry_id.name}' has been deleted and cannot be checked out.")
+                hp_guard.check_checkout_holder(self.env.uid, holder, rec.entry_id.name)
+            if new_holder:
+                rec.entry_id._check_checkout_state()
 
     @api.constrains("child_ids", "parent_ids")
     def _check_not_own_dependency(self):
@@ -295,11 +287,7 @@ class hp_version(models.Model):
     @api.model
     def get_recursive_dependency(self, version_ids):
         """Return the given versions and all non-deleted versions they transitively reference."""
-        _records, found = self._run_dependency_cte(
-            "hp.version", version_ids,
-            "dependency_versions (version_id) AS (SELECT id FROM hp_version WHERE id = ANY(%s)",
-            select_entries=False,
-        )
+        _, found = self._run_dependency_cte("hp.version", version_ids, _VERSION_SEED_CTE, select_entries=False)
         return set(found) if found else []
 
     @api.model
@@ -312,11 +300,7 @@ class hp_version(models.Model):
         """Return unique entry ids for the given versions and everything they depend on."""
         if update:
             raise UserError("The update=True option on get_recursive_dependency_entries is deprecated and unsupported.")
-        _records, found = self._run_dependency_cte(
-            "hp.version", version_ids,
-            "dependency_versions (version_id) AS (SELECT id FROM hp_version WHERE id = ANY(%s)",
-            select_entries=True,
-        )
+        _, found = self._run_dependency_cte("hp.version", version_ids, _VERSION_SEED_CTE, select_entries=True)
         return found
 
     @api.model
@@ -380,10 +364,7 @@ class hp_version(models.Model):
             self.env, "hp.version", version_id, not_found_msg=f"checkout_entry: version {version_id} does not exist"
         )
         entry = v_rec.entry_id
-        if entry.deleted:
-            raise UserError(f"'{entry.name}' is deleted and cannot be checked out")
-        if entry._has_deleted_directory():
-            raise UserError(f"Directory of '{entry.name}' has been deleted and cannot be checked out")
+        entry._check_checkout_state()
         if entry.checkout_user and entry.checkout_user.id != self.env.uid:
             raise UserError(f"'{entry.name}' is already checked out to {entry.checkout_user.name}")
         (entry.latest_version_id or v_rec).write({

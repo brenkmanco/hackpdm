@@ -40,7 +40,6 @@ from tests.e2e.harness.reporting import (  # noqa: E402
 )
 from tests.e2e.harness.seed_e2e import seed_vault  # noqa: E402
 
-
 _CLI_ARG_SPECS: tuple[tuple[str, dict[str, Any]], ...] = (
     ("--suite", {"choices": ("all", "security", "client", "self-check"), "default": "all",
                  "help": "Test suite to run (default: all)"}),
@@ -81,8 +80,7 @@ def _parse_tiers(tier_arg: str) -> set[int] | None:
         return None
     selected: set[int] = set()
     for part in raw.split(","):
-        part = part.strip()
-        if not part:
+        if not (part := part.strip()):
             continue
         val = int(part)
         if val not in VALID_TIERS:
@@ -129,24 +127,21 @@ def _run_uds_protocol_self_check() -> None:
 
             for line in conn.makefile("r", encoding="utf-8"):
                 req = json.loads(line)
-                rid = req.get("id")
                 method = req.get("method")
-                params = req.get("params") or {}
                 if method == "initialize":
-                    assert_true(params.get("token") == "e2e-self-check-token", "token mismatch")
+                    assert_true((req.get("params") or {}).get("token") == "e2e-self-check-token", "token mismatch")
                     body: dict[str, Any] = {"result": {"protocolVersion": "1.0", "commandCount": 1}}
                 elif method in static_results:
                     body = {"result": static_results[method]}
                 elif method == "commands.invoke":
                     _send({
-                        "jsonrpc": "2.0",
-                        "method": "event",
+                        "jsonrpc": "2.0", "method": "event",
                         "params": {"seq": 1, "kind": "ui.navigated", "payload": {"page": "HackFileManager"}},
                     })
                     body = {"result": {"ok": True, "value": {"page": "HackFileManagerView"}}}
                 else:
                     body = {"error": {"code": -32601, "message": "not found"}}
-                _send({"jsonrpc": "2.0", "id": rid, **body})
+                _send({"jsonrpc": "2.0", "id": req.get("id"), **body})
 
     t = threading.Thread(target=_serve, daemon=True)
     t.start()
@@ -171,12 +166,8 @@ def _run_uds_protocol_self_check() -> None:
 
 def _check_rbac_roles(rpc: OdooJsonRpcClient, vault: Any) -> dict[str, int]:
     role_sessions: dict[str, int] = {}
-    for role_name, user in (
-        ("viewer", vault.viewer),
-        ("engineer", vault.engineer),
-        ("pdm_admin", vault.pdm_admin),
-        ("sys_admin", vault.sys_admin),
-    ):
+    for role_name in ("viewer", "engineer", "pdm_admin", "sys_admin"):
+        user = getattr(vault, role_name)
         sess = rpc.authenticate(user.login, user.password)
         dirs = sess.search_read("hp.directory", [("id", "=", vault.root_dir_id)], fields=["id", "name"])
         assert_true(len(dirs) == 1 and dirs[0]["name"] == "root", f"{role_name} failed to read root dir: {dirs!r}")
@@ -184,10 +175,8 @@ def _check_rbac_roles(rpc: OdooJsonRpcClient, vault: Any) -> dict[str, int]:
         assert_true(len(entries) == 1, f"{role_name} failed to read sample entry: {entries!r}")
         if role_name in ("pdm_admin", "sys_admin"):
             rows = sess.search_read(
-                "hp.settings",
-                [("name", "=", "client_version")],
-                fields=["id", "name", "type", "char_value"],
-                limit=1,
+                "hp.settings", [("name", "=", "client_version")],
+                fields=["id", "name", "type", "char_value"], limit=1,
             )
             assert_true(len(rows) == 1, f"{role_name} failed to read hp.settings")
         role_sessions[role_name] = sess.uid
@@ -198,28 +187,17 @@ def _base_metadata(config: E2EConfig, allow_baseline_failures: bool, **extra: An
     return {
         "mode": "baseline" if config.baseline_mode else "strict",
         "allow_baseline_failures": bool(config.baseline_mode and allow_baseline_failures),
-        "odoo_url": config.odoo_url,
-        "db_name": config.db_name,
-        **extra,
+        "odoo_url": config.odoo_url, "db_name": config.db_name, **extra,
     }
 
 
 def _self_check_login_and_nav(
     bridge: AutomationBridgeClient, config: E2EConfig, client_proc: DesktopClientProcess, vault: Any
 ) -> dict[str, Any]:
-    login_res = bridge.call(
-        "session.login",
-        {
-            "address": "127.0.0.1",
-            "port": str(config.odoo_port),
-            "https": False,
-            "database": config.db_name,
-            "user": vault.engineer.login,
-            "password": vault.engineer.password,
-            "vault_path": str(client_proc.vault_dir),
-        },
-        timeout=60.0,
-    )
+    login_res = bridge.call("session.login", {
+        "address": "127.0.0.1", "port": str(config.odoo_port), "https": False, "database": config.db_name,
+        "user": vault.engineer.login, "password": vault.engineer.password, "vault_path": str(client_proc.vault_dir),
+    }, timeout=60.0)
     assert_true(
         isinstance(login_res, dict) and login_res.get("loggedIn") is True, f"session.login failed: {login_res!r}"
     )
@@ -234,16 +212,11 @@ def _self_check_login_and_nav(
 
 def _self_check_stop_client(client_proc: DesktopClientProcess, metadata: dict[str, Any]) -> Any:
     metrics = client_proc.stop(timeout=10.0)
-    metadata.update(
-        {
-            "client_shutdown_ms": round(metrics.elapsed_ms, 2),
-            "client_exit_code": metrics.exit_code,
-            "client_clean_exit": metrics.clean_exit,
-            "client_discovery_cleaned": metrics.discovery_cleaned,
-            "discovery_cleaned": metrics.discovery_cleaned,
-            "client_timed_out": metrics.timed_out,
-        }
-    )
+    metadata.update({
+        "client_shutdown_ms": round(metrics.elapsed_ms, 2), "client_exit_code": metrics.exit_code,
+        "client_clean_exit": metrics.clean_exit, "client_discovery_cleaned": metrics.discovery_cleaned,
+        "discovery_cleaned": metrics.discovery_cleaned, "client_timed_out": metrics.timed_out,
+    })
     assert_true(metrics.clean_exit, f"Client shutdown not clean: {metrics}")
     assert_true(metrics.discovery_cleaned, f"Discovery file not cleaned: {metrics}")
     return metrics
@@ -298,18 +271,21 @@ def _run_self_check(config: E2EConfig, allow_baseline_failures: bool = False) ->
         try:
             if bridge is None:
                 return
-            _record_step(
-                "self_check.bridge_ping",
-                lambda: assert_true(bridge.ping().get("pong") is True, "ping did not return pong=True"),
-            )
-            _record_step(
-                "self_check.bridge_commands_list",
-                lambda: assert_true(len(bridge.list_commands()) >= 20, "expected >= 20 automation commands"),
-            )
-            _record_step(
-                "self_check.session_login_nav_snapshot",
-                lambda: _self_check_login_and_nav(bridge, config, client_proc, vault),
-            )
+            for step_id, fn in (
+                (
+                    "self_check.bridge_ping",
+                    lambda: assert_true(bridge.ping().get("pong") is True, "ping != pong=True"),
+                ),
+                (
+                    "self_check.bridge_commands_list",
+                    lambda: assert_true(len(bridge.list_commands()) >= 20, "expected >= 20 commands"),
+                ),
+                (
+                    "self_check.session_login_nav_snapshot",
+                    lambda: _self_check_login_and_nav(bridge, config, client_proc, vault),
+                ),
+            ):
+                _record_step(step_id, fn)
         finally:
             _record_step("self_check.client_clean_shutdown", lambda: _self_check_stop_client(client_proc, metadata))
 
@@ -367,21 +343,14 @@ def _run_self_check(config: E2EConfig, allow_baseline_failures: bool = False) ->
         _record_step("self_check.docker_hygiene", _verify_docker_hygiene)
 
     return E2ERunner.aggregate_report(
-        suite_name="self-check",
-        records=results,
-        started_at=started_at,
-        duration_s=time.perf_counter() - t_suite_start,
-        baseline_mode=config.baseline_mode,
-        metadata=metadata,
+        "self-check", results, started_at, time.perf_counter() - t_suite_start,
+        baseline_mode=config.baseline_mode, metadata=metadata,
     )
 
 
 def _run_unittest_suites(
-    config: E2EConfig,
-    suite_name: str,
-    tiers: set[int] | None,
-    name_filter: str | None,
-    allow_baseline_failures: bool = False,
+    config: E2EConfig, suite_name: str, tiers: set[int] | None,
+    name_filter: str | None, allow_baseline_failures: bool = False,
 ) -> E2ESuiteReport:
     e2e_root = config.repo_root / "tests" / "e2e"
     registry = TestRegistry()
@@ -391,9 +360,7 @@ def _run_unittest_suites(
 
     filtered = registry.filtered_suite(tiers=tiers, name_filter=name_filter)
     if filtered.countTestCases() == 0:
-        raise RuntimeError(
-            f"No E2E test cases matched suite={suite_name!r}, tiers={tiers!r}, filter={name_filter!r}."
-        )
+        raise RuntimeError(f"No E2E test cases matched suite={suite_name!r}, tiers={tiers!r}, filter={name_filter!r}.")
 
     stack: EphemeralOdooStack | None = None
     try:
@@ -412,14 +379,11 @@ def _run_unittest_suites(
                 if not config.headless_ok:
                     raise
 
-        os.environ.update(
-            {
-                "HACKPDM_E2E_ODOO_URL": config.odoo_url,
-                "HACKPDM_E2E_DB": config.db_name,
-                "HACKPDM_E2E_ARTIFACTS_DIR": str(config.artifacts_dir),
-                "HACKPDM_E2E_HEADLESS_OK": "1" if config.headless_ok else "0",
-            }
-        )
+        os.environ.update({
+            "HACKPDM_E2E_ODOO_URL": config.odoo_url, "HACKPDM_E2E_DB": config.db_name,
+            "HACKPDM_E2E_ARTIFACTS_DIR": str(config.artifacts_dir),
+            "HACKPDM_E2E_HEADLESS_OK": "1" if config.headless_ok else "0",
+        })
         runner = E2ERunner(suite_name=suite_name, baseline_mode=config.baseline_mode)
         return runner.run_suite(filtered, metadata=_base_metadata(config, allow_baseline_failures))
     finally:
@@ -428,9 +392,7 @@ def _run_unittest_suites(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="HackPDM opaque-box E2E test runner (Odoo 16.0 + Desktop client)"
-    )
+    parser = argparse.ArgumentParser(description="HackPDM opaque-box E2E test runner (Odoo 16.0 + Desktop client)")
     for flag, kwargs in _CLI_ARG_SPECS:
         parser.add_argument(flag, **kwargs)
     return parser
@@ -442,9 +404,7 @@ def main(argv: list[str] | None = None) -> int:
         tiers = _parse_tiers(args.tier)
         config = E2EConfig.from_env_and_args(args)
         if args.allow_baseline_failures and not config.baseline_mode:
-            raise ValueError(
-                "--allow-baseline-failures requires --baseline-mode (or HACKPDM_E2E_BASELINE_MODE=1)."
-            )
+            raise ValueError("--allow-baseline-failures requires --baseline-mode (or HACKPDM_E2E_BASELINE_MODE=1).")
     except Exception as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
@@ -454,11 +414,7 @@ def main(argv: list[str] | None = None) -> int:
             _run_self_check(config, allow_baseline_failures=args.allow_baseline_failures)
             if args.suite == "self-check"
             else _run_unittest_suites(
-                config=config,
-                suite_name=args.suite,
-                tiers=tiers,
-                name_filter=args.name_filter,
-                allow_baseline_failures=args.allow_baseline_failures,
+                config, args.suite, tiers, args.name_filter, allow_baseline_failures=args.allow_baseline_failures
             )
         )
     except Exception as exc:

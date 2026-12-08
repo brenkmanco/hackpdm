@@ -10,7 +10,6 @@ import time
 from typing import Any, Callable, Iterable
 import unittest
 
-
 VALID_TIERS = frozenset({1, 2, 3, 4})
 _STATUS_BUCKET_KEY = {"passed": "passed", "failed": "failed", "skipped": "skipped"}
 
@@ -57,14 +56,14 @@ def get_test_feature(test: unittest.TestCase) -> str | None:
 def _format_breakdown(title: str, bucket: dict[str, dict[str, int]]) -> list[str]:
     if not bucket:
         return []
-    lines = [f"{title}:"]
-    for key in sorted(bucket):
-        s = bucket[key]
-        lines.append(
+    return [
+        f"{title}:",
+        *(
             f"  {key}: total={s['total']} passed={s['passed']} "
             f"failed={s['failed']} skipped={s['skipped']} errors={s['errors']}"
-        )
-    return lines
+            for key, s in sorted(bucket.items())
+        ),
+    ]
 
 
 @dataclass
@@ -98,9 +97,7 @@ class E2ESuiteReport:
         return self.failed == 0 and self.errors == 0
 
     def to_dict(self) -> dict[str, Any]:
-        payload = asdict(self)
-        payload["ok"] = self.ok
-        return payload
+        return {**asdict(self), "ok": self.ok}
 
     def write_json(self, path: str | Path) -> Path:
         out_path = Path(path)
@@ -136,16 +133,7 @@ class _RecordingTestResult(unittest.TestResult):
         dur = (time.perf_counter() - t0) if t0 is not None else 0.0
         t_lvl = get_test_tier(test)
         feat = get_test_feature(test)
-        self.records.append(
-            E2ETestCaseResult(
-                id=test.id(),
-                status=status,
-                duration_s=round(dur, 4),
-                tier=t_lvl,
-                feature=feat,
-                message=message,
-            )
-        )
+        self.records.append(E2ETestCaseResult(test.id(), status, round(dur, 4), t_lvl, feat, message))
         if self.stream_verbose:
             tag = f"[T{t_lvl or '?'}{'/' + feat if feat else ''}]"
             detail = f" - {message.strip().splitlines()[-1][:160]}" if message else ""
@@ -175,12 +163,10 @@ class TestRegistry:
         self._suites: list[unittest.TestSuite] = []
 
     def discover(self, start_dir: Path, top_level_dir: Path, pattern: str = "test_*.py") -> None:
-        if not start_dir.is_dir():
-            return
-        suite = unittest.TestLoader().discover(
-            start_dir=str(start_dir), pattern=pattern, top_level_dir=str(top_level_dir)
-        )
-        self._suites.append(suite)
+        if start_dir.is_dir():
+            self._suites.append(
+                unittest.TestLoader().discover(str(start_dir), pattern=pattern, top_level_dir=str(top_level_dir))
+            )
 
     def add_suite(self, suite: unittest.TestSuite) -> None:
         self._suites.append(suite)
@@ -194,10 +180,7 @@ class TestRegistry:
                 yield item
 
     def filtered_suite(
-        self,
-        tiers: set[int] | None = None,
-        features: set[str] | None = None,
-        name_filter: str | None = None,
+        self, tiers: set[int] | None = None, features: set[str] | None = None, name_filter: str | None = None
     ) -> unittest.TestSuite:
         out = unittest.TestSuite()
         needle = name_filter.lower() if name_filter else None
@@ -223,21 +206,15 @@ class E2ERunner:
 
     @staticmethod
     def aggregate_report(
-        suite_name: str,
-        records: list[E2ETestCaseResult],
-        started_at: str,
-        duration_s: float,
-        baseline_mode: bool = False,
-        metadata: dict[str, Any] | None = None,
+        suite_name: str, records: list[E2ETestCaseResult], started_at: str, duration_s: float,
+        baseline_mode: bool = False, metadata: dict[str, Any] | None = None,
     ) -> E2ESuiteReport:
         totals = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
         by_tier: dict[str, dict[str, int]] = {}
         by_feature: dict[str, dict[str, int]] = {}
 
         def _bump(bucket: dict[str, dict[str, int]], key: str, status_key: str) -> None:
-            entry = bucket.setdefault(
-                key, {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "errors": 0}
-            )
+            entry = bucket.setdefault(key, {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "errors": 0})
             entry["total"] += 1
             entry[status_key] += 1
 
@@ -249,32 +226,17 @@ class E2ERunner:
                 _bump(by_feature, rec.feature, status_key)
 
         return E2ESuiteReport(
-            suite=suite_name,
-            started_at=started_at,
-            duration_s=round(duration_s, 3),
-            total=len(records),
-            baseline_mode=baseline_mode,
-            by_tier=by_tier,
-            by_feature=by_feature,
-            cases=records,
-            metadata=metadata or {},
-            **totals,
+            suite=suite_name, started_at=started_at, duration_s=round(duration_s, 3), total=len(records),
+            baseline_mode=baseline_mode, by_tier=by_tier, by_feature=by_feature,
+            cases=records, metadata=metadata or {}, **totals,
         )
 
-    def run_suite(
-        self,
-        suite: unittest.TestSuite,
-        metadata: dict[str, Any] | None = None,
-    ) -> E2ESuiteReport:
+    def run_suite(self, suite: unittest.TestSuite, metadata: dict[str, Any] | None = None) -> E2ESuiteReport:
         started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         t0 = time.perf_counter()
         result = _RecordingTestResult(stream_verbose=self.verbose)
         suite.run(result)
         return self.aggregate_report(
-            suite_name=self.suite_name,
-            records=result.records,
-            started_at=started_at,
-            duration_s=time.perf_counter() - t0,
-            baseline_mode=self.baseline_mode,
-            metadata=metadata,
+            self.suite_name, result.records, started_at, time.perf_counter() - t0,
+            baseline_mode=self.baseline_mode, metadata=metadata,
         )

@@ -7,14 +7,7 @@ from pathlib import Path
 import stat
 import time
 
-from tests.e2e.client._helpers import (
-    ClientE2ETestCase,
-    SharedClientTestCase,
-    assert_clean_shutdown,
-    assert_command_error,
-    assert_commands_error,
-    spawn_client,
-)
+from tests.e2e.client._helpers import ClientE2ETestCase, SharedClientTestCase
 from tests.e2e.harness.client_driver import AutomationBridgeClient, AutomationProtocolError
 from tests.e2e.harness.reporting import feature, tier
 
@@ -94,7 +87,6 @@ class TestAutomationBridgeF4(SharedClientTestCase):
                 timeout=10.0,
             )
             self.assertEqual(ev["payload"]["page"], "ConfigurationView")
-
             polled = self.bridge.call("events.poll", {"after": start_seq, "kind_prefix": "ui."})
             self.assertIn("ui.navigated", [e.get("kind") for e in polled.get("events", [])])
         finally:
@@ -123,10 +115,8 @@ class TestAutomationBridgeF4(SharedClientTestCase):
         )
         time.sleep(0.15)
         self.assertIs(self.bridge.cancel(req_id, timeout=5.0), True)
-
         res = fut.result(timeout=5.0)
-        elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 5.0, f"Cancelled command took too long: {elapsed:.2f}s")
+        self.assertLess(time.monotonic() - t0, 5.0, "Cancelled command took too long")
         self.assertIs(res.get("ok"), False)
         self.assertEqual((res.get("error") or {}).get("code"), "cancelled")
 
@@ -134,7 +124,6 @@ class TestAutomationBridgeF4(SharedClientTestCase):
     @feature("F4")
     def test_wrong_token_and_missing_initialize_rejected(self) -> None:
         sock_path = (self.client_proc._discovery_info or {})["unixSocketPath"]
-
         with AutomationBridgeClient(sock_path, self.bridge.token) as raw_cli:
             with self.assertRaises(AutomationProtocolError) as ctx_uninit:
                 raw_cli.ping(timeout=5.0)
@@ -151,18 +140,12 @@ class TestAutomationBridgeF4(SharedClientTestCase):
         sock_path = (self.client_proc._discovery_info or {})["unixSocketPath"]
         with AutomationBridgeClient(sock_path, self.bridge.token) as cli:
             cli.initialize()
-            dup_init = {
-                "jsonrpc": "2.0",
-                "id": 99001,
-                "method": "initialize",
-                "params": {"token": self.bridge.token},
-            }
+            dup_init = {"jsonrpc": "2.0", "id": 99001, "method": "initialize", "params": {"token": self.bridge.token}}
             for payload, expected_code in (("{invalid-json", -32700), ("[1, 2, 3]", -32600), (dup_init, -32600)):
                 err_resp = cli.send_raw_request(payload)
                 self.assertIsNotNone(err_resp)
                 self.assertEqual(err_resp["error"]["code"], expected_code)
-
-            assert_command_error(self, lambda: cli.call("no.such.command"), "unknown_command")
+            self.assert_cmd_error(lambda: cli.call("no.such.command"), "unknown_command")
 
 
 class TestAutomationPoliciesAndShutdownF4(ClientE2ETestCase):
@@ -171,71 +154,55 @@ class TestAutomationPoliciesAndShutdownF4(ClientE2ETestCase):
     @tier(2)
     @feature("F4")
     def test_readonly_policy_blocks_state_changes(self) -> None:
-        with spawn_client(self.ctx, read_only=True) as (_, bridge):
+        with self.spawn_client(read_only=True) as (_, bridge):
             self.assertIs(bridge.ping().get("pong"), True)
             self.assertIs(bridge.call("automation.describe")["policy"]["ReadOnly"], True)
             self.assertIn("vault", bridge.call("config.get"))
-            assert_commands_error(
-                self,
-                bridge,
-                (
-                    ("settings.set", {"key": "e2e_ro_test", "value": "x"}),
-                    ("nav.go", {"page": "Settings"}),
-                    ("odoo.write", {"model": "hp.entry", "ids": [1], "values": {"name": "x"}}),
-                ),
-                "disabled",
-            )
+            self.assert_cmds_error((
+                ("settings.set", {"key": "e2e_ro_test", "value": "x"}),
+                ("nav.go", {"page": "Settings"}),
+                ("odoo.write", {"model": "hp.entry", "ids": [1], "values": {"name": "x"}}),
+            ), "disabled", bridge=bridge)
 
     @tier(2)
     @feature("F4")
     def test_no_destructive_policy_blocks_odoo_write_create_unlink_and_pdm_delete(self) -> None:
-        with spawn_client(self.ctx, no_destructive=True, auto_login_user=self.ctx.vault.engineer) as (_, bridge):
+        with self.spawn_client(no_destructive=True, role="engineer") as (_, bridge):
             self.assertIs(bridge.call("automation.describe")["policy"]["AllowDestructive"], False)
             self.assertIs(bridge.call("session.status").get("loggedIn"), True)
             rows = bridge.call(
                 "odoo.search_read", {"model": "hp.directory", "domain": [["id", "=", 1]], "fields": ["id", "name"]}
             )
             self.assertEqual(len(rows), 1)
-
             clean_eid = self.ctx.vault.sample_entries["clean"]
             clean_vid = self.ctx.vault.sample_versions["clean"]
-            assert_commands_error(
-                self,
-                bridge,
-                (
-                    ("odoo.create", {"model": "hp.entry", "values": {"name": "x"}}),
-                    ("odoo.write", {"model": "hp.entry", "ids": [clean_eid], "values": {"name": "x"}}),
-                    ("odoo.unlink", {"model": "hp.entry", "ids": [clean_eid]}),
-                    ("odoo.execute", {"model": "hp.entry", "method": "search", "args": [[]]}),
-                    ("odoo.call", {"service": "common", "method": "version", "args": []}),
-                    ("entries.upload_preview", {"version_id": clean_vid, "base64": "AA=="}),
-                    ("pdm.delete", {"entry_ids": [clean_eid]}),
-                    ("pdm.permanent_delete", {"entry_ids": [clean_eid]}),
-                    ("pdm.download_versions", {"version_ids": [clean_vid]}),
-                ),
-                "disabled",
-            )
+            self.assert_cmds_error((
+                ("odoo.create", {"model": "hp.entry", "values": {"name": "x"}}),
+                ("odoo.write", {"model": "hp.entry", "ids": [clean_eid], "values": {"name": "x"}}),
+                ("odoo.unlink", {"model": "hp.entry", "ids": [clean_eid]}),
+                ("odoo.execute", {"model": "hp.entry", "method": "search", "args": [[]]}),
+                ("odoo.call", {"service": "common", "method": "version", "args": []}),
+                ("entries.upload_preview", {"version_id": clean_vid, "base64": "AA=="}),
+                ("pdm.delete", {"entry_ids": [clean_eid]}),
+                ("pdm.permanent_delete", {"entry_ids": [clean_eid]}),
+                ("pdm.download_versions", {"version_ids": [clean_vid]}),
+            ), "disabled", bridge=bridge)
 
     @tier(2)
     @feature("F4")
     def test_deny_pattern_blocks_category_wildcard(self) -> None:
-        with spawn_client(self.ctx, deny="odoo.*,settings.set") as (_, bridge):
+        with self.spawn_client(deny="odoo.*,settings.set") as (_, bridge):
             self.assertIn("loggedIn", bridge.call("session.status"))
-            assert_commands_error(
-                self,
-                bridge,
-                (
-                    ("odoo.version", None),
-                    ("odoo.search_read", {"model": "hp.directory"}),
-                    ("settings.set", {"key": "e2e_deny_key", "value": 1}),
-                ),
-                "disabled",
-            )
+            self.assert_cmds_error((
+                ("odoo.version", None),
+                ("odoo.search_read", {"model": "hp.directory"}),
+                ("settings.set", {"key": "e2e_deny_key", "value": 1}),
+            ), "disabled", bridge=bridge)
 
     @tier(2)
     @feature("F4")
     def test_non_blocking_shutdown_under_active_subscription(self) -> None:
-        with spawn_client(self.ctx) as (proc, bridge):
+        with self.spawn_client() as (proc, bridge):
             bridge.subscribe("")
             bridge.call("nav.go", {"page": "Settings"})
-            assert_clean_shutdown(self, proc.stop(timeout=10.0, prefer_wm_close=True))
+            self.assert_clean_shutdown(proc.stop(timeout=10.0, prefer_wm_close=True))

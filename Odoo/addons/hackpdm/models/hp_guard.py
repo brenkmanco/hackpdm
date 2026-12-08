@@ -16,6 +16,7 @@ _RESERVED_STEMS = frozenset(
     + [f"LPT{i}" for i in range(1, 10)]
 )
 MAX_NAME_LENGTH = 255
+CLEAR_CHECKOUT_VALS = {"checkout_user": False, "checkout_date": False, "checkout_node": False}
 _FIELD_AGG_PREFIX_RE = re.compile(r"^\s*([\w.]+)(?::(\w+)(?:\(([\w.]+)\))?)?")
 
 _SAFE_RES_USERS_TRAVERSAL_FIELDS = frozenset(("id", "name", "display_name", "active"))
@@ -70,6 +71,10 @@ def is_pos_int(val):
     return isinstance(val, int) and not isinstance(val, bool) and val > 0
 
 
+def has_val(vals, key):
+    return key in vals and vals[key] is not False and vals[key] is not None
+
+
 def require_int(val, message, *, min_value=1):
     if not isinstance(val, int) or isinstance(val, bool) or val < min_value:
         raise UserError(message)
@@ -102,6 +107,12 @@ def check_checkout_target(uid, raw_holder):
     return holder
 
 
+def check_checkout_holder(uid, holder, entry_name):
+    """Raise UserError if entry is currently checked out to another user."""
+    if holder and holder.id != uid:
+        raise UserError(f"'{entry_name}' is checked out to {holder.name}; only they or an administrator can change it.")
+
+
 def require_record(env, model_name, rec_id, *, not_found_msg, invalid_msg=None, sudo=False):
     if not is_pos_int(rec_id):
         raise UserError(invalid_msg or not_found_msg)
@@ -113,10 +124,11 @@ def require_record(env, model_name, rec_id, *, not_found_msg, invalid_msg=None, 
 
 def clean_id_list(ids, *, name="ids", allow_empty=True, allow_none=True, allow_set=False, error_msg=None):
     """Validate and normalize an int or sequence of positive integer IDs."""
+    bad_type = error_msg or f"{name} must be an integer or list of integers, got {ids!r}."
     if ids is None or ids is False:
         if allow_none:
             return []
-        raise UserError(error_msg or f"{name} must be an integer or list of integers, got {ids!r}.")
+        raise UserError(bad_type)
     if is_pos_int(ids):
         return [ids]
     if isinstance(ids, (list, tuple, set) if allow_set else (list, tuple)):
@@ -127,7 +139,7 @@ def clean_id_list(ids, *, name="ids", allow_empty=True, allow_none=True, allow_s
             if not is_pos_int(item):
                 raise UserError(error_msg or f"{name} must contain positive integers, got {item!r}.")
         return cleaned
-    raise UserError(error_msg or f"{name} must be an integer or list of integers, got {ids!r}.")
+    raise UserError(bad_type)
 
 
 def clean_field_names(fields_list, *, empty_as_none=False):
@@ -343,16 +355,17 @@ def check_read_group_args(model, fields_list, groupby, orderby=False):
         if not isinstance(fields_list, (list, tuple)):
             raise UserError(f"Invalid read_group fields parameter: {fields_list!r}.")
         for fspec in fields_list:
-            _require_nonempty_str(fspec, f"Invalid read_group field specification: {fspec!r}.")
+            bad_spec = f"Invalid read_group field specification: {fspec!r}."
+            _require_nonempty_str(fspec, bad_spec)
             if fspec in ("sequence", "__count"):
                 continue
             match = _FIELD_AGG_PREFIX_RE.match(fspec)
             if not match:
-                raise UserError(f"Invalid read_group field specification: {fspec!r}.")
+                raise UserError(bad_spec)
             name, func, fname = match.groups()
             check_field_path(model, (fname or name) if func else name, unknown_as_user_error=False)
             if match.end() != len(fspec) or fspec != fspec.strip():
-                raise UserError(f"Invalid read_group field specification: {fspec!r}.")
+                raise UserError(bad_spec)
     check_order_spec(model, orderby)
 
 

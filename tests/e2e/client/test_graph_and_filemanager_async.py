@@ -4,26 +4,14 @@ from __future__ import annotations
 
 from tests.e2e.client._helpers import (
     SharedClientTestCase,
-    assert_command_error,
-    assert_commands_error,
-    assert_png_screenshot,
     create_isolated_server_folder,
     get_e2e_context,
-    nav_wait_vm,
-    open_graph_with_root,
-    read_log_tail,
-    run_responsive,
     safe_permanent_delete,
     safe_unlink,
     seed_bulk_entries,
-    select_theme_preset,
-    wait_file_manager_idle,
-    wait_graph_idle,
-    wait_settings_json,
     wait_until,
 )
 from tests.e2e.harness.reporting import feature, tier
-
 
 _GRAPH_VM = "DependencyGraphViewModel"
 _FM_VM = "HackFileManagerViewModel"
@@ -44,8 +32,7 @@ class TestDependencyGraphF8(SharedClientTestCase):
         self.bridge.vm_call(_GRAPH_VM, "ShowDetailsAsync", [node, {"A": 255, "R": 59, "G": 130, "B": 246}])
         wait_until(
             lambda: self.bridge.vm_get(_GRAPH_VM, "IsDetailsOpen") is True,
-            timeout=10.0,
-            desc=f"Detail panel open for {node_name}",
+            timeout=10.0, desc=f"Detail panel open for {node_name}",
         )
         self.assertEqual((self.bridge.vm_get(_GRAPH_VM, "DetailNode") or {}).get("Name"), node_name)
         self.assertIn(node_name, self.bridge.vm_get(_GRAPH_VM, "DetailsText"))
@@ -62,14 +49,10 @@ class TestDependencyGraphF8(SharedClientTestCase):
             {"frame.sldasm", "arm.sldasm", "bolt.sldprt", "plate.sldprt"},
         )
         edges = {(ed.get("Parent"), ed.get("Child")) for ed in graph.get("Edges", [])}
-        self.assertTrue(
-            {
-                (frame_id, e["arm.sldasm"]),
-                (frame_id, e["bolt.sldprt"]),
-                (e["arm.sldasm"], e["bolt.sldprt"]),
-                (e["arm.sldasm"], e["plate.sldprt"]),
-            }.issubset(edges)
-        )
+        self.assertTrue({
+            (frame_id, e["arm.sldasm"]), (frame_id, e["bolt.sldprt"]),
+            (e["arm.sldasm"], e["bolt.sldprt"]), (e["arm.sldasm"], e["plate.sldprt"]),
+        }.issubset(edges))
 
     @tier(1)
     @feature("F8")
@@ -95,46 +78,41 @@ class TestDependencyGraphF8(SharedClientTestCase):
         self.bridge.call("file_manager.action", {"action": "ShowSelectedInGraph"}, timeout=20.0)
         wait_until(
             lambda: self.bridge.call("nav.current").get("page") == "DependencyGraphView",
-            timeout=10.0,
-            desc="Navigated to DependencyGraphView",
+            timeout=10.0, desc="Navigated to DependencyGraphView",
         )
-        wait_graph_idle(self.bridge, timeout=20.0)
+        self.wait_graph_idle(timeout=20.0)
         shown = wait_until(
             lambda: (lambda g: g if len((g or {}).get("Nodes") or []) >= 4 else None)(
                 self.bridge.vm_get(_GRAPH_VM, "ShownGraph")
             ),
-            timeout=15.0,
-            desc="ShownGraph populated for frame.sldasm",
+            timeout=15.0, desc="ShownGraph populated for frame.sldasm",
         )
-        shown_names = {n.get("Name") for n in shown.get("Nodes", [])}
-        self.assertTrue({"frame.sldasm", "arm.sldasm"}.issubset(shown_names))
+        self.assertTrue({"frame.sldasm", "arm.sldasm"}.issubset({n.get("Name") for n in shown.get("Nodes", [])}))
         self.assertGreaterEqual(self.bridge.vm_get(_GRAPH_VM, "Entries").get("total", 0), 5)
 
         self._assert_graph_selection_and_details(shown, self.ctx.vault.sample_entries["frame.sldasm"], "frame.sldasm")
         self.bridge.vm_call(_GRAPH_VM, "SetSelectedDetailTab", ["Dependents", True])
         wait_until(
             lambda: (self.bridge.vm_get(_GRAPH_VM, "ChildRows") or {}).get("total", 0) >= 2,
-            timeout=10.0,
-            desc="DependencyGraphViewModel ChildRows populated for frame.sldasm",
+            timeout=10.0, desc="DependencyGraphViewModel ChildRows populated for frame.sldasm",
         )
 
     @tier(1)
     @feature("F8")
     def test_dependency_graph_atomic_theme_and_form_update_n01(self) -> None:
         arm_id = self.ctx.vault.sample_entries["arm.sldasm"]
-        open_graph_with_root(self.bridge, arm_id, direction="Both")
+        self.open_graph(arm_id, direction="Both")
         self.assertEqual(len(self.bridge.vm_get(_GRAPH_VM, "ShownGraph").get("Nodes", [])), 5)
 
-        # Switch theme palette & form in Settings, then return to DependencyGraph (N-01)
-        select_theme_preset(self.bridge, "navy", "fancy")
-        open_graph_with_root(self.bridge, arm_id, direction="Both")
+        self.select_theme("navy", "fancy")
+        self.open_graph(arm_id, direction="Both")
         after_shown = self.bridge.vm_get(_GRAPH_VM, "ShownGraph")
         self.assertEqual(len(after_shown.get("Nodes", [])), 5)
         self._assert_graph_selection_and_details(after_shown, arm_id, "arm.sldasm")
 
         shot_path = self.client_proc.isolated_home / "screenshots" / "graph_n01.png"
         shot = self.bridge.call("ui.screenshot", {"save_path": str(shot_path), "include_data": True})
-        assert_png_screenshot(self, shot, shot_path)
+        self.assert_png_screenshot(shot, shot_path)
 
     @tier(1)
     @feature("F8")
@@ -142,12 +120,12 @@ class TestDependencyGraphF8(SharedClientTestCase):
         frame_id = self.ctx.vault.sample_entries["frame.sldasm"]
 
         def _workload() -> dict:
-            open_graph_with_root(self.bridge, frame_id, direction="Children")
+            self.open_graph(frame_id, direction="Children")
             self.bridge.vm_set(_GRAPH_VM, "Direction", "Both")
-            wait_graph_idle(self.bridge, timeout=20.0)
+            self.wait_graph_idle(timeout=20.0)
             return self.bridge.vm_get(_GRAPH_VM, "ShownGraph")
 
-        shown, _ = run_responsive(self, self.bridge, _workload, desc="DependencyGraph load", check_errors=True)
+        shown, _ = self.run_responsive(_workload, desc="DependencyGraph load", check_errors=True)
         self.assertGreaterEqual(len(shown.get("Nodes", [])), 5)
 
     @tier(2)
@@ -170,22 +148,17 @@ class TestDependencyGraphF8(SharedClientTestCase):
     @feature("F8")
     def test_graph_load_invalid_direction_and_empty_ids_rejected(self) -> None:
         frame_id = self.ctx.vault.sample_entries["frame.sldasm"]
-        assert_commands_error(
-            self,
-            self.bridge,
-            (
-                ("graph.load", {"entry_ids": [], "direction": "Children"}),
-                ("graph.load", {"entry_ids": [frame_id], "direction": "Sideways"}),
-            ),
-            "invalid_arguments",
-        )
+        self.assert_cmds_error((
+            ("graph.load", {"entry_ids": [], "direction": "Children"}),
+            ("graph.load", {"entry_ids": [frame_id], "direction": "Sideways"}),
+        ), "invalid_arguments")
 
     @tier(2)
     @feature("F8")
     def test_graph_show_paths_to_and_full_graph_reset(self) -> None:
         frame_id = self.ctx.vault.sample_entries["frame.sldasm"]
         plate_id = self.ctx.vault.sample_entries["plate.sldprt"]
-        open_graph_with_root(self.bridge, frame_id, direction="Children")
+        self.open_graph(frame_id, direction="Children")
 
         self.bridge.vm_call(_GRAPH_VM, "ShowPathsTo", [[plate_id]])
         wait_until(lambda: self.bridge.vm_get(_GRAPH_VM, "IsPathFocused") is True, timeout=10.0, desc="IsPathFocused")
@@ -201,15 +174,14 @@ class TestDependencyGraphF8(SharedClientTestCase):
     @feature("F8")
     def test_graph_theme_switch_does_not_leak_handlers_on_leave(self) -> None:
         arm_id = self.ctx.vault.sample_entries["arm.sldasm"]
-        open_graph_with_root(self.bridge, arm_id, direction="Children")
-
+        self.open_graph(arm_id, direction="Children")
         for palette_idx in (1, 2, 3, 1):
-            nav_wait_vm(self.bridge, "Settings", "ThemeEditorViewModel")
+            self.nav_wait_vm("Settings", "ThemeEditorViewModel")
             self.bridge.vm_set("ThemeEditorViewModel", "SelectedPaletteIndex", palette_idx)
             self.bridge.call("nav.go", {"page": "DependencyGraph"})
 
-        open_graph_with_root(self.bridge, arm_id, direction="Both")
-        joined = read_log_tail(self.bridge, lines=100)
+        self.open_graph(arm_id, direction="Both")
+        joined = self.read_log_tail(lines=100)
         self.assertNotIn("ObjectDisposedException", joined)
         self.assertNotIn("Unhandled", joined)
 
@@ -241,8 +213,6 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        # Seed the 150-entry folder BEFORE SharedClientTestCase starts/logs in
-        # so the folder tree includes it cleanly on initial load.
         ctx = get_e2e_context()
         cls.bulk_dir_id, cls.bulk_dir_name, cls.bulk_dir_path = create_isolated_server_folder(
             ctx.admin, ctx.vault.projects_dir_id, "f9_bulk_150"
@@ -269,9 +239,7 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
     @tier(1)
     @feature("F9")
     def test_file_manager_large_folder_async_load_non_blocking(self) -> None:
-        opened, _ = run_responsive(
-            self, self.bridge, self._open_bulk, desc="opening 150-entry folder", check_errors=True
-        )
+        opened, _ = self.run_responsive(self._open_bulk, desc="opening 150-entry folder", check_errors=True)
         self.assertIs(opened.get("loaded"), True)
         self.assertEqual(opened.get("entryCount"), 150)
 
@@ -286,7 +254,7 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
             self.bridge.vm_call(_FM_VM, "SortEntriesAsync", ["Name", False], timeout=20.0)
             return st_desc, self.bridge.call("file_manager.state", {"rows": 10})
 
-        (st_desc, st_asc), _ = run_responsive(self, self.bridge, _sort_twice, desc="SortEntriesAsync")
+        (st_desc, st_asc), _ = self.run_responsive(_sort_twice, desc="SortEntriesAsync")
         desc_names = [e["name"] for e in st_desc["entries"]]
         asc_names = [e["name"] for e in st_asc["entries"]]
         self.assertEqual(desc_names, sorted(desc_names, reverse=True))
@@ -306,12 +274,10 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
             self.bridge.vm_set(_FM_VM, "IsGroupingEnabled", False)
             return sel1, self.bridge.call("file_manager.state", {"rows": 5})
 
-        (sel1, st2), _ = run_responsive(self, self.bridge, _group_and_select, desc="grouped batch select")
+        (sel1, st2), _ = self.run_responsive(_group_and_select, desc="grouped batch select")
         self.assertEqual(len(sel1.get("selected", [])), 10)
         self.assertEqual(sel1.get("missing"), [])
         self.assertIs(st2.get("IsGroupingEnabled"), False)
-
-        # Verify File Manager column setup in flat mode (OdooEntryList + settings.json ColumnSettings)
         self.assertTrue(self.bridge.call("ui.find", {"name": "OdooEntryList"}), "Expected OdooEntryList visible")
 
         def _col_cfg(raw: dict) -> dict | None:
@@ -320,7 +286,7 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
                 return col
             return None
 
-        col_cfg = wait_settings_json(self.client_proc, _col_cfg, desc="ColumnSettings persisted to settings.json")
+        col_cfg = self.wait_settings(_col_cfg, desc="ColumnSettings persisted to settings.json")
         cols = col_cfg.get("Columns") or {}
         for expected_col in ("Name", "Type", "Size", "Status", "Checkout", "LocalDate", "RemoteDate", "FullName"):
             self.assertIn(expected_col, cols, f"Missing column {expected_col} in ColumnSettings")
@@ -332,10 +298,8 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
     @feature("F9")
     def test_file_manager_tree_filter_and_refresh_async(self) -> None:
         self.bridge.call("file_manager.open_folder", {"path": "Projects/Parts", "timeout_ms": 30000}, timeout=35.0)
-
-        # 1. Exercise ShowInactive entry filtering (obsolete.txt is logically deleted)
         self.bridge.vm_set(_FM_VM, "ShowInactive", False)
-        active_count = wait_file_manager_idle(self.bridge, timeout=20.0)["entryCount"]
+        active_count = self.wait_fm_idle(timeout=20.0)["entryCount"]
         active_names = {e["name"] for e in self.bridge.call("file_manager.state", {"rows": 50}).get("entries", [])}
         self.assertNotIn("obsolete.txt", active_names)
 
@@ -350,11 +314,9 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
         self.bridge.vm_set(_FM_VM, "ShowInactive", True)
         st_inactive = _wait_entry_count(lambda n: n > active_count, "ShowInactive=True shows deleted entry")
         self.assertIn("obsolete.txt", {e["name"] for e in st_inactive.get("entries", [])})
-
         self.bridge.vm_set(_FM_VM, "ShowInactive", False)
         _wait_entry_count(lambda n: n == active_count, "ShowInactive=False restores active entry count")
 
-        # 2. Exercise FolderFilterBox tree filtering & clear restore
         def _tree_summary() -> str:
             hits = self.bridge.call("ui.find", {"name": "TreeSummaryText"})
             return (hits[0].get("value") or "") if hits else ""
@@ -366,8 +328,7 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
         self.bridge.call("ui.act", {"name": "FolderFilterBox", "action": "set_text", "value": "Assembly"})
         filtered_summary = wait_until(
             lambda: (lambda s: s if 'matching "Assembly"' in s else None)(_tree_summary()),
-            timeout=10.0,
-            desc="TreeSummaryText filtered to Assembly",
+            timeout=10.0, desc="TreeSummaryText filtered to Assembly",
         )
         shown_n, total_n = [int(x.strip()) for x in filtered_summary.split("folders")[0].split("/")]
         self.assertGreater(shown_n, 0)
@@ -380,12 +341,11 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
             self.bridge.call("ui.act", {"name": "FolderFilterBox", "action": "set_text", "value": query})
             wait_until(lambda p=pred: p(_tree_summary()), timeout=10.0, desc=desc)
 
-        # 3. Async file_manager.refresh responsiveness check
         def _refresh() -> dict:
             self.assertIs(self.bridge.call("file_manager.refresh").get("refreshing"), True)
-            return wait_file_manager_idle(self.bridge, timeout=30.0)
+            return self.wait_fm_idle(timeout=30.0)
 
-        st, _ = run_responsive(self, self.bridge, _refresh, desc="file_manager.refresh")
+        st, _ = self.run_responsive(_refresh, desc="file_manager.refresh")
         self.assertIs(st.get("IsTreeLoaded"), True)
         self.assertIs(st.get("IsListLoaded"), True)
 
@@ -394,27 +354,19 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
     def test_ui_screenshot_off_ui_thread_png_encoding(self) -> None:
         self.bridge.call("file_manager.open_folder", {"path": "Projects/Parts", "timeout_ms": 30000}, timeout=35.0)
         out_png = self.client_proc.isolated_home / "screenshots" / "fm_test.png"
-
-        shot, _ = run_responsive(
-            self,
-            self.bridge,
+        shot, _ = self.run_responsive(
             lambda: self.bridge.call("ui.screenshot", {"save_path": str(out_png), "include_data": True}, timeout=20.0),
             desc="ui.screenshot",
         )
-        assert_png_screenshot(self, shot, out_png, check_mime=True, verify_b64_exact=True)
+        self.assert_png_screenshot(shot, out_png, check_mime=True, verify_b64_exact=True)
 
     @tier(2)
     @feature("F9")
     def test_file_manager_open_nonexistent_folder_or_file_returns_not_found(self) -> None:
-        assert_commands_error(
-            self,
-            self.bridge,
-            (
-                ("file_manager.open_folder", {"path": "No/Such/Folder/Here"}),
-                ("file_manager.open_folder", {"path": "Projects/Parts", "file_name": "no_such_file_999.txt"}),
-            ),
-            "not_found",
-        )
+        self.assert_cmds_error((
+            ("file_manager.open_folder", {"path": "No/Such/Folder/Here"}),
+            ("file_manager.open_folder", {"path": "Projects/Parts", "file_name": "no_such_file_999.txt"}),
+        ), "not_found")
 
     @tier(2)
     @feature("F9")
@@ -437,7 +389,7 @@ class TestFileManagerAsyncF9(SharedClientTestCase):
     @tier(2)
     @feature("F9")
     def test_file_manager_screenshot_invalid_window_id_returns_not_found(self) -> None:
-        assert_command_error(self, lambda: self.bridge.call("ui.screenshot", {"window_id": 999999}), "not_found")
+        self.assert_cmd_error(lambda: self.bridge.call("ui.screenshot", {"window_id": 999999}), "not_found")
 
     @tier(2)
     @feature("F9")

@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
-
 FORBIDDEN_CONTAINER_SUBSTRINGS = ("hackpdm-dev", "hackpdm-smoke", "hub-postgres", "algotrader")
 FORBIDDEN_MANAGED_PORTS = frozenset({8069, 5432})
 DEFAULT_ODOO_PORT = 28069
@@ -42,9 +41,7 @@ def detect_repo_root() -> Path:
 def _parse_bool(value: str | bool | None, default: bool = False) -> bool:
     if value is None:
         return default
-    if isinstance(value, bool):
-        return value
-    return value.strip().lower() in {"1", "true", "yes", "on"}
+    return value if isinstance(value, bool) else value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _optional_path(raw: str | Path | None) -> Path | None:
@@ -93,9 +90,7 @@ class E2EConfig:
     def resolved_client_bin(self) -> Path:
         if self.client_bin is not None:
             return self.client_bin
-        return (
-            self.repo_root / "Src" / "HackPDM" / "bin" / "x64" / "Debug" / "net10.0-desktop" / "HackPDM.dll"
-        )
+        return self.repo_root / "Src" / "HackPDM" / "bin" / "x64" / "Debug" / "net10.0-desktop" / "HackPDM.dll"
 
     @property
     def client_csproj(self) -> Path:
@@ -112,7 +107,6 @@ class E2EConfig:
         for bad in FORBIDDEN_CONTAINER_SUBSTRINGS:
             if bad in lowered:
                 raise ValueError(f"Unsafe container_prefix {prefix!r}: forbidden substring {bad!r}.")
-
         if self.external_odoo:
             return
         if self.odoo_port in FORBIDDEN_MANAGED_PORTS:
@@ -122,20 +116,14 @@ class E2EConfig:
             )
         parsed = urlparse(self.odoo_url)
         if parsed.port in FORBIDDEN_MANAGED_PORTS:
-            raise ValueError(
-                f"Refusing managed Docker Odoo URL {self.odoo_url!r} using forbidden port {parsed.port}."
-            )
+            raise ValueError(f"Refusing managed Docker Odoo URL {self.odoo_url!r} using forbidden port {parsed.port}.")
         if parsed.hostname not in (None, "127.0.0.1", "localhost"):
             raise ValueError(
                 f"Managed Docker Odoo URL must bind to loopback (127.0.0.1/localhost), got {parsed.hostname!r}."
             )
 
     @classmethod
-    def from_env_and_args(
-        cls,
-        args: Any | None = None,
-        env: Mapping[str, str] | None = None,
-    ) -> "E2EConfig":
+    def from_env_and_args(cls, args: Any | None = None, env: Mapping[str, str] | None = None) -> "E2EConfig":
         """Build an E2EConfig from defaults -> HACKPDM_E2E_* env vars -> CLI args."""
         environ = os.environ if env is None else env
         odoo_port = int(environ.get("HACKPDM_E2E_ODOO_PORT", str(DEFAULT_ODOO_PORT)))
@@ -149,20 +137,16 @@ class E2EConfig:
             "artifacts_dir": _optional_path(environ.get("HACKPDM_E2E_ARTIFACTS_DIR")),
             "client_bin": _optional_path(environ.get("HACKPDM_E2E_CLIENT_BIN")),
             "display": environ.get("DISPLAY"),
+            **{attr: environ.get(env_key, default) for attr, env_key, default in _ENV_STR_DEFAULTS},
+            **{attr: _parse_bool(environ.get(env_key), False) for attr, env_key in _ENV_BOOL_FIELDS},
         }
-        for attr, env_key, default in _ENV_STR_DEFAULTS:
-            cfg[attr] = environ.get(env_key, default)
-        for attr, env_key in _ENV_BOOL_FIELDS:
-            cfg[attr] = _parse_bool(environ.get(env_key), False)
-
         if args is not None:
             arg_url = getattr(args, "odoo_url", None)
             if arg_url:
                 cfg["odoo_url"] = arg_url
                 cfg["external_odoo"] = True
-                parsed = urlparse(arg_url)
-                if parsed.port is not None:
-                    cfg["odoo_port"] = parsed.port
+                if (parsed_port := urlparse(arg_url).port) is not None:
+                    cfg["odoo_port"] = parsed_port
             if getattr(args, "odoo_port", None) is not None:
                 cfg["odoo_port"] = int(args.odoo_port)
                 if not arg_url and not env_odoo_url:
