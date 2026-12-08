@@ -159,8 +159,6 @@ public static class MaterialRoles
 	/// breadcrumbs and any page not yet restyled still draw with these.
 	/// </summary>
 	/// <param name="scheme">Role → color; every role in <see cref="Names"/> must be present.</param>
-	internal static uint WithAlpha( uint color, byte alpha ) => ( (uint)alpha << 24 ) | ( color & 0x00FFFFFF );
-
 	public static FrozenDictionary<string, uint> FluentBrushes( IReadOnlyDictionary<string, uint> scheme )
 	{
 		uint R( string role ) => scheme[ role ];
@@ -198,4 +196,6 @@ public static class MaterialRoles
 			[ "SystemControlHighlightListAccentMediumBrush" ] = R( SecondaryContainer ),
 		}.ToFrozenDictionary( StringComparer.Ordinal );
 	}
+
+	internal static uint WithAlpha( uint color, byte alpha ) => ( (uint)alpha << 24 ) | ( color & 0x00FFFFFF );
 }
