@@ -40,25 +40,19 @@ public sealed class OpContext(
 	public OperationPauseController? Pause { get; internal set; } = pause;
 	public CancellationToken Token { get; internal set; } = token;
 
-	public void Log( StatusMessage status, string message )
-		=> ( log ?? Reporter.Log ).Invoke( status, message );
-
-	public ValueTask WaitIfPausedAsync()
-		=> OperationPauseController.WaitIfPausedAsync( Pause, Token );
-
-	public OperationPauseController.WorkScope EnterWorkScope()
-		=> OperationPauseController.EnterScope( Pause );
+	public void Log( StatusMessage status, string message ) => ( log ?? Reporter.Log ).Invoke( status, message );
+	public ValueTask WaitIfPausedAsync() => OperationPauseController.WaitIfPausedAsync( Pause, Token );
+	public OperationPauseController.WorkScope EnterWorkScope() => OperationPauseController.EnterScope( Pause );
+	internal Task<T> RunScopedAsync<T>( Func<Task<T>> work ) => OperationPauseController.RunScopedAsync( Pause, work, Token );
+	internal Task RunScopedAsync( Func<Task> work ) => OperationPauseController.RunScopedAsync( Pause, work, Token );
 }
 
 /// <summary>Centralizes operation locking, pause/resume wiring, cancellation linking, watcher suspension, and rollback.</summary>
 public static class OpRunner
 {
 	public static async Task<OpRunResult<TRes>> RunAsync<TReq, TPlan, TOutcome, TRes>(
-		IOp<TReq, TPlan, TOutcome, TRes> op,
-		TReq request,
-		OpContext context,
-		OpRunOptions? options = null,
-		CancellationToken externalToken = default )
+		IOp<TReq, TPlan, TOutcome, TRes> op, TReq request, OpContext context,
+		OpRunOptions? options = null, CancellationToken externalToken = default )
 	{
 		ArgumentNullException.ThrowIfNull( op );
 		ArgumentNullException.ThrowIfNull( context );
@@ -66,13 +60,12 @@ public static class OpRunner
 		externalToken.ThrowIfCancellationRequested();
 
 		using IDisposable? operationLease = options.OperationName is { Length: > 0 } opName
-			? context.OperationLock.AcquireOrThrow( opName )
-			: null;
-
+			? context.OperationLock.AcquireOrThrow( opName ) : null;
 		CancellationTokenSource cancellation = context.Reporter.BeginOperation( options.CanPause );
 		using CancellationTokenRegistration extReg = externalToken.CanBeCanceled
 			? externalToken.Register( static s => ( (CancellationTokenSource)s! ).Cancel(), cancellation )
 			: default;
+
 		OperationPauseController? pause = options.CanPause ? context.Reporter.PauseController : context.Pause;
 		context.Pause = pause;
 		context.Token = cancellation.Token;
@@ -139,29 +132,13 @@ public static class OpRunner
 		}
 	}
 
-	internal static async Task<bool> RunActionAsync(
-		Func<OpContext, Task> body,
-		OpContext context,
-		OpRunOptions? options = null,
-		CancellationToken externalToken = default )
-		=> ( await RunAsync( ActionOp.Instance, body, context, options, externalToken ).ConfigureAwait( false ) ).Completed;
-
-	internal static async Task<TRes> RunDirectAsync<TReq, TPlan, TOutcome, TRes>(
-		IOp<TReq, TPlan, TOutcome, TRes> op,
-		TReq request,
-		Action<StatusMessage, string>? log = null,
-		CancellationToken token = default )
-	{
-		OpContext context = new( NullOperationReporter.Instance, log, token: token );
-		TPlan plan = await op.PrepAsync( request, context ).ConfigureAwait( false );
-		TOutcome outcome = await op.ExecuteAsync( plan, context ).ConfigureAwait( false );
-		return await op.FinishAsync( outcome, context ).ConfigureAwait( false );
-	}
+	internal static Task<OpRunResult<TRes>> RunFuncAsync<TRes>(
+		Func<OpContext, Task<TRes>> body, OpContext context,
+		OpRunOptions? options = null, CancellationToken externalToken = default )
+		=> RunAsync( FuncOp<TRes>.Instance, body, context, options, externalToken );
 
 	private static async Task SafeRollbackAsync<TReq, TPlan, TOutcome, TRes>(
-		IOp<TReq, TPlan, TOutcome, TRes> op,
-		TPlan plan,
-		OpContext context )
+		IOp<TReq, TPlan, TOutcome, TRes> op, TPlan plan, OpContext context )
 	{
 		try
 		{
@@ -173,31 +150,12 @@ public static class OpRunner
 		}
 	}
 
-	private sealed class ActionOp : IOp<Func<OpContext, Task>, Func<OpContext, Task>, bool, bool>
+	private sealed class FuncOp<TRes> : IOp<Func<OpContext, Task<TRes>>, Func<OpContext, Task<TRes>>, TRes, TRes>
 	{
-		public static readonly ActionOp Instance = new();
-		public ValueTask<Func<OpContext, Task>> PrepAsync( Func<OpContext, Task> request, OpContext context ) => ValueTask.FromResult( request );
-		public async Task<bool> ExecuteAsync( Func<OpContext, Task> plan, OpContext context )
-		{
-			await plan( context ).ConfigureAwait( false );
-			return true;
-		}
-		public ValueTask<bool> FinishAsync( bool outcome, OpContext context ) => ValueTask.FromResult( outcome );
+		public static readonly FuncOp<TRes> Instance = new();
+		public ValueTask<Func<OpContext, Task<TRes>>> PrepAsync( Func<OpContext, Task<TRes>> request, OpContext context )
+			=> ValueTask.FromResult( request );
+		public Task<TRes> ExecuteAsync( Func<OpContext, Task<TRes>> plan, OpContext context ) => plan( context );
+		public ValueTask<TRes> FinishAsync( TRes outcome, OpContext context ) => ValueTask.FromResult( outcome );
 	}
-}
-
-internal sealed class NullOperationReporter : IOperationReporter
-{
-	public static readonly NullOperationReporter Instance = new();
-	public void Log( StatusMessage status, string message ) { }
-	public void ShowWindow() { }
-	public CancellationTokenSource BeginOperation() => new();
-	public void Cancel() { }
-	public void SetTotal( int total ) { }
-	public void Advance( int processed, int skipped = 0 ) { }
-	public void SetProcessed( int processed ) { }
-	public void AddDownloadedBytes( long bytes ) { }
-	public void AddUploadedBytes( long bytes ) { }
-	public void Complete() { }
-	public Task NotifyAsync( string message, string caption = "Status" ) => Task.CompletedTask;
 }

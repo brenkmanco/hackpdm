@@ -9,10 +9,7 @@ public enum OperationPauseState
 	Paused = 3,
 }
 
-/// <summary>
-/// Lock-free hot-path pause gate that lets concurrent workers finish their current atomic step
-/// before entering <see cref="OperationPauseState.Paused"/> and waiting for <see cref="Resume"/>.
-/// </summary>
+/// <summary>Lock-free hot-path pause gate letting workers finish atomic steps before pausing.</summary>
 public sealed class OperationPauseController
 {
 	private readonly Lock _gate = new();
@@ -36,13 +33,32 @@ public sealed class OperationPauseController
 	{
 		if( controller is null )
 			return default;
-		controller.IncrementWorkUnits();
+		lock( controller._gate )
+			controller._activeWorkUnits++;
 		return new WorkScope( controller );
 	}
 
 	/// <summary>Waits while <paramref name="controller"/> is paused; a null controller completes at once without checking <paramref name="token"/>.</summary>
 	public static ValueTask WaitIfPausedAsync( OperationPauseController? controller, CancellationToken token )
 		=> controller?.WaitIfPausedAsync( token ) ?? ValueTask.CompletedTask;
+
+	internal static async Task<T> RunScopedAsync<T>(
+		OperationPauseController? controller, Func<Task<T>> work, CancellationToken token )
+	{
+		await WaitIfPausedAsync( controller, token ).ConfigureAwait( false );
+		token.ThrowIfCancellationRequested();
+		using WorkScope _ = EnterScope( controller );
+		return await work().ConfigureAwait( false );
+	}
+
+	internal static async Task RunScopedAsync(
+		OperationPauseController? controller, Func<Task> work, CancellationToken token )
+	{
+		await WaitIfPausedAsync( controller, token ).ConfigureAwait( false );
+		token.ThrowIfCancellationRequested();
+		using WorkScope _ = EnterScope( controller );
+		await work().ConfigureAwait( false );
+	}
 
 	public ValueTask WaitIfPausedAsync( CancellationToken token = default )
 	{
@@ -64,63 +80,50 @@ public sealed class OperationPauseController
 				return;
 			Volatile.Write( ref _pauseFlag, 1 );
 			_resumeTcs ??= new TaskCompletionSource( TaskCreationOptions.RunContinuationsAsynchronously );
-			next = _activeWorkUnits > 0 ? OperationPauseState.Pausing : OperationPauseState.Paused;
-			_state = next;
+			_state = next = _activeWorkUnits > 0 ? OperationPauseState.Pausing : OperationPauseState.Paused;
 			handler = StateChanged;
 		}
 		handler?.Invoke( next );
 	}
 
-	public void Resume()
-	{
-		Action<OperationPauseState>? handler;
-		TaskCompletionSource? tcs;
-		lock( _gate )
-		{
-			if( _pauseFlag == 0 || _state == OperationPauseState.None )
-				return;
-			Volatile.Write( ref _pauseFlag, 0 );
-			_state = OperationPauseState.Running;
-			tcs = _resumeTcs;
-			_resumeTcs = null;
-			handler = StateChanged;
-		}
-		tcs?.TrySetResult();
-		handler?.Invoke( OperationPauseState.Running );
-	}
+	public void Resume() => ReleasePause( OperationPauseState.Running, requirePaused: true );
+
+	public void ResetForCompletion() => ReleasePause( OperationPauseState.None, requirePaused: false );
 
 	public void TogglePause()
 	{
-		bool pause;
+		bool shouldPause;
 		lock( _gate )
 		{
 			if( _state == OperationPauseState.None )
 				return;
-			pause = _pauseFlag == 0;
+			shouldPause = _pauseFlag == 0;
 		}
-		if( pause )
+		if( shouldPause )
 			RequestPause();
 		else
 			Resume();
 	}
 
-	public void ResetForCompletion()
+	private void ReleasePause( OperationPauseState targetState, bool requirePaused )
 	{
 		Action<OperationPauseState>? handler = null;
 		TaskCompletionSource? tcs;
 		lock( _gate )
 		{
+			if( requirePaused && ( _pauseFlag == 0 || _state == OperationPauseState.None ) )
+				return;
 			Volatile.Write( ref _pauseFlag, 0 );
-			if( _state != OperationPauseState.None )
+			if( _state != targetState )
 			{
-				_state = OperationPauseState.None;
+				_state = targetState;
 				handler = StateChanged;
 			}
 			tcs = _resumeTcs;
 			_resumeTcs = null;
 		}
 		tcs?.TrySetResult();
-		handler?.Invoke( OperationPauseState.None );
+		handler?.Invoke( targetState );
 	}
 
 	private async ValueTask WaitSlowAsync( CancellationToken token )
@@ -140,40 +143,26 @@ public sealed class OperationPauseController
 		}
 	}
 
-	private void IncrementWorkUnits()
-	{
-		lock( _gate )
-			_activeWorkUnits++;
-	}
-
 	private void DecrementWorkUnits()
 	{
 		Action<OperationPauseState>? handler = null;
-		OperationPauseState next = default;
 		lock( _gate )
 		{
 			if( _activeWorkUnits > 0 )
 				_activeWorkUnits--;
 			if( _activeWorkUnits == 0 && _pauseFlag != 0 && _state == OperationPauseState.Pausing )
 			{
-				next = OperationPauseState.Paused;
-				_state = next;
+				_state = OperationPauseState.Paused;
 				handler = StateChanged;
 			}
 		}
-		handler?.Invoke( next );
+		handler?.Invoke( OperationPauseState.Paused );
 	}
 
 	public struct WorkScope : IDisposable
 	{
 		private OperationPauseController? _owner;
-
 		internal WorkScope( OperationPauseController owner ) => _owner = owner;
-
-		public void Dispose()
-		{
-			OperationPauseController? owner = Interlocked.Exchange( ref _owner, null );
-			owner?.DecrementWorkUnits();
-		}
+		public void Dispose() => Interlocked.Exchange( ref _owner, null )?.DecrementWorkUnits();
 	}
 }

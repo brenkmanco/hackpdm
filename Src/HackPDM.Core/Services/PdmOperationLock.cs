@@ -2,27 +2,15 @@ using HackPDM.Core.Configuration;
 
 namespace HackPDM.Core.Services;
 
-/// <summary>
-/// Thrown when a state-changing or file-opening PDM action is attempted while another PDM workflow
-/// (Get Latest, Commit, Checkout, Undo Checkout, Delete, etc.) is actively in progress.
-/// </summary>
-public sealed class PdmOperationInProgressException : InvalidOperationException
+/// <summary>Thrown when a state-changing or file-opening PDM action is attempted while another PDM workflow is active.</summary>
+public sealed class PdmOperationInProgressException( string? activeOperation, string? attemptedOperation = null )
+	: InvalidOperationException( PdmOperationLock.FormatMessage( activeOperation, attemptedOperation ) )
 {
-	public string? ActiveOperation { get; }
-	public string? AttemptedOperation { get; }
-
-	public PdmOperationInProgressException( string? activeOperation, string? attemptedOperation = null )
-		: base( PdmOperationLock.FormatMessage( activeOperation, attemptedOperation ) )
-	{
-		ActiveOperation = activeOperation;
-		AttemptedOperation = attemptedOperation;
-	}
+	public string? ActiveOperation { get; } = activeOperation;
+	public string? AttemptedOperation { get; } = attemptedOperation;
 }
 
-/// <summary>
-/// Exclusive, async-flow-reentrant lock guarding state-changing PDM operations so concurrent
-/// mutations, file opens, and remote previews cannot race against an in-progress workflow.
-/// </summary>
+/// <summary>Exclusive, async-flow-reentrant lock guarding state-changing PDM operations.</summary>
 public interface IPdmOperationLock
 {
 	event Action? StateChanged;
@@ -81,8 +69,7 @@ public sealed class PdmOperationLock : IPdmOperationLock
 		}
 	}
 
-	public IDisposable? TryAcquire( string operationName )
-		=> TryAcquireCore( operationName, out _ );
+	public IDisposable? TryAcquire( string operationName ) => TryAcquireCore( operationName, out _ );
 
 	public IDisposable AcquireOrThrow( string operationName )
 		=> TryAcquireCore( operationName, out string? active )
@@ -107,9 +94,9 @@ public sealed class PdmOperationLock : IPdmOperationLock
 	public static string FormatMessage( string? activeOperation, string? attemptedOperation = null )
 	{
 		string active = string.IsNullOrWhiteSpace( activeOperation ) ? "Another PDM operation" : activeOperation.Trim();
-		if( string.IsNullOrWhiteSpace( attemptedOperation ) )
-			return $"{active} is already in progress. Wait for it to finish or cancel it in the Status window.";
-		return $"Cannot start {attemptedOperation.Trim()} while {active} is in progress. Wait for it to finish or cancel it in the Status window.";
+		return string.IsNullOrWhiteSpace( attemptedOperation )
+			? $"{active} is already in progress. Wait for it to finish or cancel it in the Status window."
+			: $"Cannot start {attemptedOperation.Trim()} while {active} is in progress. Wait for it to finish or cancel it in the Status window.";
 	}
 
 	private IDisposable? TryAcquireCore( string operationName, out string? activeOperation )
@@ -124,26 +111,23 @@ public sealed class PdmOperationLock : IPdmOperationLock
 		{
 			if( _activeOwner is null )
 			{
-				token = new OwnerToken( normalized );
-				_activeOwner = token;
+				token = _activeOwner = new OwnerToken( normalized );
 				_depth = 1;
 				restoreOwner = null;
 				acquiredNew = true;
-				activeOperation = normalized;
 			}
 			else if( ReferenceEquals( _activeOwner, local ) )
 			{
-				token = _activeOwner;
+				token = restoreOwner = _activeOwner;
 				_depth++;
-				restoreOwner = token;
 				acquiredNew = false;
-				activeOperation = token.Operation;
 			}
 			else
 			{
 				activeOperation = _activeOwner.Operation;
 				return null;
 			}
+			activeOperation = token.Operation;
 		}
 
 		if( acquiredNew )
@@ -151,7 +135,7 @@ public sealed class PdmOperationLock : IPdmOperationLock
 
 		// Assign AsyncLocal after firing StateChanged so event subscribers cannot inherit lock ownership.
 		_currentOwner.Value = token;
-		return new Lease( this, token, restoreOwner );
+		return new DisposeAction( () => Release( token, restoreOwner ) );
 	}
 
 	private void Release( OwnerToken token, OwnerToken? restoreOwner )
@@ -162,15 +146,11 @@ public sealed class PdmOperationLock : IPdmOperationLock
 		bool released = false;
 		lock( _gate )
 		{
-			if( ReferenceEquals( _activeOwner, token ) )
+			if( ReferenceEquals( _activeOwner, token ) && --_depth <= 0 )
 			{
-				_depth--;
-				if( _depth <= 0 )
-				{
-					_depth = 0;
-					_activeOwner = null;
-					released = true;
-				}
+				_depth = 0;
+				_activeOwner = null;
+				released = true;
 			}
 		}
 
@@ -180,8 +160,7 @@ public sealed class PdmOperationLock : IPdmOperationLock
 
 	private void RaiseStateChanged()
 	{
-		Action? handlers = StateChanged;
-		if( handlers is null )
+		if( StateChanged is not { } handlers )
 			return;
 		foreach( Delegate d in handlers.GetInvocationList() )
 		{
@@ -196,26 +175,14 @@ public sealed class PdmOperationLock : IPdmOperationLock
 		}
 	}
 
-	private sealed class Lease( PdmOperationLock owner, OwnerToken token, OwnerToken? restoreOwner ) : IDisposable
-	{
-		private int _disposed;
-
-		public void Dispose()
-		{
-			if( Interlocked.Exchange( ref _disposed, 1 ) != 0 )
-				return;
-			owner.Release( token, restoreOwner );
-		}
-	}
-
 	private sealed class NoOpOperationLock : IPdmOperationLock
 	{
 		public event Action? StateChanged { add { } remove { } }
 		public bool IsLocked => false;
 		public string? ActiveOperation => null;
 		public bool IsHeldByCurrentFlow => false;
-		public IDisposable? TryAcquire( string operationName ) => NoOpDisposable.Instance;
-		public IDisposable AcquireOrThrow( string operationName ) => NoOpDisposable.Instance;
+		public IDisposable? TryAcquire( string operationName ) => DisposeAction.NoOp;
+		public IDisposable AcquireOrThrow( string operationName ) => DisposeAction.NoOp;
 		public void ThrowIfLockedByOther( string? attemptedOperation = null ) { }
 		public string FormatBusyMessage( string? attemptedOperation = null ) => FormatMessage( null, attemptedOperation );
 	}

@@ -57,35 +57,21 @@ public sealed class LoginSession
 
 	public IReadOnlyList<BasicStatusMessage> LastErrors
 	{
-		get
-		{
-			lock( _gate )
-				return [ .. _messages ];
-		}
+		get { lock( _gate ) return [ .. _messages ]; }
 		set
 		{
 			lock( _gate )
 			{
 				_messages.Clear();
 				if( value is { Count: > 0 } )
-				{
-					int start = Math.Max( 0, value.Count - MaxMessages );
-					for( int i = start; i < value.Count; i++ )
-						_messages.Add( value[ i ] );
-				}
+					_messages.AddRange( value.Skip( Math.Max( 0, value.Count - MaxMessages ) ) );
 			}
 		}
 	}
 
 	public BasicStatusMessage AddStatus( StatusMessage status, string category, string message )
 	{
-		BasicStatusMessage entry = new()
-		{
-			Status = status,
-			Category = category,
-			Message = message,
-			Timestamp = DateTime.Now,
-		};
+		BasicStatusMessage entry = new() { Status = status, Category = category, Message = message, Timestamp = DateTime.Now };
 		lock( _gate )
 		{
 			if( _messages.Count >= MaxMessages )
@@ -97,8 +83,10 @@ public sealed class LoginSession
 	}
 
 	public BasicStatusMessage LogInfo( string category, string message ) => AddStatus( StatusMessage.INFO, category, message );
-	public BasicStatusMessage LogSuccess( string category, string message ) => AddStatus( StatusMessage.SUCCESS, category, message );
-	public BasicStatusMessage LogWarning( string category, string message ) => AddStatus( StatusMessage.WARNING, category, message );
+	public BasicStatusMessage LogSuccess( string category, string message )
+		=> AddStatus( StatusMessage.SUCCESS, category, message );
+	public BasicStatusMessage LogWarning( string category, string message )
+		=> AddStatus( StatusMessage.WARNING, category, message );
 	public BasicStatusMessage LogError( string category, string message ) => AddStatus( StatusMessage.ERROR, category, message );
 
 	public void ClearMessages()
@@ -113,7 +101,8 @@ public sealed class LoginSession
 		lock( _gate )
 		{
 			_isLoggedIn = true;
-			bool changed = _lastAccount is not null && !string.Equals( _lastAccount, account, StringComparison.OrdinalIgnoreCase );
+			bool changed = _lastAccount is not null
+				&& !string.Equals( _lastAccount, account, StringComparison.OrdinalIgnoreCase );
 			_account = account;
 			_lastAccount = account;
 			return changed;

@@ -15,7 +15,8 @@ public sealed record LocalFileChange( string FullPath, LocalChangeKind Kind, boo
 /// <summary>Debounces and merges rapid OS file events per path before dispatching.</summary>
 public sealed class LocalChangeBatcher( TimeSpan quiet )
 {
-	private readonly Dictionary<string, (LocalChangeKind? Kind, DateTime Due, bool IsDirectory)> _pending = new( PwaPaths.PathComparer );
+	private readonly Dictionary<string, (LocalChangeKind? Kind, DateTime Due, bool IsDirectory)> _pending =
+		new( PwaPaths.PathComparer );
 	private readonly List<string> _dueKeys = [];
 
 	public int PendingCount => _pending.Count;
@@ -28,17 +29,9 @@ public sealed class LocalChangeBatcher( TimeSpan quiet )
 
 	public void Add( string path, LocalChangeKind kind, DateTime now, bool isDirectory = false )
 	{
-		bool knownDir = isDirectory;
-		LocalChangeKind? merged;
-		if( _pending.TryGetValue( path, out var earlier ) )
-		{
-			merged = Merge( earlier.Kind, kind );
-			knownDir = earlier.IsDirectory || isDirectory;
-		}
-		else
-		{
-			merged = kind;
-		}
+		(LocalChangeKind? merged, bool knownDir) = _pending.TryGetValue( path, out var earlier )
+			? ( Merge( earlier.Kind, kind ), earlier.IsDirectory || isDirectory )
+			: ( (LocalChangeKind?)kind, isDirectory );
 		_pending[ path ] = ( merged, now + quiet, knownDir );
 	}
 
@@ -67,8 +60,8 @@ public sealed class LocalChangeBatcher( TimeSpan quiet )
 			if( kind is { } k )
 				( due ??= [] ).Add( new( path, k, isDir ) );
 		}
-		for( int i = 0; i < _dueKeys.Count; i++ )
-			_pending.Remove( _dueKeys[ i ] );
+		foreach( string key in _dueKeys )
+			_pending.Remove( key );
 		_dueKeys.Clear();
 		return due ?? [];
 	}
@@ -79,13 +72,7 @@ public interface ILocalFileWatcher
 	event Action<IReadOnlyList<LocalFileChange>>? Changed;
 	event Action? Overflowed;
 	void Watch( string? folder );
-	IDisposable Suspend() => NoOpDisposable.Instance;
-}
-
-internal sealed class NoOpDisposable : IDisposable
-{
-	public static readonly NoOpDisposable Instance = new();
-	public void Dispose() { }
+	IDisposable Suspend() => DisposeAction.NoOp;
 }
 
 /// <summary>Watches the local workspace folder and emits debounced change batches.</summary>
@@ -95,16 +82,9 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 	internal const int MaxPendingChanges = 200;
 	private const int OverflowCooldownMs = 1500;
 	private const int BurstSettleMs = 800;
-	private static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds( 400 );
-	private static readonly EnumerationOptions NewFolderScanOptions = new()
-	{
-		RecurseSubdirectories = true,
-		IgnoreInaccessible = true,
-		ReturnSpecialDirectories = false,
-		AttributesToSkip = FileAttributes.ReparsePoint,
-	};
-
 	private const int MaxRecoveryAttempts = 5;
+	private static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds( 400 );
+
 	private readonly object _gate = new();
 	private readonly object _flushDispatchLock = new();
 	private readonly LocalChangeBatcher _batcher = new( Quiet );
@@ -131,6 +111,8 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		_burstSettle = new Timer( _ => EndBurst(), null, Timeout.Infinite, Timeout.Infinite );
 	}
 
+	private bool IsSuspended => Volatile.Read( ref _suspendCount ) > 0;
+
 	public IDisposable Suspend()
 	{
 		lock( _gate )
@@ -147,18 +129,65 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 					{
 					}
 				}
-				_batcher.Clear();
-				_burstActive = false;
-				_trailingOverflowNeeded = false;
-				if( !_disposed )
-				{
-					DisarmFlushLocked();
-					_burstSettle.Change( Timeout.Infinite, Timeout.Infinite );
-				}
+				ResetBatchAndTimersLocked();
 			}
 		}
-		return new SuspendScope( this );
+		return new DisposeAction( ResumeFromSuspend );
 	}
+
+	public void Watch( string? folder )
+	{
+		string? normalized = null;
+		if( !string.IsNullOrWhiteSpace( folder ) )
+		{
+			try
+			{
+				normalized = Path.GetFullPath( folder.Trim() );
+			}
+			catch( Exception e )
+			{
+				HackLogger.Warn( "FileWatcher", $"Invalid watch folder '{folder}': {e.Message}", e );
+				return;
+			}
+		}
+
+		lock( _gate )
+		{
+			if( _disposed || ( string.Equals( normalized, _folder, PwaPaths.PathComparison ) && _watcher is not null ) )
+				return;
+			StopWatchingLocked();
+			if( !string.IsNullOrEmpty( normalized ) )
+				StartWatchingLocked( normalized, createIfMissing: true );
+		}
+	}
+
+	public static bool IsNoise( string path )
+	{
+		ReadOnlySpan<char> name = Path.GetFileName( path.AsSpan() );
+		return name.IsEmpty
+			|| name.StartsWith( "~$", StringComparison.Ordinal )
+			|| name.StartsWith( ".~lock", StringComparison.Ordinal )
+			|| name[ ^1 ] == '~'
+			|| name.EndsWith( ".tmp", StringComparison.OrdinalIgnoreCase )
+			|| name.EndsWith( ".swp", StringComparison.OrdinalIgnoreCase );
+	}
+
+	public void Dispose()
+	{
+		lock( _gate )
+		{
+			if( _disposed )
+				return;
+			_disposed = true;
+			StopWatchingLocked();
+			ResetBatchAndTimersLocked();
+			_flush.Dispose();
+			_burstSettle.Dispose();
+		}
+	}
+
+	internal void SimulateChangeForTest( string path, LocalChangeKind kind, bool isDirectory = false )
+		=> Add( path, kind, isDirectory );
 
 	private void ResumeFromSuspend()
 	{
@@ -184,45 +213,6 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		}
 	}
 
-	private sealed class SuspendScope( LocalFileWatcher owner ) : IDisposable
-	{
-		private int _disposed;
-		public void Dispose()
-		{
-			if( Interlocked.Exchange( ref _disposed, 1 ) == 0 )
-				owner.ResumeFromSuspend();
-		}
-	}
-
-	public void Watch( string? folder )
-	{
-		string? normalized = null;
-		if( !string.IsNullOrWhiteSpace( folder ) )
-		{
-			try
-			{
-				normalized = Path.GetFullPath( folder.Trim() );
-			}
-			catch( Exception e )
-			{
-				HackLogger.Warn( "FileWatcher", $"Invalid watch folder '{folder}': {e.Message}", e );
-				return;
-			}
-		}
-
-		lock( _gate )
-		{
-			if( _disposed )
-				return;
-			if( string.Equals( normalized, _folder, PwaPaths.PathComparison ) && _watcher is not null )
-				return;
-			StopWatching();
-			if( string.IsNullOrEmpty( normalized ) )
-				return;
-			StartWatchingLocked( normalized, createIfMissing: true );
-		}
-	}
-
 	private void StartWatchingLocked( string folder, bool createIfMissing )
 	{
 		FileSystemWatcher? watcher = null;
@@ -233,52 +223,20 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			else if( !Directory.Exists( folder ) )
 				return;
 
-			long generation = Interlocked.Increment( ref _watchGeneration );
+			long gen = Interlocked.Increment( ref _watchGeneration );
 			watcher = new( folder )
 			{
 				IncludeSubdirectories = true,
-				NotifyFilter = NotifyFilters.FileName
-					| NotifyFilters.DirectoryName
-					| NotifyFilters.LastWrite
-					| NotifyFilters.Size
-					| NotifyFilters.Attributes
-					| NotifyFilters.CreationTime,
+				NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite
+					| NotifyFilters.Size | NotifyFilters.Attributes | NotifyFilters.CreationTime,
 				InternalBufferSize = 64 * 1024,
 			};
-			watcher.Created += ( _, e ) =>
-			{
-				if( ShouldIgnoreEvent( generation ) )
-					return;
-				bool isDir = Directory.Exists( e.FullPath );
-				Add( e.FullPath, LocalChangeKind.Created, isDir, generation );
-				if( isDir )
-					_ = Task.Run( () => AddContentsOfNewFolder( e.FullPath, generation ) );
-			};
-			watcher.Changed += ( _, e ) =>
-			{
-				if( ShouldIgnoreEvent( generation ) )
-					return;
-				if( !Directory.Exists( e.FullPath ) )
-					Add( e.FullPath, LocalChangeKind.Updated, isDirectory: false, generation );
-			};
-			watcher.Deleted += ( _, e ) =>
-			{
-				if( ShouldIgnoreEvent( generation ) )
-					return;
-				Add( e.FullPath, LocalChangeKind.Deleted, isDirectory: false, generation );
-			};
-			watcher.Renamed += ( _, e ) =>
-			{
-				if( ShouldIgnoreEvent( generation ) )
-					return;
-				bool isDir = Directory.Exists( e.FullPath );
-				Add( e.OldFullPath, LocalChangeKind.Deleted, isDir, generation );
-				Add( e.FullPath, LocalChangeKind.Created, isDir, generation );
-				if( isDir )
-					_ = Task.Run( () => AddContentsOfNewFolder( e.FullPath, generation ) );
-			};
+			watcher.Created += ( _, e ) => HandlePathEvent( e.FullPath, LocalChangeKind.Created, gen );
+			watcher.Changed += ( _, e ) => HandlePathEvent( e.FullPath, LocalChangeKind.Updated, gen );
+			watcher.Deleted += ( _, e ) => HandlePathEvent( e.FullPath, LocalChangeKind.Deleted, gen );
+			watcher.Renamed += ( _, e ) => HandleRenamedEvent( e.OldFullPath, e.FullPath, gen );
 			watcher.Error += ( _, e ) => OnWatcherError( folder, watcher, e.GetException() );
-			watcher.EnableRaisingEvents = Volatile.Read( ref _suspendCount ) == 0;
+			watcher.EnableRaisingEvents = !IsSuspended;
 			_watcher = watcher;
 			_folder = folder;
 		}
@@ -289,6 +247,29 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		}
 	}
 
+	private void HandleRenamedEvent( string oldPath, string newPath, long gen )
+	{
+		if( ShouldIgnoreEvent( gen ) )
+			return;
+		bool isDir = Directory.Exists( newPath );
+		Add( oldPath, LocalChangeKind.Deleted, isDir, gen );
+		Add( newPath, LocalChangeKind.Created, isDir, gen );
+		if( isDir )
+			_ = Task.Run( () => AddContentsOfNewFolder( newPath, gen ) );
+	}
+
+	private void HandlePathEvent( string path, LocalChangeKind kind, long gen )
+	{
+		if( ShouldIgnoreEvent( gen ) )
+			return;
+		bool isDir = kind != LocalChangeKind.Deleted && Directory.Exists( path );
+		if( kind == LocalChangeKind.Updated && isDir )
+			return;
+		Add( path, kind, isDir, gen );
+		if( kind == LocalChangeKind.Created && isDir )
+			_ = Task.Run( () => AddContentsOfNewFolder( path, gen ) );
+	}
+
 	private void OnWatcherError( string folder, FileSystemWatcher failedWatcher, Exception ex )
 	{
 		bool suspended;
@@ -297,7 +278,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		int recoveryDelayMs = 1000;
 		lock( _gate )
 		{
-			suspended = Volatile.Read( ref _suspendCount ) > 0;
+			suspended = IsSuspended;
 			if( !_disposed && ReferenceEquals( _watcher, failedWatcher ) )
 			{
 				DisposeWatcherLocked();
@@ -313,73 +294,63 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 
 		if( suspended )
 			return;
-
 		if( emitOverflowNow )
 		{
-			HackLogger.Warn( "FileWatcher", $"File watcher error for '{folder}': {ex.Message}; triggering resync and restarting watch", ex );
+			HackLogger.Warn( "FileWatcher",
+				$"File watcher error for '{folder}': {ex.Message}; triggering resync and restarting watch", ex );
 			Overflowed?.Invoke();
 		}
-
 		if( shouldRecover && Interlocked.Exchange( ref _recoveryScheduled, 1 ) == 0 )
-		{
-			_ = Task.Run( async () =>
-			{
-				try
-				{
-					int delayMs = recoveryDelayMs;
-					for( int attempt = 0; attempt < MaxRecoveryAttempts; attempt++ )
-					{
-						await Task.Delay( delayMs ).ConfigureAwait( false );
-						bool recoveredOrStopped = false;
-						lock( _gate )
-						{
-							if( _disposed || !string.Equals( _folder, folder, PwaPaths.PathComparison ) )
-							{
-								recoveredOrStopped = true;
-							}
-							else if( _watcher is not null )
-							{
-								recoveredOrStopped = true;
-							}
-							else if( Volatile.Read( ref _suspendCount ) == 0 )
-							{
-								StartWatchingLocked( folder, createIfMissing: false );
-								recoveredOrStopped = _watcher is not null;
-							}
-						}
-						if( recoveredOrStopped )
-							break;
-						delayMs = Math.Min( 3000, delayMs * 2 );
-					}
-				}
-				finally
-				{
-					Interlocked.Exchange( ref _recoveryScheduled, 0 );
-				}
-			} );
-		}
+			_ = Task.Run( () => RecoverWatcherAsync( folder, recoveryDelayMs ) );
 	}
 
-	public static bool IsNoise( string path )
+	private async Task RecoverWatcherAsync( string folder, int delayMs )
 	{
-		ReadOnlySpan<char> name = Path.GetFileName( path.AsSpan() );
-		return name.IsEmpty
-			|| name.StartsWith( "~$", StringComparison.Ordinal )
-			|| name.StartsWith( ".~lock", StringComparison.Ordinal )
-			|| name[ ^1 ] == '~'
-			|| name.EndsWith( ".tmp", StringComparison.OrdinalIgnoreCase )
-			|| name.EndsWith( ".swp", StringComparison.OrdinalIgnoreCase );
+		try
+		{
+			for( int attempt = 0; attempt < MaxRecoveryAttempts; attempt++ )
+			{
+				await Task.Delay( delayMs ).ConfigureAwait( false );
+				lock( _gate )
+				{
+					if( _disposed || !string.Equals( _folder, folder, PwaPaths.PathComparison ) || _watcher is not null )
+						return;
+					if( !IsSuspended )
+					{
+						StartWatchingLocked( folder, createIfMissing: false );
+						if( _watcher is not null )
+							return;
+					}
+				}
+				delayMs = Math.Min( 3000, delayMs * 2 );
+			}
+		}
+		finally
+		{
+			Interlocked.Exchange( ref _recoveryScheduled, 0 );
+		}
 	}
 
 	private bool ShouldIgnoreEvent( long generation )
-		=> Volatile.Read( ref _suspendCount ) > 0 || Volatile.Read( ref _watchGeneration ) != generation;
+		=> IsSuspended || Volatile.Read( ref _watchGeneration ) != generation;
 
 	private void DisarmFlushLocked()
 	{
 		if( !_flushArmed )
 			return;
 		_flushArmed = false;
-		_flush.Change( Timeout.Infinite, Timeout.Infinite );
+		if( !_disposed )
+			_flush.Change( Timeout.Infinite, Timeout.Infinite );
+	}
+
+	private void ResetBatchAndTimersLocked()
+	{
+		_batcher.Clear();
+		_burstActive = false;
+		_trailingOverflowNeeded = false;
+		DisarmFlushLocked();
+		if( !_disposed )
+			_burstSettle.Change( Timeout.Infinite, Timeout.Infinite );
 	}
 
 	private void AddContentsOfNewFolder( string path, long generation )
@@ -392,11 +363,12 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			if( !dir.Exists )
 				return;
 			int scanned = 0;
-			foreach( FileSystemInfo entry in dir.EnumerateFileSystemInfos( "*", NewFolderScanOptions ) )
+			foreach( FileSystemInfo entry in dir.EnumerateFileSystemInfos( "*", FileOps.RecursiveEnumOptions ) )
 			{
 				if( ShouldIgnoreEvent( generation ) || scanned++ >= MaxScannedInNewFolder )
 					break;
-				Add( entry.FullName, LocalChangeKind.Created, ( entry.Attributes & FileAttributes.Directory ) != 0, generation );
+				bool isDir = ( entry.Attributes & FileAttributes.Directory ) != 0;
+				Add( entry.FullName, LocalChangeKind.Created, isDir, generation );
 			}
 		}
 		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
@@ -404,20 +376,15 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		}
 	}
 
-	internal void SimulateChangeForTest( string path, LocalChangeKind kind, bool isDirectory = false )
-		=> Add( path, kind, isDirectory );
-
 	private void Add( string path, LocalChangeKind kind, bool isDirectory, long? expectedGeneration = null )
 	{
-		if( Volatile.Read( ref _suspendCount ) > 0 || IsNoise( path ) )
+		if( IsSuspended || IsNoise( path ) )
 			return;
-
 		bool emitOverflowNow = false;
 		lock( _gate )
 		{
-			if( _disposed || Volatile.Read( ref _suspendCount ) > 0 )
-				return;
-			if( expectedGeneration is long gen && Volatile.Read( ref _watchGeneration ) != gen )
+			if( _disposed || IsSuspended
+				|| ( expectedGeneration is long gen && Volatile.Read( ref _watchGeneration ) != gen ) )
 				return;
 			if( _burstActive )
 			{
@@ -434,7 +401,6 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 				_flush.Change( Quiet / 2, Quiet / 2 );
 			}
 		}
-
 		if( emitOverflowNow )
 			Overflowed?.Invoke();
 	}
@@ -445,17 +411,10 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		DisarmFlushLocked();
 		_burstActive = true;
 		long now = Environment.TickCount64;
-		if( now - _lastOverflowEmitTick >= OverflowCooldownMs )
-		{
+		emitOverflowNow = now - _lastOverflowEmitTick >= OverflowCooldownMs;
+		if( emitOverflowNow )
 			_lastOverflowEmitTick = now;
-			_trailingOverflowNeeded = false;
-			emitOverflowNow = true;
-		}
-		else
-		{
-			_trailingOverflowNeeded = true;
-			emitOverflowNow = false;
-		}
+		_trailingOverflowNeeded = !emitOverflowNow;
 		_burstSettle.Change( settleMs, Timeout.Infinite );
 	}
 
@@ -464,7 +423,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		bool emitOverflow = false;
 		lock( _gate )
 		{
-			if( _disposed || Volatile.Read( ref _suspendCount ) > 0 )
+			if( _disposed || IsSuspended )
 				return;
 			_burstActive = false;
 			_consecutiveOverflows = 0;
@@ -486,7 +445,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			List<LocalFileChange> due;
 			lock( _gate )
 			{
-				if( _disposed || Volatile.Read( ref _suspendCount ) > 0 || _burstActive )
+				if( _disposed || IsSuspended || _burstActive )
 					return;
 				due = _batcher.TakeDue( DateTime.UtcNow );
 				if( _batcher.PendingCount == 0 )
@@ -498,29 +457,12 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		}
 	}
 
-	private void StopWatching()
+	private void StopWatchingLocked()
 	{
 		Interlocked.Increment( ref _watchGeneration );
 		_batcher.Clear();
-		_watcher?.Dispose();
-		_watcher = null;
+		DisposeWatcherLocked();
 		_folder = null;
-	}
-
-	public void Dispose()
-	{
-		lock( _gate )
-		{
-			if( _disposed )
-				return;
-			_disposed = true;
-			StopWatching();
-			_flushArmed = false;
-			_burstActive = false;
-			_trailingOverflowNeeded = false;
-			_flush.Dispose();
-			_burstSettle.Dispose();
-		}
 	}
 
 	private void DisposeWatcherLocked()

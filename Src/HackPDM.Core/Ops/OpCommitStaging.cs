@@ -20,7 +20,7 @@ public static class OpCommitStaging
 		if( restricted )
 			return null;
 
-		HpEntry entry = new()
+		return new HpEntry
 		{
 			commit_id = new Many2One { id = commit?.id },
 			name = hack.Name,
@@ -28,26 +28,21 @@ public static class OpCommitStaging
 			dir_id = dirId,
 			LocalFile = hack,
 			returnType = EntryReturnType.Staged,
+			cat_id = type?.cat_id?.id,
+			type_id = type?.id,
 		};
-		if( type is not null )
-		{
-			entry.cat_id = type.cat_id?.id;
-			entry.type_id = type.id;
-		}
-		return entry;
 	}
 
 	public static async Task<HpEntry?> FindRemoteEntryAsync( HpEntry entry, CancellationToken token = default )
 	{
-		string escapedName = PwaPaths.EscapeLikeLiteral( entry.name ?? "" );
-		OdooDomain domain = OdooDomain.Where( nameof( HpEntry.name ), Operators.ILikeEqual, escapedName )
+		OdooDomain domain = OdooDomain
+			.Where( nameof( HpEntry.name ), Operators.ILikeEqual, PwaPaths.EscapeLikeLiteral( entry.name ?? "" ) )
 			.And( nameof( HpEntry.dir_id ), entry.dir_id?.id );
 		Result<HpEntry[]> res = await Repository<HpEntry>.SearchReadAsync( domain, token: token ).ConfigureAwait( false );
 		if( !res.Ok )
 			throw new OdooException( $"Could not look up remote entry '{entry.name}': {res.Error}" );
 
-		HpEntry? found = res.Value?.FirstOrDefault( static e => e.deleted is not true )
-			?? res.Value?.FirstOrDefault();
+		HpEntry? found = res.Value?.FirstOrDefault( static e => e.deleted is not true ) ?? res.Value?.FirstOrDefault();
 		if( found?.deleted is true )
 			throw new InvalidOperationException( $"Entry '{entry.name}' already exists on the server as deleted (Dt)." );
 		if( found is { id: not 0 } )
@@ -62,49 +57,22 @@ public static class OpCommitStaging
 		return staged;
 	}
 
-	internal static HpVersion? PrepareVersion( HackFile hack, HpEntry entry, int commitId, byte[]? preReadPreview = null, bool hasPreReadPreview = false )
-		=> NewVersion( hack, entry.id, entry.dir_id, entry.windows_complete_name, (Many2One?)commitId, preReadPreview, hasPreReadPreview );
+	internal static HpVersion? PrepareVersion(
+		HackFile hack, HpEntry entry, int commitId, byte[]? preReadPreview = null, bool hasPreReadPreview = false )
+		=> NewVersion( hack, entry.id, entry.dir_id, entry.windows_complete_name,
+			(Many2One?)commitId, preReadPreview, hasPreReadPreview );
 
-	internal static HpVersion? PrepareVersion( HackFile hack, HpRecordStaged stagedEntry, byte[]? preReadPreview = null, bool hasPreReadPreview = false )
+	internal static HpVersion? PrepareVersion(
+		HackFile hack, HpRecordStaged stagedEntry, byte[]? preReadPreview = null, bool hasPreReadPreview = false )
 		=> NewVersion(
-			hack,
-			stagedEntry.id,
+			hack, stagedEntry.id,
 			stagedEntry.payload?.GetValueOrDefault( nameof( HpEntry.dir_id ) ) as int?,
 			stagedEntry.payload?.GetValueOrDefault( nameof( HpEntry.windows_complete_name ) ) as string,
-			stagedEntry.commit_id,
-			preReadPreview,
-			hasPreReadPreview );
+			stagedEntry.commit_id, preReadPreview, hasPreReadPreview );
 
-	internal static Task<HpRecordStaged?> StageVersionAsync(
-		HackFile hack,
-		HpEntry entry,
-		int commitId,
-		Action<string>? reportError,
-		Action<long>? onBytesUploaded,
-		byte[]? preReadPreview,
-		bool hasPreReadPreview,
-		CancellationToken token = default,
-		OperationPauseController? pause = null )
-		=> StageAsync( PrepareVersion( hack, entry, commitId, preReadPreview, hasPreReadPreview ), existingEntry: true, reportError, onBytesUploaded, token, pause );
-
-	internal static Task<HpRecordStaged?> StageVersionAsync(
-		HackFile hack,
-		HpRecordStaged stagedEntry,
-		Action<string>? reportError,
-		Action<long>? onBytesUploaded,
-		byte[]? preReadPreview,
-		bool hasPreReadPreview,
-		CancellationToken token = default,
-		OperationPauseController? pause = null )
-		=> StageAsync( PrepareVersion( hack, stagedEntry, preReadPreview, hasPreReadPreview ), existingEntry: false, reportError, onBytesUploaded, token, pause );
-
-	private static async Task<HpRecordStaged?> StageAsync(
-		HpVersion? version,
-		bool existingEntry,
-		Action<string>? reportError,
-		Action<long>? onBytesUploaded,
-		CancellationToken token = default,
-		OperationPauseController? pause = null )
+	internal static async Task<HpRecordStaged?> StageVersionAsync(
+		HpVersion? version, bool existingEntry, Action<string>? reportError, Action<long>? onBytesUploaded,
+		CancellationToken token = default, OperationPauseController? pause = null )
 	{
 		if( version is null )
 			return null;
@@ -117,7 +85,8 @@ public static class OpCommitStaging
 		if( version.HashedValues.GetValueOrDefault( UploadSource ) is string path )
 		{
 			string? precomputedSha1 = version.HashedValues.GetValueOrDefault( UploadChecksum ) as string;
-			Result<int> uploaded = await ContentTransfer.UploadFileAsync( path, token, onBytesUploaded, precomputedSha1, pause ).ConfigureAwait( false );
+			Result<int> uploaded = await ContentTransfer
+				.UploadFileAsync( path, token, onBytesUploaded, precomputedSha1, pause ).ConfigureAwait( false );
 			if( !uploaded.Ok )
 			{
 				version.LastError = uploaded.Error;
@@ -128,7 +97,6 @@ public static class OpCommitStaging
 		}
 
 		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
-
 		HpRecordStaged? staged = version.PreStageRec();
 		int inlineBytes = version.file_contents?.Length ?? 0;
 		version.file_contents = null;
@@ -138,8 +106,8 @@ public static class OpCommitStaging
 			staged.payload![ "upload_id" ] = id;
 
 		staged.CreateTimeoutMs = ContentTransfer.TimeoutMs( inlineBytes );
-		using( OperationPauseController.EnterScope( pause ) )
-			await staged.CreateAsync( token: token ).ConfigureAwait( false );
+		await OperationPauseController.RunScopedAsync( pause, () => staged.CreateAsync( token: token ), token )
+			.ConfigureAwait( false );
 		staged.payload?.Remove( nameof( HpVersion.file_contents ) );
 		version.LastError = staged.LastError;
 		if( staged.id is not null and not 0 )
@@ -152,14 +120,101 @@ public static class OpCommitStaging
 		return null;
 	}
 
+	internal static async Task<bool> StageRelationshipsAsync(
+		HpRecordStaged version, List<string[]>? preReadDependencies, CancellationToken token = default )
+	{
+		try
+		{
+			token.ThrowIfCancellationRequested();
+			if( SolidWorksFileOf( version ) is not { } file )
+				return true;
+
+			SwReferenceResolver resolver = new( HackDefaults.Instance?.PwaPathAbsolute );
+			List<SwDependencies.Reference> references = preReadDependencies is not null
+				? [ .. preReadDependencies.Select( dep =>
+					new SwDependencies.Reference( dep[ 1 ], resolver.Resolve( dep[ 1 ], file ) ) ) ]
+				: SwDependencies.Of( file, resolver, token );
+
+			List<HpRecordStaged> staged = [ .. references.Select( reference =>
+			{
+				string path = reference.Local ?? reference.Stored;
+				return new HpRecordStaged
+				{
+					commit_id = version.commit_id,
+					committing_id = version.commit_id,
+					target_model = HpVersionRelationship.ModelName,
+					payload = new Dictionary<string, object?>
+					{
+						[ "path" ] = path,
+						[ nameof( HpVersion.windows_complete_name ) ] = PwaPaths.ToServerName( path ),
+						[ "version" ] = new Dictionary<string, object?>
+						{
+							[ nameof( HpVersion.name ) ] = version.payload?.GetValueOrDefault( nameof( HpVersion.name ) ),
+							[ nameof( HpVersion.entry_id ) ] = version.payload?.GetValueOrDefault( nameof( HpVersion.entry_id ) ),
+							[ "version_staged_id" ] = version.id,
+						},
+					},
+				};
+			} ) ];
+
+			if( staged.Count > 0
+				&& await HpRecordStaged.MultiCreateAsync( staged, token: token ).ConfigureAwait( false ) is { Ok: false } failed )
+			{
+				HackLogger.Error( nameof( OpCommitStaging ), $"Unable to stage relationships: {failed.Error}" );
+				return false;
+			}
+			return true;
+		}
+		catch( OperationCanceledException )
+		{
+			throw;
+		}
+		catch( Exception e )
+		{
+			HackLogger.Error( nameof( OpCommitStaging ), $"Unable to create relationships: {e.Message}", e );
+			return false;
+		}
+	}
+
+	internal static async Task<bool> StagePropertiesAsync(
+		HpRecordStaged version, List<SwFileReader.SwProperty>? preReadProperties = null, CancellationToken token = default )
+	{
+		token.ThrowIfCancellationRequested();
+		List<HpVersionProperty> staged = [];
+		try
+		{
+			if( SolidWorksFileOf( version ) is not { } file )
+				return true;
+			int versionId = version.id is int id and not 0 ? id : throw new ArgumentException( "version id not defined" );
+			IEnumerable<(string Config, string Name, string Type, object? Value)> source = preReadProperties is not null
+				? preReadProperties.Select( static p => ( p.Configuration, p.Name, p.Type, (object?)p.Value ) )
+				: ( SolidWorksUtil.DocMgr?.GetProperties( file ) ?? [] )
+					.Select( static p => ( p.Item1, p.Item2, p.Item3, (object?)p.Item4 ) );
+
+			foreach( var (config, name, type, value) in source )
+			{
+				if( HpVersionProperty.FromSwProperty( config, name, type, value, versionId, version.commit_id ) is { } prop )
+					staged.Add( prop );
+			}
+		}
+		catch( Exception e )
+		{
+			HackLogger.Error( nameof( OpCommitStaging ),
+				$"Unable to create properties for staged version {version.id}: {e.Message}", e );
+			return false;
+		}
+		if( staged.Count > 0
+			&& await HpVersionProperty.MultiStageAsync( staged, token: token ).ConfigureAwait( false ) is { Ok: false } failed )
+		{
+			HackLogger.Error( nameof( OpCommitStaging ), $"Unable to stage properties: {failed.Error}" );
+			return false;
+		}
+		return true;
+	}
+
 	private static HpVersion? NewVersion(
-		HackFile hack,
-		Many2One? entryId,
-		Many2One? dirId,
-		string? serverName,
-		Many2One? commit,
-		byte[]? preReadPreview = null,
-		bool hasPreReadPreview = false )
+		HackFile hack, Many2One? entryId, Many2One? dirId, string? serverName,
+		Many2One? commit, byte[]? preReadPreview, bool hasPreReadPreview )
 	{
 		TypeOf( hack, out bool restricted );
 		if( restricted )
@@ -196,10 +251,8 @@ public static class OpCommitStaging
 	{
 		try
 		{
-			if( hack.FullPath is not { Length: > 0 } path )
-				return false;
-			FileInfo info = new( path );
-			return info.Exists && ContentTransfer.IsLarge( info.Length );
+			return hack.FullPath is { Length: > 0 } path
+				&& new FileInfo( path ) is { Exists: true } info && ContentTransfer.IsLarge( info.Length );
 		}
 		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
 		{
@@ -245,116 +298,11 @@ public static class OpCommitStaging
 
 	private static string? SolidWorksFileOf( HpRecordStaged? version )
 	{
-		if( version is null || !SwDocumentTypes.IsSolidWorksExtension( version.payload?.GetValueOrDefault( nameof( HpVersion.file_ext ) )?.ToString() ) )
+		string? ext = version?.payload?.GetValueOrDefault( nameof( HpVersion.file_ext ) )?.ToString();
+		if( version is null || !SwDocumentTypes.IsSolidWorksExtension( ext ) )
 			return null;
 		string serverName = version.HashedValues.GetValueOrDefault( nameof( HpVersion.windows_complete_name ) ) as string
 			?? throw new ArgumentException( $"staged version {version.id} has no path" );
 		return PwaPaths.ToAbsolute( serverName );
-	}
-
-	internal static async Task<bool> StageRelationshipsAsync( HpRecordStaged version, List<string[]>? preReadDependencies, CancellationToken token = default )
-	{
-		try
-		{
-			token.ThrowIfCancellationRequested();
-			if( SolidWorksFileOf( version ) is not { } file )
-				return true;
-
-			SwReferenceResolver resolver = new( HackDefaults.Instance?.PwaPathAbsolute );
-			List<SwDependencies.Reference> references;
-			if( preReadDependencies is not null )
-			{
-				references = new List<SwDependencies.Reference>( preReadDependencies.Count );
-				for( int r = 0; r < preReadDependencies.Count; r++ )
-				{
-					string stored = preReadDependencies[ r ][ 1 ];
-					references.Add( new SwDependencies.Reference( stored, resolver.Resolve( stored, file ) ) );
-				}
-			}
-			else
-			{
-				references = SwDependencies.Of( file, resolver, token );
-			}
-
-			List<HpRecordStaged> staged = new( references.Count );
-			for( int r = 0; r < references.Count; r++ )
-			{
-				string path = references[ r ].Local ?? references[ r ].Stored;
-				staged.Add( new HpRecordStaged
-				{
-					commit_id = version.commit_id,
-					committing_id = version.commit_id,
-					target_model = HpVersionRelationship.ModelName,
-					payload = new Dictionary<string, object?>
-					{
-						[ "path" ] = path,
-						[ nameof( HpVersion.windows_complete_name ) ] = PwaPaths.ToServerName( path ),
-						[ "version" ] = new Dictionary<string, object?>
-						{
-							[ nameof( HpVersion.name ) ] = version.payload?.GetValueOrDefault( nameof( HpVersion.name ) ),
-							[ nameof( HpVersion.entry_id ) ] = version.payload?.GetValueOrDefault( nameof( HpVersion.entry_id ) ),
-							[ "version_staged_id" ] = version.id,
-						},
-					},
-				} );
-			}
-			if( staged.Count > 0 && await HpRecordStaged.MultiCreateAsync( staged, token: token ).ConfigureAwait( false ) is { Ok: false } failed )
-			{
-				HackLogger.Error( nameof( OpCommitStaging ), $"Unable to stage relationships: {failed.Error}" );
-				return false;
-			}
-			return true;
-		}
-		catch( OperationCanceledException )
-		{
-			throw;
-		}
-		catch( Exception e )
-		{
-			HackLogger.Error( nameof( OpCommitStaging ), $"Unable to create relationships: {e.Message}", e );
-			return false;
-		}
-	}
-
-	internal static async Task<bool> StagePropertiesAsync(
-		HpRecordStaged version,
-		List<SwFileReader.SwProperty>? preReadProperties = null,
-		CancellationToken token = default )
-	{
-		token.ThrowIfCancellationRequested();
-		List<HpVersionProperty> staged = [];
-		try
-		{
-			if( SolidWorksFileOf( version ) is not { } file )
-				return true;
-			int versionId = version.id is int id and not 0 ? id : throw new ArgumentException( "version id not defined" );
-			void AddProperty( string config, string name, string type, object? value )
-			{
-				if( HpVersionProperty.FromSwProperty( config, name, type, value, versionId, version.commit_id ) is { } property )
-					staged.Add( property );
-			}
-
-			if( preReadProperties is not null )
-			{
-				foreach( SwFileReader.SwProperty p in preReadProperties )
-					AddProperty( p.Configuration, p.Name, p.Type, p.Value );
-			}
-			else
-			{
-				foreach( (string config, string name, string type, object value) in SolidWorksUtil.DocMgr?.GetProperties( file ) ?? [] )
-					AddProperty( config, name, type, value );
-			}
-		}
-		catch( Exception e )
-		{
-			HackLogger.Error( nameof( OpCommitStaging ), $"Unable to create properties for staged version {version.id}: {e.Message}", e );
-			return false;
-		}
-		if( staged.Count > 0 && await HpVersionProperty.MultiStageAsync( staged, token: token ).ConfigureAwait( false ) is { Ok: false } failed )
-		{
-			HackLogger.Error( nameof( OpCommitStaging ), $"Unable to stage properties: {failed.Error}" );
-			return false;
-		}
-		return true;
 	}
 }

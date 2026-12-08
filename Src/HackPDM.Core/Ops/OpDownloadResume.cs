@@ -48,9 +48,17 @@ public sealed class DownloadResumeState
 			string bytesPart = DownloadedBytes > 0 ? $", {ByteSize.Format( DownloadedBytes )} downloaded" : string.Empty;
 			return $"{title}: {CompletedCount}/{TotalCount} files ({RemainingVersionIds.Length} remaining{bytesPart})";
 		}
-		if( RemainingVersionIds.Length > 0 )
-			return $"{title}: {RemainingVersionIds.Length} file(s) remaining";
-		return $"{title}: {PendingEntryIds.Length} entry(s) pending resolution";
+		return RemainingVersionIds.Length > 0
+			? $"{title}: {RemainingVersionIds.Length} file(s) remaining"
+			: $"{title}: {PendingEntryIds.Length} entry(s) pending resolution";
+	}
+
+	internal DownloadResumeState Snapshot( int[] remaining )
+	{
+		DownloadResumeState copy = (DownloadResumeState)MemberwiseClone();
+		copy.UpdatedUtc = DateTimeOffset.UtcNow;
+		copy.RemainingVersionIds = remaining;
+		return copy;
 	}
 }
 
@@ -62,28 +70,20 @@ internal sealed partial class DownloadResumeJsonContext : JsonSerializerContext;
 public sealed class OpDownloadResume( string? filePath = null )
 {
 	private readonly Lock _gate = new();
-	private readonly string? _customFilePath = filePath;
 
 	public static OpDownloadResume Default { get; } = new();
-
-	public string FilePath => _customFilePath ?? Path.Combine( AppDataPaths.Data, "download-resume.json" );
+	public string FilePath => filePath ?? Path.Combine( AppDataPaths.Data, "download-resume.json" );
 
 	public static string BuildAccountKey( string? odooUrl, string? odooDb, string? odooUser, string? pwaPath )
 		=> $"{odooUrl ?? ""}|{odooDb ?? ""}|{odooUser ?? ""}|{pwaPath ?? ""}";
 
 	public static string CurrentAccountKey()
-	{
-		OdooDefaults? odoo = OdooDefaults.Instance;
-		HackDefaults? hack = HackDefaults.Instance;
-		return BuildAccountKey( odoo?.OdooUrl, odoo?.OdooDb, odoo?.OdooUser, hack?.PwaPathAbsolute );
-	}
+		=> BuildAccountKey( OdooDefaults.Instance?.OdooUrl, OdooDefaults.Instance?.OdooDb,
+			OdooDefaults.Instance?.OdooUser, HackDefaults.Instance?.PwaPathAbsolute );
 
 	public static DownloadResumeState? GetStoredForCurrentAccount( OpDownloadResume? store = null )
-	{
-		if( !( HackDefaults.Instance?.PersistDownloadResume ?? true ) )
-			return null;
-		return ( store ?? Default ).LoadForAccount( CurrentAccountKey() );
-	}
+		=> ( HackDefaults.Instance?.PersistDownloadResume ?? true )
+			? ( store ?? Default ).LoadForAccount( CurrentAccountKey() ) : null;
 
 	public DownloadResumeState? Load()
 	{
@@ -95,27 +95,22 @@ public sealed class OpDownloadResume( string? filePath = null )
 			try
 			{
 				string json = File.ReadAllText( path );
-				if( string.IsNullOrWhiteSpace( json ) )
-					return null;
-				return JsonSerializer.Deserialize( json, DownloadResumeJsonContext.Default.DownloadResumeState );
+				return string.IsNullOrWhiteSpace( json )
+					? null : JsonSerializer.Deserialize( json, DownloadResumeJsonContext.Default.DownloadResumeState );
 			}
-			catch( Exception ex ) when( ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException )
+			catch( Exception ex ) when(
+				ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException )
 			{
-				HackLogger.Warn( nameof( OpDownloadResume ), $"Could not read saved download resume state '{path}': {ex.Message}", ex );
+				HackLogger.Warn( nameof( OpDownloadResume ),
+					$"Could not read saved download resume state '{path}': {ex.Message}", ex );
 				return null;
 			}
 		}
 	}
 
 	public DownloadResumeState? LoadForAccount( string accountKey )
-	{
-		if( string.IsNullOrEmpty( accountKey ) )
-			return null;
-		DownloadResumeState? state = Load();
-		if( state is null || !state.HasRemainingWork )
-			return null;
-		return string.Equals( state.AccountKey, accountKey, StringComparison.OrdinalIgnoreCase ) ? state : null;
-	}
+		=> !string.IsNullOrEmpty( accountKey ) && Load() is { HasRemainingWork: true } state
+			&& string.Equals( state.AccountKey, accountKey, StringComparison.OrdinalIgnoreCase ) ? state : null;
 
 	public void Save( DownloadResumeState state )
 	{
@@ -129,9 +124,8 @@ public sealed class OpDownloadResume( string? filePath = null )
 	{
 		lock( _gate )
 		{
-			string path = FilePath;
-			AtomicFileStore.TryDelete( path );
-			AtomicFileStore.TryDelete( path + ".tmp" );
+			AtomicFileStore.TryDelete( FilePath );
+			AtomicFileStore.TryDelete( FilePath + ".tmp" );
 		}
 	}
 }
@@ -145,19 +139,8 @@ internal sealed class DownloadCheckpointTracker
 	private readonly OpDownloadResume _store;
 	private readonly Lock _gate = new();
 	private readonly Lock _writeLock = new();
-	private readonly string _accountKey;
-	private readonly string _vaultPath;
-	private readonly string _operationKind;
-	private readonly string _label;
-	private readonly int[] _checkoutEntryIds;
-	private readonly DateTimeOffset _createdUtc;
-
+	private readonly DownloadResumeState _state;
 	private readonly HashSet<int> _remainingVersionIds = [];
-	private int[] _pendingEntryIds;
-	private int _totalCount;
-	private int _completedCount;
-	private int _skippedCount;
-	private long _downloadedBytes;
 	private int _dirtyItems;
 	private long _lastFlushTick = Environment.TickCount64;
 	private long _latestStateSeq;
@@ -165,124 +148,81 @@ internal sealed class DownloadCheckpointTracker
 	private bool _cleared;
 
 	public DownloadCheckpointTracker(
-		OpDownloadResume store,
-		bool enabled,
-		string accountKey,
-		string vaultPath,
-		string operationKind,
-		string label,
-		IEnumerable<int>? pendingEntryIds = null,
-		IEnumerable<int>? checkoutEntryIds = null,
+		OpDownloadResume store, string accountKey, string vaultPath, string operationKind, string label,
+		IEnumerable<int>? pendingEntryIds = null, IEnumerable<int>? checkoutEntryIds = null,
 		DownloadResumeState? existingState = null )
 	{
 		_store = store;
-		Enabled = enabled;
-		_accountKey = accountKey;
-		_vaultPath = vaultPath;
-		_operationKind = operationKind;
-		_label = label;
-		_checkoutEntryIds = checkoutEntryIds?.Where( static id => id > 0 ).Distinct().ToArray() ?? [];
-		_pendingEntryIds = pendingEntryIds?.Where( static id => id > 0 ).Distinct().ToArray() ?? [];
-
+		_state = new()
+		{
+			AccountKey = accountKey,
+			VaultPath = vaultPath,
+			OperationKind = operationKind,
+			Label = label,
+			CreatedUtc = existingState?.CreatedUtc ?? DateTimeOffset.UtcNow,
+			CheckoutEntryIds = PositiveIds( checkoutEntryIds ),
+			PendingEntryIds = existingState is { RemainingVersionIds.Length: > 0 } ? [] : PositiveIds( pendingEntryIds ),
+			TotalCount = existingState?.TotalCount ?? 0,
+			CompletedCount = existingState?.CompletedCount ?? 0,
+			SkippedCount = existingState?.SkippedCount ?? 0,
+			DownloadedBytes = existingState?.DownloadedBytes ?? 0,
+		};
 		if( existingState is not null )
-		{
-			_createdUtc = existingState.CreatedUtc;
-			_totalCount = existingState.TotalCount;
-			_completedCount = existingState.CompletedCount;
-			_skippedCount = existingState.SkippedCount;
-			_downloadedBytes = existingState.DownloadedBytes;
-			foreach( int vid in existingState.RemainingVersionIds )
-			{
-				if( vid > 0 )
-					_remainingVersionIds.Add( vid );
-			}
-			if( existingState.RemainingVersionIds.Length > 0 )
-				_pendingEntryIds = [];
-		}
-		else
-		{
-			_createdUtc = DateTimeOffset.UtcNow;
-		}
+			ReplaceRemainingIdsLocked( existingState.RemainingVersionIds );
 	}
 
-	public bool Enabled { get; }
-
-	public void SetResolvedVersions(
-		IReadOnlyList<HpVersion> toDownload,
-		int totalCount,
-		int skippedDelta )
+	public void SetResolvedVersions( IReadOnlyList<HpVersion> toDownload, int totalCount, int skippedDelta )
 	{
-		if( !Enabled )
-			return;
-
 		lock( _gate )
 		{
 			if( _cleared )
 				return;
-			_remainingVersionIds.Clear();
-			for( int i = 0; i < toDownload.Count; i++ )
-			{
-				if( toDownload[ i ].id is int id and > 0 )
-					_remainingVersionIds.Add( id );
-			}
-			_pendingEntryIds = [];
-			if( _totalCount <= 0 )
-				_totalCount = totalCount;
-			_skippedCount += skippedDelta;
-			_completedCount = Math.Max( _completedCount, _totalCount - _remainingVersionIds.Count );
+			ReplaceRemainingIdsLocked( toDownload.Select( static v => v.id ?? 0 ) );
+			_state.PendingEntryIds = [];
+			if( _state.TotalCount <= 0 )
+				_state.TotalCount = totalCount;
+			_state.SkippedCount += skippedDelta;
+			_state.CompletedCount = Math.Max( _state.CompletedCount, _state.TotalCount - _remainingVersionIds.Count );
 			_dirtyItems++;
 		}
-
 		FlushSync();
 	}
 
 	public void MarkVersionCompleted( int versionId, long downloadedBytes )
 	{
-		if( !Enabled || versionId <= 0 )
+		if( versionId <= 0 )
 			return;
-
 		bool shouldFlush;
 		lock( _gate )
 		{
 			if( _cleared )
 				return;
 			if( _remainingVersionIds.Remove( versionId ) )
-				_completedCount++;
+				_state.CompletedCount++;
 			if( downloadedBytes > 0 )
-				_downloadedBytes += downloadedBytes;
-			_dirtyItems++;
+				_state.DownloadedBytes += downloadedBytes;
 			long now = Environment.TickCount64;
-			shouldFlush = _dirtyItems >= FlushItemThreshold || now - _lastFlushTick >= FlushIntervalMs;
+			shouldFlush = ++_dirtyItems >= FlushItemThreshold || now - _lastFlushTick >= FlushIntervalMs;
 			if( shouldFlush )
 			{
 				_dirtyItems = 0;
 				_lastFlushTick = now;
 			}
 		}
-
-		if( shouldFlush )
-			ScheduleAsyncFlush();
+		if( shouldFlush && Interlocked.CompareExchange( ref _asyncFlushScheduled, 1, 0 ) == 0 )
+			_ = Task.Run( () => CaptureAndWrite( fromAsync: true ) );
 	}
 
 	public void SaveFailedOnly( IEnumerable<int> failedVersionIds )
 	{
-		if( !Enabled )
-			return;
-
 		lock( _gate )
 		{
 			_cleared = false;
-			_pendingEntryIds = [];
-			_remainingVersionIds.Clear();
-			foreach( int vid in failedVersionIds )
-			{
-				if( vid > 0 )
-					_remainingVersionIds.Add( vid );
-			}
-			if( _totalCount > 0 )
-				_completedCount = Math.Max( 0, _totalCount - _remainingVersionIds.Count );
+			_state.PendingEntryIds = [];
+			ReplaceRemainingIdsLocked( failedVersionIds );
+			if( _state.TotalCount > 0 )
+				_state.CompletedCount = Math.Max( 0, _state.TotalCount - _remainingVersionIds.Count );
 		}
-
 		if( HasWork() )
 			FlushSync();
 		else
@@ -292,26 +232,10 @@ internal sealed class DownloadCheckpointTracker
 	public bool HasWork()
 	{
 		lock( _gate )
-			return !_cleared && ( _remainingVersionIds.Count > 0 || _pendingEntryIds.Length > 0 );
+			return !_cleared && ( _remainingVersionIds.Count > 0 || _state.PendingEntryIds.Length > 0 );
 	}
 
-	public void FlushSync()
-	{
-		if( !Enabled )
-			return;
-
-		DownloadResumeState? snapshot;
-		long seq;
-		lock( _gate )
-		{
-			_dirtyItems = 0;
-			_lastFlushTick = Environment.TickCount64;
-			if( !TryBuildSnapshotLocked( out snapshot, out seq ) )
-				return;
-		}
-
-		WriteIfCurrent( snapshot!, seq );
-	}
+	public void FlushSync() => CaptureAndWrite( fromAsync: false );
 
 	public void Clear()
 	{
@@ -319,87 +243,63 @@ internal sealed class DownloadCheckpointTracker
 		{
 			_cleared = true;
 			_remainingVersionIds.Clear();
-			_pendingEntryIds = [];
+			_state.PendingEntryIds = [];
 			_dirtyItems = 0;
 			_latestStateSeq++;
 		}
-
 		lock( _writeLock )
 			_store.Clear();
 	}
 
-	private bool TryBuildSnapshotLocked( out DownloadResumeState? snapshot, out long seq )
+	private static int[] PositiveIds( IEnumerable<int>? ids )
+		=> ids is null ? [] : [ .. ids.Where( static id => id > 0 ).Distinct() ];
+
+	private void ReplaceRemainingIdsLocked( IEnumerable<int> ids )
 	{
-		if( _cleared || ( _remainingVersionIds.Count == 0 && _pendingEntryIds.Length == 0 ) )
+		_remainingVersionIds.Clear();
+		foreach( int vid in ids )
 		{
-			snapshot = null;
-			seq = 0;
-			return false;
+			if( vid > 0 )
+				_remainingVersionIds.Add( vid );
 		}
-		snapshot = new()
-		{
-			AccountKey = _accountKey,
-			VaultPath = _vaultPath,
-			OperationKind = _operationKind,
-			Label = _label,
-			CreatedUtc = _createdUtc,
-			UpdatedUtc = DateTimeOffset.UtcNow,
-			TotalCount = _totalCount,
-			CompletedCount = _completedCount,
-			SkippedCount = _skippedCount,
-			DownloadedBytes = _downloadedBytes,
-			RemainingVersionIds = [ .. _remainingVersionIds ],
-			CheckoutEntryIds = _checkoutEntryIds,
-			PendingEntryIds = _pendingEntryIds,
-		};
-		seq = ++_latestStateSeq;
-		return true;
 	}
 
-	private void ScheduleAsyncFlush()
+	private void CaptureAndWrite( bool fromAsync )
 	{
-		if( Interlocked.CompareExchange( ref _asyncFlushScheduled, 1, 0 ) != 0 )
-			return;
-
-		_ = Task.Run( () =>
-		{
-			try
-			{
-				DownloadResumeState? snapshot;
-				long seq;
-				lock( _gate )
-				{
-					Volatile.Write( ref _asyncFlushScheduled, 0 );
-					if( !TryBuildSnapshotLocked( out snapshot, out seq ) )
-						return;
-				}
-				WriteIfCurrent( snapshot!, seq );
-			}
-			catch( Exception ex )
-			{
-				Volatile.Write( ref _asyncFlushScheduled, 0 );
-				HackLogger.Warn( nameof( OpDownloadResume ), $"Async checkpoint save failed: {ex.Message}", ex );
-			}
-		} );
-	}
-
-	private void WriteIfCurrent( DownloadResumeState snapshot, long seq )
-	{
-		lock( _writeLock )
+		DownloadResumeState? snapshot;
+		long seq;
+		try
 		{
 			lock( _gate )
 			{
-				if( _cleared || seq < _latestStateSeq )
+				if( fromAsync )
+					Volatile.Write( ref _asyncFlushScheduled, 0 );
+				else
+				{
+					_dirtyItems = 0;
+					_lastFlushTick = Environment.TickCount64;
+				}
+				if( _cleared || ( _remainingVersionIds.Count == 0 && _state.PendingEntryIds.Length == 0 ) )
 					return;
+				snapshot = _state.Snapshot( [ .. _remainingVersionIds ] );
+				seq = ++_latestStateSeq;
 			}
-			try
+
+			lock( _writeLock )
 			{
+				lock( _gate )
+				{
+					if( _cleared || seq < _latestStateSeq )
+						return;
+				}
 				_store.Save( snapshot );
 			}
-			catch( Exception ex )
-			{
-				HackLogger.Warn( nameof( OpDownloadResume ), $"Could not persist download checkpoint: {ex.Message}", ex );
-			}
+		}
+		catch( Exception ex )
+		{
+			if( fromAsync )
+				Volatile.Write( ref _asyncFlushScheduled, 0 );
+			HackLogger.Warn( nameof( OpDownloadResume ), $"Could not persist download checkpoint: {ex.Message}", ex );
 		}
 	}
 }

@@ -5,6 +5,15 @@ using HackPDM.Core.Pdm;
 
 namespace HackPDM.Core.Services;
 
+/// <summary>One-shot thread-safe disposable action guard (also serves as a shared no-op disposable).</summary>
+internal sealed class DisposeAction( Action? onDispose ) : IDisposable
+{
+	public static readonly IDisposable NoOp = new DisposeAction( null );
+	private Action? _onDispose = onDispose;
+
+	public void Dispose() => Interlocked.Exchange( ref _onDispose, null )?.Invoke();
+}
+
 /// <summary>Receives log lines, progress, and final notifications from long-running PDM workflows.</summary>
 public interface IOperationReporter
 {
@@ -64,10 +73,37 @@ public static class ShellLauncher
 /// <summary>Async background runner and condition-polling helpers.</summary>
 public static class AsyncHelper
 {
-	public static Task<bool> WaitUntil( Func<bool> eval, int pollingMs = 1000, int msTimeout = -1, CancellationToken token = default )
-		=> WaitInternal( eval, wantTrue: true, msTimeout, pollingMs, token );
+	public static async Task<bool> WaitUntil(
+		Func<bool> eval, int pollingMs = 1000, int msTimeout = -1, CancellationToken token = default )
+	{
+		ArgumentNullException.ThrowIfNull( eval );
+		int stepMs = Math.Max( 1, pollingMs );
+		long? deadline = msTimeout > 0 ? Environment.TickCount64 + msTimeout : null;
 
-	public static async Task<bool> AsyncRunner( Func<Task> function, string statusHeader = "Status", CancellationTokenSource? tokenSource = null )
+		while( !eval() )
+		{
+			int delay = stepMs;
+			if( deadline is { } limit )
+			{
+				long remaining = limit - Environment.TickCount64;
+				if( remaining <= 0 )
+					return false;
+				delay = (int)Math.Min( stepMs, remaining );
+			}
+			try
+			{
+				await Task.Delay( delay, token ).ConfigureAwait( false );
+			}
+			catch( OperationCanceledException )
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	public static async Task<bool> AsyncRunner(
+		Func<Task> function, string statusHeader = "Status", CancellationTokenSource? tokenSource = null )
 	{
 		CancellationToken token = tokenSource?.Token ?? CancellationToken.None;
 		try
@@ -78,41 +114,6 @@ public static class AsyncHelper
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{
 			return false;
-		}
-	}
-
-	private static async Task<bool> WaitInternal( Func<bool> eval, bool wantTrue, int msTimeout, int pollingMs, CancellationToken token )
-	{
-		ArgumentNullException.ThrowIfNull( eval );
-		if( eval() == wantTrue )
-			return true;
-
-		int stepMs = Math.Max( 1, pollingMs );
-		bool indefinite = msTimeout <= 0;
-		long deadline = indefinite ? 0 : Environment.TickCount64 + msTimeout;
-
-		while( true )
-		{
-			int delay = stepMs;
-			if( !indefinite )
-			{
-				long remaining = deadline - Environment.TickCount64;
-				if( remaining <= 0 )
-					return false;
-				delay = (int)Math.Min( stepMs, remaining );
-			}
-
-			try
-			{
-				await Task.Delay( delay, token );
-			}
-			catch( OperationCanceledException )
-			{
-				return false;
-			}
-
-			if( eval() == wantTrue )
-				return true;
 		}
 	}
 }

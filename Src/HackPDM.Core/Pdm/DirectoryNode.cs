@@ -12,6 +12,7 @@ public sealed class DirectoryNode( string name, int directoryId = 0 )
 {
 	private static readonly Comparison<DirectoryNode> ByNameIgnoreCase =
 		static ( a, b ) => StringComparer.OrdinalIgnoreCase.Compare( a.Name, b.Name );
+	private static readonly IComparer<DirectoryNode> NameComparer = Comparer<DirectoryNode>.Create( ByNameIgnoreCase );
 
 	public string Name { get; } = name;
 	public int DirectoryId { get; } = directoryId;
@@ -21,20 +22,17 @@ public sealed class DirectoryNode( string name, int directoryId = 0 )
 
 	public DirectoryNode? FindChild( string childName )
 	{
-		for( int i = 0; i < Children.Count; i++ )
+		DirectoryNode? fallback = null;
+		bool checkIgnoreCase = !OperatingSystem.IsWindows();
+		foreach( DirectoryNode child in Children )
 		{
-			if( string.Equals( Children[ i ].Name, childName, PwaPaths.PathComparison ) )
-				return Children[ i ];
+			if( string.Equals( child.Name, childName, PwaPaths.PathComparison ) )
+				return child;
+			if( checkIgnoreCase && fallback is null
+				&& string.Equals( child.Name, childName, StringComparison.OrdinalIgnoreCase ) )
+				fallback = child;
 		}
-		if( !OperatingSystem.IsWindows() )
-		{
-			for( int i = 0; i < Children.Count; i++ )
-			{
-				if( string.Equals( Children[ i ].Name, childName, StringComparison.OrdinalIgnoreCase ) )
-					return Children[ i ];
-			}
-		}
-		return null;
+		return fallback;
 	}
 
 	public DirectoryNode? FindBySegments( ReadOnlySpan<string> segmentsBelowRoot )
@@ -51,21 +49,17 @@ public sealed class DirectoryNode( string name, int directoryId = 0 )
 
 	public bool EnsureLocalPath( ReadOnlySpan<string> segmentsBelowRoot )
 	{
-		bool changed = false;
+		bool changed = !ExistsLocally;
+		ExistsLocally = true;
 		DirectoryNode current = this;
-		if( !current.ExistsLocally )
-		{
-			current.ExistsLocally = true;
-			changed = true;
-		}
-
 		foreach( string segment in segmentsBelowRoot )
 		{
 			DirectoryNode? child = current.FindChild( segment );
 			if( child is null )
 			{
 				child = new DirectoryNode( segment ) { ExistsLocally = true };
-				InsertSorted( current.Children, child );
+				int idx = current.Children.BinarySearch( child, NameComparer );
+				current.Children.Insert( idx < 0 ? ~idx : idx, child );
 				changed = true;
 			}
 			else if( !child.ExistsLocally )
@@ -78,20 +72,6 @@ public sealed class DirectoryNode( string name, int directoryId = 0 )
 		return changed;
 	}
 
-	private static void InsertSorted( List<DirectoryNode> list, DirectoryNode item )
-	{
-		int lo = 0, hi = list.Count;
-		while( lo < hi )
-		{
-			int mid = lo + ( ( hi - lo ) >> 1 );
-			if( StringComparer.OrdinalIgnoreCase.Compare( list[ mid ].Name, item.Name ) <= 0 )
-				lo = mid + 1;
-			else
-				hi = mid;
-		}
-		list.Insert( lo, item );
-	}
-
 	public bool MarkLocalDeleted( ReadOnlySpan<string> segmentsBelowRoot )
 	{
 		if( segmentsBelowRoot.IsEmpty )
@@ -100,23 +80,28 @@ public sealed class DirectoryNode( string name, int directoryId = 0 )
 		DirectoryNode? target = parent?.FindChild( segmentsBelowRoot[ ^1 ] );
 		if( parent is null || target is null )
 			return false;
+		return !target.IsRemote ? parent.Children.Remove( target ) : ClearLocalRecursive( target );
+	}
 
-		if( !target.IsRemote )
-		{
-			parent.Children.Remove( target );
-			return true;
-		}
-		return ClearLocalRecursive( target );
+	public void SortRecursive()
+	{
+		Children.Sort( ByNameIgnoreCase );
+		foreach( DirectoryNode child in Children )
+			child.SortRecursive();
+	}
+
+	public int CountRecursive() => 1 + Children.Sum( static c => c.CountRecursive() );
+
+	public DirectoryNode? Filter( string? query )
+	{
+		string term = query?.Trim() ?? "";
+		return term.Length == 0 ? this : FilterNode( this, term, isRoot: true );
 	}
 
 	private static bool ClearLocalRecursive( DirectoryNode node )
 	{
-		bool changed = false;
-		if( node.ExistsLocally )
-		{
-			node.ExistsLocally = false;
-			changed = true;
-		}
+		bool changed = node.ExistsLocally;
+		node.ExistsLocally = false;
 		for( int i = node.Children.Count - 1; i >= 0; i-- )
 		{
 			DirectoryNode child = node.Children[ i ];
@@ -133,55 +118,33 @@ public sealed class DirectoryNode( string name, int directoryId = 0 )
 		return changed;
 	}
 
-	public void SortRecursive()
-	{
-		Children.Sort( ByNameIgnoreCase );
-		for( int i = 0; i < Children.Count; i++ )
-			Children[ i ].SortRecursive();
-	}
-
-	public int CountRecursive()
-	{
-		int count = 1;
-		for( int i = 0; i < Children.Count; i++ )
-			count += Children[ i ].CountRecursive();
-		return count;
-	}
-
-	public DirectoryNode? Filter( string? query )
-	{
-		string term = query?.Trim() ?? "";
-		return term.Length == 0 ? this : FilterNode( this, term, isRoot: true );
-	}
-
 	private static DirectoryNode? FilterNode( DirectoryNode node, string term, bool isRoot )
 	{
-		List<DirectoryNode>? matchedChildren = null;
-		for( int i = 0; i < node.Children.Count; i++ )
+		List<DirectoryNode>? matched = null;
+		foreach( DirectoryNode child in node.Children )
 		{
-			if( FilterNode( node.Children[ i ], term, isRoot: false ) is { } kept )
-				( matchedChildren ??= [] ).Add( kept );
+			if( FilterNode( child, term, isRoot: false ) is { } kept )
+				( matched ??= [] ).Add( kept );
 		}
-
-		if( matchedChildren is not null )
+		if( matched is not null )
 		{
-			DirectoryNode copy = CloneShallow( node );
-			copy.Children.AddRange( matchedChildren );
+			DirectoryNode copy = Clone( node, deep: false );
+			copy.Children.AddRange( matched );
 			return copy;
 		}
-		if( ( !isRoot || node.Children.Count == 0 ) && node.Name.Contains( term, StringComparison.OrdinalIgnoreCase ) )
-			return CloneSubtree( node );
-		return null;
+		return ( !isRoot || node.Children.Count == 0 ) && node.Name.Contains( term, StringComparison.OrdinalIgnoreCase )
+			? Clone( node, deep: true )
+			: null;
 	}
 
-	private static DirectoryNode CloneShallow( DirectoryNode node )
-		=> new( node.Name, node.DirectoryId ) { ExistsLocally = node.ExistsLocally };
-
-	private static DirectoryNode CloneSubtree( DirectoryNode node )
+	private static DirectoryNode Clone( DirectoryNode node, bool deep )
 	{
-		DirectoryNode copy = CloneShallow( node );
-		foreach( DirectoryNode child in node.Children )
-			copy.Children.Add( CloneSubtree( child ) );
+		DirectoryNode copy = new( node.Name, node.DirectoryId ) { ExistsLocally = node.ExistsLocally };
+		if( deep )
+		{
+			foreach( DirectoryNode child in node.Children )
+				copy.Children.Add( Clone( child, deep: true ) );
+		}
 		return copy;
 	}
 }
@@ -193,25 +156,8 @@ public static class DirectoryTreeMerger
 
 	public static void AddLocalDirectories( DirectoryNode root, IEnumerable<string> localTreePaths )
 	{
-		Dictionary<DirectoryNode, (Dictionary<string, DirectoryNode> Exact, Dictionary<string, DirectoryNode> RemoteIgnoreCase)> childMaps = [];
-
-		(Dictionary<string, DirectoryNode> Exact, Dictionary<string, DirectoryNode> RemoteIgnoreCase) ChildrenOf( DirectoryNode parent )
-		{
-			if( childMaps.TryGetValue( parent, out var pair ) )
-				return pair;
-			Dictionary<string, DirectoryNode> exact = new( parent.Children.Count, PwaPaths.PathComparer );
-			Dictionary<string, DirectoryNode> remoteCi = new( StringComparer.OrdinalIgnoreCase );
-			foreach( DirectoryNode existing in parent.Children )
-			{
-				exact.TryAdd( existing.Name, existing );
-				if( existing.IsRemote )
-					remoteCi.TryAdd( existing.Name, existing );
-			}
-			pair = ( exact, remoteCi );
-			childMaps[ parent ] = pair;
-			return pair;
-		}
-
+		Dictionary<DirectoryNode, (Dictionary<string, DirectoryNode> Exact, Dictionary<string, DirectoryNode> RemoteCi)>
+			childMaps = [];
 		foreach( string path in localTreePaths )
 		{
 			DirectoryNode node = root;
@@ -219,13 +165,24 @@ public static class DirectoryTreeMerger
 			for( int i = 1; i < segments.Length; i++ )
 			{
 				string segment = segments[ i ];
-				var (exact, remoteCi) = ChildrenOf( node );
-				if( !exact.TryGetValue( segment, out DirectoryNode? child )
-					&& !remoteCi.TryGetValue( segment, out child ) )
+				if( !childMaps.TryGetValue( node, out var pair ) )
+				{
+					Dictionary<string, DirectoryNode> exactMap = new( node.Children.Count, PwaPaths.PathComparer );
+					Dictionary<string, DirectoryNode> remoteMap = new( StringComparer.OrdinalIgnoreCase );
+					foreach( DirectoryNode existing in node.Children )
+					{
+						exactMap.TryAdd( existing.Name, existing );
+						if( existing.IsRemote )
+							remoteMap.TryAdd( existing.Name, existing );
+					}
+					pair = childMaps[ node ] = ( exactMap, remoteMap );
+				}
+				if( !pair.Exact.TryGetValue( segment, out DirectoryNode? child )
+					&& !pair.RemoteCi.TryGetValue( segment, out child ) )
 				{
 					child = new DirectoryNode( segment );
 					node.Children.Add( child );
-					exact[ segment ] = child;
+					pair.Exact[ segment ] = child;
 				}
 				child.ExistsLocally = true;
 				node = child;
