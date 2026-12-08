@@ -1,21 +1,17 @@
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 #if WINDOWS
 using System.IO;
-#endif
-using System.Threading.Tasks;
 
-#if WINDOWS
 using HackPDM.Core.Configuration;
+
+using Windows.Storage;
+using Windows.Storage.FileProperties;
 #endif
 
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
-
-#if WINDOWS
-using Windows.Storage;
-using Windows.Storage.FileProperties;
-#endif
 
 namespace HackPDM.Infrastructure;
 
@@ -36,9 +32,9 @@ public sealed class PreviewImageLoader : IPreviewImageLoader
 	{
 		if( token.IsCancellationRequested )
 			return ValueTask.FromCanceled<ImageSource?>( token );
-		if( bytes is not { Length: > 0 } )
-			return ValueTask.FromResult<ImageSource?>( null );
-		return LoadFromBytesCoreAsync( bytes, token );
+		return bytes is { Length: > 0 }
+			? LoadFromBytesCoreAsync( bytes, token )
+			: ValueTask.FromResult<ImageSource?>( null );
 	}
 
 	private static async ValueTask<ImageSource?> LoadFromBytesCoreAsync( byte[] bytes, CancellationToken token )
@@ -54,13 +50,13 @@ public sealed class PreviewImageLoader : IPreviewImageLoader
 	{
 		if( token.IsCancellationRequested )
 			return ValueTask.FromCanceled<ImageSource?>( token );
-#if !WINDOWS
+#if WINDOWS
+		return string.IsNullOrEmpty( filePath )
+			? ValueTask.FromResult<ImageSource?>( null )
+			: LoadFileIconCoreAsync( filePath, size, token );
+#else
 		_ = ( filePath, size );
 		return ValueTask.FromResult<ImageSource?>( null );
-#else
-		if( string.IsNullOrEmpty( filePath ) )
-			return ValueTask.FromResult<ImageSource?>( null );
-		return LoadFileIconCoreAsync( filePath, size, token );
 #endif
 	}
 
@@ -73,18 +69,15 @@ public sealed class PreviewImageLoader : IPreviewImageLoader
 			if( !await Task.Run( () => File.Exists( filePath ), token ) )
 				return null;
 
-			token.ThrowIfCancellationRequested();
 			StorageFile file = await StorageFile.GetFileFromPathAsync( filePath );
 			token.ThrowIfCancellationRequested();
-			using StorageItemThumbnail? thumbnail = await file.GetThumbnailAsync( ThumbnailMode.SingleItem, size, ThumbnailOptions.ResizeThumbnail );
+			using StorageItemThumbnail? thumbnail = await file.GetThumbnailAsync(
+				ThumbnailMode.SingleItem, size, ThumbnailOptions.ResizeThumbnail );
 			if( thumbnail is null )
 				return null;
 
 			token.ThrowIfCancellationRequested();
-			BitmapImage image = new()
-			{
-				DecodePixelWidth = (int)Math.Clamp( size, 1, MaxPreviewDecodePixels ),
-			};
+			BitmapImage image = new() { DecodePixelWidth = (int)Math.Clamp( size, 1, MaxPreviewDecodePixels ) };
 			await image.SetSourceAsync( thumbnail );
 			token.ThrowIfCancellationRequested();
 			return image;

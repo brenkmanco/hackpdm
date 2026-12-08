@@ -24,15 +24,8 @@ internal static class DialogRules
 	public static (int Width, int Height) ComputeDialogSize( string message, bool hasIcon )
 	{
 		string text = message ?? string.Empty;
-		int lineBreaks = 0;
-		for( int i = 0; i < text.Length; i++ )
-		{
-			if( text[ i ] == '\n' )
-				lineBreaks++;
-		}
-		int width = text.Length > 260 ? 580 : 520;
-		if( hasIcon )
-			width += 36;
+		int lineBreaks = text.AsSpan().Count( '\n' );
+		int width = ( text.Length > 260 ? 580 : 520 ) + ( hasIcon ? 36 : 0 );
 		int charsPerLine = hasIcon ? 54 : 58;
 		int wrappedLines = Math.Max( 3, lineBreaks + 1 + text.Length / charsPerLine );
 		int height = Math.Clamp( 170 + wrappedLines * 22, 260, 480 );

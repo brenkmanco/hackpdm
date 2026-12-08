@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
-using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
+using HackPDM.Infrastructure;
 using HackPDM.Storage;
 
 using Microsoft.UI.Dispatching;
@@ -13,7 +13,7 @@ using Microsoft.UI.Xaml;
 
 namespace HackPDM.Windowing;
 
-/// <summary>Tracks active windows' bounds and maximized states, persists changes debounced, and captures registered shell layouts.</summary>
+/// <summary>Tracks active windows' bounds and maximized states, persists changes, and captures shell layouts.</summary>
 public static class WindowStateTracker
 {
 	private const long ProgrammaticSuppressMs = 250;
@@ -25,43 +25,19 @@ public static class WindowStateTracker
 	private static readonly List<Action> LayoutCallbacks = [];
 
 	public static void TrackWindow( Window window, string presetKey )
-	{
-		if( string.IsNullOrWhiteSpace( presetKey ) )
-			return;
-		if( Trackers.TryGetValue( window, out TrackedWindowSession? existing ) )
-		{
-			existing.PresetKey = presetKey;
-			return;
-		}
-		TrackedWindowSession tracker = new( window, presetKey );
-		Trackers.AddOrUpdate( window, tracker );
-		ActiveTrackers.Add( new WeakReference<TrackedWindowSession>( tracker ) );
-		tracker.Attach();
-	}
+		=> TrackOrRetarget( window, presetKey, captureBeforeRetarget: false );
 
 	public static void RetargetTrackedWindow( Window window, string newPresetKey )
-	{
-		if( string.IsNullOrWhiteSpace( newPresetKey ) )
-			return;
-		if( Trackers.TryGetValue( window, out TrackedWindowSession? existing ) )
-		{
-			existing.CaptureNow( save: false );
-			existing.PresetKey = newPresetKey;
-			return;
-		}
-		TrackWindow( window, newPresetKey );
-	}
+		=> TrackOrRetarget( window, newPresetKey, captureBeforeRetarget: true );
 
 	public static void CaptureAllTrackedLayouts()
 	{
 		for( int i = ActiveTrackers.Count - 1; i >= 0; i-- )
 		{
 			if( !ActiveTrackers[ i ].TryGetTarget( out TrackedWindowSession? tracker ) || tracker.IsClosed )
-			{
 				ActiveTrackers.RemoveAt( i );
-				continue;
-			}
-			tracker.CaptureNow( save: false );
+			else
+				tracker.CaptureNow( save: false );
 		}
 
 		Action[] callbacks;
@@ -69,8 +45,14 @@ public static class WindowStateTracker
 			callbacks = [ .. LayoutCallbacks ];
 		foreach( Action capture in callbacks )
 		{
-			try { capture(); }
-			catch( Exception ex ) { HackLogger.Warn( nameof( WindowStateTracker ), $"Layout capture callback failed: {ex.Message}", ex ); }
+			try
+			{
+				capture();
+			}
+			catch( Exception ex )
+			{
+				HackLogger.Warn( nameof( WindowStateTracker ), $"Layout capture callback failed: {ex.Message}", ex );
+			}
 		}
 	}
 
@@ -79,7 +61,7 @@ public static class WindowStateTracker
 		ArgumentNullException.ThrowIfNull( capture );
 		lock( LayoutCallbacksGate )
 			LayoutCallbacks.Add( capture );
-		return new LayoutCaptureRegistration( capture );
+		return new CallbackRegistration( capture );
 	}
 
 	internal static void BeginProgrammaticChange( Window window, (int Width, int Height)? dipSize = null )
@@ -91,7 +73,24 @@ public static class WindowStateTracker
 	internal static string? GetPresetKey( Window window )
 		=> Trackers.TryGetValue( window, out TrackedWindowSession? tracker ) ? tracker.PresetKey : null;
 
-	private sealed class LayoutCaptureRegistration( Action capture ) : IDisposable
+	private static void TrackOrRetarget( Window window, string presetKey, bool captureBeforeRetarget )
+	{
+		if( string.IsNullOrWhiteSpace( presetKey ) )
+			return;
+		if( Trackers.TryGetValue( window, out TrackedWindowSession? existing ) )
+		{
+			if( captureBeforeRetarget )
+				existing.CaptureNow( save: false );
+			existing.PresetKey = presetKey;
+			return;
+		}
+		TrackedWindowSession tracker = new( window, presetKey );
+		Trackers.AddOrUpdate( window, tracker );
+		ActiveTrackers.Add( new WeakReference<TrackedWindowSession>( tracker ) );
+		tracker.Attach();
+	}
+
+	private sealed class CallbackRegistration( Action capture ) : IDisposable
 	{
 		private Action? _capture = capture;
 
@@ -106,12 +105,11 @@ public static class WindowStateTracker
 
 	private sealed class TrackedWindowSession( Window window, string presetKey )
 	{
-		private readonly Window _window = window;
 		private DispatcherQueueTimer? _saveTimer;
 		private long _suppressUntilTick;
 		private (int Width, int Height)? _lastProgrammaticDipSize;
 		private bool _hasLastNormalBounds;
-		private (int X, int Y, int Width, int Height) _lastNormalBounds;
+		private Vector4<int> _lastNormalBounds;
 		private bool _lastMaximized;
 
 		public string PresetKey { get; set; } = presetKey;
@@ -119,9 +117,9 @@ public static class WindowStateTracker
 
 		public void Attach()
 		{
-			if( _window.AppWindow is { } appWindow )
+			if( window.AppWindow is { } appWindow )
 				appWindow.Changed += OnAppWindowChanged;
-			_window.Closed += OnWindowClosed;
+			window.Closed += OnWindowClosed;
 		}
 
 		public void BeginProgrammaticChange( (int Width, int Height)? dipSize = null )
@@ -129,53 +127,6 @@ public static class WindowStateTracker
 			_suppressUntilTick = Environment.TickCount64 + ProgrammaticSuppressMs;
 			if( dipSize is { } sz )
 				_lastProgrammaticDipSize = sz;
-		}
-
-		private bool MatchesProgrammaticSize( int dipW, int dipH )
-			=> WindowPresetRules.MatchesProgrammaticSize( _lastProgrammaticDipSize, dipW, dipH );
-
-		private void OnAppWindowChanged( AppWindow sender, AppWindowChangedEventArgs args )
-		{
-			if( IsClosed || ( !args.DidPositionChange && !args.DidSizeChange && !args.DidPresenterChange ) )
-				return;
-			if( Environment.TickCount64 < _suppressUntilTick )
-				return;
-
-			OverlappedPresenterState state = GetPresenterState( sender );
-			if( state == OverlappedPresenterState.Minimized )
-				return;
-
-			WindowConfigData cfg = GetOrCreateConfig( PresetKey );
-			if( state == OverlappedPresenterState.Maximized )
-			{
-				MarkMaximized( cfg );
-				ScheduleSave();
-				return;
-			}
-
-			_lastMaximized = false;
-			cfg.IsMaximized = false;
-
-			var (pos, dipW, dipH, minW, minH) = GetDipMetrics( sender );
-			bool validSize = dipW >= minW && dipH >= minH;
-
-			if( args.DidSizeChange && validSize && !MatchesProgrammaticSize( dipW, dipH ) )
-			{
-				_lastProgrammaticDipSize = null;
-				RecordBounds( cfg, pos.X, pos.Y, dipW, dipH, saveSize: true );
-			}
-			else if( args.DidPositionChange )
-			{
-				int keptW = cfg.PositionAndSize.z > 0 ? cfg.PositionAndSize.z : ( validSize ? dipW : 900 );
-				int keptH = cfg.PositionAndSize.w > 0 ? cfg.PositionAndSize.w : ( validSize ? dipH : 620 );
-				RecordBounds( cfg, pos.X, pos.Y, keptW, keptH, saveSize: false );
-			}
-			else if( args.DidPresenterChange && validSize && !MatchesProgrammaticSize( dipW, dipH ) )
-			{
-				RecordBounds( cfg, pos.X, pos.Y, dipW, dipH, saveSize: false );
-			}
-
-			ScheduleSave();
 		}
 
 		public void CaptureNow( bool save )
@@ -187,44 +138,8 @@ public static class WindowStateTracker
 			WindowConfigData cfg = GetOrCreateConfig( PresetKey );
 			try
 			{
-				if( _window.AppWindow is { } appWindow )
-				{
-					OverlappedPresenterState state = GetPresenterState( appWindow );
-					if( state == OverlappedPresenterState.Minimized )
-					{
-						cfg.IsMaximized = _lastMaximized;
-						if( save )
-							UIStorage.SaveSafe();
-						return;
-					}
-
-					if( state == OverlappedPresenterState.Maximized )
-					{
-						MarkMaximized( cfg );
-						if( save )
-							UIStorage.SaveSafe();
-						return;
-					}
-
-					var (pos, dipW, dipH, minW, minH) = GetDipMetrics( appWindow );
-					WindowPresetRules.ApplyCapturedBounds(
-						cfg,
-						PresetKey,
-						pos.X,
-						pos.Y,
-						dipW,
-						dipH,
-						minW,
-						minH,
-						MatchesProgrammaticSize( dipW, dipH ),
-						out bool updatedNormalBounds );
-
-					if( updatedNormalBounds )
-					{
-						_lastNormalBounds = ( cfg.PositionAndSize.x, cfg.PositionAndSize.y, cfg.PositionAndSize.z, cfg.PositionAndSize.w );
-						_hasLastNormalBounds = true;
-					}
-				}
+				if( window.AppWindow is { } appWindow )
+					CaptureAppWindowBounds( appWindow, cfg );
 			}
 			catch
 			{
@@ -232,40 +147,97 @@ public static class WindowStateTracker
 				if( _hasLastNormalBounds && cfg.HasSavedSize )
 					cfg.PositionAndSize = _lastNormalBounds;
 			}
-
 			if( save )
 				UIStorage.SaveSafe();
 		}
 
-		private static OverlappedPresenterState GetPresenterState( AppWindow appWindow )
+		private void OnAppWindowChanged( AppWindow sender, AppWindowChangedEventArgs args )
 		{
-			try
+			if( IsClosed
+				|| ( !args.DidPositionChange && !args.DidSizeChange && !args.DidPresenterChange )
+				|| Environment.TickCount64 < _suppressUntilTick )
+				return;
+
+			WindowConfigData cfg = GetOrCreateConfig( PresetKey );
+			if( TryHandleNonRestoredState( sender, cfg, preserveMinimizedFlag: false, out bool shouldSave ) )
 			{
-				if( appWindow.Presenter is OverlappedPresenter overlapped )
-					return overlapped.State;
+				if( shouldSave )
+					ScheduleSave();
+				return;
 			}
-			catch
+
+			_lastMaximized = false;
+			cfg.IsMaximized = false;
+			var (pos, dipW, dipH, minW, minH) = GetDipMetrics( sender );
+			bool validSize = dipW >= minW && dipH >= minH;
+			bool programmatic = WindowPresetRules.MatchesProgrammaticSize( _lastProgrammaticDipSize, dipW, dipH );
+
+			if( args.DidSizeChange && validSize && !programmatic )
 			{
+				_lastProgrammaticDipSize = null;
+				RecordBounds( cfg, pos.X, pos.Y, dipW, dipH, saveSize: true );
 			}
-			return OverlappedPresenterState.Restored;
+			else if( args.DidPositionChange )
+			{
+				int keptW = cfg.PositionAndSize.z > 0 ? cfg.PositionAndSize.z : ( validSize ? dipW : 900 );
+				int keptH = cfg.PositionAndSize.w > 0 ? cfg.PositionAndSize.w : ( validSize ? dipH : 620 );
+				RecordBounds( cfg, pos.X, pos.Y, keptW, keptH, saveSize: false );
+			}
+			else if( args.DidPresenterChange && validSize && !programmatic )
+			{
+				RecordBounds( cfg, pos.X, pos.Y, dipW, dipH, saveSize: false );
+			}
+			ScheduleSave();
 		}
 
-		private (Windows.Graphics.PointInt32 Pos, int DipW, int DipH, int MinW, int MinH) GetDipMetrics( AppWindow appWindow )
+		private void CaptureAppWindowBounds( AppWindow appWindow, WindowConfigData cfg )
 		{
-			double scale = WindowPresetService.GetDpiScale( _window );
-			Windows.Graphics.PointInt32 pos = appWindow.Position;
-			Windows.Graphics.SizeInt32 px = X11WindowInterop.ClientSize( _window, appWindow.Size );
-			int dipW = px.Width > 0 ? WindowPresetRules.PhysicalToDip( px.Width, scale ) : 0;
-			int dipH = px.Height > 0 ? WindowPresetRules.PhysicalToDip( px.Height, scale ) : 0;
-			(int minW, int minH) = WindowPresetRules.MinimumDimensionsFor( PresetKey );
-			return ( pos, dipW, dipH, minW, minH );
+			if( TryHandleNonRestoredState( appWindow, cfg, preserveMinimizedFlag: true, out _ ) )
+				return;
+
+			var (pos, dipW, dipH, minW, minH) = GetDipMetrics( appWindow );
+			bool programmatic = WindowPresetRules.MatchesProgrammaticSize( _lastProgrammaticDipSize, dipW, dipH );
+			WindowPresetRules.ApplyCapturedBounds(
+				cfg, PresetKey, pos.X, pos.Y, dipW, dipH, minW, minH, programmatic, out bool updated );
+			if( updated )
+			{
+				_lastNormalBounds = cfg.PositionAndSize;
+				_hasLastNormalBounds = true;
+			}
 		}
 
-		private void MarkMaximized( WindowConfigData cfg )
+		private bool TryHandleNonRestoredState(
+			AppWindow appWindow,
+			WindowConfigData cfg,
+			bool preserveMinimizedFlag,
+			out bool shouldSave )
 		{
-			_lastMaximized = true;
-			cfg.IsMaximized = true;
-			cfg.HasSavedPosition = true;
+			OverlappedPresenterState state = GetPresenterState( appWindow );
+			if( state == OverlappedPresenterState.Minimized )
+			{
+				if( preserveMinimizedFlag )
+					cfg.IsMaximized = _lastMaximized;
+				shouldSave = false;
+				return true;
+			}
+			if( state == OverlappedPresenterState.Maximized )
+			{
+				_lastMaximized = true;
+				cfg.IsMaximized = true;
+				cfg.HasSavedPosition = true;
+				shouldSave = true;
+				return true;
+			}
+			shouldSave = false;
+			return false;
+		}
+
+		private (Windows.Graphics.PointInt32 Pos, int DipW, int DipH, int MinW, int MinH) GetDipMetrics(
+			AppWindow appWindow )
+		{
+			var (dipW, dipH) = WindowHelper.GetClientDipSize( window, appWindow );
+			var (minW, minH) = WindowPresetRules.MinimumDimensionsFor( PresetKey );
+			return ( appWindow.Position, dipW, dipH, minW, minH );
 		}
 
 		private void RecordBounds( WindowConfigData cfg, int x, int y, int width, int height, bool saveSize )
@@ -274,49 +246,20 @@ public static class WindowStateTracker
 			cfg.HasSavedPosition = true;
 			if( saveSize )
 				cfg.HasSavedSize = true;
-			_lastNormalBounds = ( x, y, width, height );
+			_lastNormalBounds = cfg.PositionAndSize;
 			_hasLastNormalBounds = true;
-		}
-
-		private static WindowConfigData GetOrCreateConfig( string key )
-		{
-			Dictionary<string, WindowConfigData> map = UIStorage.GlobalData.Win.PresetWindowConfig;
-			if( map.TryGetValue( key, out WindowConfigData? cfg ) )
-				return cfg;
-
-			WindowConfigData? def = WindowPresetService.Defaults.PresetWindowConfig.GetValueOrDefault( key );
-			cfg = new WindowConfigData
-			{
-				Title = def?.Title ?? key,
-				PositionAndSize = def?.PositionAndSize ?? ( 0, 0, 900, 620 ),
-				WindowKind = def?.WindowKind ?? WindowKind.Overlapped,
-			};
-			map[ key ] = cfg;
-			return cfg;
 		}
 
 		private void ScheduleSave()
 		{
 			if( IsClosed )
 				return;
-			DispatcherQueue? queue = _window.DispatcherQueue;
-			if( queue is null )
-			{
+			if( !UiDispatcher.RestartOneShotTimer(
+				ref _saveTimer, window.DispatcherQueue, SaveDebounceMs, SaveIfOpen ) )
 				UIStorage.SaveSafe();
-				return;
-			}
-			if( _saveTimer is null )
-			{
-				_saveTimer = queue.CreateTimer();
-				_saveTimer.Interval = TimeSpan.FromMilliseconds( SaveDebounceMs );
-				_saveTimer.IsRepeating = false;
-				_saveTimer.Tick += OnSaveTimerTick;
-			}
-			_saveTimer.Stop();
-			_saveTimer.Start();
 		}
 
-		private void OnSaveTimerTick( DispatcherQueueTimer sender, object args )
+		private void SaveIfOpen()
 		{
 			if( !IsClosed )
 				UIStorage.SaveSafe();
@@ -324,10 +267,7 @@ public static class WindowStateTracker
 
 		private void StopSaveTimer()
 		{
-			if( _saveTimer is not { } timer )
-				return;
-			timer.Stop();
-			timer.Tick -= OnSaveTimerTick;
+			_saveTimer?.Stop();
 			_saveTimer = null;
 		}
 
@@ -338,13 +278,37 @@ public static class WindowStateTracker
 			StopSaveTimer();
 			try
 			{
-				if( _window.AppWindow is { } appWindow )
+				if( window.AppWindow is { } appWindow )
 					appWindow.Changed -= OnAppWindowChanged;
+			}
+			catch { }
+			window.Closed -= OnWindowClosed;
+		}
+
+		private static OverlappedPresenterState GetPresenterState( AppWindow appWindow )
+		{
+			try
+			{
+				return appWindow.Presenter is OverlappedPresenter o ? o.State : OverlappedPresenterState.Restored;
 			}
 			catch
 			{
+				return OverlappedPresenterState.Restored;
 			}
-			_window.Closed -= OnWindowClosed;
+		}
+
+		private static WindowConfigData GetOrCreateConfig( string key )
+		{
+			Dictionary<string, WindowConfigData> map = UIStorage.GlobalData.Win.PresetWindowConfig;
+			if( map.TryGetValue( key, out WindowConfigData? cfg ) )
+				return cfg;
+			WindowConfigData? def = WindowHelper.Defaults.PresetWindowConfig.GetValueOrDefault( key );
+			return map[ key ] = new WindowConfigData
+			{
+				Title = def?.Title ?? key,
+				PositionAndSize = def?.PositionAndSize ?? ( 0, 0, 900, 620 ),
+				WindowKind = def?.WindowKind ?? WindowKind.Overlapped,
+			};
 		}
 	}
 }

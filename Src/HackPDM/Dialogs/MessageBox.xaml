@@ -8,17 +8,8 @@
 	Background="{ThemeResource HackSurfaceContainerHighBrush}"
 	mc:Ignorable="d">
 	<Page.Resources>
-		<ResourceDictionary>
-			<!--  Figma: Dialog — Surface Container High, filled default action, outlined others  -->
-			<Style
-				x:Key="ChoiceDefaultButtonStyle"
-				BasedOn="{StaticResource FilledButtonStyle}"
-				TargetType="Button" />
-			<Style
-				x:Key="ChoiceButtonStyle"
-				BasedOn="{StaticResource OutlinedButtonStyle}"
-				TargetType="Button" />
-		</ResourceDictionary>
+		<Style x:Key="ChoiceDefaultButtonStyle" BasedOn="{StaticResource FilledButtonStyle}" TargetType="Button" />
+		<Style x:Key="ChoiceButtonStyle" BasedOn="{StaticResource OutlinedButtonStyle}" TargetType="Button" />
 	</Page.Resources>
 	<Grid
 		x:Name="RootGrid"
@@ -26,5 +17,22 @@
 		ColumnDefinitions="*,*,*,*"
 		ColumnSpacing="8"
 		RowDefinitions="*,2*,2*,Auto"
-		RowSpacing="16" />
+		RowSpacing="16">
+		<Grid Grid.RowSpan="3" Grid.ColumnSpan="4" ColumnDefinitions="Auto,*">
+			<FontIcon
+				x:Name="IconGlyph"
+				Grid.Column="0"
+				Margin="0,2,16,0"
+				VerticalAlignment="Top"
+				FontSize="28"
+				Visibility="Collapsed" />
+			<ScrollView Grid.Column="1">
+				<TextBlock
+					x:Name="MessageText"
+					FontSize="14"
+					IsTextSelectionEnabled="True"
+					TextWrapping="WrapWholeWords" />
+			</ScrollView>
+		</Grid>
+	</Grid>
 </Page>

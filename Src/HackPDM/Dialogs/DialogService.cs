@@ -12,7 +12,6 @@ using HackPDM.Status;
 using HackPDM.Storage;
 using HackPDM.Windowing;
 
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -52,42 +51,28 @@ public interface IDialogService
 /// <summary>Opens message boxes and manages dockable/detachable Status Log and Search Vault panels.</summary>
 public sealed class DialogService : IDialogService
 {
-	private readonly DockablePanelController<StatusDialogView> _status;
-	private readonly DockablePanelController<SearchOdooView> _search;
-
-	public DialogService()
-	{
-		_status = new(
-			presetKey: WindowHelper.Presets.StatusDialogView,
-			minimalPresetKey: WindowHelper.Presets.StatusDialogViewMinimal,
+	private readonly DockablePanelController<StatusDialogView> _status = new( new(
+		DockPanelKind.Status,
+		WindowHelper.Presets.StatusDialogView,
+		WindowHelper.Presets.StatusDialogViewMinimal,
 #if WINDOWS
-			minimalSize: ( 920, 170 ),
+		( 920, 170 ),
 #else
-			minimalSize: ( 920, 420 ),
+		( 920, 420 ),
 #endif
-			createPage: () => new StatusDialogView(),
-			getMinimal: () => UIStorage.WorkspaceLayout.StatusMinimalMode,
-			setMinimal: v => UIStorage.WorkspaceLayout.StatusMinimalMode = v,
-			isDrawerOpen: h => h.IsStatusDrawerOpen,
-			showDocked: ( h, p ) => h.ShowStatusPanel( p ),
-			hideDocked: h => h.HideStatusPanelImmediate(),
-			takeForDetach: h => h.TakeStatusPageForDetach(),
-			refreshDocked: h => h.ApplyStatusDrawerMode() );
+		static () => UIStorage.WorkspaceLayout.StatusMinimalMode,
+		static v => UIStorage.WorkspaceLayout.StatusMinimalMode = v,
+		static () => new StatusDialogView() ) );
 
-		_search = new(
-			presetKey: WindowHelper.Presets.SearchOdooView,
-			minimalPresetKey: WindowHelper.Presets.SearchOdooViewMinimal,
-			minimalSize: ( 980, 320 ),
-			createPage: () => new SearchOdooView(),
-			getMinimal: () => UIStorage.WorkspaceLayout.SearchMinimalMode,
-			setMinimal: v => UIStorage.WorkspaceLayout.SearchMinimalMode = v,
-			isDrawerOpen: h => h.IsSearchDrawerOpen,
-			showDocked: ( h, p ) => h.ShowSearchPanel( p ),
-			hideDocked: h => h.HideSearchPanelImmediate(),
-			takeForDetach: h => h.TakeSearchPageForDetach(),
-			refreshDocked: h => h.ArrangeSearchDrawer(),
-			canOpen: () => !AppComposition.Session.IsVersionMismatch );
-	}
+	private readonly DockablePanelController<SearchOdooView> _search = new( new(
+		DockPanelKind.Search,
+		WindowHelper.Presets.SearchOdooView,
+		WindowHelper.Presets.SearchOdooViewMinimal,
+		( 980, 320 ),
+		static () => UIStorage.WorkspaceLayout.SearchMinimalMode,
+		static v => UIStorage.WorkspaceLayout.SearchMinimalMode = v,
+		static () => new SearchOdooView(),
+		static () => !AppComposition.Session.IsVersionMismatch ) );
 
 	internal StatusDialogView? CurrentStatusPage => _status.CurrentPage;
 	internal SearchOdooView? CurrentSearchPage => _search.CurrentPage;
@@ -98,7 +83,6 @@ public sealed class DialogService : IDialogService
 		MessageBoxButtons buttons = MessageBoxButtons.OK,
 		MessageBoxIcon icon = MessageBoxIcon.Information )
 	{
-		// an automation caller may have asked for dialogs raised by its operation to be answered without showing them
 		if( AutomationDialogScope.TryAutoAnswer( message, caption, buttons, out DialogResult automated ) )
 		{
 			HackLogger.Info( "Automation", $"Auto-answered dialog '{caption}' with {automated}: {message}" );
@@ -108,7 +92,8 @@ public sealed class DialogService : IDialogService
 	}
 
 	public async Task<bool> ConfirmAsync( string message, string caption, MessageBoxIcon icon = MessageBoxIcon.Question )
-		=> DialogRules.IsConfirmResultApproved( await ShowMessageAsync( message, caption, MessageBoxButtons.YesNoCancel, icon ) );
+		=> DialogRules.IsConfirmResultApproved(
+			await ShowMessageAsync( message, caption, MessageBoxButtons.YesNoCancel, icon ) );
 
 	public void ShowStatusWindow() => UiDispatcher.RunOrPost( _status.Show );
 	public void ToggleStatusWindow() => UiDispatcher.RunOrPost( _status.Toggle );
@@ -117,7 +102,7 @@ public sealed class DialogService : IDialogService
 	public Task DetachStatusWindowAsync( CancellationToken token = default ) => _status.DetachOnUiAsync( token );
 	public void DockStatusWindow() => UiDispatcher.RunOrPost( _status.Dock );
 	public void SetStatusMinimalMode( bool minimal ) => UiDispatcher.RunOrPost( () => _status.SetMinimal( minimal ) );
-	public void ShowFullStatusWindow() => UiDispatcher.RunOrPost( () => { _status.SetMinimal( false ); _status.Show(); } );
+	public void ShowFullStatusWindow() => UiDispatcher.RunOrPost( _status.ShowFull );
 
 	public void ShowSearchWindow() => UiDispatcher.RunOrPost( _search.Show );
 	public void ToggleSearchWindow() => UiDispatcher.RunOrPost( _search.Toggle );
@@ -126,21 +111,14 @@ public sealed class DialogService : IDialogService
 	public Task DetachSearchWindowAsync( CancellationToken token = default ) => _search.DetachOnUiAsync( token );
 	public void DockSearchWindow() => UiDispatcher.RunOrPost( _search.Dock );
 	public void SetSearchMinimalMode( bool minimal ) => UiDispatcher.RunOrPost( () => _search.SetMinimal( minimal ) );
-	public void ShowFullSearchWindow() => UiDispatcher.RunOrPost( () => { _search.SetMinimal( false ); _search.Show(); } );
+	public void ShowFullSearchWindow() => UiDispatcher.RunOrPost( _search.ShowFull );
 
-	private sealed class DockablePanelController<TPage>(
-		string presetKey,
-		string minimalPresetKey,
-		(int Width, int Height) minimalSize,
-		Func<TPage> createPage,
-		Func<bool> getMinimal,
-		Action<bool> setMinimal,
-		Func<HomeView, bool> isDrawerOpen,
-		Action<HomeView, TPage> showDocked,
-		Action<HomeView> hideDocked,
-		Func<HomeView, TPage?> takeForDetach,
-		Action<HomeView> refreshDocked,
-		Func<bool>? canOpen = null ) where TPage : Page, IDockablePanel
+	private sealed record PanelSpec<TPage>(
+		DockPanelKind Kind, string PresetKey, string MinimalPresetKey, (int Width, int Height) MinimalSize,
+		Func<bool> GetMinimal, Action<bool> SetMinimal, Func<TPage> CreatePage, Func<bool>? CanOpen = null )
+		where TPage : Page, IDockablePanel;
+
+	private sealed class DockablePanelController<TPage>( PanelSpec<TPage> spec ) where TPage : Page, IDockablePanel
 	{
 		private Window? _window;
 		private Task? _detachTask;
@@ -149,35 +127,29 @@ public sealed class DialogService : IDialogService
 
 		public TPage? CurrentPage { get; private set; }
 
+		public void ShowFull()
+		{
+			SetMinimal( false );
+			Show();
+		}
+
 		public void Show()
 		{
-			if( canOpen?.Invoke() == false )
-			{
-				Close();
+			if( !EnsureCanOpenOrActivate( cancelInFlightDetach: true ) )
 				return;
-			}
-			CancelInFlightDetach( suppressDockRestore: false );
-			if( _window is { } open )
-			{
-				open.Activate();
-				return;
-			}
 			if( HackApp.HomePage is { } home )
 			{
-				TPage page = CurrentPage ?? createPage();
-				CurrentPage = page;
-				showDocked( home, page );
+				home.ShowDrawer( spec.Kind, CurrentPage ??= spec.CreatePage() );
 				HackApp.Window?.Activate();
 				return;
 			}
-			Detach();
+			DetachSync();
 		}
 
 		public void Toggle()
 		{
-			bool isDetachedOpen = _window is not null;
-			bool isDockedOpen = HackApp.HomePage is { } home && isDrawerOpen( home );
-			if( DialogRules.ResolveToggleAction( isDetachedOpen, isDockedOpen ) == PanelToggleAction.Close )
+			bool isDockedOpen = HackApp.HomePage is { } home && home.IsDrawerOpen( spec.Kind );
+			if( DialogRules.ResolveToggleAction( _window is not null, isDockedOpen ) == PanelToggleAction.Close )
 				Close();
 			else
 				Show();
@@ -187,25 +159,13 @@ public sealed class DialogService : IDialogService
 		{
 			CancelInFlightDetach( suppressDockRestore: true );
 			if( _window is { } win )
-			{
 				win.Close();
-				return;
-			}
-			if( HackApp.HomePage is { } home )
-				hideDocked( home );
+			else
+				HackApp.HomePage?.HideDrawerImmediate( spec.Kind );
 		}
 
-		public async Task DetachOnUiAsync( CancellationToken token = default )
-		{
-			if( UiDispatcher.Current.HasThreadAccess )
-			{
-				await DetachAsync( token );
-				return;
-			}
-			Task inner = Task.CompletedTask;
-			await UiDispatcher.Current.RunAsync( () => inner = DetachAsync( token ), token );
-			await inner;
-		}
+		public Task DetachOnUiAsync( CancellationToken token = default )
+			=> UiDispatcher.RunAsync( () => DetachAsync( token ), token );
 
 		public async Task DetachAsync( CancellationToken token = default )
 		{
@@ -215,31 +175,19 @@ public sealed class DialogService : IDialogService
 				{
 					await inFlight.WaitAsync( token );
 				}
-				catch when( !token.IsCancellationRequested )
-				{
-				}
+				catch when( !token.IsCancellationRequested ) { }
 			}
-
 			token.ThrowIfCancellationRequested();
-			if( canOpen?.Invoke() == false )
-			{
-				Close();
+			if( !EnsureCanOpenOrActivate() )
 				return;
-			}
-			if( _window is { } open )
-			{
-				open.Activate();
-				return;
-			}
 
 			CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource( token );
 			_suppressDockRestore = false;
 			_detachCts = linkedCts;
-			Task detachTask = DetachCoreAsync( linkedCts.Token );
-			_detachTask = detachTask;
+			_detachTask = DetachCoreAsync( linkedCts.Token );
 			try
 			{
-				await detachTask;
+				await _detachTask;
 			}
 			finally
 			{
@@ -252,168 +200,19 @@ public sealed class DialogService : IDialogService
 			}
 		}
 
-		private async Task DetachCoreAsync( CancellationToken token )
-		{
-			HomeView? startHome = HackApp.HomePage;
-			bool wasDockedOpen = startHome is not null && isDrawerOpen( startHome );
-			TPage? detachedFromHome = startHome is not null ? takeForDetach( startHome ) : null;
-			TPage? page = detachedFromHome ?? CurrentPage;
-			Window? createdWindow = null;
-			bool completed = false;
-
-			try
-			{
-				if( page is not null )
-					CloseOpenPopups( page.XamlRoot );
-				bool minimal = getMinimal();
-				string activeKey = minimal ? minimalPresetKey : presetKey;
-
-				await UiDispatcher.YieldSliceAsync( token );
-				if( token.IsCancellationRequested || canOpen?.Invoke() == false )
-					return;
-				if( _window is { } alreadyOpen )
-				{
-					alreadyOpen.Activate();
-					completed = true;
-					return;
-				}
-
-				if( page is null )
-				{
-					page = createPage();
-					CurrentPage = page;
-					CloseOpenPopups( page.XamlRoot );
-					await UiDispatcher.YieldSliceAsync( token );
-					if( token.IsCancellationRequested || canOpen?.Invoke() == false )
-						return;
-				}
-				else
-				{
-					CurrentPage = page;
-				}
-
-				Window window = WindowHelper.CreateWindow<Window>( presetName: activeKey, activated: false, withFrame: true, persistBounds: true );
-				createdWindow = window;
-				_window = window;
-				window.Closed += OnClosed;
-
-				await UiDispatcher.YieldSliceAsync( token );
-				if( token.IsCancellationRequested || !ReferenceEquals( _window, window ) )
-					return;
-
-				AttachPageToWindow( page, window, minimal, activeKey, attachFrameContent: true );
-				WindowHelper.RegisterPageWindow( page, window );
-
-				await UiDispatcher.YieldSliceAsync( token );
-				if( token.IsCancellationRequested || !ReferenceEquals( _window, window ) )
-					return;
-
-				window.Activate();
-				await UiDispatcher.YieldSliceAsync( token );
-				if( token.IsCancellationRequested || !ReferenceEquals( _window, window ) )
-					return;
-
-				WindowPreset activePreset = minimal ? ResolveMinimalPreset( activeKey ) : WindowHelper.Preset( activeKey );
-				WindowHelper.FinishActivation( window, activePreset );
-				completed = true;
-			}
-			finally
-			{
-				if( !completed )
-				{
-					if( createdWindow is not null )
-					{
-						createdWindow.Closed -= OnClosed;
-						if( createdWindow.Content is Frame frame )
-							frame.Content = null;
-						createdWindow.Content = null;
-						if( page is not null )
-						{
-							page.HostWindow = null;
-							WindowHelper.UnregisterPageWindow( page );
-						}
-						if( ReferenceEquals( _window, createdWindow ) )
-							_window = null;
-						try { createdWindow.Close(); }
-						catch { }
-					}
-
-					if( detachedFromHome is not null
-						&& wasDockedOpen
-						&& !_suppressDockRestore
-						&& canOpen?.Invoke() != false
-						&& HackApp.HomePage is { } restoreHome )
-					{
-						detachedFromHome.HostWindow = null;
-						detachedFromHome.SetHostMode( isDocked: true );
-						showDocked( restoreHome, detachedFromHome );
-					}
-				}
-			}
-		}
-
-		private void CancelInFlightDetach( bool suppressDockRestore )
-		{
-			if( _detachCts is { } cts )
-			{
-				_suppressDockRestore = suppressDockRestore;
-				cts.Cancel();
-			}
-		}
-
-		public void Detach()
-		{
-			if( canOpen?.Invoke() == false )
-			{
-				Close();
-				return;
-			}
-			CancelInFlightDetach( suppressDockRestore: false );
-			if( _window is { } open )
-			{
-				open.Activate();
-				return;
-			}
-			TPage page = ( HackApp.HomePage is { } home ? takeForDetach( home ) : null ) ?? CurrentPage ?? createPage();
-			CloseOpenPopups( page.XamlRoot );
-			CurrentPage = page;
-			bool minimal = getMinimal();
-			string activeKey = minimal ? minimalPresetKey : presetKey;
-			Window window = WindowHelper.CreateWindowForExistingPage( page, presetName: activeKey );
-			AttachPageToWindow( page, window, minimal, activeKey, attachFrameContent: false );
-			_window = window;
-			window.Closed += OnClosed;
-		}
-
-		private void AttachPageToWindow( TPage page, Window window, bool minimal, string activeKey, bool attachFrameContent )
-		{
-			page.HostWindow = window;
-			page.SetHostMode( isDocked: false );
-			ConfigureDetachedPopups( page );
-			page.SetMinimalMode( minimal );
-			if( minimal )
-				ApplyMinimalSize( window, activeKey );
-			if( attachFrameContent && window.Content is Frame frame )
-				frame.Content = page;
-		}
-
 		public void SetMinimal( bool minimal )
 		{
-			setMinimal( minimal );
+			spec.SetMinimal( minimal );
 			UIStorage.SaveSafe();
 			CurrentPage?.SetMinimalMode( minimal );
 			if( _window is { } win )
 			{
-				string targetKey = minimal ? minimalPresetKey : presetKey;
-				WindowHelper.RetargetTrackedWindow( win, targetKey );
-				if( minimal )
-					ApplyMinimalSize( win, targetKey );
-				else
-					WindowHelper.ApplyPreset( win, WindowHelper.Preset( targetKey ) );
+				WindowHelper.RetargetTrackedWindow( win, ActivePresetKey( minimal ) );
+				WindowHelper.ApplyPreset( win, PresetFor( minimal ), forceRestoreIfMaximized: minimal );
 			}
-			else if( HackApp.HomePage is { } home && isDrawerOpen( home ) )
+			else if( HackApp.HomePage is { } home && home.IsDrawerOpen( spec.Kind ) )
 			{
-				refreshDocked( home );
+				home.RefreshDrawer( spec.Kind );
 			}
 		}
 
@@ -427,20 +226,196 @@ public sealed class DialogService : IDialogService
 			}
 			if( HackApp.HomePage is not { } home )
 				return;
-
 			CloseOpenPopups( page.XamlRoot );
-			win.Closed -= OnClosed;
-			page.HostWindow = null;
 			page.SetHostMode( isDocked: true );
-			if( win.Content is Frame frame )
-				frame.Content = null;
-			win.Content = null;
-			WindowHelper.UnregisterPageWindow( page );
-			_window = null;
-			win.Close();
-
-			showDocked( home, page );
+			UnbindWindow( win, page, clearContent: true, closeWindow: true );
+			home.ShowDrawer( spec.Kind, page );
 			HackApp.Window?.Activate();
+		}
+
+		private bool CanOpen() => spec.CanOpen?.Invoke() != false;
+		private string ActivePresetKey( bool minimal ) => minimal ? spec.MinimalPresetKey : spec.PresetKey;
+
+		private WindowPreset PresetFor( bool minimal )
+		{
+			WindowPreset preset = WindowHelper.Preset( ActivePresetKey( minimal ) );
+			if( !minimal || preset.HasSavedSize )
+				return preset;
+			return preset with
+			{
+				Width = Math.Max( preset.Width, spec.MinimalSize.Width ),
+				Height = Math.Max( preset.Height, spec.MinimalSize.Height ),
+			};
+		}
+
+		private bool EnsureCanOpenOrActivate( bool cancelInFlightDetach = false )
+		{
+			if( !CanOpen() )
+			{
+				Close();
+				return false;
+			}
+			if( cancelInFlightDetach )
+				CancelInFlightDetach( suppressDockRestore: false );
+			if( _window is { } open )
+			{
+				open.Activate();
+				return false;
+			}
+			return true;
+		}
+
+		private void DetachSync()
+		{
+			TPage page = HackApp.HomePage?.TakeDrawerPageForDetach<TPage>( spec.Kind ) ?? CurrentPage ?? spec.CreatePage();
+			CloseOpenPopups( page.XamlRoot );
+			CurrentPage = page;
+			bool minimal = spec.GetMinimal();
+			Window window = WindowHelper.CreateWindowForExistingPage( page, presetName: ActivePresetKey( minimal ) );
+			AttachPageToWindow( page, window, minimal, attachFrameContent: false );
+			_window = window;
+			window.Closed += OnClosed;
+		}
+
+		private async Task DetachCoreAsync( CancellationToken token )
+		{
+			HomeView? startHome = HackApp.HomePage;
+			bool wasDockedOpen = startHome is not null && startHome.IsDrawerOpen( spec.Kind );
+			TPage? detachedFromHome = startHome?.TakeDrawerPageForDetach<TPage>( spec.Kind );
+			TPage? page = detachedFromHome ?? CurrentPage;
+			Window? createdWindow = null;
+			bool completed = false;
+
+			try
+			{
+				CloseOpenPopups( page?.XamlRoot );
+				bool minimal = spec.GetMinimal();
+				string activeKey = ActivePresetKey( minimal );
+
+				await UiDispatcher.YieldSliceAsync( token );
+				if( token.IsCancellationRequested || !CanOpen() )
+					return;
+				if( _window is { } alreadyOpen )
+				{
+					alreadyOpen.Activate();
+					completed = true;
+					return;
+				}
+				if( page is null )
+				{
+					page = spec.CreatePage();
+					CurrentPage = page;
+					CloseOpenPopups( page.XamlRoot );
+					await UiDispatcher.YieldSliceAsync( token );
+					if( token.IsCancellationRequested || !CanOpen() )
+						return;
+				}
+				else
+				{
+					CurrentPage = page;
+				}
+
+				Window window = WindowHelper.CreateWindow<Window>(
+					presetName: activeKey, activated: false, withFrame: true, persistBounds: true );
+				createdWindow = window;
+				_window = window;
+				window.Closed += OnClosed;
+				if( !await YieldWhileActiveAsync( window, token ) )
+					return;
+
+				AttachPageToWindow( page, window, minimal, attachFrameContent: true );
+				WindowHelper.RegisterPageWindow( page, window );
+				if( !await YieldWhileActiveAsync( window, token ) )
+					return;
+
+				window.Activate();
+				if( !await YieldWhileActiveAsync( window, token ) )
+					return;
+
+				WindowHelper.FinishActivation( window, PresetFor( minimal ) );
+				completed = true;
+			}
+			finally
+			{
+				if( !completed )
+					RollbackFailedDetach( createdWindow, page, detachedFromHome, wasDockedOpen );
+			}
+		}
+
+		private async Task<bool> YieldWhileActiveAsync( Window window, CancellationToken token )
+		{
+			await UiDispatcher.YieldSliceAsync( token );
+			return !token.IsCancellationRequested && ReferenceEquals( _window, window );
+		}
+
+		private void CancelInFlightDetach( bool suppressDockRestore )
+		{
+			if( _detachCts is not { } cts )
+				return;
+			_suppressDockRestore = suppressDockRestore;
+			cts.Cancel();
+		}
+
+		private void RollbackFailedDetach(
+			Window? createdWindow, TPage? page, TPage? detachedFromHome, bool wasDockedOpen )
+		{
+			if( createdWindow is not null )
+				UnbindWindow( createdWindow, page, clearContent: true, closeWindow: true );
+			if( detachedFromHome is not null
+				&& wasDockedOpen
+				&& !_suppressDockRestore
+				&& CanOpen()
+				&& HackApp.HomePage is { } home )
+			{
+				detachedFromHome.HostWindow = null;
+				home.ShowDrawer( spec.Kind, detachedFromHome );
+			}
+		}
+
+		private void UnbindWindow( Window window, TPage? page, bool clearContent, bool closeWindow )
+		{
+			window.Closed -= OnClosed;
+			if( clearContent )
+			{
+				if( window.Content is Frame frame )
+					frame.Content = null;
+				window.Content = null;
+			}
+			if( page is not null )
+			{
+				page.HostWindow = null;
+				WindowHelper.UnregisterPageWindow( page );
+			}
+			if( ReferenceEquals( _window, window ) )
+				_window = null;
+			if( closeWindow )
+			{
+				try
+				{
+					window.Close();
+				}
+				catch { }
+			}
+		}
+
+		private void AttachPageToWindow( TPage page, Window window, bool minimal, bool attachFrameContent )
+		{
+			page.HostWindow = window;
+			page.SetHostMode( isDocked: false );
+			ConfigureDetachedPopups( page );
+			page.SetMinimalMode( minimal );
+			if( minimal )
+				WindowHelper.ApplyPreset( window, PresetFor( minimal: true ), forceRestoreIfMaximized: true );
+			if( attachFrameContent && window.Content is Frame frame )
+				frame.Content = page;
+		}
+
+		private void OnClosed( object sender, WindowEventArgs args )
+		{
+			if( sender is Window win )
+				UnbindWindow( win, CurrentPage, clearContent: false, closeWindow: false );
+			CurrentPage = null;
+			_window = null;
 		}
 
 		private static void CloseOpenPopups( XamlRoot? root )
@@ -452,9 +427,7 @@ public sealed class DialogService : IDialogService
 				foreach( Popup popup in VisualTreeHelper.GetOpenPopupsForXamlRoot( root ) )
 					popup.IsOpen = false;
 			}
-			catch
-			{
-			}
+			catch { }
 		}
 
 		private static void ConfigureDetachedPopups( Page page )
@@ -462,42 +435,14 @@ public sealed class DialogService : IDialogService
 #if WINDOWS
 			if( page.Content is not Panel root )
 				return;
-			for( int i = 0; i < root.Children.Count; i++ )
+			foreach( UIElement child in root.Children )
 			{
-				if( root.Children[ i ] is Popup popup && !popup.IsOpen )
+				if( child is Popup { IsOpen: false } popup )
 					popup.ShouldConstrainToRootBounds = false;
 			}
 #else
 			_ = page;
 #endif
 		}
-
-		private void OnClosed( object sender, WindowEventArgs args )
-		{
-			if( sender is Window win )
-				win.Closed -= OnClosed;
-			if( CurrentPage is { } page )
-			{
-				page.HostWindow = null;
-				WindowHelper.UnregisterPageWindow( page );
-			}
-			CurrentPage = null;
-			_window = null;
-		}
-
-		private WindowPreset ResolveMinimalPreset( string key )
-		{
-			WindowPreset preset = WindowHelper.Preset( key );
-			return preset.HasSavedSize
-				? preset
-				: preset with
-				{
-					Width = Math.Max( preset.Width, minimalSize.Width ),
-					Height = Math.Max( preset.Height, minimalSize.Height ),
-				};
-		}
-
-		private void ApplyMinimalSize( Window window, string key )
-			=> WindowHelper.ApplyPreset( window, ResolveMinimalPreset( key ), forceRestoreIfMaximized: true );
 	}
 }

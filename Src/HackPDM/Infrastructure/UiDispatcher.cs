@@ -23,46 +23,64 @@ public static class UiDispatcher
 	public static void RunOrPost( Action action )
 	{
 		if( Current.HasThreadAccess )
-		{
-			try { action(); }
-			catch( Exception e ) { HackLogger.Error( nameof( UiDispatcher ), $"UI work item failed: {e.Message}", e ); }
-		}
+			RunSafe( action );
 		else
-		{
 			Current.Post( action );
+	}
+
+	internal static async Task RunAsync( Func<Task> asyncAction, CancellationToken token = default )
+	{
+		if( Current.HasThreadAccess )
+		{
+			await asyncAction();
+			return;
+		}
+		Task inner = Task.CompletedTask;
+		await Current.RunAsync( () => inner = asyncAction(), token ).ConfigureAwait( false );
+		await inner.ConfigureAwait( false );
+	}
+
+	internal static void RunSafe( Action action )
+	{
+		try
+		{
+			action();
+		}
+		catch( Exception e )
+		{
+			HackLogger.Error( nameof( UiDispatcher ), $"UI work item failed: {e.Message}", e );
 		}
 	}
 
-	public static Task YieldAsync( DispatcherQueuePriority priority = DispatcherQueuePriority.Low, CancellationToken token = default )
+	internal static bool RestartOneShotTimer(
+		ref DispatcherQueueTimer? timer,
+		DispatcherQueue? queue,
+		int delayMs,
+		Action onTick )
+	{
+		if( queue is null )
+			return false;
+		if( timer is null )
+		{
+			timer = queue.CreateTimer();
+			timer.Interval = TimeSpan.FromMilliseconds( delayMs );
+			timer.IsRepeating = false;
+			timer.Tick += ( _, _ ) => onTick();
+		}
+		timer.Stop();
+		timer.Start();
+		return true;
+	}
+
+	public static Task YieldAsync(
+		DispatcherQueuePriority priority = DispatcherQueuePriority.Low,
+		CancellationToken token = default )
 	{
 		if( token.IsCancellationRequested )
 			return Task.FromCanceled( token );
-		if( DispatcherQueue.GetForCurrentThread() is not { } queue )
-			return YieldFallbackAsync( token );
-
-		TaskCompletionSource tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		YieldState state = new( tcs, token );
-		CancellationTokenRegistration reg = token.CanBeCanceled
-			? token.Register( static s =>
-			{
-				var st = (YieldState)s!;
-				st.Tcs.TrySetCanceled( st.Token );
-			}, state )
-			: default;
-
-		if( !queue.TryEnqueue( priority, () =>
-		{
-			reg.Dispose();
-			if( token.IsCancellationRequested )
-				tcs.TrySetCanceled( token );
-			else
-				tcs.TrySetResult();
-		} ) )
-		{
-			reg.Dispose();
-			return token.IsCancellationRequested ? Task.FromCanceled( token ) : Task.CompletedTask;
-		}
-		return tcs.Task;
+		return DispatcherQueue.GetForCurrentThread() is { } queue
+			? EnqueueAsync( queue, priority, action: null, token, throwOnReject: false )
+			: YieldFallbackAsync( token );
 	}
 
 	public static async Task YieldSliceAsync( CancellationToken token = default )
@@ -73,16 +91,146 @@ public static class UiDispatcher
 #endif
 	}
 
+	internal static Task EnqueueAsync(
+		DispatcherQueue queue,
+		DispatcherQueuePriority priority,
+		Action? action,
+		CancellationToken token,
+		bool throwOnReject )
+	{
+		TaskCompletionSource tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		CancellationTokenRegistration reg = token.CanBeCanceled
+			? token.Register( static s =>
+			{
+				var (t, ct) = ( (TaskCompletionSource, CancellationToken) )s!;
+				t.TrySetCanceled( ct );
+			}, ( tcs, token ) )
+			: default;
+
+		if( !queue.TryEnqueue( priority, () =>
+		{
+			reg.Dispose();
+			if( token.IsCancellationRequested )
+			{
+				tcs.TrySetCanceled( token );
+				return;
+			}
+			try
+			{
+				action?.Invoke();
+				tcs.TrySetResult();
+			}
+			catch( Exception e )
+			{
+				tcs.TrySetException( e );
+			}
+		} ) )
+		{
+			reg.Dispose();
+			if( throwOnReject )
+				tcs.TrySetException( new InvalidOperationException( "UI dispatcher rejected the work item" ) );
+			else
+				return token.IsCancellationRequested ? Task.FromCanceled( token ) : Task.CompletedTask;
+		}
+		return tcs.Task;
+	}
+
 	private static async Task YieldFallbackAsync( CancellationToken token )
 	{
 		await Task.Yield();
 		token.ThrowIfCancellationRequested();
 	}
+}
 
-	private sealed class YieldState( TaskCompletionSource tcs, CancellationToken token )
+/// <summary>Coalesces bursty UI updates to at most once per <paramref name="intervalMs"/> on the UI dispatcher.</summary>
+internal sealed class UiFlushScheduler : IDisposable
+{
+	private readonly int _intervalMs;
+	private readonly Action _onFlush;
+	private readonly Func<bool>? _hasMoreWork;
+	private readonly Timer _timer;
+	private long _lastFlushTick;
+	private int _scheduled;
+	private int _disposed;
+
+	public UiFlushScheduler( int intervalMs, Action onFlush, Func<bool>? hasMoreWork = null )
 	{
-		public readonly TaskCompletionSource Tcs = tcs;
-		public readonly CancellationToken Token = token;
+		_intervalMs = intervalMs;
+		_onFlush = onFlush;
+		_hasMoreWork = hasMoreWork;
+		_timer = new Timer( OnTimerTick, this, Timeout.Infinite, Timeout.Infinite );
+	}
+
+	public bool IsDisposed => Volatile.Read( ref _disposed ) != 0;
+
+	public void Schedule()
+	{
+		if( IsDisposed || Interlocked.CompareExchange( ref _scheduled, 1, 0 ) != 0 )
+			return;
+		long elapsed = Environment.TickCount64 - Volatile.Read( ref _lastFlushTick );
+		if( UiDispatcher.Current is InlineUiDispatcher || elapsed >= _intervalMs )
+			UiDispatcher.Post( FlushOnUiThread );
+		else
+			ArmTimer( (int)( _intervalMs - elapsed ) );
+	}
+
+	public void Cancel()
+	{
+		StopTimer();
+		Volatile.Write( ref _scheduled, 0 );
+	}
+
+	public void StopTimer() => ArmTimer( Timeout.Infinite );
+
+	public void Dispose()
+	{
+		if( Interlocked.Exchange( ref _disposed, 1 ) != 0 )
+			return;
+		Volatile.Write( ref _scheduled, 0 );
+		_timer.Dispose();
+	}
+
+	private static void OnTimerTick( object? state )
+	{
+		UiFlushScheduler self = (UiFlushScheduler)state!;
+		if( !self.IsDisposed )
+			UiDispatcher.Post( self.FlushOnUiThread );
+	}
+
+	private void ArmTimer( int dueTimeMs )
+	{
+		if( IsDisposed )
+			return;
+		try
+		{
+			_timer.Change( dueTimeMs, Timeout.Infinite );
+		}
+		catch( ObjectDisposedException ) { }
+	}
+
+	private void FlushOnUiThread()
+	{
+		if( IsDisposed )
+			return;
+		try
+		{
+			_onFlush();
+		}
+		finally
+		{
+			Volatile.Write( ref _lastFlushTick, Environment.TickCount64 );
+			Volatile.Write( ref _scheduled, 0 );
+		}
+
+		if( !IsDisposed
+			&& ( _hasMoreWork?.Invoke() ?? false )
+			&& Interlocked.CompareExchange( ref _scheduled, 1, 0 ) == 0 )
+		{
+			if( UiDispatcher.Current is InlineUiDispatcher )
+				UiDispatcher.Post( FlushOnUiThread );
+			else
+				ArmTimer( _intervalMs );
+		}
 	}
 }
 
@@ -92,126 +240,65 @@ public sealed class UiThreadProgress<T> : IProgress<T>, IDisposable
 	private const int CoalesceIntervalMs = 75;
 
 	private readonly Action<T> _handler;
-	private readonly Action _flushAction;
 	private readonly Lock _gate = new();
-	private Timer? _timer;
+	private readonly UiFlushScheduler _scheduler;
 	private T? _latestValue;
 	private bool _hasValue;
-	private bool _flushScheduled;
-	private bool _disposed;
-	private long _lastDispatchTick;
 
 	public UiThreadProgress( Action<T> handler )
 	{
 		_handler = handler;
-		_flushAction = FlushOnUiThread;
+		_scheduler = new UiFlushScheduler( CoalesceIntervalMs, Flush, HasPendingValue );
+	}
+
+	private bool HasPendingValue()
+	{
+		lock( _gate )
+			return _hasValue;
 	}
 
 	public void Report( T value )
 	{
+		if( _scheduler.IsDisposed )
+			return;
 		if( UiDispatcher.Current is InlineUiDispatcher )
 		{
-			if( !Volatile.Read( ref _disposed ) )
-				UiDispatcher.Post( () => _handler( value ) );
+			UiDispatcher.Post( () => _handler( value ) );
 			return;
 		}
-
-		bool postNow = false;
-		int delayMs = 0;
 		lock( _gate )
 		{
-			if( _disposed )
+			if( _scheduler.IsDisposed )
 				return;
 			_latestValue = value;
 			_hasValue = true;
-			if( _flushScheduled )
-				return;
-
-			_flushScheduled = true;
-			long elapsed = Environment.TickCount64 - _lastDispatchTick;
-			if( elapsed >= CoalesceIntervalMs )
-				postNow = true;
-			else
-				delayMs = (int)( CoalesceIntervalMs - elapsed );
 		}
-
-		if( postNow )
-			UiDispatcher.Post( _flushAction );
-		else
-			ScheduleTimer( delayMs );
+		_scheduler.Schedule();
 	}
 
-	private void ScheduleTimer( int delayMs )
+	public void Dispose()
 	{
-		Timer? timer;
+		_scheduler.Dispose();
 		lock( _gate )
 		{
-			if( _disposed )
-				return;
-			timer = _timer ??= new Timer(
-				static state => ( (UiThreadProgress<T>)state! ).OnTimer(),
-				this,
-				Timeout.Infinite,
-				Timeout.Infinite );
+			_hasValue = false;
+			_latestValue = default;
 		}
-		try { timer.Change( delayMs, Timeout.Infinite ); }
-		catch( ObjectDisposedException ) { }
 	}
 
-	private void OnTimer()
-	{
-		if( Volatile.Read( ref _disposed ) )
-			return;
-		UiDispatcher.Post( _flushAction );
-	}
-
-	private void FlushOnUiThread()
+	private void Flush()
 	{
 		T value;
 		bool hasValue;
 		lock( _gate )
 		{
-			if( _disposed )
-				return;
 			hasValue = _hasValue;
 			value = _latestValue!;
 			_latestValue = default;
 			_hasValue = false;
-			_lastDispatchTick = Environment.TickCount64;
-			_flushScheduled = false;
 		}
-
 		if( hasValue )
 			_handler( value );
-
-		bool reschedule = false;
-		lock( _gate )
-		{
-			if( !_disposed && _hasValue && !_flushScheduled )
-			{
-				_flushScheduled = true;
-				reschedule = true;
-			}
-		}
-		if( reschedule )
-			ScheduleTimer( CoalesceIntervalMs );
-	}
-
-	public void Dispose()
-	{
-		Timer? timer;
-		lock( _gate )
-		{
-			if( _disposed )
-				return;
-			_disposed = true;
-			_hasValue = false;
-			_latestValue = default;
-			_flushScheduled = false;
-			timer = _timer;
-			_timer = null;
-		}
-		timer?.Dispose();
 	}
 }
 
@@ -222,8 +309,7 @@ public sealed class InlineUiDispatcher : IUiDispatcher
 
 	public bool Post( Action action )
 	{
-		try { action(); }
-		catch( Exception e ) { HackLogger.Error( nameof( UiDispatcher ), $"UI work item failed: {e.Message}", e ); }
+		UiDispatcher.RunSafe( action );
 		return true;
 	}
 
@@ -249,7 +335,7 @@ public sealed class DispatcherQueueUiDispatcher( DispatcherQueue queue ) : IUiDi
 
 	public bool Post( Action action )
 	{
-		if( queue.TryEnqueue( () => Run( action ) ) )
+		if( queue.TryEnqueue( () => UiDispatcher.RunSafe( action ) ) )
 			return true;
 		HackLogger.Warn( nameof( UiDispatcher ), "UI dispatcher rejected the work item; it was not run" );
 		return false;
@@ -259,56 +345,8 @@ public sealed class DispatcherQueueUiDispatcher( DispatcherQueue queue ) : IUiDi
 	{
 		if( token.IsCancellationRequested )
 			return Task.FromCanceled( token );
-		if( queue.HasThreadAccess )
-			return InlineUiDispatcher.Instance.RunAsync( action, token );
-
-		TaskCompletionSource tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		QueuedRunState state = new( tcs, action, token );
-		if( token.CanBeCanceled )
-		{
-			state.Registration = token.Register( static s =>
-			{
-				var st = (QueuedRunState)s!;
-				st.Tcs.TrySetCanceled( st.Token );
-			}, state );
-		}
-
-		if( !queue.TryEnqueue( () =>
-		{
-			state.Registration.Dispose();
-			if( state.Token.IsCancellationRequested )
-			{
-				state.Tcs.TrySetCanceled( state.Token );
-				return;
-			}
-			try
-			{
-				state.Action();
-				state.Tcs.TrySetResult();
-			}
-			catch( Exception e )
-			{
-				state.Tcs.TrySetException( e );
-			}
-		} ) )
-		{
-			state.Registration.Dispose();
-			tcs.TrySetException( new InvalidOperationException( "UI dispatcher rejected the work item" ) );
-		}
-		return tcs.Task;
-	}
-
-	private static void Run( Action action )
-	{
-		try { action(); }
-		catch( Exception e ) { HackLogger.Error( nameof( UiDispatcher ), $"UI work item failed: {e.Message}", e ); }
-	}
-
-	private sealed class QueuedRunState( TaskCompletionSource tcs, Action action, CancellationToken token )
-	{
-		public readonly TaskCompletionSource Tcs = tcs;
-		public readonly Action Action = action;
-		public readonly CancellationToken Token = token;
-		public CancellationTokenRegistration Registration;
+		return queue.HasThreadAccess
+			? InlineUiDispatcher.Instance.RunAsync( action, token )
+			: UiDispatcher.EnqueueAsync( queue, DispatcherQueuePriority.Normal, action, token, throwOnReject: true );
 	}
 }
