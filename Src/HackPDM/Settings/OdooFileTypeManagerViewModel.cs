@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -18,12 +17,12 @@ namespace HackPDM.Settings;
 
 /// <summary>View model for <see cref="OdooFileTypeManagerView"/>: registered file types, ignore filters, debounced search, and cancellable refresh.</summary>
 [Bindable]
-public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDisposable
+public sealed partial class OdooFileTypeManagerViewModel : SettingsViewModelBase
 {
 	private const int FilterDebounceMs = 180;
+	private const string LogCategory = "FileTypes";
 
 	private readonly LoginSession? _session;
-	private readonly OperationLockGate _lockGate;
 	private List<FileTypeRow> _allTypes = [];
 	private List<FileTypeEntryFilterRow> _allFilters = [];
 	private CancellationTokenSource? _refreshCts;
@@ -31,16 +30,8 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 	private CancellationTokenSource? _filterDebounceCts;
 
 	public OdooFileTypeManagerViewModel( LoginSession? session = null, IPdmOperationLock? operationLock = null )
-	{
-		_session = session;
-		_lockGate = new OperationLockGate( operationLock, OnOperationLockChanged );
-	}
-
-	public bool IsOperationLocked => _lockGate.IsLocked;
-
-	public void Attach() => _lockGate.Attach();
-
-	public void Detach() => _lockGate.Detach();
+		: base( operationLock )
+		=> _session = session;
 
 	public RangeObservableCollection<FileTypeRow> FilteredTypes { get; } = [];
 	public RangeObservableCollection<FileTypeEntryFilterRow> FilteredEntryFilters { get; } = [];
@@ -55,28 +46,20 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 	[NotifyCanExecuteChangedFor( nameof( RefreshCommand ) )]
 	public partial bool IsRefreshing { get; set; }
 
-	private void OnOperationLockChanged()
-	{
-		OnPropertyChanged( nameof( IsOperationLocked ) );
-		RefreshCommand.NotifyCanExecuteChanged();
-	}
-
+	protected override void OnOperationLockChanged() => RefreshCommand.NotifyCanExecuteChanged();
 	private bool CanRefresh() => !IsRefreshing && !IsOperationLocked;
 
 	partial void OnFilterQueryChanged( string value )
-	{
-		CancellationToken token = CtsHelper.Replace( ref _filterDebounceCts ).Token;
-		_ = DebounceApplyFilterAsync( value, token );
-	}
+		=> _ = DebounceApplyFilterAsync( value, CtsHelper.Replace( ref _filterDebounceCts ).Token );
 
 	public async Task LoadFromCacheAsync()
 	{
 		CtsHelper.CancelAndDispose( ref _filterDebounceCts );
 		CancellationTokenSource opCts = CtsHelper.Replace( ref _cacheLoadCts );
 		CancellationToken token = opCts.Token;
-
 		OdooLookupCache cache = OdooDefaults.Instance.Lookups;
 		string rawQuery = FilterQuery;
+
 		try
 		{
 			var built = await Task.Run( () =>
@@ -98,7 +81,7 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 		}
 		catch( Exception ex )
 		{
-			HackLogger.Warn( "FileTypes", $"Loading cached file types failed: {ex.Message}", ex );
+			HackLogger.Warn( LogCategory, $"Loading cached file types failed: {ex.Message}", ex );
 			PolicySummaryText = $"Could not read cached server rules: {ex.Message}";
 		}
 	}
@@ -108,7 +91,7 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 	{
 		if( IsRefreshing )
 			return;
-		if( _lockGate.Lock is { IsLocked: true } opLock && !opLock.IsHeldByCurrentFlow )
+		if( LockGate.Lock is { IsLocked: true } opLock && !opLock.IsHeldByCurrentFlow )
 		{
 			PolicySummaryText = opLock.FormatBusyMessage( "Refresh File Types" );
 			return;
@@ -121,42 +104,33 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 
 		OdooSessionEpoch epoch = OdooFileTypeRules.CaptureEpoch( concrete, _session );
 		CancellationToken token = CtsHelper.Replace( ref _refreshCts ).Token;
-		bool shouldReloadCache = false;
 		IsRefreshing = true;
 		try
 		{
-			using( IDisposable? lease = _lockGate.Lock?.TryAcquire( "Refresh File Types" ) )
+			bool shouldReload = false;
+			using( IDisposable? lease = LockGate.Lock?.TryAcquire( "Refresh File Types" ) )
 			{
-				if( _lockGate.Lock is not null && lease is null )
+				if( LockGate.Lock is not null && lease is null )
 				{
-					PolicySummaryText = _lockGate.Lock.FormatBusyMessage( "Refresh File Types" );
+					PolicySummaryText = LockGate.Lock.FormatBusyMessage( "Refresh File Types" );
 					return;
 				}
-
 				OdooLookupCache loaded = await Task.Run( () => OdooLookupCache.LoadAsync( token ), token );
 				if( token.IsCancellationRequested )
 					return;
-
 				if( !OdooFileTypeRules.IsCompleteLookupCache( loaded ) )
 				{
-					HackLogger.Warn( "FileTypes", "Discarded partial Odoo lookup cache returned during refresh." );
+					HackLogger.Warn( LogCategory, "Discarded partial Odoo lookup cache returned during refresh." );
 					PolicySummaryText = "Could not refresh server rules: server returned incomplete lookup data.";
 					return;
 				}
-
 				if( !OdooFileTypeRules.IsStillValid( epoch, OdooDefaults.Instance, _session ) )
-				{
-					HackLogger.Warn( "FileTypes", "Discarded stale Odoo lookup refresh because the session or account changed." );
-					shouldReloadCache = true;
-				}
+					HackLogger.Warn( LogCategory, "Discarded stale Odoo lookup refresh because the session or account changed." );
 				else
-				{
 					concrete.Lookups = loaded;
-					shouldReloadCache = true;
-				}
+				shouldReload = true;
 			}
-
-			if( shouldReloadCache )
+			if( shouldReload )
 				await LoadFromCacheAsync();
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
@@ -164,7 +138,7 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 		}
 		catch( Exception ex )
 		{
-			HackLogger.Warn( "FileTypes", $"Refreshing file types failed: {ex.Message}", ex );
+			HackLogger.Warn( LogCategory, $"Refreshing file types failed: {ex.Message}", ex );
 			PolicySummaryText = $"Could not refresh server rules: {ex.Message}";
 		}
 		finally
@@ -180,9 +154,9 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 		CtsHelper.CancelAndDispose( ref _filterDebounceCts );
 	}
 
-	public void Dispose()
+	public override void Dispose()
 	{
-		Detach();
+		base.Dispose();
 		CancelPendingOperations();
 	}
 
@@ -193,10 +167,9 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 			await Task.Delay( FilterDebounceMs, token );
 			List<FileTypeRow> sourceTypes = _allTypes;
 			List<FileTypeEntryFilterRow> sourceFilters = _allFilters;
-			(List<FileTypeRow> types, List<FileTypeEntryFilterRow> filters) = await Task.Run( () => FilterRows( sourceTypes, sourceFilters, rawQuery ), token );
-			if( token.IsCancellationRequested )
-				return;
-			ApplyFilteredResults( types, filters );
+			var (types, filters) = await Task.Run( () => OdooFileTypeRules.FilterRows( sourceTypes, sourceFilters, rawQuery ), token );
+			if( !token.IsCancellationRequested )
+				ApplyFilteredResults( types, filters );
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{
@@ -211,10 +184,4 @@ public sealed partial class OdooFileTypeManagerViewModel : ObservableObject, IDi
 		FiltersTabHeader = $"Ignore Filters ({filters.Count})";
 		CountSummaryText = $"{types.Count} of {_allTypes.Count} file type(s) · {filters.Count} of {_allFilters.Count} ignore filter(s)";
 	}
-
-	private static (List<FileTypeRow> Types, List<FileTypeEntryFilterRow> Filters) FilterRows(
-		List<FileTypeRow> allTypes,
-		List<FileTypeEntryFilterRow> allFilters,
-		string rawQuery )
-		=> OdooFileTypeRules.FilterRows( allTypes, allFilters, rawQuery );
 }

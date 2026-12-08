@@ -17,8 +17,8 @@ internal static class ThemeRules
 		Dictionary<string, uint> scheme = new( palette.Scheme, StringComparer.Ordinal );
 		foreach( (string role, string hex) in overrides )
 		{
-			if( MaterialRoles.IsRole( role ) && ArgbColor.TryParse( hex, out ArgbColor color ) )
-				scheme[ role ] = (uint)color.A << 24 | (uint)color.R << 16 | (uint)color.G << 8 | color.B;
+			if( MaterialRoles.IsRole( role ) && ArgbColor.TryParse( hex, out ArgbColor c ) )
+				scheme[ role ] = (uint)c.A << 24 | (uint)c.R << 16 | (uint)c.G << 8 | c.B;
 		}
 		return scheme;
 	}
@@ -51,27 +51,16 @@ internal static class ThemeRules
 			&& DictionariesEqual( a.Dark, b.Dark );
 
 	public static bool DictionariesEqual( Dictionary<string, string>? a, Dictionary<string, string>? b )
-	{
-		int countA = a?.Count ?? 0;
-		int countB = b?.Count ?? 0;
-		if( countA != countB )
-			return false;
-		if( countA == 0 )
-			return true;
-		foreach( (string key, string valA) in a! )
-		{
-			if( !b!.TryGetValue( key, out string? valB ) || !string.Equals( valA, valB, StringComparison.Ordinal ) )
-				return false;
-		}
-		return true;
-	}
+		=> ( a?.Count ?? 0 ) == ( b?.Count ?? 0 )
+			&& ( a is null || a.Count == 0
+				|| a.All( kv => b!.TryGetValue( kv.Key, out string? v ) && string.Equals( kv.Value, v, StringComparison.Ordinal ) ) );
 
 	public static int DropUnknownOverrides( ThemeSettings settings )
 	{
 		int dropped = 0;
 		foreach( Dictionary<string, string>? overrides in new[] { settings.Light, settings.Dark } )
 		{
-			if( overrides is null || overrides.Count == 0 )
+			if( overrides is not { Count: > 0 } )
 				continue;
 			foreach( string key in overrides.Keys.Where( static k => !MaterialRoles.IsRole( k ) ).ToList() )
 			{
@@ -82,8 +71,7 @@ internal static class ThemeRules
 		return dropped;
 	}
 
-	public static bool ResolveStartupDark( PaletteName startupPalette )
-		=> ThemePresets.Palette( startupPalette ).IsDark;
+	public static bool ResolveStartupDark( PaletteName startupPalette ) => ThemePresets.Palette( startupPalette ).IsDark;
 
 	public static bool ResolveStartupDark( ThemeSettings savedTheme, bool systemIsDark )
 		=> ThemePresets.Palette( savedTheme.ResolvePalette( systemIsDark ) ).IsDark;
@@ -91,9 +79,6 @@ internal static class ThemeRules
 	public static bool NeedsRestart( PaletteName palette, bool startupDark )
 		=> ThemePresets.Palette( palette ).IsDark != startupDark;
 
-	public static bool PresetApplies( PaletteName palette, bool startupDark )
-		=> !NeedsRestart( palette, startupDark );
-
-	public static bool StyleNeedsRestart( FormName form, FormName startupForm )
-		=> form != startupForm;
+	public static bool PresetApplies( PaletteName palette, bool startupDark ) => !NeedsRestart( palette, startupDark );
+	public static bool StyleNeedsRestart( FormName form, FormName startupForm ) => form != startupForm;
 }

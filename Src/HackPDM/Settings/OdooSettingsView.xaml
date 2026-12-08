@@ -7,9 +7,7 @@
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	Background="Transparent"
 	mc:Ignorable="d">
-	<!--  Odoo connection form, shown inside ConfigurationView's "Odoo Connection" card.  -->
 	<Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="12">
-
 		<Grid Grid.Row="0" Grid.ColumnSpan="2" ColumnDefinitions="*,160" ColumnSpacing="12">
 			<TextBox
 				Header="Odoo Address"

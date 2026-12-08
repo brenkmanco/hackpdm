@@ -7,9 +7,7 @@
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	Background="Transparent"
 	mc:Ignorable="d">
-	<!--  Local folders form, shown inside ConfigurationView's "Local Folders" card.  -->
 	<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto" RowSpacing="12">
-
 		<TextBox
 			Grid.Row="0"
 			Header="PWA folder"

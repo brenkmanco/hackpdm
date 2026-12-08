@@ -7,7 +7,6 @@
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	Background="{ThemeResource BackgroundBrush}"
 	mc:Ignorable="d">
-	<!--  Hosts the two configuration forms (OdooSettingsView, HackSettingsView).  -->
 	<ScrollViewer>
 		<StackPanel
 			MaxWidth="820"
@@ -15,9 +14,7 @@
 			HorizontalAlignment="Stretch"
 			Spacing="16">
 			<StackPanel Spacing="4">
-				<TextBlock
-					Style="{StaticResource HeadlineSmall}"
-					Text="Configuration" />
+				<TextBlock Style="{StaticResource HeadlineSmall}" Text="Configuration" />
 				<TextBlock
 					Foreground="{ThemeResource OnSurfaceVariantBrush}"
 					Style="{StaticResource BodyMedium}"
@@ -30,12 +27,8 @@
 				Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="16">
 					<StackPanel Spacing="2">
-						<TextBlock
-							Style="{StaticResource HackPaneTitleStyle}"
-							Text="Odoo Connection" />
-						<TextBlock
-							Style="{StaticResource HackCaptionStyle}"
-							Text="Endpoint host, database, and login account." />
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Odoo Connection" />
+						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Endpoint host, database, and login account." />
 					</StackPanel>
 					<Frame x:Name="OdooFrame" />
 				</StackPanel>
@@ -47,12 +40,8 @@
 				Style="{StaticResource HackSettingsCardStyle}">
 				<StackPanel Spacing="16">
 					<StackPanel Spacing="2">
-						<TextBlock
-							Style="{StaticResource HackPaneTitleStyle}"
-							Text="Local Folders" />
-						<TextBlock
-							Style="{StaticResource HackCaptionStyle}"
-							Text="Local vault directory (PWA) and temporary preview/working folder." />
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Local Folders" />
+						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Local vault directory (PWA) and temporary preview/working folder." />
 					</StackPanel>
 					<Frame x:Name="HackFrame" />
 				</StackPanel>

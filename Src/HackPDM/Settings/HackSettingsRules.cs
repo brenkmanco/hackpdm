@@ -27,17 +27,12 @@ internal static class HackSettingsRules
 	}
 
 	public static string NormalizeDirectoryPath( string path )
-	{
-		string full = Path.GetFullPath( path );
-		string resolved = ResolveExistingSymlinkPrefix( full );
-		return Path.TrimEndingDirectorySeparator( resolved );
-	}
+		=> Path.TrimEndingDirectorySeparator( ResolveExistingSymlinkPrefix( Path.GetFullPath( path ) ) );
 
 	public static bool ArePathsOverlapping( string pwaPath, string tempPath )
 	{
 		if( !IsValidDirectoryPath( pwaPath ) || !IsValidDirectoryPath( tempPath ) )
 			return false;
-
 		string normPwa = NormalizeDirectoryPath( pwaPath );
 		string normTemp = NormalizeDirectoryPath( tempPath );
 		return IsSameOrInside( normTemp, normPwa ) || IsSameOrInside( normPwa, normTemp );
@@ -67,19 +62,17 @@ internal static class HackSettingsRules
 		string next = newPwa.Trim();
 		if( prev.Length == 0 )
 			return next.Length > 0;
-
-		string normPrev = IsValidDirectoryPath( prev ) ? NormalizeDirectoryPath( prev ) : Path.TrimEndingDirectorySeparator( prev );
-		string normNext = IsValidDirectoryPath( next ) ? NormalizeDirectoryPath( next ) : Path.TrimEndingDirectorySeparator( next );
-		return !string.Equals( normPrev, normNext, PwaPaths.PathComparison );
+		return !string.Equals( NormalizeOrTrim( prev ), NormalizeOrTrim( next ), PwaPaths.PathComparison );
 	}
+
+	private static string NormalizeOrTrim( string path )
+		=> IsValidDirectoryPath( path ) ? NormalizeDirectoryPath( path ) : Path.TrimEndingDirectorySeparator( path );
 
 	private static bool IsSameOrInside( string candidate, string root )
 	{
 		if( string.Equals( candidate, root, PwaPaths.PathComparison ) )
 			return true;
-		string prefix = root.EndsWith( Path.DirectorySeparatorChar )
-			? root
-			: root + Path.DirectorySeparatorChar;
+		string prefix = root.EndsWith( Path.DirectorySeparatorChar ) ? root : root + Path.DirectorySeparatorChar;
 		return candidate.StartsWith( prefix, PwaPaths.PathComparison );
 	}
 
@@ -93,13 +86,9 @@ internal static class HackSettingsRules
 			if( string.IsNullOrEmpty( root ) )
 				return fullPath;
 
-			string relative = fullPath[ root.Length.. ];
-			string[] segments = relative.Split(
+			string[] segments = fullPath[ root.Length.. ].Split(
 				[ Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar ],
 				StringSplitOptions.RemoveEmptyEntries );
-			if( segments.Length == 0 )
-				return fullPath;
-
 			string current = root;
 			for( int i = 0; i < segments.Length; i++ )
 			{
@@ -109,18 +98,13 @@ internal static class HackSettingsRules
 					current = ResolveExistingSymlinkPrefix( Path.GetFullPath( resolvedTarget ), depth + 1 );
 					continue;
 				}
-
 				if( !Directory.Exists( next ) && !File.Exists( next ) )
 				{
-					current = next;
-					for( int j = i + 1; j < segments.Length; j++ )
-						current = Path.Combine( current, segments[ j ] );
-					return Path.GetFullPath( current );
+					current = Path.Combine( [ next, .. segments[ ( i + 1 ).. ] ] );
+					break;
 				}
-
 				current = next;
 			}
-
 			return Path.GetFullPath( current );
 		}
 		catch
@@ -130,25 +114,18 @@ internal static class HackSettingsRules
 	}
 
 	private static string? TryResolveLinkTarget( string path )
+		=> TryResolve( () => Directory.ResolveLinkTarget( path, returnFinalTarget: true )?.FullName )
+			?? TryResolve( () => File.ResolveLinkTarget( path, returnFinalTarget: true )?.FullName );
+
+	private static string? TryResolve( Func<string?> probe )
 	{
 		try
 		{
-			if( Directory.ResolveLinkTarget( path, returnFinalTarget: true ) is { } dirTarget )
-				return dirTarget.FullName;
+			return probe();
 		}
 		catch
 		{
+			return null;
 		}
-
-		try
-		{
-			if( File.ResolveLinkTarget( path, returnFinalTarget: true ) is { } fileTarget )
-				return fileTarget.FullName;
-		}
-		catch
-		{
-		}
-
-		return null;
 	}
 }

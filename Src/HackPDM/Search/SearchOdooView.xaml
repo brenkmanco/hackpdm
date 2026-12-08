@@ -1,481 +1,483 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <Page
-    x:Class="HackPDM.Search.SearchOdooView"
-    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:tv="using:WinUI.TableView"
-    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:controls="using:HackPDM.Controls"
-    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:rep="using:HackPDM.Core.Services"
-    Background="{ThemeResource BackgroundBrush}"
-    mc:Ignorable="d">
+	x:Class="HackPDM.Search.SearchOdooView"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:controls="using:HackPDM.Controls"
+	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	xmlns:rep="using:HackPDM.Core.Services"
+	xmlns:tv="using:WinUI.TableView"
+	Background="{ThemeResource BackgroundBrush}"
+	mc:Ignorable="d">
+	<Page.Resources>
+		<Style x:Key="SearchCellTextStyle" BasedOn="{StaticResource CompactCellTextBlockStyle}" TargetType="TextBlock">
+			<Setter Property="Padding" Value="6,0" />
+		</Style>
+		<Style x:Key="SearchTableStyle" TargetType="controls:EntryTableView">
+			<Setter Property="AutoGenerateColumns" Value="False" />
+			<Setter Property="BorderThickness" Value="0" />
+			<Setter Property="IsReadOnly" Value="True" />
+			<Setter Property="SelectionMode" Value="Extended" />
+			<Setter Property="SelectionUnit" Value="Row" />
+			<Setter Property="ShowDragRectangle" Value="False" />
+		</Style>
+		<DataTemplate x:Key="OperatorItemTemplate" x:DataType="rep:OperatorsRow">
+			<TextBlock Text="{x:Bind OpRepr}" />
+		</DataTemplate>
+		<DataTemplate x:Key="PropNameCellTemplate" x:DataType="rep:SearchPropertiesRow">
+			<TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Name}" />
+		</DataTemplate>
+		<DataTemplate x:Key="PropComparerCellTemplate" x:DataType="rep:SearchPropertiesRow">
+			<TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Comparer, Converter={StaticResource OperationConverter}}" />
+		</DataTemplate>
+		<DataTemplate x:Key="PropValueCellTemplate" x:DataType="rep:SearchPropertiesRow">
+			<TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Value}" />
+		</DataTemplate>
+		<DataTemplate x:Key="ResultNameCellTemplate" x:DataType="rep:SearchRow">
+			<TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Name}" />
+		</DataTemplate>
+		<DataTemplate x:Key="ResultDirectoryCellTemplate" x:DataType="rep:SearchRow">
+			<TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Directory}" />
+		</DataTemplate>
+	</Page.Resources>
 
-    <Page.Resources>
-        <Style x:Key="SearchCellTextStyle" BasedOn="{StaticResource CompactCellTextBlockStyle}" TargetType="TextBlock">
-            <Setter Property="Padding" Value="6,0" />
-        </Style>
-        <DataTemplate x:Key="OperatorItemTemplate" x:DataType="rep:OperatorsRow">
-            <TextBlock Text="{x:Bind OpRepr}" />
-        </DataTemplate>
-        <DataTemplate x:Key="PropNameCellTemplate" x:DataType="rep:SearchPropertiesRow">
-            <TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Name}" />
-        </DataTemplate>
-        <DataTemplate x:Key="PropComparerCellTemplate" x:DataType="rep:SearchPropertiesRow">
-            <TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Comparer, Converter={StaticResource OperationConverter}}" />
-        </DataTemplate>
-        <DataTemplate x:Key="PropValueCellTemplate" x:DataType="rep:SearchPropertiesRow">
-            <TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Value}" />
-        </DataTemplate>
-        <DataTemplate x:Key="ResultNameCellTemplate" x:DataType="rep:SearchRow">
-            <TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Name}" />
-        </DataTemplate>
-        <DataTemplate x:Key="ResultDirectoryCellTemplate" x:DataType="rep:SearchRow">
-            <TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Directory}" />
-        </DataTemplate>
-    </Page.Resources>
+	<Grid>
+		<!--  Full Search View  -->
+		<Grid
+			x:Name="FullSearchRoot"
+			x:Load="{x:Bind IsFullMode, Mode=OneWay}"
+			Margin="16"
+			Loaded="FullSearchRoot_Loaded"
+			RowDefinitions="Auto,Auto,*,Auto"
+			RowSpacing="12">
 
-    <Grid>
-        <!--  Full Search View  -->
-        <Grid
-            x:Name="FullSearchRoot"
-            x:Load="{x:Bind IsFullMode, Mode=OneWay}"
-            Loaded="FullSearchRoot_Loaded"
-            Margin="16"
-            RowDefinitions="Auto,Auto,*,Auto"
-            RowSpacing="12">
+			<!--  Query & Property Builder Card  -->
+			<Border
+				x:Name="QueryBuilderCard"
+				x:Load="{x:Bind IsQueryLoaded, Mode=OneWay}"
+				Grid.Row="0"
+				Padding="16"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Loaded="QueryBuilderCard_Loaded"
+				Style="{StaticResource HackPaneTintedStyle}">
+				<Grid x:Name="QueryLayoutGrid" ColumnDefinitions="*,Auto,1.15*" ColumnSpacing="20" RowSpacing="10">
+					<StackPanel x:Name="FilenameSection" Grid.Column="0" Spacing="10">
+						<TextBlock Style="{StaticResource TitleSmall}" Text="Filename &amp; Scope" />
+						<Grid ColumnDefinitions="136,*,96" ColumnSpacing="8">
+							<ComboBox
+								Grid.Column="0"
+								HorizontalAlignment="Stretch"
+								Header="Match"
+								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+								ItemTemplate="{StaticResource OperatorItemTemplate}"
+								ItemsSource="{x:Bind ViewModel.OperatorList}"
+								SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}"
+								Style="{StaticResource HackOutlinedComboBoxStyle}" />
+							<TextBox
+								Grid.Column="1"
+								HorizontalAlignment="Stretch"
+								Header="Filename"
+								KeyDown="FileNameTextbox_KeyDown"
+								PlaceholderText="Search by filename…"
+								Style="{StaticResource OutlinedTextBoxStyle}"
+								Text="{x:Bind ViewModel.FileName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+							<TextBox
+								Grid.Column="2"
+								Header="Max"
+								KeyDown="FileNameTextbox_KeyDown"
+								Style="{StaticResource OutlinedTextBoxStyle}"
+								Text="{x:Bind ViewModel.MaxResults, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+						</Grid>
 
-            <!--  Query & Property Builder Card  -->
-            <Border
-                x:Name="QueryBuilderCard"
-                x:Load="{x:Bind IsQueryLoaded, Mode=OneWay}"
-                Grid.Row="0"
-                Padding="16"
-                CornerRadius="{StaticResource HackPanelCornerRadius}"
-                Loaded="QueryBuilderCard_Loaded"
-                Style="{StaticResource HackPaneTintedStyle}">
-                <Grid x:Name="QueryLayoutGrid" ColumnDefinitions="*,Auto,1.15*" ColumnSpacing="20" RowSpacing="10">
+						<StackPanel x:Name="CheckboxesPanel" Orientation="Horizontal" Spacing="16">
+							<CheckBox
+								MinWidth="0"
+								Content="Checked Out to Me"
+								IsChecked="{x:Bind ViewModel.CheckedOutMe, Mode=TwoWay}"
+								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
+							<CheckBox
+								MinWidth="0"
+								Content="Local Only"
+								IsChecked="{x:Bind ViewModel.LocalOnly, Mode=TwoWay}"
+								IsEnabled="{x:Bind ViewModel.IsLocalOnlyEnabled, Mode=OneWay}" />
+							<CheckBox
+								MinWidth="0"
+								Content="Deleted on Server"
+								IsChecked="{x:Bind ViewModel.DeletedRemotely, Mode=TwoWay}"
+								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
+						</StackPanel>
+					</StackPanel>
 
-                    <StackPanel x:Name="FilenameSection" Grid.Column="0" Spacing="10">
-                        <TextBlock
-                            Style="{StaticResource TitleSmall}"
-                            Text="Filename &amp; Scope" />
-                        <Grid ColumnDefinitions="136,*,96" ColumnSpacing="8">
-                            <ComboBox
-                                Header="Match"
-                                Grid.Column="0"
-                                Style="{StaticResource HackOutlinedComboBoxStyle}"
-                                HorizontalAlignment="Stretch"
-                                IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
-                                ItemTemplate="{StaticResource OperatorItemTemplate}"
-                                ItemsSource="{x:Bind ViewModel.OperatorList}"
-                                SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}" />
-                            <TextBox
-                                Grid.Column="1"
-                                Header="Filename"
-                                PlaceholderText="Search by filename…"
-                                HorizontalAlignment="Stretch"
-                                Style="{StaticResource OutlinedTextBoxStyle}"
-                                KeyDown="FileNameTextbox_KeyDown"
-                                Text="{x:Bind ViewModel.FileName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                            <TextBox
-                                Grid.Column="2"
-                                Header="Max"
-                                KeyDown="FileNameTextbox_KeyDown"
-                                Style="{StaticResource OutlinedTextBoxStyle}"
-                                Text="{x:Bind ViewModel.MaxResults, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                        </Grid>
+					<Border
+						x:Name="QueryDivider"
+						Grid.Column="1"
+						Width="1"
+						Background="{ThemeResource OutlineVariantBrush}" />
 
-                        <StackPanel x:Name="CheckboxesPanel" Orientation="Horizontal" Spacing="16">
-                            <CheckBox
-                                MinWidth="0"
-                                Content="Checked Out to Me"
-                                IsChecked="{x:Bind ViewModel.CheckedOutMe, Mode=TwoWay}"
-                                IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
-                            <CheckBox
-                                MinWidth="0"
-                                Content="Local Only"
-                                IsChecked="{x:Bind ViewModel.LocalOnly, Mode=TwoWay}"
-                                IsEnabled="{x:Bind ViewModel.IsLocalOnlyEnabled, Mode=OneWay}" />
-                            <CheckBox
-                                MinWidth="0"
-                                Content="Deleted on Server"
-                                IsChecked="{x:Bind ViewModel.DeletedRemotely, Mode=TwoWay}"
-                                IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
-                        </StackPanel>
-                    </StackPanel>
+					<StackPanel x:Name="PropertySection" Grid.Column="2" SizeChanged="PropertySection_SizeChanged" Spacing="10">
+						<TextBlock Style="{StaticResource TitleSmall}" Text="Property Filter Builder" />
+						<Grid x:Name="PropertyRuleGrid" ColumnDefinitions="*,124,*,Auto" ColumnSpacing="8" RowSpacing="8">
+							<ComboBox
+								x:Name="PropertyCombo"
+								Grid.Column="0"
+								HorizontalAlignment="Stretch"
+								Header="Property"
+								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+								ItemsSource="{x:Bind ViewModel.PropertiesSearchable}"
+								PlaceholderText="Choose a property"
+								SelectedItem="{x:Bind ViewModel.SelectedProperty, Mode=TwoWay}"
+								Style="{StaticResource HackOutlinedComboBoxStyle}">
+								<ComboBox.ItemTemplate>
+									<DataTemplate x:DataType="rep:SearchPropertiesRow">
+										<TextBlock Text="{x:Bind Name}" />
+									</DataTemplate>
+								</ComboBox.ItemTemplate>
+							</ComboBox>
+							<ComboBox
+								x:Name="ComparerCombo"
+								Grid.Column="1"
+								HorizontalAlignment="Stretch"
+								Header="Comparer"
+								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+								ItemTemplate="{StaticResource OperatorItemTemplate}"
+								ItemsSource="{x:Bind ViewModel.OperatorList}"
+								SelectedItem="{x:Bind ViewModel.SelectedPropertyOperator, Mode=TwoWay}"
+								Style="{StaticResource HackOutlinedComboBoxStyle}" />
+							<TextBox
+								x:Name="PropertyValueBox"
+								Grid.Column="2"
+								HorizontalAlignment="Stretch"
+								Header="Value"
+								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+								KeyDown="OdooSearchPropValue_KeyDown"
+								PlaceholderText="Property value…"
+								Style="{StaticResource OutlinedTextBoxStyle}"
+								Text="{x:Bind ViewModel.PropertyValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+							<Button
+								x:Name="AddRuleButton"
+								Grid.Column="3"
+								MinWidth="84"
+								VerticalAlignment="Bottom"
+								Command="{x:Bind ViewModel.AddPropertyCommand}"
+								Content="Add Rule"
+								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+								Style="{StaticResource FilledTonalButtonStyle}" />
+						</Grid>
 
-                    <Border
-                        x:Name="QueryDivider"
-                        Grid.Column="1"
-                        Width="1"
-                        Background="{ThemeResource OutlineVariantBrush}" />
+						<StackPanel
+							HorizontalAlignment="Right"
+							Orientation="Horizontal"
+							Spacing="8">
+							<Button
+								Command="{x:Bind ViewModel.DeletePropertiesCommand}"
+								Content="Remove Selected Rule"
+								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+								Style="{StaticResource TextButtonStyle}" />
+							<Button
+								Command="{x:Bind ViewModel.ResetPropertiesCommand}"
+								Content="Clear Rules"
+								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+								Style="{StaticResource TextButtonStyle}" />
+						</StackPanel>
+					</StackPanel>
+				</Grid>
+			</Border>
 
-                    <StackPanel x:Name="PropertySection" Grid.Column="2" SizeChanged="PropertySection_SizeChanged" Spacing="10">
-                        <TextBlock
-                            Style="{StaticResource TitleSmall}"
-                            Text="Property Filter Builder" />
-                        <!--  One row when wide; two rows (Property, then the rest) in the narrow drawer: see UpdateResponsiveLayout  -->
-                        <Grid x:Name="PropertyRuleGrid" ColumnDefinitions="*,124,*,Auto" ColumnSpacing="8" RowSpacing="8">
+			<!--  Active Property Rules Card  -->
+			<Border
+				x:Name="RulesCard"
+				x:Load="{x:Bind IsRulesLoaded, Mode=OneWay}"
+				Grid.Row="1"
+				Padding="8,0,8,8"
+				BorderThickness="{StaticResource HackPanelBorderThickness}"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Style="{StaticResource HackPaneOutlinedStyle}">
+				<controls:EntryTableView
+					x:Name="OdooSearchPropList"
+					Height="110"
+					IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+					ItemsSource="{x:Bind ViewModel.PropertiesActive}"
+					Loaded="FullSearchTable_Loaded"
+					Style="{StaticResource SearchTableStyle}">
+					<tv:TableView.Columns>
+						<tv:TableViewTemplateColumn
+							Width="2*"
+							CellTemplate="{StaticResource PropNameCellTemplate}"
+							Header="Property Name"
+							SortMemberPath="Name" />
+						<tv:TableViewTemplateColumn
+							Width="1*"
+							CellTemplate="{StaticResource PropComparerCellTemplate}"
+							Header="Comparer"
+							SortMemberPath="Comparer" />
+						<tv:TableViewTemplateColumn
+							Width="2*"
+							CellTemplate="{StaticResource PropValueCellTemplate}"
+							Header="Value"
+							SortMemberPath="Value" />
+					</tv:TableView.Columns>
+				</controls:EntryTableView>
+			</Border>
 
-                            <ComboBox
-                                x:Name="PropertyCombo"
-                                Header="Property"
-                                Grid.Column="0"
-                                Style="{StaticResource HackOutlinedComboBoxStyle}"
-                                PlaceholderText="Choose a property"
-                                HorizontalAlignment="Stretch"
-                                IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
-                                ItemsSource="{x:Bind ViewModel.PropertiesSearchable}"
-                                SelectedItem="{x:Bind ViewModel.SelectedProperty, Mode=TwoWay}">
-                                <ComboBox.ItemTemplate>
-                                    <DataTemplate x:DataType="rep:SearchPropertiesRow">
-                                        <TextBlock Text="{x:Bind Name}" />
-                                    </DataTemplate>
-                                </ComboBox.ItemTemplate>
-                            </ComboBox>
+			<!--  Search Results Card  -->
+			<Border
+				x:Name="ResultsCard"
+				x:Load="{x:Bind IsResultsLoaded, Mode=OneWay}"
+				Grid.Row="2"
+				Padding="8,0,8,8"
+				BorderThickness="{StaticResource HackPanelBorderThickness}"
+				CornerRadius="{StaticResource HackPanelCornerRadius}"
+				Style="{StaticResource HackPaneOutlinedStyle}">
+				<controls:EntryTableView
+					x:Name="OdooSearchResults"
+					DoubleTapped="OdooSearchResults_DoubleTapped"
+					ItemsSource="{x:Bind ViewModel.SearchResultsList, Mode=OneWay}"
+					Loaded="FullSearchTable_Loaded"
+					Style="{StaticResource SearchTableStyle}">
+					<tv:TableView.Columns>
+						<tv:TableViewTemplateColumn
+							Width="320"
+							CellTemplate="{StaticResource ResultNameCellTemplate}"
+							Header="File Name"
+							SortMemberPath="Name" />
+						<tv:TableViewTemplateColumn
+							Width="*"
+							CellTemplate="{StaticResource ResultDirectoryCellTemplate}"
+							Header="File Path"
+							SortMemberPath="Directory" />
+					</tv:TableView.Columns>
+					<tv:TableView.ContextFlyout>
+						<MenuFlyout>
+							<MenuFlyoutItem Click="LocateSelected_Click" Text="Show in File Manager" />
+							<MenuFlyoutSeparator />
+							<MenuFlyoutSubItem IsEnabled="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}" Text="Checkout">
+								<MenuFlyoutItem Command="{x:Bind ViewModel.CheckoutCommand}" Text="Checkout" />
+								<MenuFlyoutItem Command="{x:Bind ViewModel.CheckoutAndOpenCommand}" Text="Checkout and Open" />
+							</MenuFlyoutSubItem>
+							<MenuFlyoutItem Command="{x:Bind ViewModel.UndoCheckoutCommand}" Text="Undo Checkout" />
+							<MenuFlyoutItem Command="{x:Bind ViewModel.OpenCommand}" Text="Open" />
+						</MenuFlyout>
+					</tv:TableView.ContextFlyout>
+				</controls:EntryTableView>
+			</Border>
 
-                            <ComboBox
-                                x:Name="ComparerCombo"
-                                Header="Comparer"
-                                Grid.Column="1"
-                                Style="{StaticResource HackOutlinedComboBoxStyle}"
-                                HorizontalAlignment="Stretch"
-                                IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
-                                ItemTemplate="{StaticResource OperatorItemTemplate}"
-                                ItemsSource="{x:Bind ViewModel.OperatorList}"
-                                SelectedItem="{x:Bind ViewModel.SelectedPropertyOperator, Mode=TwoWay}" />
+			<Grid Grid.Row="3" Margin="0,4,0,0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+				<StackPanel Orientation="Horizontal" Spacing="8">
+					<Button
+						Click="SwitchToMinimalSearch_Click"
+						Content="Minimal"
+						Style="{StaticResource TextButtonStyle}"
+						ToolTipService.ToolTip="Switch to compact quick-search bar" />
+					<Button
+						x:Name="btnDock"
+						Click="OdooDock_Click"
+						Content="Dock"
+						Style="{StaticResource TextButtonStyle}"
+						ToolTipService.ToolTip="Dock Search panel into main window"
+						Visibility="Collapsed" />
+					<Button
+						Click="OdooCancel_Click"
+						Content="Close"
+						Style="{StaticResource TextButtonStyle}" />
+					<Button
+						Command="{x:Bind ViewModel.ResetCommand}"
+						Content="Reset"
+						Style="{StaticResource TextButtonStyle}" />
+				</StackPanel>
 
-                            <TextBox
-                                x:Name="PropertyValueBox"
-                                Grid.Column="2"
-                                Header="Value"
-                                PlaceholderText="Property value…"
-                                HorizontalAlignment="Stretch"
-                                Style="{StaticResource OutlinedTextBoxStyle}"
-                                IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
-                                KeyDown="OdooSearchPropValue_KeyDown"
-                                Text="{x:Bind ViewModel.PropertyValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+				<StackPanel
+					Grid.Column="1"
+					VerticalAlignment="Center"
+					Orientation="Horizontal"
+					Spacing="8">
+					<ProgressRing
+						Width="18"
+						Height="18"
+						VerticalAlignment="Center"
+						IsActive="{x:Bind ViewModel.IsSearching, Mode=OneWay}" />
+					<TextBlock
+						VerticalAlignment="Center"
+						Style="{StaticResource HackCaptionStyle}"
+						Text="{x:Bind ViewModel.SearchStatusText, Mode=OneWay}"
+						TextTrimming="CharacterEllipsis" />
+				</StackPanel>
 
-                            <Button
-                                x:Name="AddRuleButton"
-                                Grid.Column="3"
-                                MinWidth="84"
-                                VerticalAlignment="Bottom"
-                                Command="{x:Bind ViewModel.AddPropertyCommand}"
-                                IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
-                                Content="Add Rule"
-                                Style="{StaticResource FilledTonalButtonStyle}" />
-                        </Grid>
+				<Button
+					x:Name="btnSearch"
+					Grid.Column="2"
+					MinWidth="200"
+					Command="{x:Bind ViewModel.SearchCommand}"
+					Content="Search"
+					Style="{StaticResource FilledButtonStyle}" />
+			</Grid>
+		</Grid>
 
-                        <StackPanel
-                            HorizontalAlignment="Right"
-                            Orientation="Horizontal"
-                            Spacing="8">
-                            <Button
-                                Command="{x:Bind ViewModel.DeletePropertiesCommand}"
-                                IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
-                                Content="Remove Selected Rule"
-                                Style="{StaticResource TextButtonStyle}" />
-                            <Button
-                                Command="{x:Bind ViewModel.ResetPropertiesCommand}"
-                                IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
-                                Content="Clear Rules"
-                                Style="{StaticResource TextButtonStyle}" />
-                        </StackPanel>
-                    </StackPanel>
-                </Grid>
-            </Border>
+		<!--  Minimal Quick Search Bar + Combolist Results  -->
+		<Border
+			x:Name="MinimalSearchRoot"
+			x:Load="{x:Bind IsMinimalMode, Mode=OneWay}"
+			Margin="12"
+			VerticalAlignment="Center"
+			Loaded="MinimalSearchRoot_Loaded"
+			Style="{StaticResource HackToolbarStyle}">
+			<Grid ColumnSpacing="8">
+				<Grid.ColumnDefinitions>
+					<ColumnDefinition Width="136" />
+					<ColumnDefinition Width="*" MinWidth="150" />
+					<ColumnDefinition Width="Auto" />
+					<ColumnDefinition Width="Auto" />
+					<ColumnDefinition Width="Auto" />
+					<ColumnDefinition Width="Auto" />
+					<ColumnDefinition Width="Auto" />
+				</Grid.ColumnDefinitions>
 
-            <!--  Active Property Rules Card  -->
-            <Border
-                x:Name="RulesCard"
-                x:Load="{x:Bind IsRulesLoaded, Mode=OneWay}"
-                Grid.Row="1"
-                Padding="8,0,8,8"
-                BorderThickness="{StaticResource HackPanelBorderThickness}"
-                CornerRadius="{StaticResource HackPanelCornerRadius}"
-                Style="{StaticResource HackPaneOutlinedStyle}">
-                <controls:EntryTableView
-                    x:Name="OdooSearchPropList"
-                    Loaded="FullSearchTable_Loaded"
-                    Height="110"
-                    AutoGenerateColumns="False"
-                    BorderThickness="0"
-                    IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
-                    IsReadOnly="True"
-                    ItemsSource="{x:Bind ViewModel.PropertiesActive}"
-                    SelectionMode="Extended"
-                    SelectionUnit="Row"
-                    ShowDragRectangle="False">
-                    <tv:TableView.Columns>
-                        <tv:TableViewTemplateColumn Width="2*" CellTemplate="{StaticResource PropNameCellTemplate}" Header="Property Name" SortMemberPath="Name" />
-                        <tv:TableViewTemplateColumn Width="1*" CellTemplate="{StaticResource PropComparerCellTemplate}" Header="Comparer" SortMemberPath="Comparer" />
-                        <tv:TableViewTemplateColumn Width="2*" CellTemplate="{StaticResource PropValueCellTemplate}" Header="Value" SortMemberPath="Value" />
-                    </tv:TableView.Columns>
-                </controls:EntryTableView>
-            </Border>
+				<ComboBox
+					Grid.Column="0"
+					HorizontalAlignment="Stretch"
+					VerticalAlignment="Center"
+					Header="Match"
+					IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+					ItemTemplate="{StaticResource OperatorItemTemplate}"
+					ItemsSource="{x:Bind ViewModel.OperatorList}"
+					SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}"
+					Style="{StaticResource HackOutlinedComboBoxStyle}"
+					ToolTipService.ToolTip="Filename match operator" />
 
-            <!--  Search Results Card  -->
-            <Border
-                x:Name="ResultsCard"
-                x:Load="{x:Bind IsResultsLoaded, Mode=OneWay}"
-                Grid.Row="2"
-                Padding="8,0,8,8"
-                BorderThickness="{StaticResource HackPanelBorderThickness}"
-                CornerRadius="{StaticResource HackPanelCornerRadius}"
-                Style="{StaticResource HackPaneOutlinedStyle}">
-                <controls:EntryTableView
-                    x:Name="OdooSearchResults"
-                    Loaded="FullSearchTable_Loaded"
-                    AutoGenerateColumns="False"
-                    BorderThickness="0"
-                    IsReadOnly="True"
-                    DoubleTapped="OdooSearchResults_DoubleTapped"
-                    ItemsSource="{x:Bind ViewModel.SearchResultsList, Mode=OneWay}"
-                    SelectionMode="Extended"
-                    SelectionUnit="Row"
-                    ShowDragRectangle="False">
+				<TextBox
+					Grid.Column="1"
+					HorizontalAlignment="Stretch"
+					VerticalAlignment="Center"
+					KeyDown="FileNameTextbox_KeyDown"
+					PlaceholderText="Search vault files… (Enter)"
+					Style="{StaticResource OutlinedTextBoxStyle}"
+					Text="{x:Bind ViewModel.FileName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
-                    <tv:TableView.Columns>
-                        <tv:TableViewTemplateColumn Width="320" CellTemplate="{StaticResource ResultNameCellTemplate}" Header="File Name" SortMemberPath="Name" />
-                        <tv:TableViewTemplateColumn Width="*" CellTemplate="{StaticResource ResultDirectoryCellTemplate}" Header="File Path" SortMemberPath="Directory" />
-                    </tv:TableView.Columns>
-                    <tv:TableView.ContextFlyout>
-                        <MenuFlyout>
-                            <MenuFlyoutItem Click="LocateSelected_Click" Text="Show in File Manager" />
-                            <MenuFlyoutSeparator />
-                            <MenuFlyoutSubItem IsEnabled="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}" Text="Checkout">
-                                <MenuFlyoutItem Command="{x:Bind ViewModel.CheckoutCommand}" Text="Checkout" />
-                                <MenuFlyoutItem Command="{x:Bind ViewModel.CheckoutAndOpenCommand}" Text="Checkout and Open" />
-                            </MenuFlyoutSubItem>
-                            <MenuFlyoutItem Command="{x:Bind ViewModel.UndoCheckoutCommand}" Text="Undo Checkout" />
-                            <MenuFlyoutItem Command="{x:Bind ViewModel.OpenCommand}" Text="Open" />
-                        </MenuFlyout>
-                    </tv:TableView.ContextFlyout>
-                </controls:EntryTableView>
-            </Border>
+				<Button
+					Grid.Column="2"
+					VerticalAlignment="Center"
+					Content="Options"
+					Style="{StaticResource TextButtonStyle}"
+					ToolTipService.ToolTip="Search options (scope &amp; result limit)">
+					<Button.Flyout>
+						<Flyout>
+							<StackPanel Width="240" Spacing="10">
+								<TextBlock Style="{StaticResource TitleSmall}" Text="Quick Search Options" />
+								<TextBox
+									Header="Max Results"
+									KeyDown="FileNameTextbox_KeyDown"
+									Style="{StaticResource OutlinedTextBoxStyle}"
+									Text="{x:Bind ViewModel.MaxResults, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+								<CheckBox
+									MinWidth="0"
+									Content="Checked Out to Me"
+									IsChecked="{x:Bind ViewModel.CheckedOutMe, Mode=TwoWay}"
+									IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
+								<CheckBox
+									MinWidth="0"
+									Content="Local Only"
+									IsChecked="{x:Bind ViewModel.LocalOnly, Mode=TwoWay}"
+									IsEnabled="{x:Bind ViewModel.IsLocalOnlyEnabled, Mode=OneWay}" />
+								<CheckBox
+									MinWidth="0"
+									Content="Deleted on Server"
+									IsChecked="{x:Bind ViewModel.DeletedRemotely, Mode=TwoWay}"
+									IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
+								<Button
+									HorizontalAlignment="Right"
+									Command="{x:Bind ViewModel.ResetCommand}"
+									Content="Reset Filters"
+									Style="{StaticResource TextButtonStyle}" />
+							</StackPanel>
+						</Flyout>
+					</Button.Flyout>
+				</Button>
 
-            <Grid Grid.Row="3" Margin="0,4,0,0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+				<Button
+					Grid.Column="3"
+					VerticalAlignment="Center"
+					Command="{x:Bind ViewModel.SearchCommand}"
+					Style="{StaticResource FilledButtonStyle}">
+					<StackPanel Orientation="Horizontal" Spacing="6">
+						<ProgressRing
+							Width="13"
+							Height="13"
+							IsActive="{x:Bind ViewModel.IsSearching, Mode=OneWay}"
+							Visibility="{x:Bind ViewModel.IsSearching, Mode=OneWay}" />
+						<TextBlock VerticalAlignment="Center" Text="Search" />
+					</StackPanel>
+				</Button>
 
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button
-                        Click="SwitchToMinimalSearch_Click"
-                        Content="Minimal"
-                        Style="{StaticResource TextButtonStyle}"
-                        ToolTipService.ToolTip="Switch to compact quick-search bar" />
-                    <Button
-                        x:Name="btnDock"
-                        Click="OdooDock_Click"
-                        Content="Dock"
-                        Style="{StaticResource TextButtonStyle}"
-                        ToolTipService.ToolTip="Dock Search panel into main window"
-                        Visibility="Collapsed" />
-                    <Button
-                        Click="OdooCancel_Click"
-                        Content="Close"
-                        Style="{StaticResource TextButtonStyle}" />
-                    <Button
-                        Command="{x:Bind ViewModel.ResetCommand}"
-                        Content="Reset"
-                        Style="{StaticResource TextButtonStyle}" />
-                </StackPanel>
+				<StackPanel
+					Grid.Column="4"
+					VerticalAlignment="Center"
+					Orientation="Horizontal"
+					Spacing="4">
+					<ComboBox
+						x:Name="MiniResultsCombo"
+						MinWidth="240"
+						MaxWidth="340"
+						VerticalAlignment="Center"
+						Header="Results"
+						ItemsSource="{x:Bind ViewModel.SearchResultsList, Mode=OneWay}"
+						PlaceholderText="{x:Bind ViewModel.QuickResultsPlaceholder, Mode=OneWay}"
+						SelectionChanged="MiniResultsCombo_SelectionChanged"
+						Style="{StaticResource HackOutlinedComboBoxStyle}"
+						ToolTipService.ToolTip="Pick a matching file to navigate directly in File Manager">
+						<ComboBox.ItemTemplate>
+							<DataTemplate x:DataType="rep:SearchRow">
+								<StackPanel Spacing="1">
+									<TextBlock
+										Style="{StaticResource BodyMedium}"
+										Text="{x:Bind Name}"
+										TextTrimming="CharacterEllipsis" />
+									<TextBlock
+										Style="{StaticResource HackCaptionStyle}"
+										Text="{x:Bind Directory}"
+										TextTrimming="CharacterEllipsis" />
+								</StackPanel>
+							</DataTemplate>
+						</ComboBox.ItemTemplate>
+					</ComboBox>
+					<Button
+						x:Name="MiniLocateBtn"
+						VerticalAlignment="Center"
+						Click="MiniLocate_Click"
+						IsEnabled="False"
+						Style="{StaticResource PaneIconButtonStyle}"
+						ToolTipService.ToolTip="Jump to selected result in File Manager">
+						<FontIcon FontSize="14" Glyph="&#xE72A;" />
+					</Button>
+				</StackPanel>
 
-                <StackPanel
-                    Grid.Column="1"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="8">
-                    <ProgressRing
-                        Width="18"
-                        Height="18"
-                        VerticalAlignment="Center"
-                        IsActive="{x:Bind ViewModel.IsSearching, Mode=OneWay}" />
-                    <TextBlock
-                        VerticalAlignment="Center"
-                        Style="{StaticResource HackCaptionStyle}"
-                        Text="{x:Bind ViewModel.SearchStatusText, Mode=OneWay}"
-                        TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+				<Button
+					Grid.Column="5"
+					VerticalAlignment="Center"
+					Click="OpenFullSearch_Click"
+					Content="Full View"
+					Style="{StaticResource TextButtonStyle}"
+					ToolTipService.ToolTip="Expand to full Search Odoo window" />
 
-                <Button
-                    x:Name="btnSearch"
-                    Grid.Column="2"
-                    MinWidth="200"
-                    Command="{x:Bind ViewModel.SearchCommand}"
-                    Content="Search"
-                    Style="{StaticResource FilledButtonStyle}" />
-            </Grid>
-        </Grid>
-
-        <!--  Minimal Quick Search Bar + Combolist Results  -->
-        <Border
-            x:Name="MinimalSearchRoot"
-            x:Load="{x:Bind IsMinimalMode, Mode=OneWay}"
-            Loaded="MinimalSearchRoot_Loaded"
-            Margin="12"
-            VerticalAlignment="Center"
-            Style="{StaticResource HackToolbarStyle}">
-            <Grid ColumnSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="136" />
-                    <ColumnDefinition Width="*" MinWidth="150" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-
-                <ComboBox
-                    Grid.Column="0"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Center"
-                    Header="Match"
-                    Style="{StaticResource HackOutlinedComboBoxStyle}"
-                    IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
-                    ItemTemplate="{StaticResource OperatorItemTemplate}"
-                    ItemsSource="{x:Bind ViewModel.OperatorList}"
-                    SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}"
-                    ToolTipService.ToolTip="Filename match operator" />
-
-                <TextBox
-                    Grid.Column="1"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Center"
-                    KeyDown="FileNameTextbox_KeyDown"
-                    PlaceholderText="Search vault files… (Enter)"
-                    Style="{StaticResource OutlinedTextBoxStyle}"
-                    Text="{x:Bind ViewModel.FileName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-
-                <Button
-                    Grid.Column="2"
-                    VerticalAlignment="Center"
-                    Content="Options"
-                    Style="{StaticResource TextButtonStyle}"
-                    ToolTipService.ToolTip="Search options (scope &amp; result limit)">
-                    <Button.Flyout>
-                        <Flyout>
-                            <StackPanel Width="240" Spacing="10">
-                                <TextBlock
-                                    Style="{StaticResource TitleSmall}"
-                                    Text="Quick Search Options" />
-                                <TextBox
-                                    Header="Max Results"
-                                    KeyDown="FileNameTextbox_KeyDown"
-                                    Style="{StaticResource OutlinedTextBoxStyle}"
-                                    Text="{x:Bind ViewModel.MaxResults, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                <CheckBox
-                                    MinWidth="0"
-                                    Content="Checked Out to Me"
-                                    IsChecked="{x:Bind ViewModel.CheckedOutMe, Mode=TwoWay}"
-                                    IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
-                                <CheckBox
-                                    MinWidth="0"
-                                    Content="Local Only"
-                                    IsChecked="{x:Bind ViewModel.LocalOnly, Mode=TwoWay}"
-                                    IsEnabled="{x:Bind ViewModel.IsLocalOnlyEnabled, Mode=OneWay}" />
-                                <CheckBox
-                                    MinWidth="0"
-                                    Content="Deleted on Server"
-                                    IsChecked="{x:Bind ViewModel.DeletedRemotely, Mode=TwoWay}"
-                                    IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
-                                <Button
-                                    HorizontalAlignment="Right"
-                                    Command="{x:Bind ViewModel.ResetCommand}"
-                                    Content="Reset Filters"
-                                    Style="{StaticResource TextButtonStyle}" />
-                            </StackPanel>
-                        </Flyout>
-                    </Button.Flyout>
-                </Button>
-
-                <Button
-                    Grid.Column="3"
-                    VerticalAlignment="Center"
-                    Command="{x:Bind ViewModel.SearchCommand}"
-                    Style="{StaticResource FilledButtonStyle}">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <ProgressRing
-                            Width="13"
-                            Height="13"
-                            IsActive="{x:Bind ViewModel.IsSearching, Mode=OneWay}"
-                            Visibility="{x:Bind ViewModel.IsSearching, Mode=OneWay}" />
-                        <TextBlock VerticalAlignment="Center" Text="Search" />
-                    </StackPanel>
-                </Button>
-
-                <!--  Quick-Navigate Results Combolist  -->
-                <StackPanel
-                    Grid.Column="4"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="4">
-                    <ComboBox
-                        x:Name="MiniResultsCombo"
-                        MinWidth="240"
-                        Header="Results"
-                        Style="{StaticResource HackOutlinedComboBoxStyle}"
-                        MaxWidth="340"
-                        VerticalAlignment="Center"
-                        ItemsSource="{x:Bind ViewModel.SearchResultsList, Mode=OneWay}"
-                        PlaceholderText="{x:Bind ViewModel.QuickResultsPlaceholder, Mode=OneWay}"
-                        SelectionChanged="MiniResultsCombo_SelectionChanged"
-                        ToolTipService.ToolTip="Pick a matching file to navigate directly in File Manager">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate x:DataType="rep:SearchRow">
-                                <StackPanel Spacing="1">
-                                    <TextBlock
-                                        Style="{StaticResource BodyMedium}"
-                                        Text="{x:Bind Name}"
-                                        TextTrimming="CharacterEllipsis" />
-                                    <TextBlock
-                                        Style="{StaticResource HackCaptionStyle}"
-                                        Text="{x:Bind Directory}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
-                    <Button
-                        x:Name="MiniLocateBtn"
-                        VerticalAlignment="Center"
-                        Click="MiniLocate_Click"
-                        IsEnabled="False"
-                        Style="{StaticResource PaneIconButtonStyle}"
-                        ToolTipService.ToolTip="Jump to selected result in File Manager">
-                        <FontIcon FontSize="14" Glyph="&#xE72A;" />
-                    </Button>
-                </StackPanel>
-
-                <Button
-                    Grid.Column="5"
-                    VerticalAlignment="Center"
-                    Click="OpenFullSearch_Click"
-                    Content="Full View"
-                    Style="{StaticResource TextButtonStyle}"
-                    ToolTipService.ToolTip="Expand to full Search Odoo window" />
-
-                <StackPanel
-                    Grid.Column="6"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="6">
-                    <Button
-                        x:Name="MiniDockBtn"
-                        Click="OdooDock_Click"
-                        Content="Dock"
-                        Style="{StaticResource TextButtonStyle}"
-                        ToolTipService.ToolTip="Dock Search bar into main window"
-                        Visibility="Collapsed" />
-                    <Button
-                        x:Name="MiniCloseBtn"
-                        Click="OdooCancel_Click"
-                        Content="Close"
-                        Style="{StaticResource TextButtonStyle}"
-                        Visibility="Collapsed" />
-                </StackPanel>
-            </Grid>
-        </Border>
-    </Grid>
+				<StackPanel
+					Grid.Column="6"
+					VerticalAlignment="Center"
+					Orientation="Horizontal"
+					Spacing="6">
+					<Button
+						x:Name="MiniDockBtn"
+						Click="OdooDock_Click"
+						Content="Dock"
+						Style="{StaticResource TextButtonStyle}"
+						ToolTipService.ToolTip="Dock Search bar into main window"
+						Visibility="Collapsed" />
+					<Button
+						x:Name="MiniCloseBtn"
+						Click="OdooCancel_Click"
+						Content="Close"
+						Style="{StaticResource TextButtonStyle}"
+						Visibility="Collapsed" />
+				</StackPanel>
+			</Grid>
+		</Border>
+	</Grid>
 </Page>

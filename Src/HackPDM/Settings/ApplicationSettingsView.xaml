@@ -7,23 +7,15 @@
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	Background="{ThemeResource BackgroundBrush}"
 	mc:Ignorable="d">
-	<!--
-		Settings hub (the navigation rail's gear): a page header, then primary tabs (the shared Tab look:
-		Primary label and underline) that swap the section page below.
-	-->
 	<Grid RowDefinitions="Auto,Auto,*">
-
 		<StackPanel Margin="24,20,24,8" Spacing="4">
-			<TextBlock
-				Style="{StaticResource HeadlineSmall}"
-				Text="Settings" />
+			<TextBlock Style="{StaticResource HeadlineSmall}" Text="Settings" />
 			<TextBlock
 				Foreground="{ThemeResource OnSurfaceVariantBrush}"
 				Style="{StaticResource BodyMedium}"
 				Text="Appearance, accessibility, status messages, and application updates." />
 		</StackPanel>
 
-		<!--  One tab per settings page; the page itself is shown in SectionFrame. Add more TabViewItems here.  -->
 		<TabView
 			x:Name="SettingsSections"
 			Grid.Row="1"

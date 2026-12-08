@@ -3,7 +3,6 @@ using System;
 using HackPDM.Core.Configuration;
 using HackPDM.Infrastructure;
 
-using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 
@@ -25,35 +24,25 @@ public sealed partial class OdooSettingsView : Page
 	public OdooSettingsView()
 	{
 		InitializeComponent();
-		Loaded += OnLoaded;
-		Unloaded += OnUnloaded;
-	}
-
-	private void OnLoaded( object sender, RoutedEventArgs e )
-	{
-		ViewModel.Attach();
-		_ = ViewModel.LoadCredentialsAsync();
-	}
-
-	private void OnUnloaded( object sender, RoutedEventArgs e )
-	{
-		ViewModel.Detach();
-		ViewModel.CancelPendingLoads();
+		SettingsViewModelBase.BindLifecycle(
+			this,
+			ViewModel,
+			onLoaded: () => _ = ViewModel.LoadCredentialsAsync(),
+			onUnloaded: ViewModel.CancelPendingLoads );
 	}
 
 	private async void TxtOdooPass_KeyDown( object sender, KeyRoutedEventArgs e )
 	{
-		if( e.Key == VirtualKey.Enter && ViewModel.SubmitCommand.CanExecute( null ) )
+		if( e.Key != VirtualKey.Enter || !ViewModel.SubmitCommand.CanExecute( null ) )
+			return;
+		e.Handled = true;
+		try
 		{
-			e.Handled = true;
-			try
-			{
-				await ViewModel.SubmitCommand.ExecuteAsync( null );
-			}
-			catch( Exception ex )
-			{
-				HackLogger.Warn( "OdooSettings", $"Submitting Odoo settings failed: {ex.Message}", ex );
-			}
+			await ViewModel.SubmitCommand.ExecuteAsync( null );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "OdooSettings", $"Submitting Odoo settings failed: {ex.Message}", ex );
 		}
 	}
 }

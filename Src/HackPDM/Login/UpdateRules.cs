@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 
 using HackPDM.Core.Pdm;
 
@@ -26,12 +27,11 @@ internal static class UpdateRules
 		string? latest = latestVersion?.Trim();
 		if( !string.IsNullOrWhiteSpace( latest ) )
 		{
-			if( ContainsWhitespace( latest ) || !Version.TryParse( latest, out Version? latestVer ) )
+			if( latest.Any( char.IsWhiteSpace ) || !Version.TryParse( latest, out Version? latestVer ) )
 			{
 				rejectionReason = $"Server client_latest_version '{latest}' is not a valid version.";
 				return null;
 			}
-
 			VersionCheckResult compat = ClientUpdate.CheckVersion( latestVer, requiredRequirement );
 			if( !compat.IsAllowed )
 			{
@@ -43,26 +43,7 @@ internal static class UpdateRules
 		if( !isMandatory && !ClientUpdate.IsOutdated( current, latest ) )
 			return null;
 
-		string versionLabel = !string.IsNullOrWhiteSpace( latest )
-			? latest
-			: ( requiredRequirement?.Trim() ?? "latest" );
-
-		return new UpdateInfo(
-			Version: versionLabel,
-			DownloadUrl: downloadUrl.Trim(),
-			Sha256: sha,
-			ReleaseNotesUrl: DefaultReleaseNotesUrl,
-			Source: "Odoo Server",
-			IsMandatory: isMandatory );
-	}
-
-	private static bool ContainsWhitespace( string value )
-	{
-		for( int i = 0; i < value.Length; i++ )
-		{
-			if( char.IsWhiteSpace( value[ i ] ) )
-				return true;
-		}
-		return false;
+		string versionLabel = !string.IsNullOrWhiteSpace( latest ) ? latest : ( requiredRequirement?.Trim() ?? "latest" );
+		return new UpdateInfo( versionLabel, downloadUrl.Trim(), sha, DefaultReleaseNotesUrl, "Odoo Server", isMandatory );
 	}
 }
