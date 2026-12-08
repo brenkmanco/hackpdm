@@ -18,13 +18,9 @@ namespace HackPDM.Controls;
 [Bindable]
 public sealed partial class GroupedEntryColumnWidths : ObservableObject
 {
-	private double _scale;
+	private double _scale = AccessibilitySettings.RowScaleFor( UIStorage.GlobalData.Accessibility.TextSize );
 
-	public GroupedEntryColumnWidths()
-	{
-		_scale = AccessibilitySettings.RowScaleFor( UIStorage.GlobalData.Accessibility.TextSize );
-		RowSizing.RegisterGroupedColumns( this );
-	}
+	public GroupedEntryColumnWidths() => RowSizing.RegisterGroupedColumns( this );
 
 	public GridLength Icon => Scale( 36 );
 	public GridLength Type => Scale( 75 );
@@ -46,19 +42,13 @@ public sealed partial class GroupedEntryColumnWidths : ObservableObject
 }
 
 /// <summary>
-/// Row sizes for Settings → Accessibility (Text size and Comfortable row spacing). A list, tree or table row declares
-/// its normal height with <c>common:RowSizing.BaseHeight</c> (in a style setter or on the element), and optionally
-/// its normal font size with <c>common:RowSizing.BaseFontSize</c>; it then gets the size
-/// <see cref="AccessibilitySettings"/> asks for, and follows the settings live while it is open.
-/// On a <see cref="TableView"/> the height sets <see cref="TableView.RowHeight"/> (cells bind to it); on anything else
-/// it sets <see cref="FrameworkElement.MinHeight"/>, so content taller than the row still fits.
-/// A table's fixed-width columns are widened or narrowed with the text too (<see cref="ColumnWidth"/>), so larger
-/// text doesn't run into the next column; widths the app saves stay at their normal size (<see cref="NormalWidth"/>).
+/// Scales row heights, font sizes, and fixed-width columns for Settings → Accessibility (Text size and Comfortable row spacing).
 /// </summary>
 public static class RowSizing
 {
-	/// <summary>How much shorter a table's minimum row is than its row height (32 and 36).</summary>
 	private const double TableMinGap = 4;
+	private const double MinFontSize = 9;
+	private const int PruneInterval = 256;
 
 	private static readonly List<WeakReference<FrameworkElement>> Rows = [];
 	private static readonly List<WeakReference<GroupedEntryColumnWidths>> GroupedColumnSets = [];
@@ -70,21 +60,12 @@ public static class RowSizing
 	public static readonly DependencyProperty BaseFontSizeProperty = DependencyProperty.RegisterAttached(
 		"BaseFontSize", typeof( double ), typeof( RowSizing ), new PropertyMetadata( double.NaN, OnBaseChanged ) );
 
-	/// <summary>
-	/// On a <see cref="Grid"/> laid out as table columns (the grouped entry list's header and rows): its fixed-width
-	/// columns follow the text size like a table's.
-	/// </summary>
 	public static readonly DependencyProperty ScalesColumnsProperty = DependencyProperty.RegisterAttached(
 		"ScalesColumns", typeof( bool ), typeof( RowSizing ), new PropertyMetadata( false, OnBaseChanged ) );
 
-	public static bool GetScalesColumns( DependencyObject element ) => (bool)element.GetValue( ScalesColumnsProperty );
-	public static void SetScalesColumns( DependencyObject element, bool value ) => element.SetValue( ScalesColumnsProperty, value );
-
-	/// <summary>A column's width at Medium text; NaN until first seen.</summary>
 	private static readonly DependencyProperty BaseWidthProperty = DependencyProperty.RegisterAttached(
 		"BaseWidth", typeof( double ), typeof( RowSizing ), new PropertyMetadata( double.NaN ) );
 
-	/// <summary>The width last set from <see cref="BaseWidthProperty"/>, to tell a user's resize from our own.</summary>
 	private static readonly DependencyProperty AppliedWidthProperty = DependencyProperty.RegisterAttached(
 		"AppliedWidth", typeof( double ), typeof( RowSizing ), new PropertyMetadata( double.NaN ) );
 
@@ -97,9 +78,10 @@ public static class RowSizing
 	public static double GetBaseFontSize( DependencyObject element ) => (double)element.GetValue( BaseFontSizeProperty );
 	public static void SetBaseFontSize( DependencyObject element, double value ) => element.SetValue( BaseFontSizeProperty, value );
 
-	private static AccessibilitySettings Settings => UIStorage.GlobalData.Accessibility;
+	public static bool GetScalesColumns( DependencyObject element ) => (bool)element.GetValue( ScalesColumnsProperty );
+	public static void SetScalesColumns( DependencyObject element, bool value ) => element.SetValue( ScalesColumnsProperty, value );
 
-	/// <summary>How much fixed column widths grow or shrink with the text size (same as row heights).</summary>
+	private static AccessibilitySettings Settings => UIStorage.GlobalData.Accessibility;
 	private static double ColumnScale => AccessibilitySettings.RowScaleFor( Settings.TextSize );
 
 	/// <summary>Sets a column to <paramref name="normalWidth"/> (its width at Medium text), scaled to the text size.</summary>
@@ -117,7 +99,6 @@ public static class RowSizing
 	/// <summary>Scales a table's fixed-width columns to the text size; a column the user resized keeps its new size.</summary>
 	public static void ScaleColumns( TableView table )
 	{
-		double scale = ColumnScale;
 		foreach( TableViewColumn column in table.Columns )
 		{
 			if( !column.Width.IsAbsolute )
@@ -126,9 +107,9 @@ public static class RowSizing
 			double baseWidth = (double)column.GetValue( BaseWidthProperty );
 			double applied = (double)column.GetValue( AppliedWidthProperty );
 			if( double.IsNaN( baseWidth ) )
-				baseWidth = shown; // first time: the width from the page is the Medium width
+				baseWidth = shown;
 			else if( !double.IsNaN( applied ) && Math.Abs( applied - shown ) > 0.5 )
-				baseWidth = shown / ( applied / baseWidth ); // resized by the user since: keep it, at the scale it was made in
+				baseWidth = shown / ( applied / baseWidth );
 			SetColumnWidth( column, baseWidth );
 		}
 	}
@@ -143,17 +124,17 @@ public static class RowSizing
 	public static void RefreshAll()
 	{
 		double scale = ColumnScale;
-		GroupedColumnSets.RemoveAll( static r => !r.TryGetTarget( out _ ) );
-		foreach( var entry in GroupedColumnSets )
+		ForEachAlive( GroupedColumnSets, widths => widths.UpdateScale( scale ) );
+		ForEachAlive( Rows, Apply );
+	}
+
+	private static void ForEachAlive<T>( List<WeakReference<T>> list, Action<T> action ) where T : class
+	{
+		list.RemoveAll( static r => !r.TryGetTarget( out _ ) );
+		foreach( WeakReference<T> entry in list )
 		{
-			if( entry.TryGetTarget( out var widths ) )
-				widths.UpdateScale( scale );
-		}
-		Rows.RemoveAll( static r => !r.TryGetTarget( out _ ) );
-		foreach( var row in Rows )
-		{
-			if( row.TryGetTarget( out var element ) )
-				Apply( element );
+			if( entry.TryGetTarget( out T? target ) )
+				action( target );
 		}
 	}
 
@@ -164,11 +145,15 @@ public static class RowSizing
 		if( !(bool)element.GetValue( RegisteredProperty ) )
 		{
 			element.SetValue( RegisteredProperty, true );
-			Register( element );
-			// a table's columns come from its page after the style sets the row size
+			Rows.Add( new( element ) );
+			if( ++_registrationsSincePrune >= PruneInterval )
+			{
+				_registrationsSincePrune = 0;
+				Rows.RemoveAll( static r => !r.TryGetTarget( out _ ) );
+			}
+
 			if( element is TableView table )
 				table.Loaded += static ( sender, _ ) => ScaleColumns( (TableView)sender );
-			// a grid's column definitions are parsed after this attribute is set
 			else if( element is Grid grid )
 				grid.Loaded += static ( sender, _ ) =>
 				{
@@ -177,17 +162,6 @@ public static class RowSizing
 				};
 		}
 		Apply( element );
-	}
-
-	private static void Register( FrameworkElement element )
-	{
-		Rows.Add( new( element ) );
-		// tree and list containers come and go as folders open; drop the collected ones now and then
-		if( ++_registrationsSincePrune >= 256 )
-		{
-			_registrationsSincePrune = 0;
-			Rows.RemoveAll( static r => !r.TryGetTarget( out _ ) );
-		}
 	}
 
 	private static void ScaleGridColumns( Grid grid )
@@ -212,13 +186,15 @@ public static class RowSizing
 		AccessibilitySettings settings = Settings;
 		if( element is Grid grid && GetScalesColumns( grid ) )
 			ScaleGridColumns( grid );
+
 		double baseFont = GetBaseFontSize( element );
 		if( !double.IsNaN( baseFont ) && element is Control control )
-			control.FontSize = Math.Max( 9, baseFont + settings.ListFontDelta );
+			control.FontSize = Math.Max( MinFontSize, baseFont + settings.ListFontDelta );
 
 		double baseHeight = GetBaseHeight( element );
 		if( double.IsNaN( baseHeight ) )
 			return;
+
 		double height = settings.RowHeight( baseHeight );
 		if( element is TableView table )
 		{

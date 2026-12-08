@@ -1,12 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
-using HackPDM.Core.Odoo;
 using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Queries;
@@ -46,11 +44,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private readonly bool _restoring;
 	private readonly string? _selectionFolder;
 
-	private readonly WatcherController _watcherController;
-	private readonly DetailTabController _detailController;
-	private readonly PreviewController _previewController;
-	private readonly PdmCommandController _commandController;
-
 	private CancellationTokenSource? _treeLoadCancellation;
 	private CancellationTokenSource? _sortCancellation;
 	private CancellationTokenSource? _flatSyncCancellation;
@@ -61,7 +54,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private int _entriesLoadGeneration;
 	private int _dispatchedStaleVersion = -1;
 	private int _settingsSaveDirty;
-	private EntryRow? _currentDetailEntry;
 	private List<EntryRow>? _pendingLocalChanges;
 	private List<EntryRow>? _pendingRemoteChanges;
 	private int _pendingChangesGeneration;
@@ -97,75 +89,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			this,
 			Timeout.Infinite,
 			Timeout.Infinite );
-
-		_detailController = new DetailTabController(
-			details,
-			_pageCancellation,
-			OHistories,
-			OParents,
-			OChildren,
-			OProperties,
-			OVersions,
-			isDisposed: () => IsDisposed,
-			getSelectedTab: () => SelectedDetailTab,
-			setIsDetailsLoading: v => IsDetailsLoading = v,
-			clearSelectedHistory: () => SelectedHistory = null );
-
-		_previewController = new PreviewController(
-			details,
-			dialogs,
-			reporter,
-			pickers,
-			workflow.OperationLock,
-			_pageCancellation,
-			isDisposed: () => IsDisposed,
-			setPreview: v => Preview = v,
-			setIsPreviewLoading: v => IsPreviewLoading = v );
-
-		_watcherController = new WatcherController(
-			state,
-			entryList,
-			localFiles,
-			_pageCancellation,
-			_treeLock,
-			isDisposed: () => IsDisposed,
-			isListLoaded: () => IsListLoaded,
-			getLastSelectedNodePath: () => LastSelectedNodePath,
-			setLastSelectedNodePath: v => LastSelectedNodePath = v,
-			getSelectedDirectory: () => SelectedDirectory,
-			getShowInactive: () => ShowInactive,
-			getEntriesLoadGeneration: () => Volatile.Read( ref _entriesLoadGeneration ),
-			getEntriesSnapshot: () => [ .. Entries ],
-			replaceEntries: rows =>
-			{
-				Entries.ReplaceAll( rows );
-				if( !IsGroupingEnabled )
-					FlatEntries.ReplaceAll( rows );
-			},
-			applyEntryLabels: ApplyEntryLabelsImmediate,
-			setIsEmptyDirectory: v => IsEmptyDirectory = v,
-			requestRefresh: Refresh,
-			onTreeChanged: root => TreeLoaded?.Invoke( root ) ?? Task.CompletedTask,
-			onFolderChanged: ( folder, kind ) => FolderChanged?.Invoke( folder, kind ),
-			onLiveBatchApplying: applying => LiveBatchApplying?.Invoke( applying ),
-			onRowsReplaced: replacements => RowsReplaced?.Invoke( replacements ),
-			onGroupingChanged: () => GroupingChanged?.Invoke() );
-
-		_commandController = new PdmCommandController(
-			state,
-			workflow,
-			files,
-			localFiles,
-			dialogs,
-			reporter,
-			_pageCancellation,
-			isDisposed: () => IsDisposed,
-			guardAsync: GuardAsync,
-			runSerializedOperationAsync: RunSerializedOperationAsync,
-			refresh: Refresh,
-			applyLocalChangesAsync: _watcherController.ApplyLocalChangesAsync,
-			refreshResumableDownload: RefreshResumableDownload,
-			requestGraph: () => GraphRequested?.Invoke() );
+		InitializeWatcher();
+		InitializeDetailTabs();
 
 		_restoring = true;
 		if( state.GroupField is null )
@@ -197,12 +122,14 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	public event Action<string, LocalChangeKind>? FolderChanged;
 	public event Action<bool>? LiveBatchApplying;
 
-	/// <summary>"Show in Dependency Graph": the files are in <see cref="FileManagerState.PendingGraphRoots"/>; the view opens the graph page.</summary>
+	/// <summary>
+	/// "Show in Dependency Graph": the files are in <see cref="FileManagerState.PendingGraphRoots"/>;
+	/// the view opens the graph page.
+	/// </summary>
 	public event Action? GraphRequested;
 	public event Action<IReadOnlyDictionary<EntryRow, EntryRow?>>? RowsReplaced;
 
 	public bool IsDisposed { get; private set; }
-	internal bool IsClearingDetails => _detailController.IsClearingDetails;
 
 	protected override bool IsShuttingDown => IsDisposed;
 	public bool HasKeptTree => _state.Tree is not null && ( _state.Stale & FileManagerRefresh.Tree ) == 0;
@@ -213,14 +140,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 
 	[ObservableProperty] public partial bool IsListLoaded { get; set; }
 	partial void OnIsListLoadedChanged( bool value ) => UpdateLoadedTcs( value, ref _listLoadedTcs );
-
-	private static void UpdateLoadedTcs( bool value, ref TaskCompletionSource tcs )
-	{
-		if( value )
-			tcs.TrySetResult();
-		else if( tcs.Task.IsCompleted )
-			tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
-	}
 
 	[ObservableProperty] public partial bool IsTreeLoading { get; set; }
 	[ObservableProperty] public partial string TreeLoadingStatus { get; set; } = "Syncing server & local folders…";
@@ -243,7 +162,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	[NotifyPropertyChangedFor( nameof( ShowEmptyState ) )]
 	public partial bool IsEmptyDirectory { get; set; }
 
-	// S3-18: user-visible error banner & retry state
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( ShowEmptyState ) )]
 	public partial bool HasLoadError { get; set; }
@@ -255,73 +173,40 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( IsNotOperationBusy ) )]
-	[NotifyCanExecuteChangedFor( nameof( GetLatestDirectoryCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( GetLatestDirectoryTopCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( CheckoutDirectoryCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( UndoCheckoutDirectoryCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( LogicalDeleteDirectoryCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( RestoreDirectoryCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( RestoreDirectoryRecursiveCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( CommitDirectoryCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenDirectoryCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( LocalDeleteDirectoryCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( GetLatestSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( CheckoutSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( UndoCheckoutSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( LogicalDeleteSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( CommitSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenSelectedLatestRemoteCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenSelectedLatestLocalCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenSelectedFoldersCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( LocalDeleteSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( PermanentDeleteSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( UploadPreviewImageCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( ResumeSavedDownloadCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( ClearSavedDownloadCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( DownloadHistoryCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( DownloadHistoryToTempCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( DownloadHistoryOverwriteCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenHistoryFromTempCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenHistoryOverwriteCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( MoveHistoryToTempCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( MoveHistoryToWorkingCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( DownloadHistoryWithDependenciesCommand ) )]
 	public partial bool IsOperationBusy { get; private set; }
+	partial void OnIsOperationBusyChanged( bool value ) => NotifyBusyCommandsChanged();
 
 	public bool IsNotOperationBusy => !IsOperationBusy;
 
 	[ObservableProperty] public partial string? ActiveOperationName { get; private set; }
 
-	[ObservableProperty]
-	[NotifyCanExecuteChangedFor( nameof( ResumeSavedDownloadCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( ClearSavedDownloadCommand ) )]
-	public partial bool HasResumableDownload { get; private set; }
+	[ObservableProperty] public partial bool HasResumableDownload { get; private set; }
+	partial void OnHasResumableDownloadChanged( bool value ) => NotifyDownloadCommandsChanged();
 
 	[ObservableProperty] public partial string ResumableDownloadSummary { get; private set; } = string.Empty;
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( IsPreviewVisible ) )]
-	[NotifyPropertyChangedFor( nameof( IsNoPreviewVisible ) )]
-	[NotifyPropertyChangedFor( nameof( IsPreviewBusy ) )]
-	[NotifyPropertyChangedFor( nameof( PreviewStatusText ) )]
+	[NotifyPropertyChangedFor(
+		nameof( IsPreviewVisible ),
+		nameof( IsNoPreviewVisible ),
+		nameof( IsPreviewBusy ),
+		nameof( PreviewStatusText ) )]
 	public partial bool IsPreviewLoading { get; set; }
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( IsPreviewVisible ) )]
-	[NotifyPropertyChangedFor( nameof( IsNoPreviewVisible ) )]
-	[NotifyPropertyChangedFor( nameof( IsPreviewBusy ) )]
-	[NotifyPropertyChangedFor( nameof( PreviewStatusText ) )]
+	[NotifyPropertyChangedFor(
+		nameof( IsPreviewVisible ),
+		nameof( IsNoPreviewVisible ),
+		nameof( IsPreviewBusy ),
+		nameof( PreviewStatusText ) )]
 	public partial bool IsPreviewDecoding { get; set; }
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( IsPreviewVisible ) )]
-	[NotifyPropertyChangedFor( nameof( IsNoPreviewVisible ) )]
+	[NotifyPropertyChangedFor( nameof( IsPreviewVisible ), nameof( IsNoPreviewVisible ) )]
 	public partial EntryPreview? Preview { get; set; }
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( IsPreviewVisible ) )]
-	[NotifyPropertyChangedFor( nameof( IsNoPreviewVisible ) )]
+	[NotifyPropertyChangedFor( nameof( IsPreviewVisible ), nameof( IsNoPreviewVisible ) )]
 	public partial bool HasPreviewImage { get; set; }
 
 	partial void OnPreviewChanged( EntryPreview? value )
@@ -356,8 +241,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	[ObservableProperty] public partial bool IsInfoTabLoaded { get; set; }
 	[ObservableProperty] public partial bool IsInspectorLoaded { get; set; }
 	public bool IsChangesTabSelected { get; set; }
-	public int LocalChangesCount => _changesListsPopulated ? LocalChanges.Count : ( _pendingLocalChanges?.Count ?? LocalChanges.Count );
-	public int RemoteChangesCount => _changesListsPopulated ? RemoteChanges.Count : ( _pendingRemoteChanges?.Count ?? RemoteChanges.Count );
+	public int LocalChangesCount
+		=> _changesListsPopulated ? LocalChanges.Count : ( _pendingLocalChanges?.Count ?? LocalChanges.Count );
+	public int RemoteChangesCount
+		=> _changesListsPopulated ? RemoteChanges.Count : ( _pendingRemoteChanges?.Count ?? RemoteChanges.Count );
 
 	[ObservableProperty] public partial bool ShowInactive { get; set; }
 	partial void OnShowInactiveChanged( bool value )
@@ -380,8 +267,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	}
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( ActiveGroupFieldName ) )]
-	[NotifyPropertyChangedFor( nameof( GroupedByLabelText ) )]
+	[NotifyPropertyChangedFor( nameof( ActiveGroupFieldName ), nameof( GroupedByLabelText ) )]
 	public partial string? GroupField { get; set; }
 
 	partial void OnGroupFieldChanged( string? value )
@@ -445,34 +331,13 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		set => _state.SelectedDetailTab = value;
 	}
 
-	[ObservableProperty]
-	[NotifyCanExecuteChangedFor( nameof( GetLatestSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( CheckoutSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( UndoCheckoutSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( LogicalDeleteSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( CommitSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenSelectedLatestRemoteCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenSelectedLatestLocalCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( ShowSelectedInGraphCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( OpenSelectedFoldersCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( LocalDeleteSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( PermanentDeleteSelectedCommand ) )]
-	[NotifyCanExecuteChangedFor( nameof( UploadPreviewImageCommand ) )]
-	public partial IReadOnlyList<EntryRow> SelectedEntries { get; set; } = [];
+	[ObservableProperty] public partial IReadOnlyList<EntryRow> SelectedEntries { get; set; } = [];
 
 	partial void OnSelectedEntriesChanged( IReadOnlyList<EntryRow> value )
 	{
+		NotifySelectionCommandsChanged();
 		if( IsListLoaded && !IsDisposed )
-		{
-			List<string> names = new( value.Count );
-			for( int i = 0; i < value.Count; i++ )
-			{
-				if( value[ i ].Name is { } name )
-					names.Add( name );
-			}
-			_state.SelectedEntryNames = names;
-		}
+			_state.SelectedEntryNames = [ .. value.Select( static r => r.Name ).OfType<string>() ];
 		SelectionLabel = EntryListRules.FormatSelectionLabel( value );
 	}
 
@@ -485,18 +350,13 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		=> IsListLoaded ? Task.CompletedTask : _listLoadedTcs.Task.WaitAsync( token );
 
 	internal Task<(TreePlanNode? Plan, int ShownCount, int TotalCount)> BuildTreePlanAsync(
-		DirectoryNode root,
-		string query,
-		CancellationToken token = default )
+		DirectoryNode root, string query, CancellationToken token = default )
 		=> Task.Run( () =>
 		{
 			token.ThrowIfCancellationRequested();
-			IReadOnlySet<string> expandedSnapshot;
 			lock( _treeLock )
 			{
-				expandedSnapshot = _state.ExpandedPaths.Count > 0
-					? new HashSet<string>( _state.ExpandedPaths, StringComparer.OrdinalIgnoreCase )
-					: new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+				HashSet<string> expandedSnapshot = new( _state.ExpandedPaths, StringComparer.OrdinalIgnoreCase );
 				return TreeRules.FilterAndBuildPlan( root, query, expandedSnapshot, token );
 			}
 		}, token );
@@ -505,63 +365,25 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	{
 		if( !_active && !IsDisposed )
 		{
-			_active = true;
-			_state.LivePages++;
-			_state.LocateWithOptionsRequested += ForwardLocateAsync;
-			_workflow.ResumableDownloadChanged += OnWorkflowResumableDownloadChanged;
-			AppComposition.StatusLog.OperationCompleted += OnStatusOperationCompleted;
-			_watcherController.StartWatchingAsync( PwaPaths.Vault );
+			SetActiveSubscriptions( true );
+			StartWatchingVault( PwaPaths.Vault );
 		}
 		RefreshResumableDownload();
 		return _state.TakePendingLocateWithOptions();
 	}
 
-	private Task ForwardLocateAsync( IReadOnlyList<string> segments, string? fileName, bool notifyOnFailure )
-		=> LocateRequested?.Invoke( segments, fileName, notifyOnFailure ) ?? Task.CompletedTask;
-
-	private void OnWorkflowResumableDownloadChanged()
-	{
-		if( !IsDisposed )
-			UiDispatcher.RunOrPost( RefreshResumableDownload );
-	}
-
-	// S3-15: refresh visible FileManager when an operation (such as StatusDialog ResumeDownload) marks state stale
-	private void OnStatusOperationCompleted()
-	{
-		if( IsDisposed || !_active )
-			return;
-		UiDispatcher.Post( () =>
-		{
-			if( !IsDisposed && _active && _state.Stale != FileManagerRefresh.None && _state.StaleVersion != _dispatchedStaleVersion )
-			{
-				_dispatchedStaleVersion = _state.StaleVersion;
-				RefreshRequested?.Invoke( _state.Stale );
-			}
-		} );
-	}
-
 	public void RefreshResumableDownload()
 	{
-		if( !IsDisposed )
-			_ = RefreshResumableDownloadAsync();
-	}
-
-	private async Task RefreshResumableDownloadAsync()
-	{
-		try
+		if( IsDisposed )
+			return;
+		_ = RunGuardedAsync( async ct =>
 		{
-			CancellationToken ct = _pageCancellation.Token;
 			DownloadResumeState? state = await Task.Run( () => _workflow.GetResumableDownload(), ct );
 			if( IsDisposed || ct.IsCancellationRequested )
 				return;
 			HasResumableDownload = state is { HasRemainingWork: true };
-			ResumableDownloadSummary = state is { HasRemainingWork: true } ? state.FormatSummary() : string.Empty;
-		}
-		catch( OperationCanceledException ) { }
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "FileManager", $"Could not check resumable download state: {ex.Message}", ex );
-		}
+			ResumableDownloadSummary = HasResumableDownload ? state!.FormatSummary() : string.Empty;
+		}, _pageCancellation.Token, "Checking resumable download state" );
 	}
 
 	internal void ScheduleSettingsSave()
@@ -589,13 +411,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		IsDisposed = true;
 		_workflow.OperationLock.StateChanged -= OnOperationLockStateChanged;
 		if( _active )
-		{
-			_active = false;
-			_state.LivePages--;
-			_state.LocateWithOptionsRequested -= ForwardLocateAsync;
-			_workflow.ResumableDownloadChanged -= OnWorkflowResumableDownloadChanged;
-			AppComposition.StatusLog.OperationCompleted -= OnStatusOperationCompleted;
-		}
+			SetActiveSubscriptions( false );
 		try { _pageCancellation.Cancel(); }
 		finally { _pageCancellation.Dispose(); }
 		_settingsSaveTimer.Dispose();
@@ -604,22 +420,21 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		CtsHelper.CancelAndDispose( ref _treeLoadCancellation );
 		CtsHelper.CancelAndDispose( ref _sortCancellation );
 		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
-		_detailController.Dispose();
-		_previewController.Dispose();
-		_watcherController.Dispose();
+		DisposeInspector();
+		DisposeWatcher();
 		GC.SuppressFinalize( this );
 	}
 
 	public void RefreshFromServer()
 	{
 		ClearLoadError();
-		Refresh( FileManagerRefresh.All );
+		RequestRefresh( FileManagerRefresh.All );
 	}
 
 	[RelayCommand]
 	private void RetryLoad() => RefreshFromServer();
 
-	private void Refresh( FileManagerRefresh what )
+	internal void RequestRefresh( FileManagerRefresh what )
 	{
 		_state.MarkStale( what );
 		_dispatchedStaleVersion = _state.StaleVersion;
@@ -649,44 +464,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	internal Task NotifyLocateFailedAsync( string message )
 		=> Dialogs.ShowMessageAsync( message, "Locate Entry", MessageBoxButtons.OK, MessageBoxIcon.Warning );
 
-	private void ClearLoadError()
-	{
-		HasLoadError = false;
-		LoadErrorMessage = string.Empty;
-	}
-
-	private void SetLoadError( string logPrefix, Exception ex, string userPrefix )
-	{
-		HackLogger.Error( "FileManager", $"{logPrefix} failed: {ex.Message}", ex );
-		if( !IsDisposed )
-		{
-			HasLoadError = true;
-			LoadErrorMessage = $"{userPrefix}: {ex.Message}";
-		}
-	}
-
-	private async Task<bool> RunLinkedLoadAsync(
-		CancellationToken token,
-		Func<CancellationToken, Task> work,
-		Action<Exception> onError )
-	{
-		CancellationTokenSource? linked = CtsHelper.TryLink( token, _pageCancellation );
-		if( linked is null )
-			return true;
-		using CancellationTokenSource linkedGuard = linked;
-		try
-		{
-			await work( linked.Token );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
-			onError( ex );
-		}
-		return linked.IsCancellationRequested;
-	}
-
 	public async Task LoadDirectoryTreeAsync( bool fromServer = false )
 	{
 		if( IsDisposed )
@@ -698,6 +475,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			CtsHelper.CancelAndDispose( ref _treeLoadCancellation );
 			return;
 		}
+
 		_isTreeLoadRunning = true;
 		try
 		{
@@ -710,26 +488,24 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 				IsTreeLoading = true;
 				ClearLoadError();
 				TreeLoadingStatus = !nextFromServer && HasKeptTree ? "Restoring folder tree…" : "Fetching folder structure from Odoo…";
+
 				CancellationTokenSource iterCts = CtsHelper.Replace( ref _treeLoadCancellation );
-				await RunLinkedLoadAsync(
-					iterCts.Token,
-					async token =>
+				await RunLinkedLoadAsync( iterCts.Token, async token =>
+				{
+					IProgress<string> progress = new UiThreadProgress<string>( status =>
 					{
-						IProgress<string> progress = new UiThreadProgress<string>( status =>
-						{
-							if( !IsDisposed && IsTreeLoading )
-								TreeLoadingStatus = status;
-						} );
-						DirectoryNode? root = !nextFromServer && HasKeptTree
-							? _state.Tree
-							: await Task.Run( () => _directoryTree.LoadAsync( progress, token ), token );
-						token.ThrowIfCancellationRequested();
-						if( root is not null && !ReferenceEquals( root, _state.Tree ) )
-							_state.TreeRefreshed( root );
-						if( root is not null && !IsDisposed && TreeLoaded is { } handler )
-							await handler( root );
-					},
-					ex => SetLoadError( "Loading directory tree", ex, "Failed to load folder tree" ) );
+						if( !IsDisposed && IsTreeLoading )
+							TreeLoadingStatus = status;
+					} );
+					DirectoryNode? root = !nextFromServer && HasKeptTree
+						? _state.Tree
+						: await Task.Run( () => _directoryTree.LoadAsync( progress, token ), token );
+					token.ThrowIfCancellationRequested();
+					if( root is not null && !ReferenceEquals( root, _state.Tree ) )
+						_state.TreeRefreshed( root );
+					if( root is not null && !IsDisposed && TreeLoaded is { } handler )
+						await handler( root );
+				}, ex => SetLoadError( "Loading directory tree", ex, "Failed to load folder tree" ) );
 
 				if( !_pendingTreeReload || _pageCancellation.IsCancellationRequested )
 					break;
@@ -755,95 +531,18 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		IsListLoaded = false;
 		CtsHelper.CancelAndDispose( ref _sortCancellation );
 		int generation = Interlocked.Increment( ref _entriesLoadGeneration );
-		_watcherController.ClearPendingDuringLoad();
+		_pendingChangesDuringLoad.Clear();
 		ClearLoadError();
 
 		if( SelectedDirectory is { } target && !_state.TryGetEntries( target.TreePath, ShowInactive, out _ ) )
-		{
-			EntriesLoadingStatus = $"Opening {target.Name}…";
-			IsEntriesProgressIndeterminate = true;
-			EntriesLoadingPercent = 0;
-			IsEmptyDirectory = false;
-			IsEntriesLoading = true;
-		}
+			BeginEntriesLoadingBanner( $"Opening {target.Name}…", resetPercent: true );
 
 		bool wasCancelled = true;
 		try
 		{
 			wasCancelled = await RunLinkedLoadAsync(
 				token,
-				async linkedToken =>
-				{
-					await WaitForTreeLoadedAsync( linkedToken );
-					if( SelectedDirectory is not { } directory )
-					{
-						Entries.ClearIfNonEmpty();
-						SelectedEntries = [];
-						ClearDetails();
-						Preview = null;
-						IsDetailsLoading = false;
-						IsPreviewLoading = false;
-						IsEmptyDirectory = false;
-						return;
-					}
-
-					bool includeDeleted = ShowInactive;
-					if( !_state.TryGetEntries( directory.TreePath, includeDeleted, out EntryListResult? result ) )
-					{
-						Entries.ClearIfNonEmpty();
-						EntriesLoadingStatus = $"Fetching {directory.Name}…";
-						IsEntriesProgressIndeterminate = true;
-						IsEmptyDirectory = false;
-						IsEntriesLoading = true;
-
-						IProgress<EntryLoadProgress> progress = new UiThreadProgress<EntryLoadProgress>( p =>
-						{
-							if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
-								return;
-							EntriesLoadingStatus = p.Phase;
-							IsEntriesProgressIndeterminate = p.Total <= 0;
-							if( p.Total > 0 )
-								EntriesLoadingPercent = Math.Clamp( p.Completed * 100.0 / p.Total, 0, 100 );
-						} );
-
-						result = await Task.Run(
-							() => _entryList.LoadAsync( directory.DirectoryId, directory.TreePath, includeDeleted, filterUnknownTypes: true, progress, linkedToken ),
-							linkedToken );
-						linkedToken.ThrowIfCancellationRequested();
-						_state.RememberEntries( directory.TreePath, includeDeleted, result );
-					}
-
-					(string Field, bool Descending)? sort = _state.Sort;
-					PreparedEntriesPresentation prepared = await Task.Run(
-						() => EntryListRules.PreparePresentation( result, sort ),
-						linkedToken );
-					linkedToken.ThrowIfCancellationRequested();
-					if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
-						return;
-
-					// F9: seed viewport first, then append remaining entries in yielded slices
-					await ApplyEntriesSlicedAsync( prepared.Rows, generation, linkedToken );
-					if( IsDisposed || linkedToken.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
-						return;
-
-					IsEmptyDirectory = Entries.Count == 0;
-					ApplyEntryHeaderLabelsOnly( result, prepared.LocalPending.Count, prepared.RemotePending.Count, prepared.ModifiedCount );
-					GroupingChanged?.Invoke();
-
-					_pendingLocalChanges = prepared.LocalPending;
-					_pendingRemoteChanges = prepared.RemotePending;
-					_pendingChangesGeneration = generation;
-					if( IsChangesTabSelected )
-					{
-						await ApplyChangesListsSlicedAsync( prepared.LocalPending, prepared.RemotePending, generation, linkedToken );
-						if( !IsDisposed && !linkedToken.IsCancellationRequested && generation == Volatile.Read( ref _entriesLoadGeneration ) )
-							_changesListsPopulated = true;
-					}
-					else
-					{
-						ClearChangesLists();
-					}
-				},
+				linkedToken => LoadEntriesCoreAsync( generation, linkedToken ),
 				ex =>
 				{
 					if( generation == Volatile.Read( ref _entriesLoadGeneration ) )
@@ -854,39 +553,295 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		{
 			if( !IsDisposed )
 			{
-				bool currentGeneration = generation == Volatile.Read( ref _entriesLoadGeneration );
-				if( currentGeneration )
+				bool currentGen = generation == Volatile.Read( ref _entriesLoadGeneration );
+				if( currentGen )
 					IsEntriesLoading = false;
 				if( !wasCancelled )
 				{
 					IsListLoaded = true;
-					_watcherController.ReplayPendingDuringLoadIfAny();
+					ReplayPendingDuringLoadIfAny();
 				}
-				else if( currentGeneration )
+				else if( currentGen )
 				{
-					_watcherController.ClearPendingDuringLoad();
+					_pendingChangesDuringLoad.Clear();
 				}
 			}
 		}
+	}
+
+	private async Task LoadEntriesCoreAsync( int generation, CancellationToken linkedToken )
+	{
+		await WaitForTreeLoadedAsync( linkedToken );
+		if( SelectedDirectory is not { } directory )
+		{
+			Entries.ClearIfNonEmpty();
+			SelectedEntries = [];
+			ClearDetails();
+			Preview = null;
+			IsDetailsLoading = false;
+			IsPreviewLoading = false;
+			IsEmptyDirectory = false;
+			return;
+		}
+
+		bool includeDeleted = ShowInactive;
+		if( !_state.TryGetEntries( directory.TreePath, includeDeleted, out EntryListResult? result ) )
+		{
+			Entries.ClearIfNonEmpty();
+			BeginEntriesLoadingBanner( $"Fetching {directory.Name}…", resetPercent: false );
+
+			IProgress<EntryLoadProgress> progress = new UiThreadProgress<EntryLoadProgress>( p =>
+			{
+				if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+					return;
+				EntriesLoadingStatus = p.Phase;
+				IsEntriesProgressIndeterminate = p.Total <= 0;
+				if( p.Total > 0 )
+					EntriesLoadingPercent = Math.Clamp( p.Completed * 100.0 / p.Total, 0, 100 );
+			} );
+
+			result = await Task.Run(
+				() => _entryList.LoadAsync(
+					directory.DirectoryId, directory.TreePath, includeDeleted,
+					filterUnknownTypes: true, progress, linkedToken ),
+				linkedToken );
+			linkedToken.ThrowIfCancellationRequested();
+			_state.RememberEntries( directory.TreePath, includeDeleted, result );
+		}
+
+		(string Field, bool Descending)? sort = _state.Sort;
+		PreparedEntriesPresentation prepared = await Task.Run( () => EntryListRules.PreparePresentation( result, sort ), linkedToken );
+		linkedToken.ThrowIfCancellationRequested();
+		if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+			return;
+
+		await ApplyEntriesSlicedAsync( prepared.Rows, generation, linkedToken );
+		if( IsDisposed || linkedToken.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+			return;
+
+		IsEmptyDirectory = Entries.Count == 0;
+		ApplyEntryLabels( result, prepared.LocalPending, prepared.RemotePending, prepared.ModifiedCount, generation, immediate: false );
+		GroupingChanged?.Invoke();
+
+		if( IsChangesTabSelected )
+			await PopulateChangesListsSlicedAsync( prepared.LocalPending, prepared.RemotePending, generation, linkedToken );
 	}
 
 	public async Task EnsureChangesListsPopulatedAsync()
 	{
 		if( IsDisposed || _changesListsPopulated || !IsChangesTabSelected )
 			return;
-		List<EntryRow>? local = _pendingLocalChanges;
-		List<EntryRow>? remote = _pendingRemoteChanges;
-		int generation = _pendingChangesGeneration;
-		if( local is null || remote is null || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+		if( _pendingLocalChanges is not { } local || _pendingRemoteChanges is not { } remote
+			|| _pendingChangesGeneration != Volatile.Read( ref _entriesLoadGeneration ) )
 			return;
+		await RunGuardedAsync(
+			ct => PopulateChangesListsSlicedAsync( local, remote, _pendingChangesGeneration, ct ),
+			_pageCancellation.Token );
+	}
+
+	public void ClearFlatEntries()
+	{
+		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
+		FlatEntries.ClearIfNonEmpty();
+	}
+
+	public Task SyncFlatEntriesSlicedAsync()
+	{
+		if( IsDisposed || IsGroupingEnabled )
+			return Task.CompletedTask;
+		List<EntryRow> snapshot = [ .. Entries ];
+		return RunSlotLoadAsync( ref _flatSyncCancellation, token => FlatEntries.ReplaceSlicedAsync(
+			snapshot, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
+			shouldContinue: () => !IsDisposed && !IsGroupingEnabled, token: token ) );
+	}
+
+	[RelayCommand]
+	private void GroupBy( string? propertyName )
+	{
+		if( !EntryRowKeys.TryGetGroupKey( propertyName, out Func<EntryRow, IComparable?>? key ) )
+			return;
+		if( IsGroupingEnabled && string.Equals( GroupField, propertyName, StringComparison.Ordinal ) )
+			return;
+		_groupKey = key!;
+		GroupField = propertyName;
+		if( !IsGroupingEnabled )
+			IsGroupingEnabled = true;
+		else
+			GroupingChanged?.Invoke();
+	}
+
+	public Task SortEntriesAsync( string? fieldName, bool descending )
+	{
+		if( IsDisposed || !EntryRowKeys.TryGetSortKey( fieldName, out Func<EntryRow, IComparable?>? key ) )
+			return Task.CompletedTask;
+
+		_state.Sort = (fieldName!, descending);
+		int generation = Volatile.Read( ref _entriesLoadGeneration );
+		List<EntryRow> snapshot = [ .. Entries ];
+
+		return RunSlotLoadAsync( ref _sortCancellation, async token =>
+		{
+			List<EntryRow> sorted = await Task.Run( () => EntryListRules.SortRows( snapshot, key!, descending ), token );
+			if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+				return;
+
+			LiveBatchApplying?.Invoke( true );
+			try
+			{
+				await ApplyEntriesSlicedAsync( sorted, generation, token );
+				if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+					return;
+				if( SelectedEntries.Count > 0 )
+					RowsReplaced?.Invoke( new Dictionary<EntryRow, EntryRow?>() );
+				if( IsGroupingEnabled )
+					GroupingChanged?.Invoke();
+			}
+			finally
+			{
+				LiveBatchApplying?.Invoke( false );
+			}
+		}, $"Sorting entries by '{fieldName}'" );
+	}
+
+	private void SetActiveSubscriptions( bool attach )
+	{
+		_active = attach;
+		_state.LivePages += attach ? 1 : -1;
+		if( attach )
+		{
+			_state.LocateWithOptionsRequested += ForwardLocateAsync;
+			_workflow.ResumableDownloadChanged += OnWorkflowResumableDownloadChanged;
+			AppComposition.StatusLog.OperationCompleted += OnStatusOperationCompleted;
+		}
+		else
+		{
+			_state.LocateWithOptionsRequested -= ForwardLocateAsync;
+			_workflow.ResumableDownloadChanged -= OnWorkflowResumableDownloadChanged;
+			AppComposition.StatusLog.OperationCompleted -= OnStatusOperationCompleted;
+		}
+	}
+
+	private static void UpdateLoadedTcs( bool value, ref TaskCompletionSource tcs )
+	{
+		if( value )
+			tcs.TrySetResult();
+		else if( tcs.Task.IsCompleted )
+			tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
+	}
+
+	private Task ForwardLocateAsync( IReadOnlyList<string> segments, string? fileName, bool notifyOnFailure )
+		=> LocateRequested?.Invoke( segments, fileName, notifyOnFailure ) ?? Task.CompletedTask;
+
+	private void OnWorkflowResumableDownloadChanged()
+	{
+		if( !IsDisposed )
+			UiDispatcher.RunOrPost( RefreshResumableDownload );
+	}
+
+	private void OnStatusOperationCompleted()
+	{
+		if( !IsDisposed && _active )
+			UiDispatcher.Post( DispatchPendingStaleRefresh );
+	}
+
+	private void OnOperationLockStateChanged()
+	{
+		if( !IsDisposed )
+			UiDispatcher.RunOrPost( SyncOperationLockState );
+	}
+
+	private void SyncOperationLockState()
+	{
+		if( IsDisposed )
+			return;
+		bool wasBusy = IsOperationBusy;
+		ActiveOperationName = _workflow.OperationLock.ActiveOperation;
+		IsOperationBusy = _workflow.OperationLock.IsLocked;
+		if( wasBusy && !IsOperationBusy )
+			DispatchPendingStaleRefresh();
+	}
+
+	private void DispatchPendingStaleRefresh()
+	{
+		if( !IsDisposed && _active && _state.Stale != FileManagerRefresh.None && _state.StaleVersion != _dispatchedStaleVersion )
+		{
+			_dispatchedStaleVersion = _state.StaleVersion;
+			RefreshRequested?.Invoke( _state.Stale );
+		}
+	}
+
+	private void BeginEntriesLoadingBanner( string status, bool resetPercent )
+	{
+		EntriesLoadingStatus = status;
+		IsEntriesProgressIndeterminate = true;
+		if( resetPercent )
+			EntriesLoadingPercent = 0;
+		IsEmptyDirectory = false;
+		IsEntriesLoading = true;
+	}
+
+	private void ClearLoadError()
+	{
+		HasLoadError = false;
+		LoadErrorMessage = string.Empty;
+	}
+
+	private void SetLoadError( string logPrefix, Exception ex, string userPrefix )
+	{
+		HackLogger.Error( "FileManager", $"{logPrefix} failed: {ex.Message}", ex );
+		if( !IsDisposed )
+		{
+			HasLoadError = true;
+			LoadErrorMessage = $"{userPrefix}: {ex.Message}";
+		}
+	}
+
+	private Task RunSlotLoadAsync( ref CancellationTokenSource? slot, Func<CancellationToken, Task> work, string? warnContext = null )
+	{
+		var (_, linked, token) = CtsHelper.BeginLinked( ref slot, _pageCancellation );
+		return RunOwnedLinkedAsync( linked, token, work, warnContext );
+	}
+
+	private static async Task RunOwnedLinkedAsync(
+		CancellationTokenSource? linked,
+		CancellationToken token,
+		Func<CancellationToken, Task> work,
+		string? warnContext )
+	{
+		using CancellationTokenSource? guard = linked;
+		if( !token.IsCancellationRequested )
+			await RunGuardedAsync( work, token, warnContext );
+	}
+
+	private static async Task RunGuardedAsync(
+		Func<CancellationToken, Task> work,
+		CancellationToken token,
+		string? warnContext = null,
+		Action<Exception>? onError = null )
+	{
 		try
 		{
-			await ApplyChangesListsSlicedAsync( local, remote, generation, _pageCancellation.Token );
-			if( !IsDisposed && generation == Volatile.Read( ref _entriesLoadGeneration ) )
-				_changesListsPopulated = true;
+			await work( token );
 		}
 		catch( OperationCanceledException ) { }
 		catch( ObjectDisposedException ) { }
+		catch( Exception ex ) when( onError is not null || warnContext is not null )
+		{
+			if( onError is not null )
+				onError( ex );
+			else
+				HackLogger.Warn( "FileManager", $"{warnContext} failed: {ex.Message}", ex );
+		}
+	}
+
+	private async Task<bool> RunLinkedLoadAsync( CancellationToken token, Func<CancellationToken, Task> work, Action<Exception> onError )
+	{
+		CancellationTokenSource? linked = CtsHelper.TryLink( token, _pageCancellation );
+		if( linked is null )
+			return true;
+		using CancellationTokenSource guard = linked;
+		await RunGuardedAsync( work, linked.Token, onError: onError );
+		return linked.IsCancellationRequested;
 	}
 
 	private async Task ApplyEntriesSlicedAsync( List<EntryRow> rows, int generation, CancellationToken token )
@@ -896,10 +851,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			FlatEntries.ClearIfNonEmpty();
 
 		await Entries.ReplaceSlicedAsync(
-			rows,
-			EntryInitialSeedCount,
-			EntrySliceSize,
-			EntrySliceBudgetMs,
+			rows, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
 			shouldContinue: () => !IsDisposed && generation == Volatile.Read( ref _entriesLoadGeneration ),
 			onSliceApplied: ( slice, isInitial ) =>
 			{
@@ -920,38 +872,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			token: token );
 	}
 
-	public void ClearFlatEntries()
-	{
-		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
-		FlatEntries.ClearIfNonEmpty();
-	}
-
-	public async Task SyncFlatEntriesSlicedAsync()
-	{
-		if( IsDisposed || IsGroupingEnabled )
-			return;
-		CancellationTokenSource opCts = CtsHelper.Replace( ref _flatSyncCancellation );
-		CancellationTokenSource? linked = CtsHelper.TryLink( opCts.Token, _pageCancellation );
-		if( linked is null )
-			return;
-		using CancellationTokenSource linkedGuard = linked;
-
-		List<EntryRow> snapshot = [ .. Entries ];
-		try
-		{
-			await FlatEntries.ReplaceSlicedAsync(
-				snapshot,
-				EntryInitialSeedCount,
-				EntrySliceSize,
-				EntrySliceBudgetMs,
-				shouldContinue: () => !IsDisposed && !IsGroupingEnabled,
-				token: linked.Token );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-	}
-
-	private async Task ApplyChangesListsSlicedAsync(
+	private async Task PopulateChangesListsSlicedAsync(
 		List<EntryRow> localPending,
 		List<EntryRow> remotePending,
 		int generation,
@@ -960,25 +881,25 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		if( localPending.Count > 0 || remotePending.Count > 0 )
 			await UiDispatcher.YieldSliceAsync( token );
 		Func<bool> isCurrent = () => !IsDisposed && generation == Volatile.Read( ref _entriesLoadGeneration );
-		if( !await LocalChanges.ReplaceSlicedAsync( localPending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token ) )
+		bool localDone = await LocalChanges.ReplaceSlicedAsync(
+			localPending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );
+		if( !localDone )
 			return;
-		await RemoteChanges.ReplaceSlicedAsync( remotePending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );
+		await RemoteChanges.ReplaceSlicedAsync(
+			remotePending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );
+		if( !IsDisposed && !token.IsCancellationRequested && generation == Volatile.Read( ref _entriesLoadGeneration ) )
+			_changesListsPopulated = true;
 	}
 
-	private void ClearChangesLists()
-	{
-		_changesListsPopulated = false;
-		LocalChanges.ClearIfNonEmpty();
-		RemoteChanges.ClearIfNonEmpty();
-	}
-
-	private void ApplyEntryHeaderLabelsOnly(
+	private void ApplyEntryLabels(
 		EntryListResult result,
-		int localPendingCount,
-		int remotePendingCount,
-		int modifiedCount )
+		List<EntryRow> localPending,
+		List<EntryRow> remotePending,
+		int modifiedCount,
+		int generation,
+		bool immediate )
 	{
-		EntryLabelsSnapshot labels = EntryListRules.FormatLabels( result, localPendingCount, remotePendingCount, modifiedCount );
+		EntryLabelsSnapshot labels = EntryListRules.FormatLabels( result, localPending.Count, remotePending.Count, modifiedCount );
 		EntriesLabel = labels.EntriesLabel;
 		EntriesLabelLocal = labels.EntriesLabelLocal;
 		EntriesLabelRemote = labels.EntriesLabelRemote;
@@ -986,297 +907,21 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		LocalChangesHeader = labels.LocalChangesHeader;
 		RemoteChangesHeader = labels.RemoteChangesHeader;
 		ChangesTabHeader = labels.ChangesTabHeader;
-	}
 
-	private void ApplyEntryLabelsImmediate(
-		EntryListResult result,
-		List<EntryRow> localPending,
-		List<EntryRow> remotePending,
-		int modifiedCount )
-	{
-		ApplyEntryHeaderLabelsOnly( result, localPending.Count, remotePending.Count, modifiedCount );
 		_pendingLocalChanges = localPending;
 		_pendingRemoteChanges = remotePending;
-		_pendingChangesGeneration = Volatile.Read( ref _entriesLoadGeneration );
-		if( IsChangesTabSelected )
+		_pendingChangesGeneration = generation;
+		if( !IsChangesTabSelected )
+		{
+			_changesListsPopulated = false;
+			LocalChanges.ClearIfNonEmpty();
+			RemoteChanges.ClearIfNonEmpty();
+		}
+		else if( immediate )
 		{
 			LocalChanges.ReplaceAll( localPending );
 			RemoteChanges.ReplaceAll( remotePending );
 			_changesListsPopulated = true;
 		}
-		else
-		{
-			ClearChangesLists();
-		}
 	}
-
-	public Task ApplyLocalChangesAsync( IReadOnlyList<LocalFileChange> batch )
-		=> _watcherController.ApplyLocalChangesAsync( batch );
-
-	public void ClearDetails()
-	{
-		_currentDetailEntry = null;
-		_detailController.ClearDetails();
-	}
-
-	public async Task ShowEntryDetailsAsync( EntryRow? entry )
-	{
-		if( IsDisposed )
-			return;
-		if( entry is null && _currentDetailEntry is null )
-			return;
-		_currentDetailEntry = entry;
-
-		// S3-03: ClearDetails BEFORE creating preview/detail CTS tokens so collection Reset cannot cancel them.
-		_detailController.ClearDetails();
-		await Task.WhenAll(
-			_detailController.LoadForSelectionAsync( entry ),
-			_previewController.LoadEntryPreviewAsync( entry ) );
-	}
-
-	public Task LoadSelectedDetailTabAsync( EntryRow? entry )
-		=> _detailController.LoadSelectedDetailTabAsync( entry );
-
-	public Task PreviewVersionAsync( int? versionId, string? localPath = null )
-		=> _previewController.PreviewVersionAsync( versionId, localPath );
-
-	[RelayCommand]
-	private void GroupBy( string? propertyName )
-	{
-		if( !EntryRowKeys.TryGetGroupKey( propertyName, out Func<EntryRow, IComparable?>? key ) )
-			return;
-		// F9: short-circuit when GroupField & IsGroupingEnabled are already active
-		if( IsGroupingEnabled && string.Equals( GroupField, propertyName, StringComparison.Ordinal ) )
-			return;
-		_groupKey = key!;
-		GroupField = propertyName;
-		if( !IsGroupingEnabled )
-			IsGroupingEnabled = true;
-		else
-			GroupingChanged?.Invoke();
-	}
-
-	public async Task SortEntriesAsync( string? fieldName, bool descending )
-	{
-		if( IsDisposed || !EntryRowKeys.TryGetSortKey( fieldName, out Func<EntryRow, IComparable?>? key ) )
-			return;
-
-		_state.Sort = (fieldName!, descending);
-		CancellationTokenSource nextSort = CtsHelper.Replace( ref _sortCancellation );
-		CancellationTokenSource? linked = CtsHelper.TryLink( nextSort.Token, _pageCancellation );
-		if( linked is null )
-			return;
-		using CancellationTokenSource linkedGuard = linked;
-		CancellationToken token = linked.Token;
-
-		int generation = Volatile.Read( ref _entriesLoadGeneration );
-		List<EntryRow> snapshot = [ .. Entries ];
-		try
-		{
-			List<EntryRow> sorted = await Task.Run( () => EntryListRules.SortRows( snapshot, key!, descending ), token );
-			if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
-				return;
-
-			LiveBatchApplying?.Invoke( true );
-			try
-			{
-				await ApplyEntriesSlicedAsync( sorted, generation, token );
-				if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
-					return;
-				if( SelectedEntries.Count > 0 )
-					RowsReplaced?.Invoke( new Dictionary<EntryRow, EntryRow?>() );
-				// F9: avoid redundant SetSelectionBatch + RestoreSortArrow cascade when flat mode is active
-				if( IsGroupingEnabled )
-					GroupingChanged?.Invoke();
-			}
-			finally
-			{
-				LiveBatchApplying?.Invoke( false );
-			}
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "FileManager", $"Sorting entries by '{fieldName}' failed: {ex.Message}", ex );
-		}
-	}
-
-	private void OnOperationLockStateChanged()
-	{
-		if( !IsDisposed )
-			UiDispatcher.RunOrPost( SyncOperationLockState );
-	}
-
-	private void SyncOperationLockState()
-	{
-		if( IsDisposed )
-			return;
-		bool wasBusy = IsOperationBusy;
-		ActiveOperationName = _workflow.OperationLock.ActiveOperation;
-		IsOperationBusy = _workflow.OperationLock.IsLocked;
-		if( wasBusy && !IsOperationBusy && _active && _state.Stale != FileManagerRefresh.None && _state.StaleVersion != _dispatchedStaleVersion )
-		{
-			_dispatchedStaleVersion = _state.StaleVersion;
-			RefreshRequested?.Invoke( _state.Stale );
-		}
-	}
-
-	private async Task<bool> RunSerializedOperationAsync( string operationName, Func<Task> work )
-	{
-		if( IsDisposed )
-			return false;
-		using IDisposable? lease = _workflow.OperationLock.TryAcquire( operationName );
-		if( lease is null )
-		{
-			await Dialogs.ShowMessageAsync(
-				_workflow.OperationLock.FormatBusyMessage( operationName ),
-				"Operation In Progress",
-				MessageBoxButtons.OK,
-				MessageBoxIcon.Information );
-			return false;
-		}
-		SyncOperationLockState();
-		await work();
-		return true;
-	}
-
-	private void NotifyDirectoryCommandsChanged()
-	{
-		GetLatestDirectoryCommand.NotifyCanExecuteChanged();
-		GetLatestDirectoryTopCommand.NotifyCanExecuteChanged();
-		CheckoutDirectoryCommand.NotifyCanExecuteChanged();
-		UndoCheckoutDirectoryCommand.NotifyCanExecuteChanged();
-		LogicalDeleteDirectoryCommand.NotifyCanExecuteChanged();
-		RestoreDirectoryCommand.NotifyCanExecuteChanged();
-		RestoreDirectoryRecursiveCommand.NotifyCanExecuteChanged();
-		CommitDirectoryCommand.NotifyCanExecuteChanged();
-		OpenDirectoryCommand.NotifyCanExecuteChanged();
-		LocalDeleteDirectoryCommand.NotifyCanExecuteChanged();
-	}
-
-	private bool CanRunRemoteDirectoryOp() => ActionRules.CanRunRemoteDirectoryOp( SelectedDirectory, IsOperationBusy );
-	private bool CanCommitDirectory() => ActionRules.CanCommitDirectory( SelectedDirectory, IsOperationBusy );
-	private bool CanOpenDirectory() => ActionRules.CanOpenDirectory( SelectedDirectory, IsOperationBusy );
-	private bool CanLocalDeleteDirectory() => ActionRules.CanLocalDeleteDirectory( SelectedDirectory, IsOperationBusy );
-
-	private bool CanGetLatestSelected() => ActionRules.CanGetLatestSelected( SelectedEntries, IsOperationBusy );
-	private bool CanCheckoutSelected() => ActionRules.CanCheckoutSelected( SelectedEntries, IsOperationBusy );
-	private bool CanUndoCheckoutSelected() => ActionRules.CanUndoCheckoutSelected( SelectedEntries, OdooDefaults.Instance.OdooId, IsOperationBusy );
-	private bool CanCommitSelected() => ActionRules.CanCommitSelected( SelectedEntries, IsOperationBusy );
-	private bool CanLogicalDeleteSelected() => ActionRules.CanLogicalDeleteSelected( SelectedEntries, IsOperationBusy );
-	private bool CanOpenSelected() => ActionRules.CanOpenSelected( SelectedEntries, IsOperationBusy );
-	private bool CanOpenSelectedLatestRemote() => ActionRules.CanOpenSelectedLatestRemote( SelectedEntries, IsOperationBusy );
-	private bool CanOpenSelectedLatestLocal() => ActionRules.CanOpenSelectedLatestLocal( SelectedEntries, IsOperationBusy );
-	private bool CanShowInGraph() => ActionRules.CanShowInGraph( SelectedEntries );
-	private bool CanOpenSelectedFolders() => ActionRules.CanOpenSelectedFolders( SelectedEntries, IsOperationBusy );
-	private bool CanLocalDeleteSelected() => ActionRules.CanLocalDeleteSelected( SelectedEntries, IsOperationBusy );
-	private bool CanPermanentDeleteSelected() => ActionRules.CanPermanentDeleteSelected( SelectedEntries, IsOperationBusy );
-	private bool CanUploadPreview() => ActionRules.CanUploadPreview( SelectedEntries, SelectedHistory?.Version, IsOperationBusy );
-	private bool CanResumeSavedDownload() => ActionRules.CanResumeSavedDownload( HasResumableDownload, IsOperationBusy );
-	private bool CanClearSavedDownload() => ActionRules.CanClearSavedDownload( HasResumableDownload, IsOperationBusy );
-	private bool CanRunHistoryAction() => ActionRules.CanRunHistoryAction( IsOperationBusy );
-
-	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task GetLatestDirectoryAsync() => _commandController.RunOnDirectoryAsync( SelectedDirectory, "Getting the latest of", true, _workflow.GetLatestAsync );
-
-	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task GetLatestDirectoryTopAsync() => _commandController.RunOnDirectoryAsync( SelectedDirectory, "Getting the latest of", false, _workflow.GetLatestAsync );
-
-	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task CheckoutDirectoryAsync() => _commandController.CheckoutDirectoryAsync( SelectedDirectory );
-
-	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task UndoCheckoutDirectoryAsync() => _commandController.UndoCheckoutDirectoryAsync( SelectedDirectory );
-
-	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task LogicalDeleteDirectoryAsync() => _commandController.LogicalDeleteDirectoryAsync( SelectedDirectory );
-
-	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task RestoreDirectoryAsync() => _commandController.RestoreDirectoryAsync( SelectedDirectory, withSubdirectories: false );
-
-	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task RestoreDirectoryRecursiveAsync() => _commandController.RestoreDirectoryAsync( SelectedDirectory, withSubdirectories: true );
-
-	[RelayCommand( CanExecute = nameof( CanCommitDirectory ) )]
-	private Task CommitDirectoryAsync() => _commandController.CommitDirectoryAsync( SelectedDirectory, SelectedLocalDirectory );
-
-	[RelayCommand( CanExecute = nameof( CanOpenDirectory ) )]
-	private Task OpenDirectoryAsync() => _commandController.OpenDirectoryAsync( SelectedLocalDirectory );
-
-	[RelayCommand( CanExecute = nameof( CanLocalDeleteDirectory ) )]
-	private Task LocalDeleteDirectoryAsync() => _commandController.LocalDeleteDirectoryAsync( SelectedDirectory, SelectedLocalDirectory );
-
-	[RelayCommand( CanExecute = nameof( CanGetLatestSelected ) )]
-	private Task GetLatestSelectedAsync() => _commandController.GetLatestSelectedAsync( SelectedEntries );
-
-	[RelayCommand( CanExecute = nameof( CanCheckoutSelected ) )]
-	private Task CheckoutSelectedAsync() => _commandController.CheckoutSelectedAsync( SelectedEntries );
-
-	[RelayCommand( CanExecute = nameof( CanUndoCheckoutSelected ) )]
-	private Task UndoCheckoutSelectedAsync() => _commandController.UndoCheckoutSelectedAsync( SelectedEntries );
-
-	[RelayCommand( CanExecute = nameof( CanLogicalDeleteSelected ) )]
-	private Task LogicalDeleteSelectedAsync() => _commandController.LogicalDeleteSelectedAsync( SelectedEntries );
-
-	[RelayCommand( CanExecute = nameof( CanCommitSelected ) )]
-	private Task CommitSelectedAsync() => _commandController.CommitSelectedAsync( SelectedEntries );
-
-	[RelayCommand( CanExecute = nameof( CanResumeSavedDownload ) )]
-	private Task ResumeSavedDownloadAsync() => _commandController.ResumeSavedDownloadAsync();
-
-	[RelayCommand( CanExecute = nameof( CanClearSavedDownload ) )]
-	private Task ClearSavedDownloadAsync() => _commandController.ClearSavedDownloadAsync();
-
-	[RelayCommand( CanExecute = nameof( CanOpenSelected ) )]
-	private Task OpenSelectedAsync() => _commandController.OpenSelectedAsync( SelectedEntries, EntryOpenMode.Open );
-
-	[RelayCommand( CanExecute = nameof( CanOpenSelectedLatestRemote ) )]
-	private Task OpenSelectedLatestRemoteAsync() => _commandController.OpenSelectedAsync( SelectedEntries, EntryOpenMode.LatestRemote );
-
-	[RelayCommand( CanExecute = nameof( CanOpenSelectedLatestLocal ) )]
-	private Task OpenSelectedLatestLocalAsync() => _commandController.OpenSelectedAsync( SelectedEntries, EntryOpenMode.LatestLocal );
-
-	[RelayCommand( CanExecute = nameof( CanShowInGraph ) )]
-	private Task ShowSelectedInGraphAsync() => _commandController.ShowSelectedInGraphAsync( SelectedEntries );
-
-	[RelayCommand( CanExecute = nameof( CanOpenSelectedFolders ) )]
-	private Task OpenSelectedFoldersAsync() => _commandController.OpenSelectedFoldersAsync( SelectedEntries );
-
-	[RelayCommand( CanExecute = nameof( CanLocalDeleteSelected ) )]
-	private Task LocalDeleteSelectedAsync() => _commandController.LocalDeleteSelectedAsync( SelectedLocalDirectory, SelectedEntries );
-
-	[RelayCommand( CanExecute = nameof( CanPermanentDeleteSelected ) )]
-	private Task PermanentDeleteSelectedAsync() => _commandController.PermanentDeleteSelectedAsync( SelectedEntries );
-
-	[RelayCommand( CanExecute = nameof( CanUploadPreview ) )]
-	private Task UploadPreviewImageAsync() => GuardAsync( "Upload preview image", () =>
-	{
-		EntryRow? entry = SelectedEntries is [ { } single ] ? single : null;
-		return _previewController.UploadPreviewImageAsync( entry, SelectedHistory );
-	} );
-
-	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task DownloadHistoryAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, _commandController.DownloadHistoryAsync );
-
-	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task DownloadHistoryToTempAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, _commandController.DownloadHistoryToTempAsync );
-
-	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task DownloadHistoryOverwriteAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, _commandController.DownloadHistoryOverwriteAsync );
-
-	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task OpenHistoryFromTempAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, _commandController.OpenHistoryFromTempAsync );
-
-	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task OpenHistoryOverwriteAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, _commandController.OpenHistoryOverwriteAsync );
-
-	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task MoveHistoryToTempAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, v => _commandController.MoveHistoryAsync( v, toTemp: true ) );
-
-	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task MoveHistoryToWorkingAsync() => _commandController.WithHistoryVersionAsync( SelectedHistory, v => _commandController.MoveHistoryAsync( v, toTemp: false ) );
-
-	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task DownloadHistoryWithDependenciesAsync() => _commandController.DownloadHistoryWithDependenciesAsync( SelectedHistory );
 }

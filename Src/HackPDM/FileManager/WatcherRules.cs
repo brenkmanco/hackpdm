@@ -16,9 +16,7 @@ internal sealed record ClassifiedWatcherBatch(
 	bool ReloadCurrentEntries,
 	string? FallbackSelectedPath );
 
-/// <summary>
-/// Pure-C# watcher queue merging, folder/entry classification, and case-aware live-batch rules (<c>S3-17</c>).
-/// </summary>
+/// <summary>Pure-C# watcher queue merging, folder/entry classification, and case-aware live-batch rules.</summary>
 internal static class WatcherRules
 {
 	public static void MergeQueuedChange( Dictionary<string, LocalFileChange> queue, LocalFileChange incoming )
@@ -26,18 +24,16 @@ internal static class WatcherRules
 		ArgumentNullException.ThrowIfNull( queue );
 		ArgumentNullException.ThrowIfNull( incoming );
 
-		if( queue.TryGetValue( incoming.FullPath, out LocalFileChange? existing ) )
-		{
-			LocalChangeKind? merged = LocalChangeBatcher.Merge( existing.Kind, incoming.Kind );
-			if( merged is { } kind )
-				queue[ incoming.FullPath ] = new LocalFileChange( incoming.FullPath, kind, existing.IsDirectory || incoming.IsDirectory );
-			else
-				queue.Remove( incoming.FullPath );
-		}
-		else
+		if( !queue.TryGetValue( incoming.FullPath, out LocalFileChange? existing ) )
 		{
 			queue[ incoming.FullPath ] = incoming;
+			return;
 		}
+
+		if( LocalChangeBatcher.Merge( existing.Kind, incoming.Kind ) is { } kind )
+			queue[ incoming.FullPath ] = new LocalFileChange( incoming.FullPath, kind, existing.IsDirectory || incoming.IsDirectory );
+		else
+			queue.Remove( incoming.FullPath );
 	}
 
 	public static void MergeElsewhere( Dictionary<string, LocalChangeKind> map, string folder, LocalChangeKind kind )
@@ -48,8 +44,8 @@ internal static class WatcherRules
 		Dictionary<string, int> indexByName = new( entries.Count, PwaPaths.PathComparer );
 		for( int i = 0; i < entries.Count; i++ )
 		{
-			if( entries[ i ].Name is { } name && !indexByName.ContainsKey( name ) )
-				indexByName[ name ] = i;
+			if( entries[ i ].Name is { } name )
+				indexByName.TryAdd( name, i );
 		}
 		return indexByName;
 	}
@@ -126,16 +122,15 @@ internal static class WatcherRules
 			string[] selectedSegments = PwaPaths.Segments( activeFolder );
 			WithTreeLock( treeLock, () =>
 			{
-				if( treeSnapshot.FindBySegments( selectedSegments ) is null )
-				{
-					int len = selectedSegments.Length - 1;
-					while( len > 0 && treeSnapshot.FindBySegments( selectedSegments.AsSpan( 0, len ) ) is null )
-						len--;
-					fallbackSelectedPath = len == 0
-						? treeSnapshot.Name
-						: string.Join( PwaPaths.NameSeparator, [ treeSnapshot.Name, .. selectedSegments[ ..len ] ] );
-					reloadCurrentEntries = true;
-				}
+				if( treeSnapshot.FindBySegments( selectedSegments ) is not null )
+					return true;
+				int len = selectedSegments.Length - 1;
+				while( len > 0 && treeSnapshot.FindBySegments( selectedSegments.AsSpan( 0, len ) ) is null )
+					len--;
+				fallbackSelectedPath = len == 0
+					? treeSnapshot.Name
+					: string.Join( PwaPaths.NameSeparator, [ treeSnapshot.Name, .. selectedSegments[ ..len ] ] );
+				reloadCurrentEntries = true;
 				return true;
 			} );
 		}

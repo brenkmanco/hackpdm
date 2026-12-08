@@ -4,9 +4,7 @@ using HackPDM.Core.Configuration;
 
 namespace HackPDM.FileManager;
 
-/// <summary>
-/// Pure-C# clamping, splitter delta, and drop-zone mutation rules for the File Manager workspace layout.
-/// </summary>
+/// <summary>Pure-C# clamping, splitter delta, and drop-zone mutation rules for the File Manager workspace layout.</summary>
 internal static class LayoutRules
 {
 	public const double MinFoldersWidth = 190;
@@ -30,62 +28,60 @@ internal static class LayoutRules
 	{
 		ArgumentNullException.ThrowIfNull( layout );
 		double sign = layout.FoldersDock == FolderDockSide.Left ? 1.0 : -1.0;
-		double baseWidth = double.IsFinite( currentWidth ) ? currentWidth : layout.FoldersPaneWidth;
-		double next = ClampFoldersWidth( double.IsFinite( delta ) ? baseWidth + delta * sign : baseWidth );
-		layout.FoldersPaneWidth = next;
-		return next;
+		return layout.FoldersPaneWidth = ApplyDelta( currentWidth, layout.FoldersPaneWidth, delta, sign, MinFoldersWidth, MaxFoldersWidth );
 	}
 
 	public static double ApplyInspectorSplitterDelta( WorkspaceLayoutSettings layout, double currentSize, double delta )
 	{
 		ArgumentNullException.ThrowIfNull( layout );
-		if( layout.DetailsDock == DetailsDockPosition.Bottom )
-		{
-			double baseHeight = double.IsFinite( currentSize ) ? currentSize : layout.DetailsPaneHeight;
-			double next = ClampDetailsHeight( double.IsFinite( delta ) ? baseHeight - delta : baseHeight );
-			layout.DetailsPaneHeight = next;
-			return next;
-		}
-		double baseRightWidth = double.IsFinite( currentSize ) ? currentSize : layout.DetailsRightWidth;
-		double nextRight = ClampDetailsRightWidth( double.IsFinite( delta ) ? baseRightWidth - delta : baseRightWidth );
-		layout.DetailsRightWidth = nextRight;
-		return nextRight;
+		return layout.DetailsDock == DetailsDockPosition.Bottom
+			? layout.DetailsPaneHeight = ApplyDelta(
+				currentSize, layout.DetailsPaneHeight, delta, -1.0, MinDetailsHeight, MaxDetailsHeight )
+			: layout.DetailsRightWidth = ApplyDelta(
+				currentSize, layout.DetailsRightWidth, delta, -1.0, MinDetailsRightWidth, MaxDetailsRightWidth );
 	}
 
 	public static double ApplyDetailsPreviewSplitterDelta( WorkspaceLayoutSettings layout, double currentSize, double delta )
 	{
 		ArgumentNullException.ThrowIfNull( layout );
 		double sign = layout.PreviewPlacement == PreviewDockPlacement.BeforeDetails ? 1.0 : -1.0;
-		double baseSize = double.IsFinite( currentSize ) ? currentSize : layout.PreviewPaneSize;
-		double effective = double.IsFinite( delta ) ? baseSize + delta * sign : baseSize;
-		double next = layout.DetailsDock == DetailsDockPosition.Bottom
-			? ClampPreviewBottomWidth( effective )
-			: ClampPreviewRightHeight( effective );
-		layout.PreviewPaneSize = next;
-		return next;
+		(double min, double max) = layout.DetailsDock == DetailsDockPosition.Bottom
+			? (MinPreviewBottomWidth, MaxPreviewBottomWidth)
+			: (MinPreviewRightHeight, MaxPreviewRightHeight);
+		return layout.PreviewPaneSize = ApplyDelta( currentSize, layout.PreviewPaneSize, delta, sign, min, max );
 	}
 
 	public static bool ApplyPaneDrop( WorkspaceLayoutSettings layout, string? paneTag, string? zone )
 	{
 		ArgumentNullException.ThrowIfNull( layout );
-		if( paneTag == "Folders" && zone is nameof( FolderDockSide.Left ) or nameof( FolderDockSide.Right ) )
+		switch( (paneTag, zone) )
 		{
-			layout.FoldersDock = zone == nameof( FolderDockSide.Left ) ? FolderDockSide.Left : FolderDockSide.Right;
-			return true;
+			case ("Folders", nameof( FolderDockSide.Left )):
+				layout.FoldersDock = FolderDockSide.Left;
+				return true;
+			case ("Folders", nameof( FolderDockSide.Right )):
+				layout.FoldersDock = FolderDockSide.Right;
+				return true;
+			case ("Details", nameof( DetailsDockPosition.Right )):
+				layout.DetailsDock = DetailsDockPosition.Right;
+				return true;
+			case ("Details", nameof( DetailsDockPosition.Bottom )):
+				layout.DetailsDock = DetailsDockPosition.Bottom;
+				return true;
+			case ("Preview", "SwapPreview"):
+				layout.PreviewPlacement = layout.PreviewPlacement == PreviewDockPlacement.AfterDetails
+					? PreviewDockPlacement.BeforeDetails
+					: PreviewDockPlacement.AfterDetails;
+				return true;
+			default:
+				return false;
 		}
-		if( paneTag == "Details" && zone is nameof( DetailsDockPosition.Right ) or nameof( DetailsDockPosition.Bottom ) )
-		{
-			layout.DetailsDock = zone == nameof( DetailsDockPosition.Right ) ? DetailsDockPosition.Right : DetailsDockPosition.Bottom;
-			return true;
-		}
-		if( paneTag == "Preview" && zone == "SwapPreview" )
-		{
-			layout.PreviewPlacement = layout.PreviewPlacement == PreviewDockPlacement.AfterDetails
-				? PreviewDockPlacement.BeforeDetails
-				: PreviewDockPlacement.AfterDetails;
-			return true;
-		}
-		return false;
+	}
+
+	private static double ApplyDelta( double current, double fallback, double delta, double sign, double min, double max )
+	{
+		double baseValue = double.IsFinite( current ) ? current : fallback;
+		return ClampFinite( double.IsFinite( delta ) ? baseValue + delta * sign : baseValue, min, max );
 	}
 
 	private static double ClampFinite( double value, double min, double max )

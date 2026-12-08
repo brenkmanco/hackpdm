@@ -22,18 +22,14 @@ internal sealed record PreparedEntriesPresentation(
 	List<EntryRow> RemotePending,
 	int ModifiedCount );
 
-/// <summary>
-/// Pure-C# sorting, change-bucket partitioning, label formatting, and selection-restoration
-/// rules for the File Manager entry list.
-/// </summary>
+/// <summary>Pure-C# sorting, change-bucket partitioning, label formatting, and selection-restoration rules.</summary>
 internal static class EntryListRules
 {
-	public static PreparedEntriesPresentation PreparePresentation(
-		EntryListResult result,
-		(string Field, bool Descending)? sort )
+	public static PreparedEntriesPresentation PreparePresentation( EntryListResult result, (string Field, bool Descending)? sort )
 	{
 		ArgumentNullException.ThrowIfNull( result );
-		List<EntryRow> rows = sort is (string field, bool descending) && EntryRowKeys.TryGetSortKey( field, out Func<EntryRow, IComparable?>? sortKey )
+		List<EntryRow> rows = sort is (string field, bool descending)
+			&& EntryRowKeys.TryGetSortKey( field, out Func<EntryRow, IComparable?>? sortKey )
 			? SortRows( result.Rows, sortKey!, descending )
 			: result.Rows;
 
@@ -68,10 +64,7 @@ internal static class EntryListRules
 		return (localPending, remotePending, modifiedCount);
 	}
 
-	public static List<EntryRow> SortRows(
-		IEnumerable<EntryRow> rows,
-		Func<EntryRow, IComparable?> keySelector,
-		bool descending )
+	public static List<EntryRow> SortRows( IEnumerable<EntryRow> rows, Func<EntryRow, IComparable?> keySelector, bool descending )
 		=> descending
 			? [ .. rows.OrderByDescending( keySelector, EntryComparableComparer.Instance ) ]
 			: [ .. rows.OrderBy( keySelector, EntryComparableComparer.Instance ) ];
@@ -118,13 +111,7 @@ internal static class EntryListRules
 		if( names.Count == 0 || !PwaPaths.SameTreePath( currentFolder, selectionFolder ) )
 			return [];
 		HashSet<string> nameSet = new( names, PwaPaths.PathComparer );
-		List<EntryRow> matched = new( Math.Min( names.Count, entries.Count ) );
-		for( int i = 0; i < entries.Count; i++ )
-		{
-			if( entries[ i ].Name is { } name && nameSet.Contains( name ) )
-				matched.Add( entries[ i ] );
-		}
-		return matched;
+		return [ .. entries.Where( e => e.Name is { } name && nameSet.Contains( name ) ) ];
 	}
 
 	private sealed class EntryComparableComparer : IComparer<IComparable?>
@@ -132,16 +119,10 @@ internal static class EntryListRules
 		public static readonly EntryComparableComparer Instance = new();
 
 		public int Compare( IComparable? x, IComparable? y )
-		{
-			if( ReferenceEquals( x, y ) )
-				return 0;
-			if( x is null )
-				return -1;
-			if( y is null )
-				return 1;
-			return x.GetType() == y.GetType()
-				? x.CompareTo( y )
+			=> ReferenceEquals( x, y ) ? 0
+				: x is null ? -1
+				: y is null ? 1
+				: x.GetType() == y.GetType() ? x.CompareTo( y )
 				: string.CompareOrdinal( x.ToString(), y.ToString() );
-		}
 	}
 }
