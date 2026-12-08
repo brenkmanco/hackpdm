@@ -1,8 +1,3 @@
-using System.IO;
-
-
-using Xunit;
-
 namespace HackPDM.Tests.Characterization;
 
 /// <summary>

@@ -7,14 +7,11 @@ using Xunit.Abstractions;
 namespace HackPDM.Tests.Integration;
 
 /// <summary>
-/// The directory-tree actions (commit folder, get latest with and without sub-folders, check out,
-/// undo check out, delete, restore) and undo checkout of one selected assembly, on a folder holding
-/// one KitBot assembly with its parts and a sub-folder holding another. Calls what the tree's menu
-/// calls: <see cref="PdmWorkflowService.GetDirectoryEntryIdsAsync"/> for the folder's entries, then the
-/// workflow. Statuses through <see cref="EntryListService"/>. Skipped without the KitBot samples.
+/// Directory-tree actions (commit folder, get latest with/without sub-folders, check out,
+/// undo check out, delete, restore) and single-assembly undo checkout on KitBot samples.
 /// </summary>
 [Collection( OdooCollection.Name )]
-public sealed class FolderActionsTests : LiveVaultTests, IAsyncLifetime
+public sealed class FolderActionsTests( ITestOutputHelper output ) : LiveVaultTests, IAsyncLifetime
 {
 	private const string TopAssembly = SwSamples.ScrewAndNutsAssembly;
 	private static readonly string[] TopParts = SwSamples.ScrewAndNutsParts;
@@ -27,21 +24,15 @@ public sealed class FolderActionsTests : LiveVaultTests, IAsyncLifetime
 	private static string[] TopFiles => [ TopAssembly, .. TopParts ];
 	private static string[] SubFiles => [ SubAssembly, .. SubParts ];
 
-	private readonly ITestOutputHelper _output;
-	private readonly string _root = Path.Combine( Path.GetTempPath(), $"hackpdm-tree-{Guid.NewGuid():N}" );
-	private readonly string _folder = $"TR{Guid.NewGuid():N}"[ ..14 ];
+	private readonly TempDir _temp = new( "tree-act" );
+	private readonly string _folder = NewFolder( "TR" );
 	private readonly QueryEntryList _list = new();
 	private readonly StringBuilder _steps = new();
 
-	public FolderActionsTests( ITestOutputHelper output )
-	{
-		_output = output;
-	}
-
-	private string Vault => Path.Combine( _root, "pwa" );
-	private string Top => Path.Combine( Vault, _folder );
+	private string Vault => _temp.Combine( "pwa" );
+	private string Top => VaultPath( Vault, _folder );
 	private string Sub => Path.Combine( Top, "Sub" );
-	private string Outside => Path.Combine( _root, "outside" );
+	private string Outside => _temp.Combine( "outside" );
 
 	public async Task InitializeAsync()
 	{
@@ -55,54 +46,21 @@ public sealed class FolderActionsTests : LiveVaultTests, IAsyncLifetime
 
 	public async Task DisposeAsync()
 	{
-		_output.WriteLine( _steps.ToString() );
-		if( OdooTestServer.IsConfigured && SwSamples.HasKitBot && await DirectoryIdAsync( _folder ) is int top )
-		{
-			var ids = await _service.GetDirectoryEntryIdsAsync( top, withSubdirectories: true, withDeleted: true );
-			if( ids.Count > 0 )
-				await _service.PermanentDeleteAsync( ids );
-		}
-		RestoreDefaults( _root );
+		output.WriteLine( _steps.ToString() );
+		if( OdooTestServer.IsConfigured && SwSamples.HasKitBot )
+			await DeleteFolderEntriesAsync( _folder );
+		RestoreDefaults();
+		_temp.Dispose();
 	}
-
-	#region helpers
 
 	private void Step( string text ) => _steps.AppendLine( $"\n== {text}" );
 	private void Note( string text ) => _steps.AppendLine( $"   {text}" );
-	private static string Short( string name ) => name.Length > 40 ? name[ ..37 ] + "..." : name;
 
-	private static async Task<int?> DirectoryIdAsync( string name )
-	{
-		var ids = ( await OdooRpc.SearchAsync( "hp.directory", OdooDomain.Where( "name", name ) ) ).Unwrap();
-		return ids.Count > 0 ? ids[ 0 ] : null;
-	}
-
-	/// <summary>The statuses of <paramref name="names"/> in the top folder or in Sub, as the file manager lists them.</summary>
-	private async Task ExpectAsync( bool inSub, IEnumerable<string> names, FileStatus expected )
-	{
-		string treePath = inSub ? $@"root\{_folder}\Sub" : $@"root\{_folder}";
-		int? dirId = inSub ? await SubDirectoryIdAsync() : await DirectoryIdAsync( _folder );
-		var rows = ( await _list.LoadAsync( dirId, treePath, includeDeleted: true, filterUnknownTypes: false, CancellationToken.None ) ).Rows;
-		foreach( string name in names )
-		{
-			FileStatus? actual = rows.FirstOrDefault( r => string.Equals( r.Name, name, StringComparison.OrdinalIgnoreCase ) )?.Status;
-			Note( $"{( actual == expected ? "ok  " : "FAIL" )} {( inSub ? "Sub/" : "" )}{Short( name )}: {actual?.ToString() ?? "no row"} (expected {expected})" );
-			Assert.True( actual == expected, $"{name}: {actual?.ToString() ?? "no row"}, expected {expected}\n{_steps}\n{_reporter.Dump()}" );
-		}
-	}
-
+	private Task ExpectAsync( bool inSub, IEnumerable<string> names, FileStatus expected )
+		=> AssertEntryStatusesAsync( _list, _folder, inSub ? "Sub" : null, names, expected, _steps );
 	private Task ExpectTopAsync( FileStatus expected ) => ExpectAsync( false, TopFiles, expected );
 	private Task ExpectSubAsync( FileStatus expected ) => ExpectAsync( true, SubFiles, expected );
 
-	private async Task<int?> SubDirectoryIdAsync()
-	{
-		if( await DirectoryIdAsync( _folder ) is not int top )
-			return null;
-		var ids = ( await OdooRpc.SearchAsync( "hp.directory", OdooDomain.Where( "name", "Sub" ).And( "parent_id", top ) ) ).Unwrap();
-		return ids.Count > 0 ? ids[ 0 ] : null;
-	}
-
-	/// <summary>What the tree menu does: the selected folder's entries (and its sub-folders' when asked), then the action.</summary>
 	private async Task OnFolderAsync( bool withSubdirectories, Func<IReadOnlyList<int>, Task> action, bool withDeleted = false )
 	{
 		int top = await DirectoryIdAsync( _folder ) ?? throw new Xunit.Sdk.XunitException( "no folder on the server" );
@@ -110,22 +68,8 @@ public sealed class FolderActionsTests : LiveVaultTests, IAsyncLifetime
 		Note( $"folder {_folder}{( withSubdirectories ? " and its sub-folders" : " only" )}: {ids.Count} entries" );
 		_reporter.Logs.Clear();
 		await action( ids );
-		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
+		AssertNoErrors();
 	}
-
-	private async Task<int> EntryIdAsync( string relative )
-	{
-		var ids = ( await OdooRpc.SearchAsync( "hp.entry", OdooDomain.Where( "windows_complete_name", $@"root\{_folder}\{relative}" ) ) ).Unwrap();
-		return ids.Single();
-	}
-
-	private static void MoveAll( string from, string to, IEnumerable<string> names )
-	{
-		foreach( string name in names )
-			File.Move( Path.Combine( from, name ), Path.Combine( to, name ), overwrite: true );
-	}
-
-	#endregion
 
 	[OdooFact]
 	public async Task TreeActions_ApplyToTheFolder_AndItsSubFolders()
@@ -133,23 +77,24 @@ public sealed class FolderActionsTests : LiveVaultTests, IAsyncLifetime
 		if( !SwSamples.HasKitBot )
 			return;
 
-		Step( "1. commit folder (the tree's Commit), on the top folder, then on Sub" );
+		Step( "1. commit folder on top, then on Sub" );
 		foreach( string name in TopFiles )
 			File.Copy( SwSamples.KitBot( name ), Path.Combine( Top, name ) );
 		foreach( string name in SubFiles )
 			File.Copy( SwSamples.KitBot( name ), Path.Combine( Sub, name ) );
+
 		var topFiles = await _service.CollectFolderCommitFilesAsync( Top );
-		Note( $"commit folder on the top folder picks up {topFiles.Count} file(s) (its own files only, not Sub's)" );
 		Assert.Equal( TopFiles.Order(), topFiles.Select( f => f.Name! ).Order() );
 		await _service.CommitAsync( topFiles );
-		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
+		AssertNoErrors();
 		await ExpectTopAsync( FileStatus.Ok );
 		await ExpectSubAsync( FileStatus.Lo );
+
 		await _service.CommitAsync( await _service.CollectFolderCommitFilesAsync( Sub ) );
-		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
+		AssertNoErrors();
 		await ExpectSubAsync( FileStatus.Ok );
 
-		Step( "2. local files gone; get latest of the top folder only, then with sub-folders" );
+		Step( "2. local files gone; get latest top-only, then recursive" );
 		MoveAll( Top, Outside, TopFiles );
 		MoveAll( Sub, Path.Combine( Outside, "Sub" ), SubFiles );
 		await ExpectTopAsync( FileStatus.Ro );
@@ -174,30 +119,32 @@ public sealed class FolderActionsTests : LiveVaultTests, IAsyncLifetime
 		Assert.True( new FileInfo( Path.Combine( Sub, SubAssembly ) ).IsReadOnly, "released files are read-only again" );
 
 		Step( "5. undo check out of one selected assembly (with a local change)" );
-		int topAsm = await EntryIdAsync( TopAssembly );
+		int topAsm = ( await EntryIdAsync( _folder, TopAssembly ) )!.Value;
 		_reporter.Logs.Clear();
 		await _service.CheckoutLatestAsync( [ topAsm ], includeDependencies: true );
-		await ExpectTopAsync( FileStatus.Cm ); // the assembly and what it depends on
+		await ExpectTopAsync( FileStatus.Cm );
 		await ExpectSubAsync( FileStatus.Ok );
+
 		string asm = Path.Combine( Top, TopAssembly );
 		using( FileStream stream = new( asm, FileMode.Append ) )
 			stream.Write( new byte[ 512 ] );
 		await _service.UnCheckoutAsync( [ topAsm ], includeDependencies: true );
-		Assert.False( _reporter.Errors.Any(), _reporter.Dump() );
-		Note( "undo check out releases the entry and its parts, and keeps the local change writable (not reverted or locked)" );
+		AssertNoErrors();
 		await ExpectAsync( false, [ TopAssembly ], FileStatus.Lm );
 		await ExpectAsync( false, TopParts, FileStatus.Ok );
 		Assert.False( new FileInfo( asm ).IsReadOnly );
 
-		Step( "6. delete the folder tree (logically), then restore top-only and recursively" );
+		Step( "6. logically delete the folder tree, then restore top-only and recursively" );
 		await OnFolderAsync( withSubdirectories: true, _service.LogicalDeleteAsync );
 		await ExpectTopAsync( FileStatus.Dt );
 		await ExpectSubAsync( FileStatus.Dt );
+
 		int top = await DirectoryIdAsync( _folder ) ?? 0;
 		await _service.RestoreDeletedInDirectoryAsync( top, withSubdirectories: false );
 		await ExpectAsync( false, [ TopAssembly ], FileStatus.Lm );
 		await ExpectAsync( false, TopParts, FileStatus.Ok );
 		await ExpectSubAsync( FileStatus.Dt );
+
 		await _service.RestoreDeletedInDirectoryAsync( top, withSubdirectories: true );
 		await ExpectAsync( false, [ TopAssembly ], FileStatus.Lm );
 		await ExpectAsync( false, TopParts, FileStatus.Ok );

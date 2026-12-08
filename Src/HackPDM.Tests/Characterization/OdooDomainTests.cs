@@ -1,8 +1,3 @@
-using System.Linq;
-
-
-using Xunit;
-
 namespace HackPDM.Tests.Characterization;
 
 /// <summary>What <see cref="OdooDomain"/> sends: Odoo's prefix-notation lists of [field, op, value] terms.</summary>

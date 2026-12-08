@@ -1,10 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-
-
-using Xunit;
-
 namespace HackPDM.Tests.Core;
 
 public sealed class ProfileStatusSessionTests
@@ -25,9 +18,11 @@ public sealed class ProfileStatusSessionTests
 
 		Assert.Equal( 4, observed.Count );
 		Assert.Equal( 4, session.LastErrors.Count );
-		Assert.Equal( [ ProfileStatusCategory.Configuration, ProfileStatusCategory.Connection, ProfileStatusCategory.Settings, ProfileStatusCategory.Login ],
+		Assert.Equal(
+			[ ProfileStatusCategory.Configuration, ProfileStatusCategory.Connection, ProfileStatusCategory.Settings, ProfileStatusCategory.Login ],
 			session.LastErrors.Select( m => m.Category ).ToArray() );
-		Assert.Equal( [ StatusMessage.INFO, StatusMessage.ERROR, StatusMessage.WARNING, StatusMessage.SUCCESS ],
+		Assert.Equal(
+			[ StatusMessage.INFO, StatusMessage.ERROR, StatusMessage.WARNING, StatusMessage.SUCCESS ],
 			session.LastErrors.Select( m => m.Status ).ToArray() );
 		Assert.All( session.LastErrors, m => Assert.False( string.IsNullOrEmpty( m.TimestampText ) ) );
 

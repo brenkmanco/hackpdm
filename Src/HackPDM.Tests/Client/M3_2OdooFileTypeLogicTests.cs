@@ -31,16 +31,8 @@ public sealed class M3_2OdooFileTypeLogicTests
 
 		var (types, filters, policy) = OdooFileTypeRules.BuildRows( cache );
 
-		Assert.Equal( 2, types.Count );
-		Assert.Equal( ".sldasm", types[ 0 ].Extension );
-		Assert.Equal( "CAD Assembly", types[ 0 ].Category );
-		Assert.Equal( ".sldprt", types[ 1 ].Extension );
-		Assert.Equal( "CAD Part", types[ 1 ].Category );
-
-		Assert.Equal( 2, filters.Count );
-		Assert.Equal( "*.tmp", filters[ 0 ].Proto );
-		Assert.Equal( "~$*", filters[ 1 ].Proto );
-
+		Assert.Equal( [ ( ".sldasm", "CAD Assembly" ), ( ".sldprt", "CAD Part" ) ], types.Select( t => ( t.Extension, t.Category ) ) );
+		Assert.Equal( [ "*.tmp", "~$*" ], filters.Select( f => f.Proto ) );
 		Assert.Equal( "Unknown extensions: Restricted to registered types · Custom properties: Unrestricted", policy );
 
 		var (allT, allF) = OdooFileTypeRules.FilterRows( types, filters, "   " );
@@ -48,26 +40,18 @@ public sealed class M3_2OdooFileTypeLogicTests
 		Assert.Equal( 2, allF.Count );
 
 		var (matchedT, matchedF) = OdooFileTypeRules.FilterRows( types, filters, "solidworks" );
-		Assert.Single( matchedT );
-		Assert.Equal( ".sldprt", matchedT[ 0 ].Extension );
+		Assert.Equal( ".sldprt", Assert.Single( matchedT ).Extension );
 		Assert.Empty( matchedF );
 
 		var (matchedT2, matchedF2) = OdooFileTypeRules.FilterRows( types, filters, "lock" );
 		Assert.Empty( matchedT2 );
-		Assert.Single( matchedF2 );
-		Assert.Equal( "~$*", matchedF2[ 0 ].Proto );
+		Assert.Equal( "~$*", Assert.Single( matchedF2 ).Proto );
 	}
 
 	[Fact]
 	public void IsCompleteLookupCache_RejectsPartialCachesWithNullCollections_AndAcceptsEmptyArrays()
 	{
-		OdooLookupCache completeEmpty = new()
-		{
-			HpSettings = [],
-			HpTypes = [],
-			HpCategories = [],
-			HpEntryNameFilters = [],
-		};
+		OdooLookupCache completeEmpty = new() { HpSettings = [], HpTypes = [], HpCategories = [], HpEntryNameFilters = [] };
 		Assert.True( OdooFileTypeRules.IsCompleteLookupCache( completeEmpty ) );
 		Assert.False( OdooFileTypeRules.IsCompleteLookupCache( null ) );
 		Assert.False( OdooFileTypeRules.IsCompleteLookupCache( OdooLookupCache.Empty ) );
@@ -77,60 +61,42 @@ public sealed class M3_2OdooFileTypeLogicTests
 		Assert.False( OdooFileTypeRules.IsCompleteLookupCache( completeEmpty with { HpEntryNameFilters = null } ) );
 	}
 
-	private sealed class InMemorySettingsProvider : ISettingsProvider
-	{
-		private readonly Dictionary<string, object?> _values = [];
-		public T? Get<T>( string key, T? defaultValue = default )
-			=> _values.TryGetValue( key, out object? val ) && val is T typed ? typed : defaultValue;
-		public void Set<T>( string key, T value ) => _values[ key ] = value;
-		public bool Contains( string key ) => _values.ContainsKey( key );
-		public void Remove( string key ) => _values.Remove( key );
-	}
-
 	[Fact]
 	public void OdooSessionEpoch_RejectsLogoutAccountSwitchEndpointChangeAndAbaLookupReplacement()
 	{
-		OdooDefaults defaults = new() { Settings = new InMemorySettingsProvider() };
-		defaults.OdooAddress = "pdm.example.com";
-		defaults.OdooPort = "443";
-		defaults.OdooUseHttps = true;
-		defaults.OdooDb = "odoopdm";
-		defaults.OdooUser = "alice";
-		defaults.OdooId = 42;
-		defaults.Lookups = OdooLookupCache.Empty;
+		OdooDefaults defaults = new()
+		{
+			Settings = new InMemorySettingsProvider(),
+			OdooAddress = "pdm.example.com",
+			OdooPort = "443",
+			OdooUseHttps = true,
+			OdooDb = "odoopdm",
+			OdooUser = "alice",
+			OdooId = 42,
+			Lookups = OdooLookupCache.Empty,
+		};
 		LoginSession session = new();
 		session.LoggedInAs( "https://pdm.example.com|odoopdm|alice|C:\\vault" );
 
 		OdooSessionEpoch epoch = OdooFileTypeRules.CaptureEpoch( defaults, session );
 		Assert.True( OdooFileTypeRules.IsStillValid( epoch, defaults, session ) );
 
-		// ABA race: Lookups reference replaced (even if OdooId was restored to 42 after relogin).
+		void AssertInvalidated( Action mutate, Action restore )
+		{
+			mutate();
+			Assert.False( OdooFileTypeRules.IsStillValid( epoch, defaults, session ) );
+			restore();
+		}
+
+		// ABA lookup replacement, OdooId changes, user/db/address mutations, and logout/switch must all invalidate.
 		OdooLookupCache otherCache = new() { HpSettings = [], HpTypes = [], HpCategories = [], HpEntryNameFilters = [] };
-		defaults.Lookups = otherCache;
-		Assert.False( OdooFileTypeRules.IsStillValid( epoch, defaults, session ) );
+		AssertInvalidated( () => defaults.Lookups = otherCache, () => defaults.Lookups = epoch.LookupsSnapshot );
+		AssertInvalidated( () => defaults.OdooId = 0, () => defaults.OdooId = 42 );
+		AssertInvalidated( () => defaults.OdooId = 99, () => defaults.OdooId = 42 );
+		AssertInvalidated( () => defaults.OdooUser = "bob", () => defaults.OdooUser = "alice" );
+		AssertInvalidated( () => defaults.OdooDb = "other_db", () => defaults.OdooDb = "odoopdm" );
+		AssertInvalidated( () => defaults.OdooAddress = "other.example.com", () => defaults.OdooAddress = "pdm.example.com" );
 
-		// Reset Lookups back and verify OdooId == 0 or changed OdooId fails.
-		defaults.Lookups = epoch.LookupsSnapshot;
-		defaults.OdooId = 0;
-		Assert.False( OdooFileTypeRules.IsStillValid( epoch, defaults, session ) );
-		defaults.OdooId = 99;
-		Assert.False( OdooFileTypeRules.IsStillValid( epoch, defaults, session ) );
-		defaults.OdooId = 42;
-
-		// User / DB / URL changes fail.
-		defaults.OdooUser = "bob";
-		Assert.False( OdooFileTypeRules.IsStillValid( epoch, defaults, session ) );
-		defaults.OdooUser = "alice";
-
-		defaults.OdooDb = "other_db";
-		Assert.False( OdooFileTypeRules.IsStillValid( epoch, defaults, session ) );
-		defaults.OdooDb = "odoopdm";
-
-		defaults.OdooAddress = "other.example.com";
-		Assert.False( OdooFileTypeRules.IsStillValid( epoch, defaults, session ) );
-		defaults.OdooAddress = "pdm.example.com";
-
-		// LoginSession logged out or switched account fails.
 		session.IsLoggedIn = false;
 		Assert.False( OdooFileTypeRules.IsStillValid( epoch, defaults, session ) );
 		session.LoggedInAs( "https://pdm.example.com|odoopdm|bob|C:\\vault" );

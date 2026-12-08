@@ -12,7 +12,6 @@ public sealed class M3_2LoginUpdaterTests
 		List<BasicStatusMessage> oStatus = [];
 		List<BasicStatusMessage> filtered = [];
 		StatusCounts counts = default;
-		static bool AllMatch( BasicStatusMessage _ ) => true;
 
 		BasicStatusMessage? firstEvictedTarget = null;
 		for( int i = 0; i < 250; i++ )
@@ -29,11 +28,10 @@ public sealed class M3_2LoginUpdaterTests
 				Category = ProfileStatusCategory.Login,
 				Message = $"msg-{i}",
 			};
-			if( i == 0 )
-				firstEvictedTarget = entry;
+			firstEvictedTarget ??= entry;
 
 			BasicStatusMessage? selected = i == 200 ? firstEvictedTarget : null;
-			ProfileStatusRules.AppendCapped( oStatus, filtered, ref counts, entry, AllMatch, selected, out bool clearSelected );
+			ProfileStatusRules.AppendCapped( oStatus, filtered, ref counts, entry, static _ => true, selected, out bool clearSelected );
 			if( i == 200 )
 				Assert.True( clearSelected );
 		}
@@ -46,35 +44,35 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.Equal( "msg-50", filtered[ ^1 ].Message );
 		Assert.Equal( ProfileStatusRules.MaxStatusMessages, counts.Error + counts.Warning + counts.Info );
 
-		// Messages 50..249: count of 200 items starting at 50 (50%3 == 2 => INFO)
-		int expectedErrors = Enumerable.Range( 50, 200 ).Count( idx => idx % 3 == 0 );
-		int expectedWarnings = Enumerable.Range( 50, 200 ).Count( idx => idx % 3 == 1 );
-		int expectedInfo = Enumerable.Range( 50, 200 ).Count( idx => idx % 3 == 2 );
-		Assert.Equal( expectedErrors, counts.Error );
-		Assert.Equal( expectedWarnings, counts.Warning );
-		Assert.Equal( expectedInfo, counts.Info );
+		Assert.Equal( Enumerable.Range( 50, 200 ).Count( idx => idx % 3 == 0 ), counts.Error );
+		Assert.Equal( Enumerable.Range( 50, 200 ).Count( idx => idx % 3 == 1 ), counts.Warning );
+		Assert.Equal( Enumerable.Range( 50, 200 ).Count( idx => idx % 3 == 2 ), counts.Info );
 	}
 
 	[Fact]
 	public void SyncCapped_RetainsLatest200_AndClearsMissingSelectedMessage()
 	{
-		List<BasicStatusMessage> source = [];
-		for( int i = 0; i < 230; i++ )
-		{
-			source.Add( new BasicStatusMessage
+		List<BasicStatusMessage> source = Enumerable.Range( 0, 230 )
+			.Select( i => new BasicStatusMessage
 			{
 				Status = i % 2 == 0 ? StatusMessage.ERROR : StatusMessage.INFO,
 				Category = ProfileStatusCategory.Connection,
 				Message = $"sync-{i}",
-			} );
+			} )
+			.ToList();
+
+		static void ReplaceAll( List<BasicStatusMessage> target, IEnumerable<BasicStatusMessage> items )
+		{
+			target.Clear();
+			target.AddRange( items );
 		}
 
 		List<BasicStatusMessage> oStatus = [];
 		List<BasicStatusMessage> filtered = [];
 		StatusCounts counts = ProfileStatusRules.SyncCapped(
 			source,
-			capped => { oStatus.Clear(); oStatus.AddRange( capped ); },
-			filt => { filtered.Clear(); filtered.AddRange( filt ); },
+			capped => ReplaceAll( oStatus, capped ),
+			filt => ReplaceAll( filtered, filt ),
 			static m => m.Status == StatusMessage.ERROR,
 			selectedMessage: source[ 0 ],
 			out bool clearSelected );
@@ -88,88 +86,46 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.Equal( "sync-228", filtered[ 0 ].Message );
 	}
 
-	[Fact]
-	public void ResolveServerUpdateInfo_RejectsIncompatibleOrInvalidLatestVersion_OnMandatoryAndOptionalUpdates()
+	[Theory]
+	[InlineData( "1.0.0", ">=2.0.0", "1.2.0", "https://example.com/hackpdm-1.2.0.exe", ValidSha, true, null, true )]
+	[InlineData( "1.0.0", ">=2.0.0", "not-a-version", "https://example.com/hackpdm.exe", ValidSha, true, null, true )]
+	[InlineData( "1.0.0", ">=2.0.0", "2.1 .0", "https://example.com/hackpdm-2.1.0.exe", ValidSha, true, null, true )]
+	[InlineData( "1.0.0", ">=2.0.0", "2.1.0", "https://example.com/hackpdm-2.1.0.exe", ValidSha, true, "2.1.0", false )]
+	[InlineData( "1.0.0", ">=2.0.0", null, "https://example.com/hackpdm-2.0.0.exe", ValidSha, true, ">=2.0.0", false )]
+	[InlineData( "1.2.0", ">=1.1.0, <2.0.0", "2.0.0", "https://example.com/hackpdm-2.0.0.exe", ValidSha, false, null, true )]
+	[InlineData( "1.0.0", ">=1.0.0", "1.1.0", null, ValidSha, false, null, false )]
+	[InlineData( "1.0.0", ">=1.0.0", "1.1.0", "https://example.com/a.exe", "bad-sha", false, null, false )]
+	public void ResolveServerUpdateInfo_ValidatesCompatibilityAndMetadata(
+		string currentVersion,
+		string requirement,
+		string? latestVersion,
+		string? downloadUrl,
+		string rawSha256,
+		bool isMandatory,
+		string? expectedVersion,
+		bool expectReason )
 	{
-		Version current = new( 1, 0, 0 );
+		UpdateInfo? info = UpdateRules.ResolveServerUpdateInfo(
+			Version.Parse( currentVersion ),
+			requirement,
+			latestVersion,
+			downloadUrl,
+			rawSha256,
+			isMandatory,
+			out string? reason );
 
-		// Mandatory update with incompatible client_latest_version (1.2.0 fails >=2.0.0) -> rejected!
-		UpdateInfo? badMandatory = UpdateRules.ResolveServerUpdateInfo(
-			current,
-			requiredRequirement: ">=2.0.0",
-			latestVersion: "1.2.0",
-			downloadUrl: "https://example.com/hackpdm-1.2.0.exe",
-			rawSha256: ValidSha,
-			isMandatory: true,
-			out string? badMandatoryReason );
-		Assert.Null( badMandatory );
-		Assert.NotNull( badMandatoryReason );
-
-		// Mandatory update with unparseable client_latest_version -> rejected!
-		UpdateInfo? unparseable = UpdateRules.ResolveServerUpdateInfo(
-			current,
-			requiredRequirement: ">=2.0.0",
-			latestVersion: "not-a-version",
-			downloadUrl: "https://example.com/hackpdm.exe",
-			rawSha256: ValidSha,
-			isMandatory: true,
-			out string? unparseableReason );
-		Assert.Null( unparseable );
-		Assert.NotNull( unparseableReason );
-
-		// Version containing embedded whitespace (which Version.TryParse normally tolerates) -> rejected!
-		UpdateInfo? embeddedWhitespace = UpdateRules.ResolveServerUpdateInfo(
-			current,
-			requiredRequirement: ">=2.0.0",
-			latestVersion: "2.1 .0",
-			downloadUrl: "https://example.com/hackpdm-2.1.0.exe",
-			rawSha256: ValidSha,
-			isMandatory: true,
-			out string? whitespaceReason );
-		Assert.Null( embeddedWhitespace );
-		Assert.NotNull( whitespaceReason );
-
-		// Mandatory update with compatible client_latest_version (2.1.0 satisfies >=2.0.0) -> accepted!
-		UpdateInfo? goodMandatory = UpdateRules.ResolveServerUpdateInfo(
-			current,
-			requiredRequirement: ">=2.0.0",
-			latestVersion: "2.1.0",
-			downloadUrl: "https://example.com/hackpdm-2.1.0.exe",
-			rawSha256: ValidSha,
-			isMandatory: true,
-			out string? goodReason );
-		Assert.Null( goodReason );
-		Assert.NotNull( goodMandatory );
-		Assert.True( goodMandatory.IsMandatory );
-		Assert.Equal( "2.1.0", goodMandatory.Version );
-
-		// Mandatory update with omitted client_latest_version (optional per publish_client_release.py) -> uses requirement label!
-		UpdateInfo? omittedLatestMandatory = UpdateRules.ResolveServerUpdateInfo(
-			current,
-			requiredRequirement: ">=2.0.0",
-			latestVersion: null,
-			downloadUrl: "https://example.com/hackpdm-2.0.0.exe",
-			rawSha256: ValidSha,
-			isMandatory: true,
-			out string? omittedReason );
-		Assert.Null( omittedReason );
-		Assert.NotNull( omittedLatestMandatory );
-		Assert.Equal( ">=2.0.0", omittedLatestMandatory.Version );
-
-		// Recommended update (isMandatory: false) where 2.0.0 is newer than 1.2.0 but violates >=1.1.0, <2.0.0 -> rejected!
-		UpdateInfo? badRecommended = UpdateRules.ResolveServerUpdateInfo(
-			new Version( 1, 2, 0 ),
-			requiredRequirement: ">=1.1.0, <2.0.0",
-			latestVersion: "2.0.0",
-			downloadUrl: "https://example.com/hackpdm-2.0.0.exe",
-			rawSha256: ValidSha,
-			isMandatory: false,
-			out string? badRecReason );
-		Assert.Null( badRecommended );
-		Assert.NotNull( badRecReason );
-
-		// Missing URL or invalid SHA-256 -> null!
-		Assert.Null( UpdateRules.ResolveServerUpdateInfo( current, ">=1.0.0", "1.1.0", null, ValidSha, false, out _ ) );
-		Assert.Null( UpdateRules.ResolveServerUpdateInfo( current, ">=1.0.0", "1.1.0", "https://example.com/a.exe", "bad-sha", false, out _ ) );
+		if( expectedVersion is not null )
+		{
+			Assert.Null( reason );
+			Assert.NotNull( info );
+			Assert.Equal( isMandatory, info.IsMandatory );
+			Assert.Equal( expectedVersion, info.Version );
+		}
+		else
+		{
+			Assert.Null( info );
+			if( expectReason )
+				Assert.NotNull( reason );
+		}
 	}
 }

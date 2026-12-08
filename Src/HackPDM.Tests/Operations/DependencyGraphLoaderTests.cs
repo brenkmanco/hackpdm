@@ -1,8 +1,4 @@
-using System.Collections.Generic;
-
 using HackPDM.Core.Graph;
-
-using Xunit;
 
 namespace HackPDM.Tests.Operations;
 
@@ -11,14 +7,18 @@ public class DependencyGraphLoaderTests
 	[Fact]
 	public void Parse_ReadsNodesEdgesAndRoots()
 	{
-		var reply = new Dictionary<string, object?>
+		Dictionary<string, object?> reply = new()
 		{
 			[ "roots" ] = new List<object?> { 1L },
 			[ "nodes" ] = new List<object?>
 			{
-				new Dictionary<string, object?> { [ "id" ] = 1L, [ "name" ] = "top.sldasm", [ "ext" ] = "sldasm", [ "size" ] = 5_000_000_000L,
-					[ "category" ] = false, [ "version_id" ] = 10L, [ "deleted" ] = false, [ "checked_out" ] = true, [ "path" ] = @"root\top.sldasm",
-					[ "checkout_user" ] = "Ann", [ "type" ] = "SolidWorks assembly", [ "modified" ] = "2026-11-01 08:30:00", [ "versions" ] = 3L },
+				new Dictionary<string, object?>
+				{
+					[ "id" ] = 1L, [ "name" ] = "top.sldasm", [ "ext" ] = "sldasm", [ "size" ] = 5_000_000_000L,
+					[ "category" ] = false, [ "version_id" ] = 10L, [ "deleted" ] = false, [ "checked_out" ] = true,
+					[ "path" ] = @"root\top.sldasm", [ "checkout_user" ] = "Ann", [ "type" ] = "SolidWorks assembly",
+					[ "modified" ] = "2026-11-01 08:30:00", [ "versions" ] = 3L,
+				},
 				new Dictionary<string, object?> { [ "id" ] = 2L, [ "name" ] = "bolt.sldprt", [ "size" ] = 12.0 },
 				new Dictionary<string, object?> { [ "name" ] = "no id" },
 				"not a row",
@@ -28,15 +28,24 @@ public class DependencyGraphLoaderTests
 		};
 
 		DependencyGraph graph = DependencyGraphLoader.Parse( reply );
-
 		Assert.Equal( [ 1 ], graph.Roots );
 		Assert.Equal( 2, graph.Nodes.Count );
 		GraphNode top = graph.Nodes[ 0 ];
-		Assert.Equal( ("top.sldasm", "sldasm", 5_000_000_000L, "", 10, true), (top.Name, top.Ext, top.Size, top.Category, top.VersionId, top.CheckedOut) );
-		Assert.Equal( ("Ann", "SolidWorks assembly", "2026-11-01 08:30:00", 3), (top.CheckoutUser, top.TypeName, top.Modified, top.Versions) );
-		Assert.Equal( 12, graph.Nodes[ 1 ].Size );
-		Assert.Equal( ("", 0), (graph.Nodes[ 1 ].CheckoutUser, graph.Nodes[ 1 ].Versions) );
-		Assert.Equal( "", graph.Nodes[ 1 ].Ext );
+		Assert.Equal( "top.sldasm", top.Name );
+		Assert.Equal( "sldasm", top.Ext );
+		Assert.Equal( 5_000_000_000L, top.Size );
+		Assert.Equal( "", top.Category );
+		Assert.Equal( 10, top.VersionId );
+		Assert.True( top.CheckedOut );
+		Assert.Equal( "Ann", top.CheckoutUser );
+		Assert.Equal( "SolidWorks assembly", top.TypeName );
+		Assert.Equal( "2026-11-01 08:30:00", top.Modified );
+		Assert.Equal( 3, top.Versions );
+		GraphNode bolt = graph.Nodes[ 1 ];
+		Assert.Equal( 12L, bolt.Size );
+		Assert.Equal( "", bolt.CheckoutUser );
+		Assert.Equal( 0, bolt.Versions );
+		Assert.Equal( "", bolt.Ext );
 		Assert.Equal( [ new GraphEdge( 1, 2 ) ], graph.Edges );
 		Assert.True( graph.Truncated );
 	}
@@ -51,9 +60,9 @@ public class DependencyGraphLoaderTests
 	}
 
 	[Fact]
-	public async System.Threading.Tasks.Task Load_NoFiles_IsEmptyWithoutAsking()
+	public async Task Load_NoFiles_IsEmptyWithoutAsking()
 	{
-		var result = await DependencyGraphLoader.LoadAsync( [], GraphDirection.Both );
+		Result<DependencyGraph> result = await DependencyGraphLoader.LoadAsync( [], GraphDirection.Both );
 		Assert.True( result.Ok );
 		Assert.Same( DependencyGraph.Empty, result.Value );
 	}

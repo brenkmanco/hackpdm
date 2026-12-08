@@ -1,6 +1,3 @@
-
-using HackPDM.Tests.Characterization;
-
 namespace HackPDM.Tests.Integration;
 
 /// <summary>

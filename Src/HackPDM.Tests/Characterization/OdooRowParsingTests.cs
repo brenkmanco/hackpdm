@@ -1,21 +1,13 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
-
-
-using Xunit;
 
 namespace HackPDM.Tests.Characterization;
 
 /// <summary>
 /// How a JSON-RPC result becomes plain values (<see cref="OdooValues.FromJson"/>), typed results
 /// (<see cref="OdooRpc.Convert{T}"/>), models (<see cref="Repository{T}.Populate"/>) and DTOs.
-/// The expectations are the ones pinned before the typed seam replaced Hashtable/ArrayList.
 /// </summary>
 public class OdooRowParsingTests
 {
-	// what Odoo's "read" returns for one hp.entry
 	private const string EntryRowJson = """
 		{
 			"id": 42,
@@ -32,7 +24,6 @@ public class OdooRowParsingTests
 
 	private static JsonElement Json( string json ) => JsonDocument.Parse( json ).RootElement.Clone();
 	private static object? Parse( string json ) => OdooValues.FromJson( Json( json ) );
-
 	private static IReadOnlyList<OdooRow> Rows( string json ) => OdooRpc.Convert<IReadOnlyList<OdooRow>>( Json( json ) ).Value!;
 
 	[Fact]
@@ -48,9 +39,7 @@ public class OdooRowParsingTests
 		Assert.Equal( false, row[ "f" ] );
 		Assert.True( row.ContainsKey( "n" ) );
 		Assert.Null( row[ "n" ] );
-
-		var a = Assert.IsType<List<object?>>( row[ "a" ] );
-		Assert.Equal( new object[] { 1, "two" }, a.ToArray() );
+		Assert.Equal( new object[] { 1, "two" }, Assert.IsType<List<object?>>( row[ "a" ] ).ToArray() );
 		Assert.Equal( 2, Assert.IsType<Dictionary<string, object?>>( row[ "o" ] )[ "k" ] );
 	}
 
@@ -72,7 +61,6 @@ public class OdooRowParsingTests
 		Assert.Equal( @"root\Projects\Parts\bracket.sldprt", entry.windows_complete_name );
 		Assert.False( entry.deleted );
 		Assert.Equal( new DateTime( 2026, 1, 2, 3, 4, 5 ), entry.checkout_date );
-
 		Assert.Equal( 5, entry.dir_id?.id );
 		Assert.Equal( "Parts", entry.dir_id?.name );
 		Assert.Equal( 10, entry.latest_version_id?.id );
@@ -81,17 +69,12 @@ public class OdooRowParsingTests
 
 	[Fact]
 	public void Populate_FalseMany2One_BecomesNull()
-	{
-		// Odoo sends `false` for an empty many2one
-		HpEntry entry = Repository<HpEntry>.Populate( Rows( $"[{EntryRowJson}]" ) ).Single();
-		Assert.Null( entry.checkout_user );
-	}
+		=> Assert.Null( Repository<HpEntry>.Populate( Rows( $"[{EntryRowJson}]" ) ).Single().checkout_user );
 
 	[Fact]
 	public void Populate_UnmappedFields_GoToHashedValues()
 	{
 		HpEntry entry = Repository<HpEntry>.Populate( Rows( $"[{EntryRowJson}]" ) ).Single();
-
 		Assert.Equal( "kept", entry.HashedValues.GetValueOrDefault( "some_unmapped_field" ) );
 		Assert.False( entry.HashedValues.ContainsKey( "name" ) );
 	}
@@ -106,9 +89,7 @@ public class OdooRowParsingTests
 	[Fact]
 	public void Populate_Many2Many_KeepsItsIds()
 	{
-		// a many2many used to read as empty: its list ignored Add
 		HpVersion version = Repository<HpVersion>.Populate( Rows( """[{"id": 7, "parent_ids": [3, 4], "child_ids": []}]""" ) ).Single();
-
 		Assert.Equal( [ 3, 4 ], (int[])version.parent_ids! );
 		Assert.Empty( (int[])version.child_ids! );
 	}
@@ -121,13 +102,12 @@ public class OdooRowParsingTests
 
 		Assert.Equal( 5, version.dir_id?.id );
 		Assert.Equal( "root / Projects / Parts", version.dir_id?.name );
-		Assert.Equal( System.IO.Path.Combine( "Projects", "Parts" ), version.WinPathway );
+		Assert.Equal( Path.Combine( "Projects", "Parts" ), version.WinPathway );
 	}
 
 	[Fact]
 	public void Many2Many_FromIds_DoesNotRecurse()
 	{
-		// the int[] conversion used to call itself until the stack overflowed
 		Many2Many ids = new[] { 1, 2 };
 		Assert.Equal( [ 1, 2 ], ids.IdValues );
 	}
@@ -155,7 +135,6 @@ public class OdooRowParsingTests
 	[Fact]
 	public void EntriesMap_BecomesDtos()
 	{
-		// hp.directory.get_entries: { name: entry }; an entry without versions has false for its ids, checksum and date
 		var map = (IReadOnlyDictionary<string, object?>)Parse( """
 			{
 				"bracket.txt": {"id": 3, "type": "txt", "checkout": 2, "category": "Misc", "fullname": "root / Parts / bracket.txt",
@@ -181,10 +160,10 @@ public class OdooRowParsingTests
 			""" )!;
 
 		SubdirectoryDto tree = SubdirectoryDto.FromRow( row );
-
 		Assert.Equal( 1, tree.Id );
-		Assert.Equal( "Parts", Assert.Single( tree.Directories ).Name );
-		Assert.Equal( 5, tree.Directories[ 0 ].Id );
+		SubdirectoryDto parts = Assert.Single( tree.Directories );
+		Assert.Equal( 5, parts.Id );
+		Assert.Equal( "Parts", parts.Name );
 	}
 
 	[Fact]
@@ -202,12 +181,10 @@ public class OdooRowParsingTests
 			""";
 
 		HpVersion[] versions = Repository<HpVersion>.PopulateFromJson( Json( json ) );
-
 		Assert.Equal( 2, versions.Length );
 		Assert.Equal( payload, versions[ 0 ].file_contents );
 		Assert.Null( versions[ 0 ].preview_image );
-		Assert.Equal( System.IO.Path.Combine( "Projects", "Parts" ), versions[ 0 ].WinPathway );
-
+		Assert.Equal( Path.Combine( "Projects", "Parts" ), versions[ 0 ].WinPathway );
 		Assert.Equal( payload, versions[ 1 ].file_contents );
 		Assert.Null( versions[ 1 ].preview_image );
 		Assert.Equal( "", versions[ 1 ].WinPathway );

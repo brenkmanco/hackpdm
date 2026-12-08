@@ -1,11 +1,5 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-
 using HackPDM.Core.Graph;
 using HackPDM.Core.Theming;
-
-using Xunit;
 
 namespace HackPDM.Tests.Core;
 
@@ -28,13 +22,18 @@ public class GraphThemeTests
 		GraphPalette p = GraphThemes.Palette( name );
 		foreach( NodeKind kind in Enum.GetValues<NodeKind>() )
 			Assert.True( ThemePresets.Contrast( p.HeaderText, p.Header( kind ) ) >= 4.5, $"{name}: header text on {kind}" );
-		Assert.True( ThemePresets.Contrast( p.Text, p.Body ) >= 7, $"{name}: text" );
-		Assert.True( ThemePresets.Contrast( p.SubText, p.Body ) >= 4.5, $"{name}: folder line" );
-		Assert.True( ThemePresets.Contrast( p.Link | 0xFF000000, p.Backdrop ) >= 3, $"{name}: links" );
-		Assert.True( ThemePresets.Contrast( p.LinkHighlight, p.Backdrop ) >= 3, $"{name}: highlighted links" );
-		Assert.True( ThemePresets.Contrast( p.Port, p.Backdrop ) >= 2.5, $"{name}: ports" );
-		Assert.True( ThemePresets.Contrast( p.SelectedBorder, p.Body ) >= 3, $"{name}: selected border" );
-		Assert.True( ThemePresets.Contrast( p.RootBorder, p.Body ) >= 2.5, $"{name}: selected-file border" );
+		(uint Fg, uint Bg, double Min, string What)[] checks =
+		[
+			( p.Text, p.Body, 7, "text" ),
+			( p.SubText, p.Body, 4.5, "folder line" ),
+			( p.Link | 0xFF000000, p.Backdrop, 3, "links" ),
+			( p.LinkHighlight, p.Backdrop, 3, "highlighted links" ),
+			( p.Port, p.Backdrop, 2.5, "ports" ),
+			( p.SelectedBorder, p.Body, 3, "selected border" ),
+			( p.RootBorder, p.Body, 2.5, "selected-file border" ),
+		];
+		foreach( var (fg, bg, min, what) in checks )
+			Assert.True( ThemePresets.Contrast( fg, bg ) >= min, $"{name}: {what}" );
 		Assert.True( ThemePresets.Contrast( p.GridLine, p.Backdrop ) < 1.5, $"{name}: the grid stays in the background" );
 	}
 
@@ -44,17 +43,21 @@ public class GraphThemeTests
 	{
 		GraphForm form = GraphThemes.Form( name );
 		Assert.True( form.HeaderHeight <= form.Layout.MinHeight, "the header fits the smallest box" );
-		Assert.True( form.Layout.MinWidth < form.Layout.MaxWidth && form.Layout.MinHeight < form.Layout.MaxHeight );
+		Assert.True( form.Layout.MinWidth < form.Layout.MaxWidth );
+		Assert.True( form.Layout.MinHeight < form.Layout.MaxHeight );
 		foreach( GraphPalette palette in GraphThemes.Palettes )
-			Assert.Equal( (palette, form), (new GraphTheme( palette, form ).Palette, new GraphTheme( palette, form ).Form) );
+		{
+			GraphTheme built = new( palette, form );
+			Assert.Equal( palette, built.Palette );
+			Assert.Equal( form, built.Form );
+		}
 
-		GraphNode Node( int id, long size ) => new( id, $"f{id}.sldprt", "sldprt", size, "", id, false, false, $@"root\f{id}.sldprt" );
-		var graph = new DependencyGraph( [ 1 ], [ Node( 1, 5_000_000 ), Node( 2, 200 ), Node( 3, 90_000_000 ), Node( 4, 40_000 ) ],
-			[ new( 1, 2 ), new( 1, 3 ), new( 3, 4 ), new( 1, 4 ) ], false );
-		var r = GraphLayout.Arrange( graph, GraphDirection.Children, form.Layout );
-		foreach( var a in r.Nodes )
-			foreach( var b in r.Nodes.Where( b => b != a ) )
-				Assert.False( a.X < b.X + b.Width && b.X < a.X + a.Width && a.Y < b.Y + b.Height && b.Y < a.Y + a.Height );
+		DependencyGraph graph = new(
+			[ 1 ],
+			[ GraphTestKit.Node( 1, 5_000_000 ), GraphTestKit.Node( 2, 200 ), GraphTestKit.Node( 3, 90_000_000 ), GraphTestKit.Node( 4, 40_000 ) ],
+			[ new( 1, 2 ), new( 1, 3 ), new( 3, 4 ), new( 1, 4 ) ],
+			false );
+		GraphTestKit.AssertNoOverlaps( GraphLayout.Arrange( graph, GraphDirection.Children, form.Layout ) );
 	}
 
 	[Fact]
@@ -63,8 +66,11 @@ public class GraphThemeTests
 		LayoutOptions compact = GraphThemes.Form( FormName.Compact ).Layout;
 		LayoutOptions normal = GraphThemes.Form( FormName.Default ).Layout;
 		LayoutOptions fancy = GraphThemes.Form( FormName.Fancy ).Layout;
-		Assert.True( compact.MaxWidth < normal.MaxWidth && compact.MaxHeight < normal.MaxHeight && compact.ColumnGap < normal.ColumnGap );
-		Assert.True( fancy.ColumnGap > normal.ColumnGap && fancy.MinHeight > normal.MinHeight );
+		Assert.True( compact.MaxWidth < normal.MaxWidth );
+		Assert.True( compact.MaxHeight < normal.MaxHeight );
+		Assert.True( compact.ColumnGap < normal.ColumnGap );
+		Assert.True( fancy.ColumnGap > normal.ColumnGap );
+		Assert.True( fancy.MinHeight > normal.MinHeight );
 		Assert.Equal( new LayoutOptions(), normal );
 	}
 
@@ -77,20 +83,19 @@ public class GraphThemeTests
 	public void From_SavedNames_FallsBackToDarkDefault( string? palette, string? form, PaletteName p, FormName f )
 	{
 		GraphTheme theme = GraphThemes.From( ThemePresets.ParsePalette( palette ), ThemePresets.ParseForm( form ) );
-		Assert.Equal( (p, f), (theme.Palette.Name, theme.Form.Name) );
+		Assert.Equal( p, theme.Palette.Name );
+		Assert.Equal( f, theme.Form.Name );
 	}
 
-	[Fact]
-	public void Kinds_FromExtension()
-	{
-		GraphNode Node( string ext, bool deleted = false ) => new( 1, "x." + ext, ext, 1, "", 1, deleted, false, "" );
-		Assert.Equal( NodeKind.Assembly, GraphThemes.KindOf( Node( "sldasm" ) ) );
-		Assert.Equal( NodeKind.Part, GraphThemes.KindOf( Node( "sldprt" ) ) );
-		Assert.Equal( NodeKind.Drawing, GraphThemes.KindOf( Node( "slddrw" ) ) );
-		Assert.Equal( NodeKind.Pdf, GraphThemes.KindOf( Node( "pdf" ) ) );
-		Assert.Equal( NodeKind.Other, GraphThemes.KindOf( Node( "txt" ) ) );
-		Assert.Equal( NodeKind.Deleted, GraphThemes.KindOf( Node( "sldprt", deleted: true ) ) );
-	}
+	[Theory]
+	[InlineData( "sldasm", false, NodeKind.Assembly )]
+	[InlineData( "sldprt", false, NodeKind.Part )]
+	[InlineData( "slddrw", false, NodeKind.Drawing )]
+	[InlineData( "pdf", false, NodeKind.Pdf )]
+	[InlineData( "txt", false, NodeKind.Other )]
+	[InlineData( "sldprt", true, NodeKind.Deleted )]
+	public void Kinds_FromExtension( string ext, bool deleted, NodeKind expected )
+		=> Assert.Equal( expected, GraphThemes.KindOf( new GraphNode( 1, "x." + ext, ext, 1, "", 1, deleted, false, "" ) ) );
 
 	[Fact]
 	public void Contrast_KnownValues()

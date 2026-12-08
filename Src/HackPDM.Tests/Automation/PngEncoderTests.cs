@@ -14,11 +14,7 @@ public class PngEncoderTests
 	[Fact]
 	public void FromBgra_ProducesValidPngWithCrc32AndUnpremultipliedRgba()
 	{
-		// 2x2 premultiplied BGRA:
-		// (0,0): opaque blue (B=255, G=0, R=0, A=255) -> RGBA (0, 0, 255, 255)
-		// (1,0): half-transparent green premultiplied (B=0, G=128, R=0, A=128) -> RGBA (0, 255, 0, 128)
-		// (0,1): fully transparent (B=0, G=0, R=0, A=0) -> RGBA (0, 0, 0, 0)
-		// (1,1): opaque red (B=0, G=0, R=255, A=255) -> RGBA (255, 0, 0, 255)
+		// 2x2 premultiplied BGRA: blue, half-transparent green, transparent, red.
 		byte[] bgra =
 		[
 			255, 0, 0, 255,   0, 128, 0, 128,
@@ -36,24 +32,19 @@ public class PngEncoderTests
 		Assert.Equal( 13, ihdr.Length );
 		Assert.Equal( 2u, BinaryPrimitives.ReadUInt32BigEndian( ihdr.AsSpan( 0, 4 ) ) );
 		Assert.Equal( 2u, BinaryPrimitives.ReadUInt32BigEndian( ihdr.AsSpan( 4, 4 ) ) );
-		Assert.Equal( 8, ihdr[ 8 ] ); // 8-bit depth
-		Assert.Equal( 6, ihdr[ 9 ] ); // RGBA
-		Assert.Equal( 0, ihdr[ 10 ] );
-		Assert.Equal( 0, ihdr[ 11 ] );
-		Assert.Equal( 0, ihdr[ 12 ] );
+		Assert.Equal( [ (byte)8, (byte)6, (byte)0, (byte)0, (byte)0 ], ihdr[ 8..13 ] );
 
 		using MemoryStream idatStream = new( chunks[ 1 ].Data );
 		using ZLibStream zlib = new( idatStream, CompressionMode.Decompress );
 		using MemoryStream decompressed = new();
 		zlib.CopyTo( decompressed );
 
-		byte[] scanlines = decompressed.ToArray();
 		byte[] expected =
 		[
 			0,  0, 0, 255, 255,   0, 255, 0, 128,
 			0,  0, 0, 0, 0,       255, 0, 0, 255,
 		];
-		Assert.Equal( expected, scanlines );
+		Assert.Equal( expected, decompressed.ToArray() );
 		Assert.Empty( chunks[ 2 ].Data );
 	}
 
@@ -61,21 +52,21 @@ public class PngEncoderTests
 	public void FromBgra_SpanOverloadMatchesArrayOverload()
 	{
 		byte[] bgra = [ 10, 20, 30, 255, 40, 50, 60, 255 ];
-		byte[] fromArray = PngEncoder.FromBgra( bgra, 2, 1 );
-		byte[] fromSpan = PngEncoder.FromBgra( bgra.AsSpan(), 2, 1 );
-		Assert.Equal( fromArray, fromSpan );
+		Assert.Equal( PngEncoder.FromBgra( bgra, 2, 1 ), PngEncoder.FromBgra( bgra.AsSpan(), 2, 1 ) );
 	}
 
-	[Fact]
-	public void FromBgra_ValidatesInputs()
+	[Theory]
+	[InlineData( -1, 1, 1, typeof( ArgumentNullException ) )]
+	[InlineData( 4, 0, 1, typeof( ArgumentOutOfRangeException ) )]
+	[InlineData( 4, 1, 0, typeof( ArgumentOutOfRangeException ) )]
+	[InlineData( 4, -2, 1, typeof( ArgumentOutOfRangeException ) )]
+	[InlineData( 4, 1, -3, typeof( ArgumentOutOfRangeException ) )]
+	[InlineData( 15, 2, 2, typeof( ArgumentException ) )]
+	[InlineData( 4, 600_000_000, 1, typeof( ArgumentException ) )]
+	public void FromBgra_ValidatesInputs( int byteLength, int width, int height, Type expectedException )
 	{
-		Assert.Throws<ArgumentNullException>( () => PngEncoder.FromBgra( (byte[])null!, 1, 1 ) );
-		Assert.Throws<ArgumentOutOfRangeException>( () => PngEncoder.FromBgra( new byte[ 4 ], 0, 1 ) );
-		Assert.Throws<ArgumentOutOfRangeException>( () => PngEncoder.FromBgra( new byte[ 4 ], 1, 0 ) );
-		Assert.Throws<ArgumentOutOfRangeException>( () => PngEncoder.FromBgra( new byte[ 4 ], -2, 1 ) );
-		Assert.Throws<ArgumentOutOfRangeException>( () => PngEncoder.FromBgra( new byte[ 4 ], 1, -3 ) );
-		Assert.Throws<ArgumentException>( () => PngEncoder.FromBgra( new byte[ 15 ], 2, 2 ) );
-		Assert.Throws<ArgumentException>( () => PngEncoder.FromBgra( new byte[ 4 ], 600_000_000, 1 ) );
+		byte[]? bgra = byteLength < 0 ? null : new byte[ byteLength ];
+		Assert.Throws( expectedException, () => PngEncoder.FromBgra( bgra!, width, height ) );
 	}
 
 	private static List<(string Type, byte[] Data)> ParseAndVerifyChunks( byte[] png )

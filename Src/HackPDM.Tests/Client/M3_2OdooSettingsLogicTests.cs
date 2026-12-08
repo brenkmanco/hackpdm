@@ -4,216 +4,107 @@ namespace HackPDM.Tests.Client;
 
 public sealed class M3_2OdooSettingsLogicTests
 {
-	[Fact]
-	public void ValidateAndNormalizeEndpoint_SyncsSchemeAndPorts_AndRejectsMalformedInputs()
+	[Theory]
+	[InlineData( "http://pdm.example.com", "", true, false, null, "pdm.example.com", "http://pdm.example.com", true )]
+	[InlineData( "https://pdm.example.com", "8443", false, true, "8443", null, "https://pdm.example.com:8443", false )]
+	[InlineData( "https://pdm.example.com:8443/", "", false, true, "8443", "pdm.example.com", "https://pdm.example.com:8443", null )]
+	[InlineData( "http://localhost:8069", "", true, false, null, null, null, false )]
+	[InlineData( "https://pdm.example.com:8443/odoo", "", true, true, "8443", "pdm.example.com/odoo", "https://pdm.example.com:8443/odoo", null )]
+	[InlineData( "https://pdm.example.com/odoo", "8443", true, true, "8443", null, "https://pdm.example.com:8443/odoo", null )]
+	[InlineData( "pdm.example.com/odoo", "8443", true, true, "8443", null, "https://pdm.example.com:8443/odoo", null )]
+	[InlineData( "https://[::1]:8443/odoo", "", true, true, null, null, "https://[::1]:8443/odoo", null )]
+	public void ValidateAndNormalizeEndpoint_AcceptsAndNormalizesValidInputs(
+		string address,
+		string port,
+		bool useHttps,
+		bool expectedUseHttps,
+		string? expectedPort,
+		string? expectedNormalized,
+		string? expectedUrl,
+		bool? expectedPlainHttpConfirm )
 	{
-		// http://host with UseHttps=true syncs EffectiveUseHttps=false and strips scheme cleanly.
-		EndpointValidationResult httpWithHttpsChecked = OdooSettingsRules.ValidateAndNormalizeEndpoint( "http://pdm.example.com", "", useHttps: true );
-		Assert.True( httpWithHttpsChecked.IsValid );
-		Assert.False( httpWithHttpsChecked.EffectiveUseHttps );
-		Assert.Equal( "pdm.example.com", httpWithHttpsChecked.NormalizedAddress );
-		Assert.Equal( "http://pdm.example.com", httpWithHttpsChecked.BuiltUrl );
-		Assert.True( OdooSettingsRules.RequiresPlainHttpConfirmation( httpWithHttpsChecked.BuiltUrl, httpWithHttpsChecked.EffectiveUseHttps ) );
-
-		// https://host with explicit Port=8443 preserves port 8443.
-		EndpointValidationResult httpsWithPortField = OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com", "8443", useHttps: false );
-		Assert.True( httpsWithPortField.IsValid );
-		Assert.True( httpsWithPortField.EffectiveUseHttps );
-		Assert.Equal( "8443", httpsWithPortField.EffectivePort );
-		Assert.Equal( "https://pdm.example.com:8443", httpsWithPortField.BuiltUrl );
-		Assert.False( OdooSettingsRules.RequiresPlainHttpConfirmation( httpsWithPortField.BuiltUrl, httpsWithPortField.EffectiveUseHttps ) );
-
-		// https://host:8443 with empty Port adopts 8443.
-		EndpointValidationResult adoptsUriPort = OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com:8443/", "", useHttps: false );
-		Assert.True( adoptsUriPort.IsValid );
-		Assert.Equal( "8443", adoptsUriPort.EffectivePort );
-		Assert.Equal( "pdm.example.com", adoptsUriPort.NormalizedAddress );
-		Assert.Equal( "https://pdm.example.com:8443", adoptsUriPort.BuiltUrl );
-
-		// Loopback http://localhost:8069 does not require non-loopback plain-HTTP warning.
-		EndpointValidationResult loopback = OdooSettingsRules.ValidateAndNormalizeEndpoint( "http://localhost:8069", "", useHttps: true );
-		Assert.True( loopback.IsValid );
-		Assert.False( loopback.EffectiveUseHttps );
-		Assert.False( OdooSettingsRules.RequiresPlainHttpConfirmation( loopback.BuiltUrl, loopback.EffectiveUseHttps ) );
-
-		// Conflicting explicit ports fail (including explicit default ports :443 / :80).
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com:8069", "8443", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com:443", "8069", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "http://pdm.example.com:80", "8069", useHttps: false ).IsValid );
-
-		// Subpath + port in URL, subpath + port field, scheme-less host/path + port field, and IPv6 subpath + port.
-		EndpointValidationResult subpathWithUrlPort = OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com:8443/odoo", "", useHttps: true );
-		Assert.True( subpathWithUrlPort.IsValid );
-		Assert.Equal( "8443", subpathWithUrlPort.EffectivePort );
-		Assert.Equal( "pdm.example.com/odoo", subpathWithUrlPort.NormalizedAddress );
-		Assert.Equal( "https://pdm.example.com:8443/odoo", subpathWithUrlPort.BuiltUrl );
-
-		EndpointValidationResult subpathWithPortField = OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com/odoo", "8443", useHttps: true );
-		Assert.True( subpathWithPortField.IsValid );
-		Assert.Equal( "8443", subpathWithPortField.EffectivePort );
-		Assert.Equal( "https://pdm.example.com:8443/odoo", subpathWithPortField.BuiltUrl );
-
-		EndpointValidationResult schemelessSubpathWithPort = OdooSettingsRules.ValidateAndNormalizeEndpoint( "pdm.example.com/odoo", "8443", useHttps: true );
-		Assert.True( schemelessSubpathWithPort.IsValid );
-		Assert.Equal( "8443", schemelessSubpathWithPort.EffectivePort );
-		Assert.Equal( "https://pdm.example.com:8443/odoo", schemelessSubpathWithPort.BuiltUrl );
-
-		EndpointValidationResult ipv6SubpathWithPort = OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://[::1]:8443/odoo", "", useHttps: true );
-		Assert.True( ipv6SubpathWithPort.IsValid );
-		Assert.Equal( "https://[::1]:8443/odoo", ipv6SubpathWithPort.BuiltUrl );
-
-		// Out-of-range / non-numeric authority ports in URL fail instead of being silently stripped.
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com:0", "", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com:70000", "", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com:abc", "", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com:", "", useHttps: true ).IsValid );
-
-		// Unsupported schemes, userinfo, query, fragments, spaces, and bad ports fail.
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "ftp://pdm.example.com", "", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://user:pass@pdm.example.com", "", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com?x=1", "", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "https://pdm.example.com#frag", "", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "pdm example.com", "", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "pdm.example.com", "0", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "pdm.example.com", "70000", useHttps: true ).IsValid );
-		Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( "pdm.example.com", "abc", useHttps: true ).IsValid );
+		EndpointValidationResult result = OdooSettingsRules.ValidateAndNormalizeEndpoint( address, port, useHttps );
+		Assert.True( result.IsValid );
+		Assert.Equal( expectedUseHttps, result.EffectiveUseHttps );
+		if( expectedPort is not null )
+			Assert.Equal( expectedPort, result.EffectivePort );
+		if( expectedNormalized is not null )
+			Assert.Equal( expectedNormalized, result.NormalizedAddress );
+		if( expectedUrl is not null )
+			Assert.Equal( expectedUrl, result.BuiltUrl );
+		if( expectedPlainHttpConfirm.HasValue )
+			Assert.Equal( expectedPlainHttpConfirm.Value, OdooSettingsRules.RequiresPlainHttpConfirmation( result.BuiltUrl, result.EffectiveUseHttps ) );
 	}
 
-	[Fact]
-	public void ResolveCredentials_PreservesExistingWhenLoadFailed_SavesWhenNonEmpty_AndDeletesWhenCleared()
+	[Theory]
+	[InlineData( "https://pdm.example.com:8069", "8443", true )]
+	[InlineData( "https://pdm.example.com:443", "8069", true )]
+	[InlineData( "http://pdm.example.com:80", "8069", false )]
+	[InlineData( "https://pdm.example.com:0", "", true )]
+	[InlineData( "https://pdm.example.com:70000", "", true )]
+	[InlineData( "https://pdm.example.com:abc", "", true )]
+	[InlineData( "https://pdm.example.com:", "", true )]
+	[InlineData( "ftp://pdm.example.com", "", true )]
+	[InlineData( "https://user:pass@pdm.example.com", "", true )]
+	[InlineData( "https://pdm.example.com?x=1", "", true )]
+	[InlineData( "https://pdm.example.com#frag", "", true )]
+	[InlineData( "pdm example.com", "", true )]
+	[InlineData( "pdm.example.com", "0", true )]
+	[InlineData( "pdm.example.com", "70000", true )]
+	[InlineData( "pdm.example.com", "abc", true )]
+	public void ValidateAndNormalizeEndpoint_RejectsMalformedOrConflictingInputs( string address, string port, bool useHttps )
+		=> Assert.False( OdooSettingsRules.ValidateAndNormalizeEndpoint( address, port, useHttps ).IsValid );
+
+	[Theory]
+	[InlineData( "", "", false, false, false, "alice", "secret", nameof( CredentialPersistenceAction.None ), "alice", "secret", false )]
+	[InlineData( "bob", "", true, false, false, null, null, nameof( CredentialPersistenceAction.None ), null, null, true )]
+	[InlineData( "", "newpass", false, true, false, null, null, nameof( CredentialPersistenceAction.None ), null, null, true )]
+	[InlineData( "bob", "newpass", true, true, false, null, null, nameof( CredentialPersistenceAction.Save ), "bob", "newpass", false )]
+	[InlineData( "", "", true, true, false, null, null, nameof( CredentialPersistenceAction.Delete ), null, null, false )]
+	[InlineData( " alice ", "new-pass", false, true, true, "alice", "old-pass", nameof( CredentialPersistenceAction.Save ), "alice", "new-pass", false )]
+	[InlineData( "   ", "old-pass", true, false, true, "alice", "old-pass", nameof( CredentialPersistenceAction.Delete ), "", null, false )]
+	[InlineData( "alice", "", false, true, true, "alice", "old-pass", nameof( CredentialPersistenceAction.Delete ), null, null, false )]
+	public void ResolveCredentials_PreservesExistingWhenLoadFailed_SavesWhenNonEmpty_AndDeletesWhenCleared(
+		string uiUser,
+		string uiPass,
+		bool userDirty,
+		bool passDirty,
+		bool loadSucceeded,
+		string? existingUser,
+		string? existingPass,
+		string expectedAction,
+		string? expectedUser,
+		string? expectedPass,
+		bool expectError )
 	{
-		// S5-07: keyring load failed and user did not edit user/pass -> never blank existing values!
-		CredentialSavePlan failedLoadUntouched = OdooSettingsRules.ResolveCredentials(
-			uiUser: "",
-			uiPass: "",
-			userDirty: false,
-			passDirty: false,
-			loadSucceeded: false,
-			existingUser: "alice",
-			existingPass: "secret" );
-		Assert.Equal( "alice", failedLoadUntouched.EffectiveUser );
-		Assert.Equal( "secret", failedLoadUntouched.EffectivePass );
-		Assert.Equal( CredentialPersistenceAction.None, failedLoadUntouched.Action );
-		Assert.Null( failedLoadUntouched.ErrorMessage );
+		CredentialSavePlan plan = OdooSettingsRules.ResolveCredentials(
+			uiUser, uiPass, userDirty, passDirty, loadSucceeded, existingUser, existingPass );
 
-		// S5-07: keyring load failed and user edited only ONE field -> reject partial edit with error!
-		CredentialSavePlan failedLoadUserOnly = OdooSettingsRules.ResolveCredentials(
-			uiUser: "bob",
-			uiPass: "",
-			userDirty: true,
-			passDirty: false,
-			loadSucceeded: false,
-			existingUser: null,
-			existingPass: null );
-		Assert.Equal( CredentialPersistenceAction.None, failedLoadUserOnly.Action );
-		Assert.NotNull( failedLoadUserOnly.ErrorMessage );
-
-		CredentialSavePlan failedLoadPassOnly = OdooSettingsRules.ResolveCredentials(
-			uiUser: "",
-			uiPass: "newpass",
-			userDirty: false,
-			passDirty: true,
-			loadSucceeded: false,
-			existingUser: null,
-			existingPass: null );
-		Assert.Equal( CredentialPersistenceAction.None, failedLoadPassOnly.Action );
-		Assert.NotNull( failedLoadPassOnly.ErrorMessage );
-
-		// S5-07: keyring load failed and user entered BOTH user and pass -> Save normally!
-		CredentialSavePlan failedLoadBothEntered = OdooSettingsRules.ResolveCredentials(
-			uiUser: "bob",
-			uiPass: "newpass",
-			userDirty: true,
-			passDirty: true,
-			loadSucceeded: false,
-			existingUser: null,
-			existingPass: null );
-		Assert.Equal( "bob", failedLoadBothEntered.EffectiveUser );
-		Assert.Equal( "newpass", failedLoadBothEntered.EffectivePass );
-		Assert.Equal( CredentialPersistenceAction.Save, failedLoadBothEntered.Action );
-		Assert.Null( failedLoadBothEntered.ErrorMessage );
-
-		// S5-07: keyring load failed and user explicitly cleared BOTH fields -> Delete!
-		CredentialSavePlan failedLoadBothCleared = OdooSettingsRules.ResolveCredentials(
-			uiUser: "",
-			uiPass: "",
-			userDirty: true,
-			passDirty: true,
-			loadSucceeded: false,
-			existingUser: null,
-			existingPass: null );
-		Assert.Equal( CredentialPersistenceAction.Delete, failedLoadBothCleared.Action );
-		Assert.Null( failedLoadBothCleared.ErrorMessage );
-
-		// S5-06: non-empty user + pass after load/edit -> Save.
-		CredentialSavePlan savePlan = OdooSettingsRules.ResolveCredentials(
-			uiUser: " alice ",
-			uiPass: "new-pass",
-			userDirty: false,
-			passDirty: true,
-			loadSucceeded: true,
-			existingUser: "alice",
-			existingPass: "old-pass" );
-		Assert.Equal( "alice", savePlan.EffectiveUser );
-		Assert.Equal( "new-pass", savePlan.EffectivePass );
-		Assert.Equal( CredentialPersistenceAction.Save, savePlan.Action );
-
-		// S5-06: explicitly cleared user -> Delete keyring entry.
-		CredentialSavePlan clearedUser = OdooSettingsRules.ResolveCredentials(
-			uiUser: "   ",
-			uiPass: "old-pass",
-			userDirty: true,
-			passDirty: false,
-			loadSucceeded: true,
-			existingUser: "alice",
-			existingPass: "old-pass" );
-		Assert.Equal( "", clearedUser.EffectiveUser );
-		Assert.Equal( CredentialPersistenceAction.Delete, clearedUser.Action );
-
-		// S5-06: explicitly cleared password -> Delete keyring entry.
-		CredentialSavePlan clearedPass = OdooSettingsRules.ResolveCredentials(
-			uiUser: "alice",
-			uiPass: "",
-			userDirty: false,
-			passDirty: true,
-			loadSucceeded: true,
-			existingUser: "alice",
-			existingPass: "old-pass" );
-		Assert.Equal( CredentialPersistenceAction.Delete, clearedPass.Action );
+		Assert.Equal( Enum.Parse<CredentialPersistenceAction>( expectedAction ), plan.Action );
+		if( expectError )
+			Assert.NotNull( plan.ErrorMessage );
+		else
+			Assert.Null( plan.ErrorMessage );
+		if( expectedUser is not null )
+			Assert.Equal( expectedUser, plan.EffectiveUser );
+		if( expectedPass is not null )
+			Assert.Equal( expectedPass, plan.EffectivePass );
 	}
 
-	[Fact]
-	public void HasConnectionChanged_DetectsUrlDbUserAndPasswordDiffs_AndSkipsCredDiffWhenDisabled()
-	{
-		Assert.False( OdooSettingsRules.HasConnectionChanged(
-			"https://pdm.example.com", "HTTPS://PDM.EXAMPLE.COM",
-			"odoopdm", "odoopdm",
-			"alice", "alice",
-			"secret", "secret" ) );
-
-		Assert.True( OdooSettingsRules.HasConnectionChanged(
-			"https://pdm.example.com", "https://pdm2.example.com",
-			"odoopdm", "odoopdm",
-			"alice", "alice",
-			"secret", "secret" ) );
-
-		Assert.True( OdooSettingsRules.HasConnectionChanged(
-			"https://pdm.example.com", "https://pdm.example.com",
-			"odoopdm", "odoopdm_staging",
-			"alice", "alice",
-			"secret", "secret" ) );
-
-		Assert.True( OdooSettingsRules.HasConnectionChanged(
-			"https://pdm.example.com", "https://pdm.example.com",
-			"odoopdm", "odoopdm",
-			"alice", "bob",
-			"secret", "secret" ) );
-
-		Assert.False( OdooSettingsRules.HasConnectionChanged(
-			"https://pdm.example.com", "https://pdm.example.com",
-			"odoopdm", "odoopdm",
-			"alice", "",
-			"secret", "",
-			compareCredentials: false ) );
-	}
+	[Theory]
+	[InlineData( "https://pdm.example.com", "HTTPS://PDM.EXAMPLE.COM", "odoopdm", "odoopdm", "alice", "alice", "secret", "secret", true, false )]
+	[InlineData( "https://pdm.example.com", "https://pdm2.example.com", "odoopdm", "odoopdm", "alice", "alice", "secret", "secret", true, true )]
+	[InlineData( "https://pdm.example.com", "https://pdm.example.com", "odoopdm", "odoopdm_staging", "alice", "alice", "secret", "secret", true, true )]
+	[InlineData( "https://pdm.example.com", "https://pdm.example.com", "odoopdm", "odoopdm", "alice", "bob", "secret", "secret", true, true )]
+	[InlineData( "https://pdm.example.com", "https://pdm.example.com", "odoopdm", "odoopdm", "alice", "", "secret", "", false, false )]
+	public void HasConnectionChanged_DetectsUrlDbUserAndPasswordDiffs_AndSkipsCredDiffWhenDisabled(
+		string urlA, string urlB,
+		string dbA, string dbB,
+		string userA, string userB,
+		string passA, string passB,
+		bool compareCredentials,
+		bool expectedChanged )
+		=> Assert.Equal(
+			expectedChanged,
+			OdooSettingsRules.HasConnectionChanged( urlA, urlB, dbA, dbB, userA, userB, passA, passB, compareCredentials ) );
 }
