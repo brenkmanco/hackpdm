@@ -19,7 +19,7 @@ internal readonly record struct ResolvedPresetSpec(
 	int MinWidth,
 	int MinHeight );
 
-/// <summary>Pure WinUI-free window preset resolution, DPI conversion, work-area clamping, and bounds capture rules.</summary>
+/// <summary>Pure WinUI-free window preset resolution, DPI scaling, work-area clamping, and bounds capture.</summary>
 internal static class WindowPresetRules
 {
 	public static (int MinWidth, int MinHeight) MinimumDimensionsFor( string name )
@@ -27,17 +27,11 @@ internal static class WindowPresetRules
 
 	public static (int MinWidth, int MinHeight) MinimumDimensionsFor( string name, bool isWindows ) => name switch
 	{
-		WindowPresetKeys.MainWindow
-			or WindowPresetKeys.HackFileManager
-			or WindowPresetKeys.DependencyGraph => ( 760, 520 ),
-		WindowPresetKeys.ProfileManager
-			or WindowPresetKeys.ConfigSettings
-			or WindowPresetKeys.NotLoggedIn
-			or WindowPresetKeys.AppSettings
-			or WindowPresetKeys.ApplicationSettingsView
+		WindowPresetKeys.MainWindow or WindowPresetKeys.HackFileManager or WindowPresetKeys.DependencyGraph => ( 760, 520 ),
+		WindowPresetKeys.ProfileManager or WindowPresetKeys.ConfigSettings or WindowPresetKeys.NotLoggedIn
+			or WindowPresetKeys.AppSettings or WindowPresetKeys.ApplicationSettingsView
 			or WindowPresetKeys.OdooFileTypeManagerView => ( 640, 440 ),
-		WindowPresetKeys.StatusDialogView
-			or WindowPresetKeys.SearchOdooView => ( 680, 440 ),
+		WindowPresetKeys.StatusDialogView or WindowPresetKeys.SearchOdooView => ( 680, 440 ),
 		WindowPresetKeys.StatusDialogViewMinimal => isWindows ? ( 560, 140 ) : ( 560, 320 ),
 		WindowPresetKeys.SearchOdooViewMinimal => ( 560, 220 ),
 		WindowPresetKeys.MessageBox => ( 380, 200 ),
@@ -45,28 +39,27 @@ internal static class WindowPresetRules
 		_ => ( 480, 320 ),
 	};
 
-	public static ResolvedPresetSpec BuildPreset( string name, WindowConfigData? saved, WindowConfigData? fallback, bool isWindows )
+	public static ResolvedPresetSpec BuildPreset(
+		string name, WindowConfigData? saved, WindowConfigData? fallback, bool isWindows )
 	{
-		(int minW, int minH) = MinimumDimensionsFor( name, isWindows );
+		var (minW, minH) = MinimumDimensionsFor( name, isWindows );
 		int defaultW = fallback?.PositionAndSize.z is > 0 ? fallback.PositionAndSize.z : 900;
 		int defaultH = fallback?.PositionAndSize.w is > 0 ? fallback.PositionAndSize.w : 620;
 
-		bool savedSizeValid = saved is not null && saved.PositionAndSize.z >= minW && saved.PositionAndSize.w >= minH;
-		bool hasSavedSize = saved is { HasSavedSize: true } && savedSizeValid;
+		bool hasSavedSize = saved is { HasSavedSize: true }
+			&& saved.PositionAndSize.z >= minW
+			&& saved.PositionAndSize.w >= minH;
 		bool hasSavedPos = saved is { HasSavedPosition: true };
-		bool userSet = hasSavedSize || hasSavedPos;
-		int width = hasSavedSize ? saved!.PositionAndSize.z : defaultW;
-		int height = hasSavedSize ? saved!.PositionAndSize.w : defaultH;
-		bool isMaximized = userSet ? saved is { IsMaximized: true } : fallback is { IsMaximized: true };
-		string title = !string.IsNullOrWhiteSpace( saved?.Title )
-			? saved.Title
-			: ( fallback?.Title ?? "Window" );
+		bool isMaximized = ( hasSavedSize || hasSavedPos )
+			? saved is { IsMaximized: true }
+			: fallback is { IsMaximized: true };
+		string title = !string.IsNullOrWhiteSpace( saved?.Title ) ? saved.Title : fallback?.Title ?? "Window";
 		WindowKind kind = saved?.WindowKind ?? fallback?.WindowKind ?? WindowKind.Overlapped;
 
 		return new ResolvedPresetSpec(
 			Title: title,
-			Width: width,
-			Height: height,
+			Width: hasSavedSize ? saved!.PositionAndSize.z : defaultW,
+			Height: hasSavedSize ? saved!.PositionAndSize.w : defaultH,
 			Kind: kind,
 			X: hasSavedPos ? saved!.PositionAndSize.x : 0,
 			Y: hasSavedPos ? saved!.PositionAndSize.y : 0,
@@ -137,30 +130,14 @@ internal static class WindowPresetRules
 		}
 
 		bool isMain = string.Equals( presetKey, WindowPresetKeys.MainWindow, StringComparison.Ordinal );
-		if( isMain )
-		{
-			int keptW = cfg.HasSavedSize ? dipW : ( cfg.PositionAndSize.z > 0 ? cfg.PositionAndSize.z : dipW );
-			int keptH = cfg.HasSavedSize ? dipH : ( cfg.PositionAndSize.w > 0 ? cfg.PositionAndSize.w : dipH );
-			cfg.PositionAndSize = ( posX, posY, keptW, keptH );
-			cfg.HasSavedPosition = true;
-			updatedLastNormalBounds = true;
-			return;
-		}
+		bool keepExistingSize = isMain ? !cfg.HasSavedSize : isProgrammaticSize;
+		int keptW = keepExistingSize && cfg.PositionAndSize.z > 0 ? cfg.PositionAndSize.z : dipW;
+		int keptH = keepExistingSize && cfg.PositionAndSize.w > 0 ? cfg.PositionAndSize.w : dipH;
 
-		if( isProgrammaticSize )
-		{
-			int keptW = cfg.PositionAndSize.z > 0 ? cfg.PositionAndSize.z : dipW;
-			int keptH = cfg.PositionAndSize.w > 0 ? cfg.PositionAndSize.w : dipH;
-			cfg.PositionAndSize = ( posX, posY, keptW, keptH );
-			cfg.HasSavedPosition = true;
-		}
-		else
-		{
-			cfg.PositionAndSize = ( posX, posY, dipW, dipH );
-			cfg.HasSavedPosition = true;
+		cfg.PositionAndSize = ( posX, posY, keptW, keptH );
+		cfg.HasSavedPosition = true;
+		if( !isMain && !isProgrammaticSize )
 			cfg.HasSavedSize = true;
-		}
-
 		updatedLastNormalBounds = true;
 	}
 }

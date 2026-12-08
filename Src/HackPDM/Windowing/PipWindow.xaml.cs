@@ -1,17 +1,14 @@
 using System;
 
+using HackPDM.Infrastructure;
+
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 
 namespace HackPDM.Windowing;
 
-/// <summary>
-/// Compact always-on-top Picture-in-Picture window for the file manager's image preview.
-/// Uses <see cref="AppWindowPresenterKind.CompactOverlay"/> on Windows when available, and falls back
-/// to an always-on-top <see cref="OverlappedPresenter"/> on platforms (such as Uno Skia Desktop) where
-/// CompactOverlay is unsupported.
-/// </summary>
+/// <summary>Compact always-on-top Picture-in-Picture window for the file manager's image preview.</summary>
 public sealed partial class PipWindow : Window
 {
 	public event EventHandler? ReturnRequested;
@@ -35,24 +32,18 @@ public sealed partial class PipWindow : Window
 			SetTitleBar( PipTitleBar );
 		}
 #endif
-
 		try
 		{
 			WindowHelper.TrackWindow( this, WindowHelper.Presets.PipWindow );
 			WindowPreset preset = WindowHelper.Preset( WindowHelper.Presets.PipWindow );
-			WindowHelper.ApplyPreset(
-				this,
-				preset with
-				{
-					Title = string.IsNullOrWhiteSpace( Title ) ? preset.Title : Title,
-					Kind = compactOverlay ? AppWindowPresenterKind.CompactOverlay : AppWindowPresenterKind.Overlapped,
-					IsMaximized = false,
-				} );
+			WindowHelper.ApplyPreset( this, preset with
+			{
+				Title = string.IsNullOrWhiteSpace( Title ) ? preset.Title : Title,
+				Kind = compactOverlay ? AppWindowPresenterKind.CompactOverlay : AppWindowPresenterKind.Overlapped,
+				IsMaximized = false,
+			} );
 		}
-		catch
-		{
-			// Non-fatal in headless/restricted environments
-		}
+		catch { }
 
 		if( !compactOverlay )
 		{
@@ -67,25 +58,20 @@ public sealed partial class PipWindow : Window
 					presenter.IsMinimizable = false;
 				}
 			}
-			catch
-			{
-				// Some window managers restrict presenter flags; leave defaults intact
-			}
+			catch { }
 		}
-
 		WindowHelper.ApplyAppIcon( this );
 		AppComposition.Theme.Attach( this );
 	}
 
-	/// <summary>Updates the preview image and fallback message displayed in the PiP window.</summary>
 	public void SetPreview( ImageSource? source, string? statusText = null, string? title = null )
 	{
 		if( !string.IsNullOrWhiteSpace( title ) )
 			Title = title;
-		PipImage.Source = source;
 		bool hasImage = source is not null;
-		PipImage.Visibility = hasImage ? Visibility.Visible : Visibility.Collapsed;
-		PipEmptyText.Visibility = hasImage ? Visibility.Collapsed : Visibility.Visible;
+		PipImage.Source = source;
+		PipImage.Visibility = hasImage.ToVisibility();
+		PipEmptyText.Visibility = ( !hasImage ).ToVisibility();
 		PipEmptyText.Text = string.IsNullOrWhiteSpace( statusText ) ? "No preview available" : statusText;
 	}
 

@@ -33,16 +33,8 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 	public void AddRange( IEnumerable<T> items )
 	{
 		CheckReentrancy();
-		if( items is ICollection<T> col )
-		{
-			if( col.Count == 0 )
-				return;
-			if( Items is List<T> list )
-				list.EnsureCapacity( Items.Count + col.Count );
-		}
 		int before = Items.Count;
-		foreach( T item in items )
-			Items.Add( item );
+		AppendItems( items );
 		if( Items.Count != before )
 			NotifyReset();
 	}
@@ -52,20 +44,12 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 		CheckReentrancy();
 		if( Items.Count == 0 && items is ICollection<T> { Count: 0 } )
 			return;
-
 		Items.Clear();
-		if( Items is List<T> list && items is ICollection<T> col && col.Count > 0 )
-			list.EnsureCapacity( col.Count );
-		foreach( T item in items )
-			Items.Add( item );
+		AppendItems( items );
 		NotifyReset();
 	}
 
-	/// <summary>
-	/// Replaces the collection with <paramref name="source"/> by seeding <paramref name="initialSeedCount"/>
-	/// items immediately and appending remaining items in UI-yielded slices bounded by <paramref name="sliceSize"/>
-	/// and <paramref name="sliceBudgetMs"/>.
-	/// </summary>
+	/// <summary>Replaces items by seeding <paramref name="initialSeedCount"/> first, then yielding slices.</summary>
 	public async Task<bool> ReplaceSlicedAsync(
 		IReadOnlyList<T> source,
 		int initialSeedCount,
@@ -78,84 +62,86 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 	{
 		ArgumentNullException.ThrowIfNull( source );
 		token.ThrowIfCancellationRequested();
-		if( shouldContinue is not null && !shouldContinue() )
+		if( shouldContinue?.Invoke() == false )
 			return false;
 
-		int safeSeedCount = Math.Max( 0, initialSeedCount );
-		int safeSliceSize = Math.Max( 1, sliceSize );
-
-		if( source.Count <= safeSeedCount )
+		int safeSeed = Math.Max( 0, initialSeedCount );
+		int safeSlice = Math.Max( 1, sliceSize );
+		bool fitsInSeed = source.Count <= safeSeed;
+		List<T>? sliceBuffer = fitsInSeed ? null : new List<T>( Math.Max( safeSeed, safeSlice ) );
+		if( sliceBuffer is not null )
 		{
-			setUpdateGuard?.Invoke( true );
-			try
-			{
-				ReplaceAll( source );
-				onSliceApplied?.Invoke( source, true );
-			}
-			finally
-			{
-				setUpdateGuard?.Invoke( false );
-			}
+			for( int i = 0; i < safeSeed; i++ )
+				sliceBuffer.Add( source[ i ] );
+		}
+
+		IReadOnlyList<T> seedItems = sliceBuffer ?? source;
+		RunGuarded( () =>
+		{
+			ReplaceAll( seedItems );
+			onSliceApplied?.Invoke( seedItems, true );
+		} );
+		if( fitsInSeed )
 			return true;
-		}
-
-		List<T> sliceBuffer = new( Math.Max( safeSeedCount, safeSliceSize ) );
-		for( int i = 0; i < safeSeedCount; i++ )
-			sliceBuffer.Add( source[ i ] );
-
-		setUpdateGuard?.Invoke( true );
-		try
-		{
-			ReplaceAll( sliceBuffer );
-			onSliceApplied?.Invoke( sliceBuffer, true );
-		}
-		finally
-		{
-			setUpdateGuard?.Invoke( false );
-		}
 
 		await UiDispatcher.YieldSliceAsync( token );
-		for( int offset = safeSeedCount; offset < source.Count; )
+		for( int offset = safeSeed; offset < source.Count; )
 		{
 			token.ThrowIfCancellationRequested();
-			if( shouldContinue is not null && !shouldContinue() )
+			if( shouldContinue?.Invoke() == false )
 				return false;
 
 			Stopwatch sw = Stopwatch.StartNew();
-			int added = 0;
-			sliceBuffer.Clear();
-			setUpdateGuard?.Invoke( true );
-			try
+			sliceBuffer!.Clear();
+			RunGuarded( () =>
 			{
-				while( offset < source.Count && added < safeSliceSize )
+				for( int added = 0; offset < source.Count && added < safeSlice; added++ )
 				{
 					T item = source[ offset++ ];
 					Add( item );
 					sliceBuffer.Add( item );
-					added++;
 					if( sw.ElapsedMilliseconds >= sliceBudgetMs )
 						break;
 				}
 				onSliceApplied?.Invoke( sliceBuffer, false );
-			}
-			finally
-			{
-				setUpdateGuard?.Invoke( false );
-			}
+			} );
 
 			if( offset < source.Count )
 				await UiDispatcher.YieldSliceAsync( token );
 		}
 		return true;
+
+		void RunGuarded( Action work )
+		{
+			setUpdateGuard?.Invoke( true );
+			try
+			{
+				work();
+			}
+			finally
+			{
+				setUpdateGuard?.Invoke( false );
+			}
+		}
 	}
 
 	public void Sort( Func<T, IComparable?> keySelector, bool descending )
-		=> ReplaceAll( SortToList( Items, keySelector, descending ) );
+		=> ReplaceAll( descending
+			? [ .. Items.OrderByDescending( keySelector, SafeComparableComparer.Instance ) ]
+			: [ .. Items.OrderBy( keySelector, SafeComparableComparer.Instance ) ] );
 
-	private static List<T> SortToList( IEnumerable<T> items, Func<T, IComparable?> keySelector, bool descending )
-		=> descending
-			? [ .. items.OrderByDescending( keySelector, SafeComparableComparer.Instance ) ]
-			: [ .. items.OrderBy( keySelector, SafeComparableComparer.Instance ) ];
+	private void AppendItems( IEnumerable<T> items )
+	{
+		if( items is ICollection<T> col )
+		{
+			if( col.Count == 0 )
+				return;
+			if( Items is List<T> list )
+				list.EnsureCapacity( Items.Count + col.Count );
+		}
+		foreach( T item in items )
+			Items.Add( item );
+	}
 
 	private void NotifyReset()
 	{
@@ -165,10 +151,7 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 	}
 }
 
-/// <summary>
-/// Composable gate managing <see cref="IPdmOperationLock"/> subscription lifecycle (<see cref="Attach"/> / <see cref="Detach"/>),
-/// UI-marshaled lock-state updates, and busy-lock dialog checks.
-/// </summary>
+/// <summary>Composable gate managing <see cref="IPdmOperationLock"/> subscription lifecycle and busy-lock dialogs.</summary>
 public sealed class OperationLockGate( IPdmOperationLock? operationLock, Action onStateChanged ) : IDisposable
 {
 	private bool _attached;
@@ -178,13 +161,42 @@ public sealed class OperationLockGate( IPdmOperationLock? operationLock, Action 
 	public bool IsLocked => _isLocked;
 	public IPdmOperationLock? Lock => operationLock;
 
-	public void Attach()
+	public void Attach() => SetAttached( true );
+	public void Detach() => SetAttached( false );
+	public void Dispose() => SetAttached( false );
+
+	public async Task<bool> EnsureNotLockedAsync( IDialogService dialogs, string actionName )
 	{
-		if( _attached )
+		if( operationLock is not { IsLocked: true } opLock || opLock.IsHeldByCurrentFlow )
+			return true;
+		await ShowBusyDialogAsync( dialogs, opLock, actionName );
+		return false;
+	}
+
+	public async Task<(bool Acquired, IDisposable? Lease)> TryAcquireAsync( IDialogService dialogs, string actionName )
+	{
+		if( operationLock is null )
+			return ( true, null );
+		if( operationLock.TryAcquire( actionName ) is { } lease )
+			return ( true, lease );
+		await ShowBusyDialogAsync( dialogs, operationLock, actionName );
+		return ( false, null );
+	}
+
+	private void SetAttached( bool attach )
+	{
+		if( _attached == attach )
 			return;
 		if( operationLock is not null )
-			operationLock.StateChanged += OnOperationLockStateChanged;
-		_attached = true;
+		{
+			if( attach )
+				operationLock.StateChanged += OnOperationLockStateChanged;
+			else
+				operationLock.StateChanged -= OnOperationLockStateChanged;
+		}
+		_attached = attach;
+		if( !attach )
+			return;
 		bool next = operationLock?.IsLocked ?? false;
 		if( _isLocked != next )
 		{
@@ -193,35 +205,12 @@ public sealed class OperationLockGate( IPdmOperationLock? operationLock, Action 
 		}
 	}
 
-	public void Detach()
-	{
-		if( !_attached )
-			return;
-		if( operationLock is not null )
-			operationLock.StateChanged -= OnOperationLockStateChanged;
-		_attached = false;
-	}
-
-	public void Dispose() => Detach();
-
-	public async Task<bool> EnsureNotLockedAsync( IDialogService dialogs, string actionName )
-	{
-		if( operationLock is not { IsLocked: true } opLock || opLock.IsHeldByCurrentFlow )
-			return true;
-		await dialogs.ShowMessageAsync( opLock.FormatBusyMessage( actionName ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
-		return false;
-	}
-
-	public async Task<(bool Acquired, IDisposable? Lease)> TryAcquireAsync( IDialogService dialogs, string actionName )
-	{
-		if( operationLock is null )
-			return (true, null);
-		IDisposable? lease = operationLock.TryAcquire( actionName );
-		if( lease is not null )
-			return (true, lease);
-		await dialogs.ShowMessageAsync( operationLock.FormatBusyMessage( actionName ), "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
-		return (false, null);
-	}
+	private static Task ShowBusyDialogAsync( IDialogService dialogs, IPdmOperationLock opLock, string actionName )
+		=> dialogs.ShowMessageAsync(
+			opLock.FormatBusyMessage( actionName ),
+			"Operation In Progress",
+			MessageBoxButtons.OK,
+			MessageBoxIcon.Information );
 
 	private void OnOperationLockStateChanged()
 	{
@@ -244,22 +233,41 @@ public abstract class OperationViewModel( IDialogService dialogs, IOperationRepo
 	protected IDialogService Dialogs { get; } = dialogs;
 	protected IOperationReporter Reporter { get; } = reporter;
 
+	protected virtual bool IsShuttingDown => false;
+
 	protected async Task RunOperationAsync( Func<Task> operation, string? completedMessage = null )
 	{
 		Reporter.ShowWindow();
-		if( !await TryRunAsync( "Operation", operation ) )
-			return;
-		if( completedMessage is not null )
+		if( await TryRunAsync( "Operation", operation ) && completedMessage is not null )
 			await ShowSafelyAsync( completedMessage );
 	}
 
-	/// <summary>
-	/// Runs a command body so a cancel or failure is reported instead of closing the app (audit S3-01):
-	/// async relay commands rethrow faults onto the UI thread, which reaches the fatal crash handler.
-	/// </summary>
-	protected async Task GuardAsync( string what, Func<Task> body ) => await TryRunAsync( what, body );
+	/// <summary>Runs a command so a cancel or failure is reported instead of reaching the fatal crash handler.</summary>
+	protected Task GuardAsync( string what, Func<Task> body ) => TryRunAsync( what, body );
 
-	/// <returns>True when <paramref name="body"/> ran to completion.</returns>
+	protected async Task ShowSafelyAsync(
+		string message,
+		string? caption = null,
+		MessageBoxIcon icon = MessageBoxIcon.Information )
+	{
+		try
+		{
+			await Dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.OK, icon );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "Dialogs", $"Could not show message '{message}': {ex.Message}", ex );
+		}
+	}
+
+	protected Task RunOnIdsAsync(
+		IReadOnlyList<int> ids,
+		Func<IReadOnlyList<int>, Task> operation,
+		string? completedMessage = null )
+		=> ids.Count == 0 ? Task.CompletedTask : RunOperationAsync( () => operation( ids ), completedMessage );
+
+	protected static int[] RemoteIds( IEnumerable<int?> ids ) => [ .. ids.OfType<int>().Where( id => id != 0 ) ];
+
 	private async Task<bool> TryRunAsync( string what, Func<Task> body )
 	{
 		try
@@ -278,10 +286,7 @@ public abstract class OperationViewModel( IDialogService dialogs, IOperationRepo
 			HackLogger.Info( what, "Cancelled." );
 			Reporter.Log( StatusMessage.INFO, $"{what}: cancelled." );
 		}
-		catch( ObjectDisposedException ) when( IsShuttingDown )
-		{
-			// the page went away while the command was awaiting; nothing left to report to
-		}
+		catch( ObjectDisposedException ) when( IsShuttingDown ) { }
 		catch( Exception ex )
 		{
 			HackLogger.Error( what, $"{what} failed: {ex.Message}", ex );
@@ -290,24 +295,4 @@ public abstract class OperationViewModel( IDialogService dialogs, IOperationRepo
 		}
 		return false;
 	}
-
-	/// <summary>True once the page that owns this view model is being torn down.</summary>
-	protected virtual bool IsShuttingDown => false;
-
-	protected async Task ShowSafelyAsync( string message, string? caption = null, MessageBoxIcon icon = MessageBoxIcon.Information )
-	{
-		try
-		{
-			await Dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.OK, icon );
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "Dialogs", $"Could not show message '{message}': {ex.Message}", ex );
-		}
-	}
-
-	protected Task RunOnIdsAsync( IReadOnlyList<int> ids, Func<IReadOnlyList<int>, Task> operation, string? completedMessage = null )
-		=> ids.Count == 0 ? Task.CompletedTask : RunOperationAsync( () => operation( ids ), completedMessage );
-
-	protected static int[] RemoteIds( IEnumerable<int?> ids ) => [ .. ids.OfType<int>().Where( id => id != 0 ) ];
 }

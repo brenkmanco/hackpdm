@@ -38,22 +38,13 @@ internal static class NavigationTransitions
 
 		TranslateTransform transform = new();
 		element.RenderTransform = transform;
+		element.Opacity = 0.0;
 
 		ExponentialEase ease = new() { EasingMode = EasingMode.EaseOut, Exponent = 5 };
 		Storyboard story = new();
 		ActiveStories.AddOrUpdate( element, story );
 
-		DoubleAnimation fade = new()
-		{
-			From = 0.0,
-			To = 1.0,
-			Duration = new Duration( Duration ),
-			EasingFunction = ease,
-		};
-		element.Opacity = 0.0;
-		Storyboard.SetTarget( fade, element );
-		Storyboard.SetTargetProperty( fade, nameof( UIElement.Opacity ) );
-		story.Children.Add( fade );
+		AddAnimation( story, ease, element, nameof( UIElement.Opacity ), 0.0, 1.0 );
 
 		(string axis, double offset) = direction switch
 		{
@@ -70,17 +61,7 @@ internal static class NavigationTransitions
 				transform.Y = offset;
 			else
 				transform.X = offset;
-
-			DoubleAnimation slide = new()
-			{
-				From = offset,
-				To = 0.0,
-				Duration = new Duration( Duration ),
-				EasingFunction = ease,
-			};
-			Storyboard.SetTarget( slide, transform );
-			Storyboard.SetTargetProperty( slide, axis );
-			story.Children.Add( slide );
+			AddAnimation( story, ease, transform, axis, offset, 0.0 );
 		}
 
 		story.Completed += ( _, _ ) =>
@@ -95,4 +76,15 @@ internal static class NavigationTransitions
 		story.Begin();
 #endif
 	}
+
+#if WINDOWS
+	private static void AddAnimation(
+		Storyboard story, EasingFunctionBase ease, DependencyObject target, string property, double from, double to )
+	{
+		DoubleAnimation anim = new() { From = from, To = to, Duration = new Duration( Duration ), EasingFunction = ease };
+		Storyboard.SetTarget( anim, target );
+		Storyboard.SetTargetProperty( anim, property );
+		story.Children.Add( anim );
+	}
+#endif
 }

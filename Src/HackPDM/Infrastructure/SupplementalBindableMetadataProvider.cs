@@ -14,39 +14,37 @@ namespace HackPDM.Infrastructure;
 /// Wraps Uno's generated <see cref="IBindableMetadataProvider"/> to supply static, zero-reflection
 /// binding metadata for public framework and third-party types that lack <c>[Bindable]</c>.
 /// </summary>
-internal sealed class SupplementalBindableMetadataProvider : IBindableMetadataProvider
+internal sealed class SupplementalBindableMetadataProvider( IBindableMetadataProvider inner ) : IBindableMetadataProvider
 {
 	private static readonly string? ToolTipServiceFullName = typeof( ToolTipService ).FullName;
 	private static readonly string? TableViewFilterItemFullName = typeof( TableViewFilterItem ).FullName;
 
-	private readonly IBindableMetadataProvider _inner;
 	private IBindableType? _toolTipServiceType;
 	private IBindableType? _tableViewFilterItemType;
 
-	private SupplementalBindableMetadataProvider( IBindableMetadataProvider inner ) => _inner = inner;
-
 	internal static void Install()
 	{
-		if( BindableMetadata.Provider is { } existing && existing is not SupplementalBindableMetadataProvider )
+		if( BindableMetadata.Provider is { } existing and not SupplementalBindableMetadataProvider )
 			BindableMetadata.Provider = new SupplementalBindableMetadataProvider( existing );
 	}
 
 	public IBindableType? GetBindableTypeByType( Type type )
-	{
-		if( type == typeof( ToolTipService ) )
-			return GetOrBuild( ref _toolTipServiceType, BuildToolTipServiceType );
-		if( type == typeof( TableViewFilterItem ) )
-			return GetOrBuild( ref _tableViewFilterItemType, BuildTableViewFilterItemType );
-		return _inner.GetBindableTypeByType( type );
-	}
+		=> Resolve( type == typeof( ToolTipService ), type == typeof( TableViewFilterItem ) )
+			?? inner.GetBindableTypeByType( type );
 
 	public IBindableType? GetBindableTypeByFullName( string fullName )
+		=> Resolve(
+				string.Equals( fullName, ToolTipServiceFullName, StringComparison.Ordinal ),
+				string.Equals( fullName, TableViewFilterItemFullName, StringComparison.Ordinal ) )
+			?? inner.GetBindableTypeByFullName( fullName );
+
+	private IBindableType? Resolve( bool isToolTip, bool isFilterItem )
 	{
-		if( string.Equals( fullName, ToolTipServiceFullName, StringComparison.Ordinal ) )
+		if( isToolTip )
 			return GetOrBuild( ref _toolTipServiceType, BuildToolTipServiceType );
-		if( string.Equals( fullName, TableViewFilterItemFullName, StringComparison.Ordinal ) )
+		if( isFilterItem )
 			return GetOrBuild( ref _tableViewFilterItemType, BuildTableViewFilterItemType );
-		return _inner.GetBindableTypeByFullName( fullName );
+		return null;
 	}
 
 	private static IBindableType GetOrBuild( ref IBindableType? cache, Func<IBindableType> build )
@@ -69,35 +67,28 @@ internal sealed class SupplementalBindableMetadataProvider : IBindableMetadataPr
 	private static BindableType BuildTableViewFilterItemType()
 	{
 		BindableType type = new( 5, typeof( TableViewFilterItem ) );
-		type.AddProperty<bool>(
-			nameof( TableViewFilterItem.IsSelected ),
-			static ( instance, _ ) => ( (TableViewFilterItem)instance ).IsSelected,
-			static ( instance, value, _ ) =>
-			{
-				if( value is bool b )
-					( (TableViewFilterItem)instance ).IsSelected = b;
-			} );
-		type.AddProperty<object>(
-			nameof( TableViewFilterItem.Value ),
-			static ( instance, _ ) => ( (TableViewFilterItem)instance ).Value!,
-			null );
-		type.AddProperty<string>(
-			nameof( TableViewFilterItem.ValueText ),
-			static ( instance, _ ) => ( (TableViewFilterItem)instance ).ValueText,
-			null );
-		type.AddProperty<int>(
-			nameof( TableViewFilterItem.Count ),
-			static ( instance, _ ) => ( (TableViewFilterItem)instance ).Count,
-			static ( instance, value, _ ) =>
-			{
-				if( value is int c )
-					( (TableViewFilterItem)instance ).Count = c;
-			} );
-		type.AddProperty<bool>(
-			nameof( TableViewFilterItem.ShowCount ),
-			static ( instance, _ ) => ( (TableViewFilterItem)instance ).ShowCount,
-			null );
+		AddProp(
+			type, nameof( TableViewFilterItem.IsSelected ),
+			static i => i.IsSelected, static ( i, v ) => i.IsSelected = v );
+		AddProp<object?>( type, nameof( TableViewFilterItem.Value ), static i => i.Value );
+		AddProp( type, nameof( TableViewFilterItem.ValueText ), static i => i.ValueText );
+		AddProp( type, nameof( TableViewFilterItem.Count ), static i => i.Count, static ( i, v ) => i.Count = v );
+		AddProp( type, nameof( TableViewFilterItem.ShowCount ), static i => i.ShowCount );
 		return type;
 	}
+
+	private static void AddProp<T>(
+		BindableType type,
+		string name,
+		Func<TableViewFilterItem, T> getter,
+		Action<TableViewFilterItem, T>? setter = null )
+		=> type.AddProperty<T>(
+			name,
+			( instance, _ ) => getter( (TableViewFilterItem)instance )!,
+			setter is null ? null : ( instance, value, _ ) =>
+			{
+				if( value is T typed )
+					setter( (TableViewFilterItem)instance, typed );
+			} );
 }
 #endif

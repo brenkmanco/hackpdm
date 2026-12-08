@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -10,7 +11,6 @@ using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
 
-using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -42,25 +42,17 @@ public static partial class Assets
 	static Assets()
 	{
 		BundledAssetMap = new( BundledImages.Length + ExtraImages.Length, StringComparer.OrdinalIgnoreCase );
-		foreach( var (key, path) in BundledImages )
-			BundledAssetMap[ key ] = $"{Prefix}{path}";
-		foreach( var (key, path) in ExtraImages )
+		foreach( var (key, path) in BundledImages.Concat( ExtraImages ) )
 			BundledAssetMap[ key ] = $"{Prefix}{path}";
 	}
 
 	internal static bool TryGetUri( string key, [NotNullWhen( true )] out string? uri )
 	{
-		EnsureLocalOverridesStarted();
+		if( Interlocked.CompareExchange( ref _localOverridesStarted, 1, 0 ) == 0 )
+			_ = Task.Run( LoadLocalOverridesCore );
 		if( Volatile.Read( ref _localOverrides ) is { } overrides && overrides.TryGetValue( key, out uri ) )
 			return true;
 		return BundledAssetMap.TryGetValue( key, out uri );
-	}
-
-	private static void EnsureLocalOverridesStarted()
-	{
-		if( Interlocked.CompareExchange( ref _localOverridesStarted, 1, 0 ) != 0 )
-			return;
-		_ = Task.Run( LoadLocalOverridesCore );
 	}
 
 	private static void LoadLocalOverridesCore()
@@ -95,6 +87,7 @@ public static partial class Assets
 public static class EntryIcons
 {
 	private const string GenericFile = "def_fi";
+	private const string ServerKeyPrefix = "type:";
 	private const int StatusCount = (int)FileStatus.Unknown + 1;
 	private const int IconDecodePixels = 48;
 
@@ -114,10 +107,7 @@ public static class EntryIcons
 					RasterizePixelWidth = IconDecodePixels,
 					RasterizePixelHeight = IconDecodePixels,
 				}
-				: new BitmapImage( new Uri( uri ) )
-				{
-					DecodePixelWidth = IconDecodePixels,
-				}
+				: new BitmapImage( new Uri( uri ) ) { DecodePixelWidth = IconDecodePixels }
 			: null;
 		return Cache[ key ] = image;
 	}
@@ -133,8 +123,7 @@ public static class EntryIcons
 		if( normalized.Length == 0 )
 			return TypeCache[ extension ] = Asset( GenericFile );
 
-		ImageSource? resolved = Asset( normalized ) ?? ServerTypeIcon( normalized );
-		if( resolved is not null )
+		if( ( Asset( normalized ) ?? ServerTypeIcon( normalized ) ) is { } resolved )
 			return TypeCache[ extension ] = resolved;
 
 		ImageSource? fallback = Asset( GenericFile );
@@ -149,24 +138,7 @@ public static class EntryIcons
 		if( (uint)idx < StatusCount && StatusCached[ idx ] )
 			return StatusCache[ idx ];
 
-		string key = status switch
-		{
-			FileStatus.Lo => "lo",
-			FileStatus.Ro => "ro",
-			FileStatus.Ok => "ok",
-			FileStatus.Nv => "nv",
-			FileStatus.Lm => "lm",
-			FileStatus.Dt => "dt",
-			FileStatus.Ds => "ds",
-			FileStatus.If => "if",
-			FileStatus.Ft => "ft",
-			FileStatus.Cm => "cm",
-			FileStatus.Co => "co",
-			FileStatus.NoVersions => "noversions",
-			FileStatus.Unknown => "unknown",
-			_ => status.ToString().ToLowerInvariant(),
-		};
-		ImageSource? icon = Asset( key );
+		ImageSource? icon = Asset( status.ToString().ToLowerInvariant() );
 		if( (uint)idx < StatusCount )
 		{
 			StatusCache[ idx ] = icon;
@@ -178,17 +150,10 @@ public static class EntryIcons
 	public static void ClearServerCache()
 	{
 		TypeCache.Clear();
-		List<string>? serverKeys = null;
-		foreach( string key in Cache.Keys )
-		{
-			if( key.StartsWith( "type:", StringComparison.Ordinal ) )
-				( serverKeys ??= [] ).Add( key );
-		}
-		if( serverKeys is not null )
-		{
-			for( int i = 0; i < serverKeys.Count; i++ )
-				Cache.Remove( serverKeys[ i ] );
-		}
+		foreach( string key in Cache.Keys
+			.Where( k => k.StartsWith( ServerKeyPrefix, StringComparison.Ordinal ) )
+			.ToArray() )
+			Cache.Remove( key );
 	}
 
 	internal static void InvalidateAllCache()
@@ -201,12 +166,13 @@ public static class EntryIcons
 
 	private static ImageSource? ServerTypeIcon( string extension )
 	{
-		string key = $"type:{extension}";
+		string key = $"{ServerKeyPrefix}{extension}";
 		if( Cache.TryGetValue( key, out ImageSource? cached ) )
 			return cached;
 		if( OdooDefaults.Instance.ExtToType.Count == 0 )
 			return null;
-		if( !OdooDefaults.Instance.ExtToType.TryGetValue( $".{extension}", out HpType? type ) || type.icon is not { Length: > 0 } bytes )
+		if( !OdooDefaults.Instance.ExtToType.TryGetValue( $".{extension}", out HpType? type )
+			|| type.icon is not { Length: > 0 } bytes )
 			return Cache[ key ] = null;
 
 		BitmapImage image = new() { DecodePixelWidth = IconDecodePixels };
@@ -227,20 +193,19 @@ public static class EntryIcons
 	}
 }
 
-public sealed partial class TypeIconConverter : IValueConverter
+public sealed partial class TypeIconConverter : OneWayConverter
 {
-	public object? Convert( object value, Type targetType, object parameter, string language ) => EntryIcons.ForType( value as string );
-	public object ConvertBack( object value, Type targetType, object parameter, string language ) => throw new NotSupportedException();
+	public override object? Convert( object? value, Type targetType, object? parameter, string language )
+		=> EntryIcons.ForType( value as string );
 }
 
-public sealed partial class StatusIconConverter : IValueConverter
+public sealed partial class StatusIconConverter : OneWayConverter
 {
-	public object? Convert( object value, Type targetType, object parameter, string language )
+	public override object? Convert( object? value, Type targetType, object? parameter, string language )
 		=> value is FileStatus status ? EntryIcons.ForStatus( status ) : null;
-	public object ConvertBack( object value, Type targetType, object parameter, string language ) => throw new NotSupportedException();
 }
 
-public sealed partial class FileStatusDescriptionConverter : IValueConverter
+public sealed partial class FileStatusDescriptionConverter : OneWayConverter
 {
 	public static string Describe( FileStatus status ) => status switch
 	{
@@ -259,7 +224,6 @@ public sealed partial class FileStatusDescriptionConverter : IValueConverter
 		_ => status.ToString(),
 	};
 
-	public object Convert( object? value, Type targetType, object? parameter, string language )
+	public override object? Convert( object? value, Type targetType, object? parameter, string language )
 		=> value is FileStatus status ? Describe( status ) : string.Empty;
-	public object ConvertBack( object? value, Type targetType, object? parameter, string language ) => throw new NotSupportedException();
 }

@@ -15,6 +15,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI;
@@ -22,39 +23,17 @@ using Windows.UI.Core;
 
 namespace HackPDM.Infrastructure;
 
-/// <summary>
-/// One destination of the shell's navigation rail: an icon in a 56×32 indicator pill
-/// with a label under it. Its look is HackNavRailItemStyle in HackControls.xaml; the selected item's pill fills.
-/// </summary>
+/// <summary>Navigation rail destination button with 56×32 indicator pill and label underneath.</summary>
 public sealed partial class NavRailItem : Button
 {
-	public static readonly DependencyProperty GlyphProperty = DependencyProperty.Register(
-		nameof( Glyph ), typeof( string ), typeof( NavRailItem ), new PropertyMetadata( string.Empty ) );
+	public static readonly DependencyProperty GlyphProperty = Register<string>( nameof( Glyph ), string.Empty );
+	public static readonly DependencyProperty LabelProperty = Register<string>( nameof( Label ), string.Empty );
+	public static readonly DependencyProperty IsSelectedProperty = Register(
+		nameof( IsSelected ), false, ( d, _ ) => ( (NavRailItem)d ).UpdateSelectionState( true ) );
 
-	public static readonly DependencyProperty LabelProperty = DependencyProperty.Register(
-		nameof( Label ), typeof( string ), typeof( NavRailItem ), new PropertyMetadata( string.Empty ) );
-
-	public static readonly DependencyProperty IsSelectedProperty = DependencyProperty.Register(
-		nameof( IsSelected ), typeof( bool ), typeof( NavRailItem ),
-		new PropertyMetadata( false, ( d, _ ) => ( (NavRailItem)d ).UpdateSelectionState( true ) ) );
-
-	public string Glyph
-	{
-		get => (string)GetValue( GlyphProperty );
-		set => SetValue( GlyphProperty, value );
-	}
-
-	public string Label
-	{
-		get => (string)GetValue( LabelProperty );
-		set => SetValue( LabelProperty, value );
-	}
-
-	public bool IsSelected
-	{
-		get => (bool)GetValue( IsSelectedProperty );
-		set => SetValue( IsSelectedProperty, value );
-	}
+	public string Glyph { get => (string)GetValue( GlyphProperty ); set => SetValue( GlyphProperty, value ); }
+	public string Label { get => (string)GetValue( LabelProperty ); set => SetValue( LabelProperty, value ); }
+	public bool IsSelected { get => (bool)GetValue( IsSelectedProperty ); set => SetValue( IsSelectedProperty, value ); }
 
 	protected override void OnApplyTemplate()
 	{
@@ -64,6 +43,9 @@ public sealed partial class NavRailItem : Button
 
 	private void UpdateSelectionState( bool useTransitions )
 		=> VisualStateManager.GoToState( this, IsSelected ? "Selected" : "Unselected", useTransitions );
+
+	private static DependencyProperty Register<T>( string name, T defaultValue, PropertyChangedCallback? cb = null )
+		=> DependencyProperty.Register( name, typeof( T ), typeof( NavRailItem ), new PropertyMetadata( defaultValue, cb ) );
 }
 
 /// <summary>Common contract implemented by dockable/detachable tool panels (Status Log, Search Vault).</summary>
@@ -118,12 +100,10 @@ public static class CtsHelper
 	public static CancellationTokenSource Replace( ref CancellationTokenSource? slot )
 	{
 		CancellationTokenSource next = new();
-		CancellationTokenSource? previous = Interlocked.Exchange( ref slot, next );
-		CancelAndDisposeInternal( previous );
+		CancelAndDisposeInternal( Interlocked.Exchange( ref slot, next ) );
 		return next;
 	}
 
-	/// <summary>Links <paramref name="token"/> with <paramref name="lifetime"/>; null when <paramref name="lifetime"/> is already disposed.</summary>
 	public static CancellationTokenSource? TryLink( CancellationToken token, CancellationTokenSource lifetime )
 	{
 		try
@@ -136,8 +116,9 @@ public static class CtsHelper
 		}
 	}
 
-	/// <summary>Replaces <paramref name="slot"/> and links the new source with <paramref name="lifetime"/>; the token is pre-cancelled when linking fails.</summary>
-	public static (CancellationTokenSource OpCts, CancellationTokenSource? LinkedCts, CancellationToken Token) BeginLinked( ref CancellationTokenSource? slot, CancellationTokenSource lifetime )
+	public static (CancellationTokenSource OpCts, CancellationTokenSource? LinkedCts, CancellationToken Token) BeginLinked(
+		ref CancellationTokenSource? slot,
+		CancellationTokenSource lifetime )
 	{
 		CancellationTokenSource opCts = Replace( ref slot );
 		CancellationTokenSource? linked = TryLink( opCts.Token, lifetime );
@@ -151,9 +132,15 @@ public static class CtsHelper
 	{
 		if( cts is null )
 			return;
-		try { cts.Cancel(); }
+		try
+		{
+			cts.Cancel();
+		}
 		catch( ObjectDisposedException ) { }
-		finally { cts.Dispose(); }
+		finally
+		{
+			cts.Dispose();
+		}
 	}
 }
 
@@ -196,7 +183,8 @@ public static class ClipboardHelper
 public static class KeyboardHelper
 {
 	public static bool IsDown( VirtualKey key )
-		=> ( InputKeyboardSource.GetKeyStateForCurrentThread( key ) & CoreVirtualKeyStates.Down ) == CoreVirtualKeyStates.Down;
+		=> ( InputKeyboardSource.GetKeyStateForCurrentThread( key ) & CoreVirtualKeyStates.Down )
+			== CoreVirtualKeyStates.Down;
 }
 
 public static class BitmapImageLoader
@@ -214,14 +202,38 @@ public static class BitmapImageLoader
 
 public static class VisualTreeExtensions
 {
-	public static T? FindAncestor<T>( this DependencyObject? start, DependencyObject? stopAt = null ) where T : DependencyObject
+	public static T? FindAncestor<T>( this DependencyObject? start, DependencyObject? stopAt = null )
+		where T : DependencyObject
 	{
-		for( DependencyObject? current = start; current is not null && !ReferenceEquals( current, stopAt ); current = VisualTreeHelper.GetParent( current ) )
+		DependencyObject? current = start;
+		while( current is not null && !ReferenceEquals( current, stopAt ) )
 		{
 			if( current is T match )
 				return match;
+			current = VisualTreeHelper.GetParent( current );
 		}
 		return default;
+	}
+}
+
+/// <summary>Computes anchored popup/overlay positions clamped inside a host viewport.</summary>
+internal static class PopupPositioner
+{
+	public static (double X, double Y) ComputeAnchoredOffset(
+		Point anchorInHost,
+		double anchorTopInViewport,
+		double anchorHeight,
+		double popupWidth,
+		double popupHeight,
+		double viewportWidth,
+		double rightMargin,
+		double gapY )
+	{
+		double x = Math.Clamp( anchorInHost.X, 8, Math.Max( 8, viewportWidth - popupWidth - rightMargin ) );
+		double y = anchorTopInViewport >= popupHeight + 14
+			? anchorInHost.Y - popupHeight - gapY
+			: anchorInHost.Y + anchorHeight + gapY;
+		return ( x, y );
 	}
 }
 
@@ -238,21 +250,10 @@ public sealed class SafeComparableComparer : IComparer, IComparer<IComparable?>
 			return -1;
 		if( y is null )
 			return 1;
-		if( x.GetType() == y.GetType() && x is IComparable cx )
-			return cx.CompareTo( y );
-		return string.CompareOrdinal( x.ToString(), y.ToString() );
-	}
-
-	public int Compare( IComparable? x, IComparable? y )
-	{
-		if( ReferenceEquals( x, y ) )
-			return 0;
-		if( x is null )
-			return -1;
-		if( y is null )
-			return 1;
-		return x.GetType() == y.GetType()
-			? x.CompareTo( y )
+		return x.GetType() == y.GetType() && x is IComparable cx
+			? cx.CompareTo( y )
 			: string.CompareOrdinal( x.ToString(), y.ToString() );
 	}
+
+	public int Compare( IComparable? x, IComparable? y ) => Compare( (object?)x, (object?)y );
 }

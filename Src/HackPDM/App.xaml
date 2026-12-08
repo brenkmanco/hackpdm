@@ -11,15 +11,11 @@
 		<ResourceDictionary>
 			<ResourceDictionary.MergedDictionaries>
 				<controls:XamlControlsResources />
-				<!--  Material + Uno Toolkit theme; colors are set at startup by ThemeService.ApplyStartupResources  -->
 				<MaterialToolkitTheme xmlns="using:Uno.Toolkit.UI.Material" />
-				<!--  Other merged dictionaries here  -->
 				<ResourceDictionary Source="ms-appx:///Microsoft.UI.Xaml/DensityStyles/Compact.xaml" />
 				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableView.xaml" />
 				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableViewColumnHeader.xaml" />
-				<!--  shared HackPDM styles; after the theme and TableView so its keys win  -->
 				<ResourceDictionary Source="ms-appx:///Styles/HackControls.xaml" />
-				<!--  global value converters resolved by DetailCellTemplates and feature pages  -->
 				<ResourceDictionary>
 					<infra:FileSizeConverter x:Key="FileSizeFormatter" />
 					<infra:LocalDateTimeConverter x:Key="LocalDateFormatter" />
@@ -32,12 +28,11 @@
 					<infra:StatusRowBackgroundConverter x:Key="StatusRowBackground" />
 					<infra:StatusTextBrushConverter x:Key="StatusTextBrush" />
 				</ResourceDictionary>
-				<!--  detail-table cell templates shared by the file manager and the dependency graph  -->
 				<ctrl:DetailCellTemplates />
 			</ResourceDictionary.MergedDictionaries>
+			<!--  Default, Dark, and Light dictionaries are recolored individually by ThemeService for live preview.  -->
 			<ResourceDictionary.ThemeDictionaries>
 				<ResourceDictionary x:Key="Default">
-					<!--  Material surface-container roles Uno Material has no keys for; the active preset replaces these values at startup  -->
 					<Color x:Key="HackSurfaceContainerColor">#1E1F25</Color>
 					<Color x:Key="HackSurfaceContainerLowColor">#1A1B21</Color>
 					<Color x:Key="HackSurfaceContainerHighColor">#282A2F</Color>
@@ -51,7 +46,6 @@
 					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPressed" Color="#3360CDFF" />
 				</ResourceDictionary>
 				<ResourceDictionary x:Key="Dark">
-					<!--  Material surface-container roles Uno Material has no keys for; the active preset replaces these values at startup  -->
 					<Color x:Key="HackSurfaceContainerColor">#1E1F25</Color>
 					<Color x:Key="HackSurfaceContainerLowColor">#1A1B21</Color>
 					<Color x:Key="HackSurfaceContainerHighColor">#282A2F</Color>
@@ -65,7 +59,6 @@
 					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPressed" Color="#3360CDFF" />
 				</ResourceDictionary>
 				<ResourceDictionary x:Key="Light">
-					<!--  Material surface-container roles Uno Material has no keys for; the active preset replaces these values at startup  -->
 					<Color x:Key="HackSurfaceContainerColor">#EEEDF4</Color>
 					<Color x:Key="HackSurfaceContainerLowColor">#F4F3FA</Color>
 					<Color x:Key="HackSurfaceContainerHighColor">#E8E7EF</Color>
@@ -79,18 +72,12 @@
 					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPressed" Color="#24005FB8" />
 				</ResourceDictionary>
 			</ResourceDictionary.ThemeDictionaries>
-			<!--  the app's panels (folder tree, lists, graph frame): set from the theme presets at startup (ThemeService)  -->
+
 			<SolidColorBrush x:Key="HackPanelStrokeBrush" Color="DimGray" />
 			<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
 			<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
-			<!--  Roboto for every control and plain text (Material text styles already use it); the desktop build also
-			     sets Uno's default text font in HackApp()  -->
 			<FontFamily x:Key="ContentControlThemeFontFamily">ms-appx:///Uno.Fonts.Roboto/Fonts/Roboto-Regular.ttf#Roboto</FontFamily>
-			<!--
-				Table typography and heights for every TableView grid:
-				header 36px with 12px medium labels (Label medium), rows 36px with 14px text (Body medium).
-				The keys keep their old "Compact" names because views refer to them.
-			-->
+
 			<Style
 				x:Key="CompactTableViewColumnHeaderStyle"
 				BasedOn="{StaticResource DefaultTableViewColumnHeaderStyle}"
@@ -99,31 +86,20 @@
 				<Setter Property="FontWeight" Value="Medium" />
 				<Setter Property="Padding" Value="8,0" />
 			</Style>
-			<Style
-				x:Key="CompactTableViewStyle"
-				BasedOn="{StaticResource DefaultTableViewStyle}"
-				TargetType="tv:TableView">
+			<Style x:Key="CompactTableViewStyle" BasedOn="{StaticResource DefaultTableViewStyle}" TargetType="tv:TableView">
 				<Setter Property="FontSize" Value="14" />
 				<Setter Property="HeaderRowMinHeight" Value="32" />
 				<Setter Property="HeaderRowHeight" Value="36" />
-				<!--  rows 36 (min 32) and 14px text, resized by Settings → Accessibility (Text size, row spacing)  -->
 				<Setter Property="ctrl:RowSizing.BaseHeight" Value="36" />
 				<Setter Property="ctrl:RowSizing.BaseFontSize" Value="14" />
-				<!--  rows are separated by space, the header by its tint  -->
 				<Setter Property="GridLinesVisibility" Value="None" />
 				<Setter Property="HeaderGridLinesVisibility" Value="None" />
 				<Setter Property="ColumnHeaderStyle" Value="{StaticResource CompactTableViewColumnHeaderStyle}" />
 			</Style>
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="tv:TableView" />
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="ctrl:EntryTableView" />
-			<!--
-				Lean row and cell templates for EntryTableView on Uno (EntryTableView applies them; Windows keeps the
-				library's ListViewItemPresenter rows). The library's Uno row template carries list-item chrome
-				(selection/hover borders, multi-select box, drag overlays, details panel) and every cell three
-				rounded borders: ~115 elements per row, which Skia clips and repaints slowly. EntryTableView draws
-				hover and selection itself, so a row needs only its RowPresenter and a cell only its content.
-				The library code null-checks every other template part.
-			-->
+
+			<!--  Lean EntryTableView row/cell templates on Uno (EntryTableView draws hover and selection itself).  -->
 			<Style
 				x:Key="LeanTableViewRowStyle"
 				BasedOn="{StaticResource DefaultTableViewRowStyle}"
@@ -152,7 +128,6 @@
 				<Setter Property="Template">
 					<Setter.Value>
 						<ControlTemplate TargetType="tv:TableViewCell">
-							<!--  RootBorder: widened by the cell while a column is drag-resized  -->
 							<Border x:Name="RootBorder" Background="{TemplateBinding Background}">
 								<ContentPresenter
 									x:Name="Content"

@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 
 using HackPDM.Windowing;
 
+using Windows.Storage;
 using Windows.Storage.Pickers;
 
 namespace HackPDM.Dialogs;
@@ -18,48 +19,44 @@ public interface IFilePickerService
 
 public sealed class FilePickerService : IFilePickerService
 {
-	public Task<string?> PickOpenFileAsync( string extension ) => PickOpenFileAsync( new[] { extension } );
+	public Task<string?> PickOpenFileAsync( string extension ) => PickOpenFileAsync( [ extension ] );
 
 	public async Task<string?> PickOpenFileAsync( IReadOnlyList<string> extensions )
 	{
-		FileOpenPicker picker = new() { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
-		AttachToWindow( picker );
+		FileOpenPicker picker = Attach( new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary } );
 		foreach( string ext in extensions )
 			picker.FileTypeFilter.Add( ext );
-		var file = await picker.PickSingleFileAsync().AsTask();
-		return string.IsNullOrEmpty( file?.Path ) ? null : file.Path;
+		return PathOrNull( await picker.PickSingleFileAsync().AsTask() );
 	}
 
 	public async Task<string?> PickSaveFileAsync( string typeLabel, string extension, string suggestedName )
 	{
-		FileSavePicker picker = new()
+		FileSavePicker picker = Attach( new FileSavePicker
 		{
 			SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
 			SuggestedFileName = suggestedName,
 			DefaultFileExtension = extension,
-		};
-		AttachToWindow( picker );
+		} );
 		picker.FileTypeChoices.Add( typeLabel, [ extension ] );
-		var file = await picker.PickSaveFileAsync().AsTask();
-		return string.IsNullOrEmpty( file?.Path ) ? null : file.Path;
+		return PathOrNull( await picker.PickSaveFileAsync().AsTask() );
 	}
 
 	public async Task<string?> PickFolderAsync()
 	{
-		FolderPicker picker = new() { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
-		AttachToWindow( picker );
+		FolderPicker picker = Attach( new FolderPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary } );
 		picker.FileTypeFilter.Add( "*" );
-		var folder = await picker.PickSingleFolderAsync().AsTask();
-		return string.IsNullOrEmpty( folder?.Path ) ? null : folder.Path;
+		return PathOrNull( await picker.PickSingleFolderAsync().AsTask() );
 	}
 
-	private static void AttachToWindow( object picker )
+	private static string? PathOrNull( IStorageItem? item )
+		=> string.IsNullOrEmpty( item?.Path ) ? null : item.Path;
+
+	private static TPicker Attach<TPicker>( TPicker picker ) where TPicker : notnull
 	{
 #if WINDOWS
 		if( HackApp.Window is { } window )
 			WinRT.Interop.InitializeWithWindow.Initialize( picker, window.IntPtrHandle );
-#else
-		_ = picker;
 #endif
+		return picker;
 	}
 }
