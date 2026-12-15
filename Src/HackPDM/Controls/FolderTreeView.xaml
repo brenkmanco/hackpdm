@@ -70,10 +70,11 @@
 								controls:RowSizing.BaseFontSize="14"
 								controls:RowSizing.BaseHeight="32"
 								CornerRadius="16"
+								HasUnrealizedChildren="{x:Bind HasUnrealizedChildren, Mode=OneWay}"
 								IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
 								Loaded="TreeViewItem_Loaded"
 								Style="{StaticResource HackFolderTreeViewItemStyle}"
-								ToolTipService.ToolTip="{x:Bind TooltipText}">
+								ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
 								<StackPanel VerticalAlignment="Stretch" Orientation="Horizontal">
 									<controls:TreeBranchGuides
 										VerticalAlignment="Stretch"
@@ -98,11 +99,11 @@
 										VerticalAlignment="Center"
 										Background="{ThemeResource HackSurfaceContainerHighBrush}"
 										CornerRadius="8"
-										Visibility="{x:Bind SubfolderCountVisibility}">
+										Visibility="{x:Bind SubfolderCountVisibility, Mode=OneWay}">
 										<TextBlock
 											FontSize="11"
 											Foreground="{ThemeResource OnSurfaceVariantBrush}"
-											Text="{x:Bind SubfolderCountText}" />
+											Text="{x:Bind SubfolderCountText, Mode=OneWay}" />
 									</Border>
 								</StackPanel>
 							</TreeViewItem>

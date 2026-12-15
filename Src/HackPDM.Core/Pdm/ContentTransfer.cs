@@ -23,6 +23,7 @@ public static class ContentTransfer
 	public static long MinThroughputBytesPerSecond { get; set; } = 256 * 1024;
 	public static int ChunkBytes { get; set; } = DefaultChunkBytes;
 	public static int MaxAttempts { get; set; } = 3;
+	internal static int RetryDelayBaseMs { get; set; } = 250;
 
 	public static bool IsLarge( long? size ) => size > InlineLimitBytes;
 
@@ -36,14 +37,17 @@ public static class ContentTransfer
 		string path, CancellationToken token = default, Action<long>? onBytes = null,
 		string? precomputedSha1 = null, OperationPauseController? pause = null )
 	{
-		try
-		{
-			FileStream stream = new( path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true );
+		try {
+			FileStream stream = new(
+				path,
+				FileMode.Open,
+				FileAccess.Read,
+				FileShare.Read,
+				bufferSize: 1 << 16,
+				options: FileOptions.Asynchronous );
 			await using( stream.ConfigureAwait( false ) )
 				return await UploadAsync( stream, token, onBytes, precomputedSha1, pause ).ConfigureAwait( false );
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
+		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
 			return Result<int>.Fail( $"could not read {path}: {e.Message}" );
 		}
 	}
@@ -110,10 +114,12 @@ public static class ContentTransfer
 						TimeoutMs( wanted, failures + 1 ), token ),
 					token ).ConfigureAwait( false );
 				TimeSpan rpcElapsed = Stopwatch.GetElapsedTime( rpcStart );
-				if( !reply.Ok )
-				{
+				if( !reply.Ok ) {
 					if( ++failures >= MaxAttempts )
 						return Result<string>.Fail( $"download failed at byte {offset} of {size}: {reply.Error}" );
+					int delayMs = RetryDelayBaseMs > 0 ? ( failures == 1 ? RetryDelayBaseMs : RetryDelayBaseMs * 3 ) : 0;
+					if( delayMs > 0 )
+						await Task.Delay( delayMs, token ).ConfigureAwait( false );
 					continue;
 				}
 
@@ -150,26 +156,41 @@ public static class ContentTransfer
 		return error is null ? Result<byte[]>.Success( memory.ToByteArrayZeroCopy() ) : Result<byte[]>.Fail( error );
 	}
 
-	public static async Task<Result<string>> DownloadToTempFileAsync(
+	public static Task<Result<string>> DownloadToTempFileAsync(
 		HpVersion version, CancellationToken token = default, Action<long>? onBytes = null,
 		TransferThrottle? controller = null, OperationPauseController? pause = null )
 	{
-		string temp = Path.Combine( Path.GetTempPath(), $"hackpdm-{Guid.NewGuid():N}.part" );
+		return DownloadToTempFileAsync( version, stagingDirectory: null, token, onBytes, controller, pause );
+	}
+
+	public static async Task<Result<string>> DownloadToTempFileAsync(
+		HpVersion version, string? stagingDirectory, CancellationToken token = default, Action<long>? onBytes = null,
+		TransferThrottle? controller = null, OperationPauseController? pause = null )
+	{
+		ArgumentNullException.ThrowIfNull( version );
+		string tempDir = !string.IsNullOrWhiteSpace( stagingDirectory )
+			? stagingDirectory
+			: Path.GetTempPath();
+		string temp = Path.Combine( tempDir, $"hackpdm-{Guid.NewGuid():N}.part" );
 		Result<string> got;
-		try
-		{
-			FileStream file = new( temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true );
-			await using( file.ConfigureAwait( false ) )
+		try {
+			Directory.CreateDirectory( tempDir );
+			FileStream file = new(
+				temp,
+				FileMode.CreateNew,
+				FileAccess.Write,
+				FileShare.None,
+				bufferSize: 1 << 16,
+				options: FileOptions.Asynchronous );
+			await using( file.ConfigureAwait( false ) ) {
 				got = await DownloadAsync(
 					version.id ?? 0, version.file_size ?? 0, file, token, onBytes, controller, pause )
 					.ConfigureAwait( false );
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
+				await file.FlushAsync( token ).ConfigureAwait( false );
+			}
+		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
 			got = Result<string>.Fail( $"could not write a temporary file: {e.Message}" );
-		}
-		catch
-		{
+		} catch {
 			AtomicFileStore.TryDelete( temp );
 			throw;
 		}
@@ -279,19 +300,22 @@ public static class ContentTransfer
 				if( read < wanted )
 					return Result<bool>.Fail( "the file got shorter while it was being sent" );
 
-				Result<int> reply = await OdooRpc.ExecuteAsync<int>(
+				Result<long> reply = await OdooRpc.ExecuteAndParseAsync(
 					UploadModel, "upload_chunk", [ id, offset, new ReadOnlyMemory<byte>( buffer, 0, read ) ],
-					TimeoutMs( read, failures + 1 ), token ).ConfigureAwait( false );
-				if( !reply.Ok )
-				{
+					ParseInt64Result, TimeoutMs( read, failures + 1 ), token ).ConfigureAwait( false );
+				if( !reply.Ok ) {
 					failures++;
 					lastError = reply.Error;
+					if( failures < MaxAttempts ) {
+						int delayMs = RetryDelayBaseMs > 0 ? ( failures == 1 ? RetryDelayBaseMs : RetryDelayBaseMs * 3 ) : 0;
+						if( delayMs > 0 )
+							await Task.Delay( delayMs, token ).ConfigureAwait( false );
+					}
 					continue;
 				}
 				if( reply.Value > offset )
 					failures = 0;
-				else
-				{
+				else {
 					failures++;
 					lastError = $"the server is at byte {reply.Value}";
 				}
@@ -305,6 +329,15 @@ public static class ContentTransfer
 		finally
 		{
 			ArrayPool<byte>.Shared.Return( buffer );
+		}
+	}
+
+	private static Result<long> ParseInt64Result( JsonElement json )
+	{
+		try {
+			return Result<long>.Success( json.ValueKind == JsonValueKind.Number ? json.GetInt64() : 0L );
+		} catch( Exception e ) when( e is JsonException or InvalidOperationException or FormatException or OverflowException ) {
+			return Result<long>.Fail( $"unexpected result for Int64: {e.Message}" );
 		}
 	}
 

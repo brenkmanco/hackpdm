@@ -27,6 +27,7 @@ public sealed partial class HackFileManagerView
 	private const int GroupedInitialSeedCount = 16;
 	private const int GroupedSliceSize = 24;
 	private const int GroupedSliceBudgetMs = 4;
+	private const int GroupedImmediateReplaceThreshold = 200;
 	private const int SelectionDetailsDebounceMs = 50;
 
 	private readonly RangeObservableCollection<object> _groupedItems = [];
@@ -153,15 +154,18 @@ public sealed partial class HackFileManagerView
 
 	private void ApplyColumnSettings()
 	{
-		if( OdooEntryList is not { } table )
+		if( this.OdooEntryList is not { } table )
 			return;
+		if( this._columnWidthCallbacks.Count > 0 ) {
+			foreach( (TableViewColumn col, long token) in this._columnWidthCallbacks )
+				col.UnregisterPropertyChangedCallback( TableViewColumn.WidthProperty, token );
+			this._columnWidthCallbacks.Clear();
+		}
 
 		OdooEntryColumns info = UIStorage.ColumnsInfo;
 		RowSizing.SetBaseFontSize( table, Math.Clamp( info.FontSize, AccessibilitySettings.MinListFont, AccessibilitySettings.MaxListFont ) );
 		RowSizing.SetBaseHeight( table, Math.Clamp( info.RowHeight, AccessibilitySettings.MinRowHeight, AccessibilitySettings.MaxRowHeight ) );
-		table.RowDetailsVisibilityMode = info.GroupCollapsed
-			? TableViewRowDetailsVisibilityMode.VisibleWhenSelected
-			: TableViewRowDetailsVisibilityMode.Collapsed;
+		table.RowDetailsVisibilityMode = TableViewRowDetailsVisibilityMode.Collapsed;
 #if WINDOWS
 		table.DefaultGroupState = info.GroupCollapsed ? TableViewGroupState.Collapsed : TableViewGroupState.Expanded;
 #endif
@@ -370,33 +374,47 @@ public sealed partial class HackFileManagerView
 	private void OnGroupingChanged()
 	{
 #if WINDOWS
-		EntryListGrouping.Apply( OdooEntryList, ViewModel.Entries, ViewModel.ActiveGroupKey );
+		EntryListGrouping.Apply( this.OdooEntryList, this.ViewModel.Entries, this.ViewModel.ActiveGroupKey );
 #else
-		bool showGrouped = ViewModel.ActiveGroupKey is not null;
-		if( showGrouped && !EnsureGroupedListLoaded() )
+		bool showGrouped = this.ViewModel.ActiveGroupKey is not null;
+		if( showGrouped && !this.EnsureGroupedListLoaded() )
 			return;
-		OdooEntryList.IsHitTestVisible = !showGrouped;
-		OdooEntryList.Visibility = ( !showGrouped ).ToVisibility();
-		if( GroupedEntryContainer is not null )
-			GroupedEntryContainer.Visibility = showGrouped.ToVisibility();
-		if( showGrouped )
-		{
-			ViewModel.ClearFlatEntries();
-			RestoreSortArrow();
-			_groupingTask = RebuildGroupedListAsync();
+		if( this.OdooEntryList.IsHitTestVisible == showGrouped )
+			this.OdooEntryList.IsHitTestVisible = !showGrouped;
+		Visibility flatVisibility = ( !showGrouped ).ToVisibility();
+		if( this.OdooEntryList.Visibility != flatVisibility )
+			this.OdooEntryList.Visibility = flatVisibility;
+		if( this.GroupedEntryContainer is not null ) {
+			Visibility groupedVisibility = showGrouped.ToVisibility();
+			if( this.GroupedEntryContainer.Visibility != groupedVisibility )
+				this.GroupedEntryContainer.Visibility = groupedVisibility;
 		}
-		else
-		{
-			CtsHelper.CancelAndDispose( ref _groupingCts );
-			_groups.Clear();
-			_alternateGroupedRows.Clear();
-			_realizedGroupedContainers.Clear();
-			_groupedItems.ClearIfNonEmpty();
-			RestoreSortArrow();
-			if( ViewModel.FlatEntries.Count != ViewModel.Entries.Count )
-				_flatSyncTask = SyncFlatViewAndSelectionAsync();
-			else if( ViewModel.SelectedEntries.Count > 0 || OdooEntryList.SelectedItems.Count > 0 )
-				OdooEntryList.SetSelectionBatch( ViewModel.SelectedEntries );
+		if( showGrouped ) {
+			this.ViewModel.ClearFlatEntries();
+			this.RestoreSortArrow();
+			this._groupingTask = this.RebuildGroupedListAsync();
+		} else {
+			if( this._groupingCts is not null )
+				CtsHelper.CancelAndDispose( ref this._groupingCts );
+			if( this._groups.Count > 0 )
+				this._groups.Clear();
+			if( this._alternateGroupedRows.Count > 0 )
+				this._alternateGroupedRows.Clear();
+			if( this._realizedGroupedContainers.Count > 0 )
+				this._realizedGroupedContainers.Clear();
+			this._groupedItems.ClearIfNonEmpty();
+			this.RestoreSortArrow();
+			if( this.ViewModel.FlatEntries.Count != this.ViewModel.Entries.Count ) {
+				this._flatSyncTask = this.SyncFlatViewAndSelectionAsync();
+			} else if( this.ViewModel.SelectedEntries.Count > 0 || this.OdooEntryList.SelectedItems.Count > 0 ) {
+				bool wasSuppressed = this._suppressEntrySelectionSync;
+				this._suppressEntrySelectionSync = true;
+				try {
+					this.OdooEntryList.SetSelectionBatch( this.ViewModel.SelectedEntries );
+				} finally {
+					this._suppressEntrySelectionSync = wasSuppressed;
+				}
+			}
 		}
 #endif
 	}
@@ -404,52 +422,57 @@ public sealed partial class HackFileManagerView
 #if !WINDOWS
 	private async Task SyncFlatViewAndSelectionAsync()
 	{
-		IReadOnlyList<EntryRow> selectedSnapshot = ViewModel.SelectedEntries;
-		_suppressEntrySelectionSync = true;
-		try
-		{
-			await ViewModel.SyncFlatEntriesSlicedAsync();
-			if( !_left && ViewModel.ActiveGroupKey is null
-				&& ( selectedSnapshot.Count > 0 || OdooEntryList.SelectedItems.Count > 0 ) )
-			{
-				OdooEntryList.SetSelectionBatch( selectedSnapshot );
+		IReadOnlyList<EntryRow> selectedSnapshot = this.ViewModel.SelectedEntries;
+		bool wasSuppressed = this._suppressEntrySelectionSync;
+		this._suppressEntrySelectionSync = true;
+		try {
+			await this.ViewModel.SyncFlatEntriesSlicedAsync();
+			if( !this._left && this.ViewModel.ActiveGroupKey is null
+				&& ( selectedSnapshot.Count > 0 || this.OdooEntryList.SelectedItems.Count > 0 ) ) {
+				this.OdooEntryList.SetSelectionBatch( selectedSnapshot );
 			}
-		}
-		finally
-		{
-			_suppressEntrySelectionSync = false;
+		} finally {
+			this._suppressEntrySelectionSync = wasSuppressed;
 		}
 	}
 #endif
 
 	private async Task RebuildGroupedListAsync()
 	{
-		if( _left )
+		if( this._left )
 			return;
-		if( ViewModel.ActiveGroupKey is not { } groupKey )
-		{
-			CtsHelper.CancelAndDispose( ref _groupingCts );
-			_groups.Clear();
-			_alternateGroupedRows.Clear();
-			_realizedGroupedContainers.Clear();
-			_groupedItems.ClearIfNonEmpty();
+		if( this.ViewModel.ActiveGroupKey is not { } groupKey ) {
+			CtsHelper.CancelAndDispose( ref this._groupingCts );
+			this._groups.Clear();
+			this._alternateGroupedRows.Clear();
+			this._realizedGroupedContainers.Clear();
+			this._groupedItems.ClearIfNonEmpty();
 			return;
 		}
 
-		var (_, linked, token) = CtsHelper.BeginLinked( ref _groupingCts, _leaveCts );
+		(CancellationTokenSource _, CancellationTokenSource? linked, CancellationToken token) = CtsHelper.BeginLinked(
+			ref this._groupingCts,
+			this._leaveCts );
 		using CancellationTokenSource? linkedGuard = linked;
 		if( token.IsCancellationRequested )
 			return;
 
-		List<EntryRow> entriesSnapshot = [ .. ViewModel.Entries ];
-		HashSet<string> collapsedSnapshot = [ .. _collapsedGroupKeys ];
-		HashSet<string> expandedSnapshot = [ .. _expandedGroupKeys ];
-		bool defaultCollapsed = _groupDefaultCollapsed ?? UIStorage.ColumnsInfo.GroupCollapsed;
+		if( this.ViewModel.Entries.Count == 0 ) {
+			this._groups = [];
+			this._alternateGroupedRows = new( ReferenceEqualityComparer.Instance );
+			HashSet<EntryRow> emptyPrevSelection = [ .. this.ViewModel.SelectedEntries ];
+			this.WithSyncingGroupedSelection( () => this._groupedItems.ClearIfNonEmpty() );
+			this.RestoreGroupedSelectionAndDetails( emptyPrevSelection );
+			return;
+		}
 
-		try
-		{
-			var builtResult = await Task.Run( () =>
-			{
+		List<EntryRow> entriesSnapshot = [ .. this.ViewModel.Entries ];
+		HashSet<string> collapsedSnapshot = [ .. this._collapsedGroupKeys ];
+		HashSet<string> expandedSnapshot = [ .. this._expandedGroupKeys ];
+		bool defaultCollapsed = this._groupDefaultCollapsed ?? UIStorage.ColumnsInfo.GroupCollapsed;
+
+		try {
+			(List<EntryGroupHeader> Groups, List<object> Flat, HashSet<EntryRow> AlternateRows)? builtResult = await Task.Run( () => {
 				if( token.IsCancellationRequested )
 					return ((List<EntryGroupHeader> Groups, List<object> Flat, HashSet<EntryRow> AlternateRows)?)null;
 				List<EntryGroupHeader> built = EntryListGrouping.BuildGroups(
@@ -457,57 +480,62 @@ public sealed partial class HackFileManagerView
 				if( token.IsCancellationRequested )
 					return null;
 				return (built, EntryListGrouping.FlattenVisible( built ), EntryListGrouping.CollectAlternateRows( built ));
-			} );
+			}, token );
 
-			if( builtResult is not var (groups, flat, alternateRows)
-				|| _left
+			if( builtResult is not (List<EntryGroupHeader> groups, List<object> flat, HashSet<EntryRow> alternateRows)
+				|| this._left
 				|| token.IsCancellationRequested
-				|| !ReferenceEquals( ViewModel.ActiveGroupKey, groupKey ) )
+				|| !ReferenceEquals( this.ViewModel.ActiveGroupKey, groupKey ) ) {
 				return;
+			}
 
-			_groups = groups;
-			_alternateGroupedRows = alternateRows;
-			int selectionVersionAtStart = _groupedUserSelectionVersion;
-			HashSet<EntryRow> previousSelection = [ .. ViewModel.SelectedEntries ];
+			this._groups = groups;
+			this._alternateGroupedRows = alternateRows;
+			int selectionVersionAtStart = this._groupedUserSelectionVersion;
+			HashSet<EntryRow> previousSelection = [ .. this.ViewModel.SelectedEntries ];
 
-			bool completed = await _groupedItems.ReplaceSlicedAsync(
-				flat, GroupedInitialSeedCount, GroupedSliceSize, GroupedSliceBudgetMs,
-				shouldContinue: () => !_left && ViewModel.ActiveGroupKey is not null,
-				setUpdateGuard: guard => _syncingGroupedSelection = guard,
-				token: token );
+			bool completed;
+			if( flat.Count <= GroupedImmediateReplaceThreshold ) {
+				this.WithSyncingGroupedSelection( () => this._groupedItems.ReplaceAll( flat ) );
+				completed = !this._left && !token.IsCancellationRequested && this.ViewModel.ActiveGroupKey is not null;
+			} else {
+				completed = await this._groupedItems.ReplaceSlicedAsync(
+					flat, GroupedInitialSeedCount, GroupedSliceSize, GroupedSliceBudgetMs,
+					shouldContinue: () => !this._left && this.ViewModel.ActiveGroupKey is not null,
+					setUpdateGuard: guard => this._syncingGroupedSelection = guard,
+					token: token );
+			}
 
-			if( !completed || _left || token.IsCancellationRequested )
+			if( !completed || this._left || token.IsCancellationRequested )
 				return;
-			if( _groupedUserSelectionVersion != selectionVersionAtStart )
-				previousSelection = [ .. ViewModel.SelectedEntries ];
-			RestoreGroupedSelectionAndDetails( previousSelection );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
+			if( this._groupedUserSelectionVersion != selectionVersionAtStart )
+				previousSelection = [ .. this.ViewModel.SelectedEntries ];
+			this.RestoreGroupedSelectionAndDetails( previousSelection );
+		} catch( OperationCanceledException ) {
+		} catch( ObjectDisposedException ) {
+		} catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"Grouping entries failed: {ex.Message}", ex );
 		}
 	}
 
 	private void RefreshGroupedFlatList( IReadOnlyCollection<EntryRow>? selectionToKeep = null )
 	{
-		HashSet<EntryRow> previousSelection = [ .. ( selectionToKeep ?? ViewModel.SelectedEntries ) ];
-		WithSyncingGroupedSelection( () => _groupedItems.ReplaceAll( EntryListGrouping.FlattenVisible( _groups ) ) );
-		RestoreGroupedSelectionAndDetails( previousSelection );
+		HashSet<EntryRow> previousSelection = [ .. ( selectionToKeep ?? this.ViewModel.SelectedEntries ) ];
+		this.WithSyncingGroupedSelection( () => this._groupedItems.ReplaceAll( EntryListGrouping.FlattenVisible( this._groups ) ) );
+		this.RestoreGroupedSelectionAndDetails( previousSelection );
 	}
 
 	private void RestoreGroupedSelectionAndDetails( HashSet<EntryRow> previousSelection )
 	{
 		List<EntryRow> restored = [];
-		WithSyncingGroupedSelection( () =>
-		{
-			ApplyGroupedSelectionIndices( previousSelection, restored );
-			ViewModel.SelectedEntries = restored;
+		this.WithSyncingGroupedSelection( () => {
+			this.ApplyGroupedSelectionIndices( previousSelection, restored );
+			if( !EntryListRules.AreSameSelection( this.ViewModel.SelectedEntries, restored ) )
+				this.ViewModel.SelectedEntries = restored;
 		} );
 
 		if( previousSelection.Count != restored.Count || !previousSelection.SetEquals( restored ) )
-			ScheduleSelectionDetails( SingleOrNull( restored ) );
+			this.ScheduleSelectionDetails( SingleOrNull( restored ) );
 	}
 
 	private void CommitGroupedSelection( IReadOnlyList<EntryRow> rows, bool showDetails = true )
@@ -660,15 +688,17 @@ public sealed partial class HackFileManagerView
 
 	private void SyncEntryListSelection()
 	{
-		if( _suppressEntrySelectionSync )
+		if( this._suppressEntrySelectionSync )
 			return;
-		List<EntryRow> selected = OdooEntryList.SelectedItems.ExtractSelected<EntryRow>();
-		IReadOnlyList<EntryRow> previous = ViewModel.SelectedEntries;
+		List<EntryRow> selected = this.OdooEntryList.SelectedItems.ExtractSelected<EntryRow>();
+		IReadOnlyList<EntryRow> previous = this.ViewModel.SelectedEntries;
+		if( EntryListRules.AreSameSelection( previous, selected ) )
+			return;
 		bool sameSingle = selected.Count == 1 && previous is [ { } prev ] && ReferenceEquals( selected[ 0 ], prev );
 		bool bothEmpty = selected.Count == 0 && previous.Count == 0;
-		ViewModel.SelectedEntries = selected;
+		this.ViewModel.SelectedEntries = selected;
 		if( !sameSingle && !bothEmpty )
-			ScheduleSelectionDetails( SingleOrNull( selected ) );
+			this.ScheduleSelectionDetails( SingleOrNull( selected ) );
 	}
 
 	private void HandleEntrySorting( TableViewSortingEventArgs e )
@@ -682,47 +712,54 @@ public sealed partial class HackFileManagerView
 		if( !EntryRowKeys.TryGetSortKey( field, out _ ) )
 			return;
 
-		foreach( TableViewColumn column in OdooEntryList.Columns )
-		{
-			if( column != e.Column )
+		foreach( TableViewColumn column in this.OdooEntryList.Columns ) {
+			if( column != e.Column && column.SortDirection is not null )
 				column.SortDirection = null;
 		}
 		bool descending = e.Column.SortDirection is SortDirection.Ascending;
 		e.Column.SortDirection = descending ? SortDirection.Descending : SortDirection.Ascending;
-		_ = ViewModel.SortEntriesAsync( field, descending );
+		_ = this.ViewModel.SortEntriesAsync( field, descending );
 	}
 
 	private void GroupedSortColumn_Click( object sender, RoutedEventArgs e )
 	{
 		if( sender is not FrameworkElement { Tag: string field } )
 			return;
-		bool descending = ViewModel.EntrySort is var (currentField, currentDesc)
+		bool descending = this.ViewModel.EntrySort is (string currentField, bool currentDesc)
 			&& string.Equals( currentField, field, StringComparison.Ordinal )
 			&& !currentDesc;
-		_ = ViewModel.SortEntriesAsync( field, descending );
-		RestoreSortArrow();
+		_ = this.ViewModel.SortEntriesAsync( field, descending );
+		this.RestoreSortArrow();
 	}
 
 	private void RestoreSortArrow()
 	{
-		(string Field, bool Descending)? sort = ViewModel.EntrySort;
-		if( sort is var (field, descending) )
-		{
-			foreach( TableViewColumn column in OdooEntryList.Columns )
-				column.SortDirection = column.SortMemberPath == field
-					? ( descending ? SortDirection.Descending : SortDirection.Ascending )
+		(string Field, bool Descending)? sort = this.ViewModel.EntrySort;
+		if( sort is (string field, bool descending) ) {
+			SortDirection targetDirection = descending ? SortDirection.Descending : SortDirection.Ascending;
+			foreach( TableViewColumn column in this.OdooEntryList.Columns ) {
+				SortDirection? desired = string.Equals( column.SortMemberPath, field, StringComparison.Ordinal )
+					? targetDirection
 					: null;
+				if( column.SortDirection != desired )
+					column.SortDirection = desired;
+			}
 		}
-		if( GroupedSortHeaderGrid is null )
+		if( this.GroupedSortHeaderGrid is null )
 			return;
-		foreach( UIElement child in GroupedSortHeaderGrid.Children )
-		{
+		foreach( UIElement child in this.GroupedSortHeaderGrid.Children ) {
 			if( child is not Button { Tag: string colField } btn )
 				continue;
 			string label = colField switch { "LocalDate" => "Local Date", "RemoteDate" => "Remote Date", _ => colField };
-			bool active = sort is var (activeField, _) && string.Equals( activeField, colField, StringComparison.Ordinal );
-			btn.Content = active ? $"{label} {( sort!.Value.Descending ? "▼" : "▲" )}" : label;
-			btn.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Medium;
+			bool active = sort is (string activeField, _) && string.Equals( activeField, colField, StringComparison.Ordinal );
+			string desiredContent = active ? $"{label} {( sort!.Value.Descending ? "▼" : "▲" )}" : label;
+			Windows.UI.Text.FontWeight desiredWeight = active
+				? Microsoft.UI.Text.FontWeights.SemiBold
+				: Microsoft.UI.Text.FontWeights.Medium;
+			if( !string.Equals( btn.Content as string, desiredContent, StringComparison.Ordinal ) )
+				btn.Content = desiredContent;
+			if( btn.FontWeight.Weight != desiredWeight.Weight )
+				btn.FontWeight = desiredWeight;
 		}
 	}
 
@@ -813,31 +850,38 @@ public sealed partial class HackFileManagerView
 
 	private void OnRowsReplaced( IReadOnlyDictionary<EntryRow, EntryRow?> replacements )
 	{
-		IReadOnlyList<EntryRow> selected = ViewModel.SelectedEntries;
+		IReadOnlyList<EntryRow> selected = this.ViewModel.SelectedEntries;
 		if( selected is not { Count: > 0 } )
 			return;
 
-		HashSet<EntryRow> currentEntries = [ .. ViewModel.Entries ];
+		HashSet<EntryRow> currentEntries = [ .. this.ViewModel.Entries ];
 		List<EntryRow> target = SelectionRules.ReconcileSelection( selected, currentEntries, replacements );
-		bool changed = target.Count != selected.Count
-			|| ( target.Count == 1 && !ReferenceEquals( target[ 0 ], selected[ 0 ] ) );
+		bool detailsChanged = target.Count != selected.Count
+			|| ( target.Count == 1 && !EntryListRules.AreRowEquivalent( selected[ 0 ], target[ 0 ] ) );
 
-		if( IsUsingGroupedList )
-		{
-			CommitGroupedSelection( target, showDetails: target.Count == 0 || changed );
+		if( this.IsUsingGroupedList ) {
+			this.CommitGroupedSelection( target, showDetails: target.Count == 0 || detailsChanged );
 			return;
 		}
 
-		ViewModel.SelectedEntries = target;
+		if( !EntryListRules.AreSameSelection( selected, target ) )
+			this.ViewModel.SelectedEntries = target;
+
+		bool wasSuppressed = this._suppressEntrySelectionSync;
+		this._suppressEntrySelectionSync = true;
+		try {
+			if( target.Count == 0 )
+				this.OdooEntryList.SetSelectionBatch( [] );
+			else
+				this.SelectEntryRows( target, scroll: false );
+		} finally {
+			this._suppressEntrySelectionSync = wasSuppressed;
+		}
+
 		if( target.Count == 0 )
-		{
-			OdooEntryList.SetSelectionBatch( [] );
-			ScheduleSelectionDetails( null );
-			return;
-		}
-		SelectEntryRows( target, scroll: false );
-		if( changed )
-			ScheduleSelectionDetails( SingleOrNull( target ) );
+			this.ScheduleSelectionDetails( null );
+		else if( detailsChanged )
+			this.ScheduleSelectionDetails( SingleOrNull( target ) );
 	}
 
 	private EntryRow? FindGroupedEntryRow( DependencyObject? source )

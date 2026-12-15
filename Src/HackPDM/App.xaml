@@ -94,7 +94,7 @@
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="tv:TableView" />
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="ctrl:EntryTableView" />
 
-			<!--  Lean EntryTableView row/cell templates (EntryTableView draws hover and selection itself).  -->
+			<!--  Lean EntryTableView row (non-Windows only; Windows relies on DefaultTableViewRowStyle's ContentTemplateRoot) and cell templates.  -->
 			<Style
 				x:Key="LeanTableViewRowStyle"
 				BasedOn="{StaticResource DefaultTableViewRowStyle}"

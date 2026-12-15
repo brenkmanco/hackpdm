@@ -504,3 +504,767 @@ public sealed class SwHardeningTests : IDisposable
 		}
 	}
 }
+
+/// <summary>
+/// Builds minimal, spec-compliant MS-CFB (OLE2) SolidWorks test containers for deterministic unit tests.
+/// </summary>
+internal sealed class SyntheticOleBuilder
+{
+	private static readonly byte[] OleSignature = [ 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 ];
+	private static readonly Guid UserDefinedFmtId = new( "D5CDD505-2E9C-101B-9397-08002B2CF9AE" );
+	private const uint FreeSect = 0xFFFFFFFF;
+	private const uint EndOfChain = 0xFFFFFFFE;
+	private const uint FatSect = 0xFFFFFFFD;
+	private const uint NoStream = 0xFFFFFFFF;
+	private const int SectorSize = 512;
+	private const int MiniSectorSize = 64;
+	private const int MiniCutoff = 4096;
+
+	private sealed class Node( string name, bool isStorage )
+	{
+		public string Name { get; } = name;
+		public bool IsStorage { get; } = isStorage;
+		public byte[]? Data { get; set; }
+		public List<Node> Children { get; } = [];
+		public int DirIndex { get; set; } = -1;
+		public uint Left { get; set; } = NoStream;
+		public uint Right { get; set; } = NoStream;
+		public uint Child { get; set; } = NoStream;
+		public uint Start { get; set; } = EndOfChain;
+		public uint Size { get; set; }
+	}
+
+	private readonly Node _root = new( "Root Entry", isStorage: true );
+
+	public SyntheticOleBuilder AddStream( string path, byte[] data )
+	{
+		string[] parts = path.Split( '/', StringSplitOptions.RemoveEmptyEntries );
+		if( parts.Length == 0 )
+			throw new ArgumentException( "Stream path cannot be empty.", nameof( path ) );
+
+		Node current = this._root;
+		for( int i = 0; i < parts.Length - 1; i++ ) {
+			Node? next = current.Children.FirstOrDefault( c => c.Name == parts[ i ] );
+			if( next is null ) {
+				next = new Node( parts[ i ], isStorage: true );
+				current.Children.Add( next );
+			}
+			current = next;
+		}
+		Node leaf = new( parts[ ^1 ], isStorage: false ) { Data = data };
+		current.Children.RemoveAll( c => c.Name == leaf.Name );
+		current.Children.Add( leaf );
+		return this;
+	}
+
+	public SyntheticOleBuilder AddZlbStream( string path, byte[] uncompressed )
+		=> this.AddStream( path + "__ZLB", BuildZlbPayload( uncompressed ) );
+
+	public static byte[] BuildZlbPayload( byte[] uncompressed )
+	{
+		using MemoryStream compressed = new();
+		using( ZLibStream z = new( compressed, CompressionLevel.Optimal, leaveOpen: true ) )
+			z.Write( uncompressed );
+		byte[] zlibBytes = compressed.ToArray();
+		byte[] payload = new byte[ 24 + zlibBytes.Length ];
+		BinaryPrimitives.WriteUInt32LittleEndian( payload.AsSpan( 16 ), (uint)uncompressed.Length );
+		BinaryPrimitives.WriteUInt32LittleEndian( payload.AsSpan( 20 ), (uint)zlibBytes.Length );
+		zlibBytes.CopyTo( payload, 24 );
+		return payload;
+	}
+
+	public byte[] Build()
+	{
+		List<Node> flat = [ this._root ];
+		AssignTree( this._root, flat );
+
+		List<byte> miniStream = [];
+		List<uint> miniFat = [];
+		List<Node> largeStreams = [];
+
+		foreach( Node node in flat ) {
+			if( node == this._root || node.IsStorage )
+				continue;
+			byte[] data = node.Data ?? [];
+			node.Size = (uint)data.Length;
+			if( data.Length == 0 ) {
+				node.Start = EndOfChain;
+			} else if( data.Length < MiniCutoff ) {
+				node.Start = AllocateChain( data, MiniSectorSize, miniStream, miniFat );
+			} else {
+				largeStreams.Add( node );
+			}
+		}
+
+		int dataSectorCount =
+			( miniStream.Count > 0 ? ( miniStream.Count + SectorSize - 1 ) / SectorSize : 0 )
+			+ ( miniFat.Count > 0 ? ( miniFat.Count * 4 + SectorSize - 1 ) / SectorSize : 0 )
+			+ largeStreams.Sum( static s => Math.Max( 1, ( s.Data!.Length + SectorSize - 1 ) / SectorSize ) )
+			+ ( ( flat.Count + 3 ) / 4 );
+		int fatSectorCount = Math.Max( 1, ( dataSectorCount + 126 ) / 127 );
+		if( fatSectorCount > 109 )
+			throw new InvalidOperationException( "SyntheticOleBuilder exceeded 109 header FAT sectors." );
+
+		List<uint> fat = new( fatSectorCount + dataSectorCount );
+		List<byte[]> allSectors = new( fatSectorCount + dataSectorCount );
+		for( int f = 0; f < fatSectorCount; f++ ) {
+			fat.Add( FatSect );
+			allSectors.Add( new byte[ SectorSize ] );
+		}
+
+		uint AllocateRegular( byte[] bytes )
+		{
+			int count = Math.Max( 1, ( bytes.Length + SectorSize - 1 ) / SectorSize );
+			uint first = (uint)allSectors.Count;
+			for( int i = 0; i < count; i++ ) {
+				byte[] sec = new byte[ SectorSize ];
+				int offset = i * SectorSize;
+				int take = Math.Min( SectorSize, bytes.Length - offset );
+				if( take > 0 )
+					bytes.AsSpan( offset, take ).CopyTo( sec );
+				allSectors.Add( sec );
+				fat.Add( i == count - 1 ? EndOfChain : (uint)( first + i + 1 ) );
+			}
+			return first;
+		}
+
+		if( miniStream.Count > 0 ) {
+			this._root.Size = (uint)miniStream.Count;
+			this._root.Start = AllocateRegular( [ .. miniStream ] );
+		}
+
+		uint miniFatStart = EndOfChain;
+		uint miniFatSectorCount = 0;
+		if( miniFat.Count > 0 ) {
+			byte[] miniFatBytes = new byte[ miniFat.Count * 4 ];
+			for( int i = 0; i < miniFat.Count; i++ )
+				BinaryPrimitives.WriteUInt32LittleEndian( miniFatBytes.AsSpan( i * 4 ), miniFat[ i ] );
+			miniFatStart = AllocateRegular( miniFatBytes );
+			miniFatSectorCount = (uint)( ( miniFatBytes.Length + SectorSize - 1 ) / SectorSize );
+		}
+
+		foreach( Node large in largeStreams )
+			large.Start = AllocateRegular( large.Data! );
+
+		byte[] dirBytes = new byte[ ( ( flat.Count + 3 ) / 4 ) * SectorSize ];
+		for( int i = 0; i < flat.Count; i++ )
+			WriteDirEntry( dirBytes.AsSpan( i * 128, 128 ), flat[ i ] );
+		uint dirStart = AllocateRegular( dirBytes );
+
+		for( int f = 0; f < fatSectorCount; f++ ) {
+			byte[] fatSector = allSectors[ f ];
+			for( int i = 0; i < 128; i++ ) {
+				int idx = f * 128 + i;
+				BinaryPrimitives.WriteUInt32LittleEndian( fatSector.AsSpan( i * 4 ), idx < fat.Count ? fat[ idx ] : FreeSect );
+			}
+		}
+
+		byte[] output = new byte[ SectorSize + allSectors.Count * SectorSize ];
+		WriteHeader( output.AsSpan( 0, SectorSize ), (uint)fatSectorCount, dirStart, miniFatStart, miniFatSectorCount );
+		for( int i = 0; i < allSectors.Count; i++ )
+			allSectors[ i ].CopyTo( output, SectorSize + i * SectorSize );
+		return output;
+	}
+
+	private static uint AllocateChain( byte[] data, int unitSize, List<byte> backing, List<uint> chain )
+	{
+		uint first = (uint)( backing.Count / unitSize );
+		int count = ( data.Length + unitSize - 1 ) / unitSize;
+		for( int i = 0; i < count; i++ ) {
+			int offset = i * unitSize;
+			int take = Math.Min( unitSize, data.Length - offset );
+			for( int b = 0; b < take; b++ )
+				backing.Add( data[ offset + b ] );
+			for( int b = take; b < unitSize; b++ )
+				backing.Add( 0 );
+			chain.Add( i == count - 1 ? EndOfChain : (uint)( first + i + 1 ) );
+		}
+		return first;
+	}
+
+	private static void AssignTree( Node parent, List<Node> flat )
+	{
+		if( parent.Children.Count == 0 )
+			return;
+		List<Node> sorted = [ .. parent.Children.OrderBy( c => c.Name, StringComparer.Ordinal ) ];
+		foreach( Node child in sorted ) {
+			child.DirIndex = flat.Count;
+			flat.Add( child );
+		}
+		parent.Child = BuildBalancedBst( sorted, 0, sorted.Count - 1 );
+		foreach( Node child in sorted ) {
+			if( child.IsStorage )
+				AssignTree( child, flat );
+		}
+	}
+
+	private static uint BuildBalancedBst( List<Node> nodes, int lo, int hi )
+	{
+		if( lo > hi )
+			return NoStream;
+		int mid = lo + ( hi - lo ) / 2;
+		Node n = nodes[ mid ];
+		n.Left = BuildBalancedBst( nodes, lo, mid - 1 );
+		n.Right = BuildBalancedBst( nodes, mid + 1, hi );
+		return (uint)n.DirIndex;
+	}
+
+	private static void WriteHeader(
+		Span<byte> h, uint fatSectors, uint dirStart, uint miniFatStart, uint miniFatSectors )
+	{
+		OleSignature.CopyTo( h );
+		BinaryPrimitives.WriteUInt16LittleEndian( h[ 0x18.. ], 0x003E );
+		BinaryPrimitives.WriteUInt16LittleEndian( h[ 0x1A.. ], 0x0003 );
+		BinaryPrimitives.WriteUInt16LittleEndian( h[ 0x1C.. ], 0xFFFE );
+		BinaryPrimitives.WriteUInt16LittleEndian( h[ 0x1E.. ], 9 );
+		BinaryPrimitives.WriteUInt16LittleEndian( h[ 0x20.. ], 6 );
+		BinaryPrimitives.WriteUInt32LittleEndian( h[ 0x2C.. ], fatSectors );
+		BinaryPrimitives.WriteUInt32LittleEndian( h[ 0x30.. ], dirStart );
+		BinaryPrimitives.WriteUInt32LittleEndian( h[ 0x38.. ], MiniCutoff );
+		BinaryPrimitives.WriteUInt32LittleEndian( h[ 0x3C.. ], miniFatStart );
+		BinaryPrimitives.WriteUInt32LittleEndian( h[ 0x40.. ], miniFatSectors );
+		BinaryPrimitives.WriteUInt32LittleEndian( h[ 0x44.. ], EndOfChain );
+		BinaryPrimitives.WriteUInt32LittleEndian( h[ 0x48.. ], 0 );
+		for( int i = 0; i < 109; i++ )
+			BinaryPrimitives.WriteUInt32LittleEndian( h[ ( 0x4C + i * 4 ).. ], i < fatSectors ? (uint)i : FreeSect );
+	}
+
+	private static void WriteDirEntry( Span<byte> entry, Node node )
+	{
+		byte[] utf16 = Encoding.Unicode.GetBytes( node.Name + "\0" );
+		utf16.CopyTo( entry );
+		BinaryPrimitives.WriteUInt16LittleEndian( entry[ 0x40.. ], (ushort)utf16.Length );
+		entry[ 0x42 ] = node.Name == "Root Entry" ? (byte)5 : node.IsStorage ? (byte)1 : (byte)2;
+		entry[ 0x43 ] = 1; // black node
+		BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x44.. ], node.Left );
+		BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x48.. ], node.Right );
+		BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x4C.. ], node.Child );
+		BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x74.. ], node.Start );
+		BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x78.. ], node.Size );
+	}
+
+	/// <summary>Builds a valid MS-OLEPS user-defined property set stream (<c>\u0005DocumentSummaryInformation</c> / <c>Config-N-Properties</c>).</summary>
+	public static byte[] BuildOlePropertySet(
+		IEnumerable<(string Name, ushort VarType, object Value)> properties,
+		int codePage = 1252 )
+	{
+		List<(string Name, ushort VarType, object Value)> propList = [ .. properties ];
+		Encoding enc = codePage switch {
+			65001 => Encoding.UTF8,
+			1200 => Encoding.Unicode,
+			_ => Encoding.Latin1,
+		};
+
+		using MemoryStream dict = new();
+		WriteU32( dict, (uint)propList.Count );
+		for( int i = 0; i < propList.Count; i++ ) {
+			uint pid = (uint)( i + 2 );
+			byte[] nameBytes = enc.GetBytes( propList[ i ].Name + "\0" );
+			WriteU32( dict, pid );
+			WriteU32( dict, codePage == 1200 ? (uint)( nameBytes.Length / 2 ) : (uint)nameBytes.Length );
+			dict.Write( nameBytes );
+			if( codePage == 1200 ) {
+				while( ( dict.Length & 3 ) != 0 )
+					dict.WriteByte( 0 );
+			}
+		}
+
+		List<(uint Pid, byte[] Blob)> entries =
+		[
+			( 0u, dict.ToArray() ),
+			( 1u, BuildScalarBlob( OlePropertySet.VarType.I2, (short)codePage, codePage, enc ) ),
+		];
+		for( int i = 0; i < propList.Count; i++ ) {
+			(string _, ushort vt, object val) = propList[ i ];
+			entries.Add( ( (uint)( i + 2 ), BuildScalarBlob( vt, val, codePage, enc ) ) );
+		}
+
+		int dirTableBytes = entries.Count * 8;
+		int bodyOffset = 8 + dirTableBytes;
+		using MemoryStream section = new();
+		section.SetLength( bodyOffset );
+		section.Position = bodyOffset;
+
+		List<(uint Pid, uint RelOffset)> offsets = [];
+		foreach( (uint pid, byte[] blob) in entries ) {
+			offsets.Add( ( pid, (uint)section.Position ) );
+			section.Write( blob );
+			while( ( section.Position & 3 ) != 0 )
+				section.WriteByte( 0 );
+		}
+
+		section.Position = 0;
+		WriteU32( section, (uint)section.Length );
+		WriteU32( section, (uint)entries.Count );
+		foreach( (uint pid, uint relOffset) in offsets ) {
+			WriteU32( section, pid );
+			WriteU32( section, relOffset );
+		}
+
+		byte[] sectionBytes = section.ToArray();
+		byte[] stream = new byte[ 48 + sectionBytes.Length ];
+		BinaryPrimitives.WriteUInt16LittleEndian( stream.AsSpan( 0 ), 0xFFFE );
+		BinaryPrimitives.WriteUInt32LittleEndian( stream.AsSpan( 24 ), 1 );
+		UserDefinedFmtId.TryWriteBytes( stream.AsSpan( 28, 16 ) );
+		BinaryPrimitives.WriteUInt32LittleEndian( stream.AsSpan( 44 ), 48 );
+		sectionBytes.CopyTo( stream, 48 );
+		return stream;
+	}
+
+	/// <summary>Builds an OLE <c>Header2</c> payload holding UTF-16LE external reference paths.</summary>
+	public static byte[] BuildOleHeader2Refs( params string[] paths )
+	{
+		using MemoryStream ms = new();
+		WriteU32( ms, 1 );
+		foreach( string path in paths )
+			ms.Write( Encoding.Unicode.GetBytes( path + "\0" ) );
+		return ms.ToArray();
+	}
+
+	private static byte[] BuildScalarBlob( ushort vt, object value, int codePage, Encoding enc )
+	{
+		using MemoryStream ms = new();
+		WriteU16( ms, vt );
+		WriteU16( ms, 0 );
+		switch( vt ) {
+			case OlePropertySet.VarType.I1:
+				ms.WriteByte( unchecked((byte)Convert.ToSByte( value )) );
+				break;
+			case OlePropertySet.VarType.UI1:
+				ms.WriteByte( Convert.ToByte( value ) );
+				break;
+			case OlePropertySet.VarType.I2:
+				WriteU16( ms, unchecked((ushort)Convert.ToInt16( value )) );
+				break;
+			case OlePropertySet.VarType.UI2:
+				WriteU16( ms, Convert.ToUInt16( value ) );
+				break;
+			case OlePropertySet.VarType.I4:
+			case OlePropertySet.VarType.Int:
+				WriteU32( ms, unchecked((uint)Convert.ToInt32( value )) );
+				break;
+			case OlePropertySet.VarType.UI4:
+			case OlePropertySet.VarType.UInt:
+				WriteU32( ms, Convert.ToUInt32( value ) );
+				break;
+			case OlePropertySet.VarType.I8:
+				WriteU64( ms, unchecked((ulong)Convert.ToInt64( value )) );
+				break;
+			case OlePropertySet.VarType.UI8:
+				WriteU64( ms, Convert.ToUInt64( value ) );
+				break;
+			case OlePropertySet.VarType.R4: {
+				Span<byte> b = stackalloc byte[ 4 ];
+				BinaryPrimitives.WriteSingleLittleEndian( b, Convert.ToSingle( value ) );
+				ms.Write( b );
+				break;
+			}
+			case OlePropertySet.VarType.R8: {
+				Span<byte> b = stackalloc byte[ 8 ];
+				BinaryPrimitives.WriteDoubleLittleEndian( b, Convert.ToDouble( value ) );
+				ms.Write( b );
+				break;
+			}
+			case OlePropertySet.VarType.Cy:
+				WriteU64( ms, unchecked((ulong)decimal.ToInt64( decimal.Round( Convert.ToDecimal( value ) * 10_000m ) )) );
+				break;
+			case OlePropertySet.VarType.Bool:
+				WriteU16( ms, Convert.ToBoolean( value ) ? (ushort)0xFFFF : (ushort)0x0000 );
+				break;
+			case OlePropertySet.VarType.Date: {
+				Span<byte> b = stackalloc byte[ 8 ];
+				BinaryPrimitives.WriteDoubleLittleEndian( b, ( (DateTime)value ).ToOADate() );
+				ms.Write( b );
+				break;
+			}
+			case OlePropertySet.VarType.FileTime:
+				WriteU64( ms, unchecked((ulong)( (DateTime)value ).ToFileTimeUtc()) );
+				break;
+			case OlePropertySet.VarType.LpWStr: {
+				string text = (string)value + "\0";
+				WriteU32( ms, (uint)text.Length );
+				ms.Write( Encoding.Unicode.GetBytes( text ) );
+				break;
+			}
+			case OlePropertySet.VarType.LpStr:
+			case OlePropertySet.VarType.BStr: {
+				string text = (string)value + "\0";
+				byte[] bytes = enc.GetBytes( text );
+				WriteU32( ms, codePage == 1200 ? (uint)( bytes.Length / 2 ) : (uint)bytes.Length );
+				ms.Write( bytes );
+				break;
+			}
+			default:
+				throw new NotSupportedException( $"Unsupported synthetic VarType {vt}" );
+		}
+		return ms.ToArray();
+	}
+
+	private static void WriteU16( Stream s, ushort v )
+	{
+		Span<byte> b = stackalloc byte[ 2 ];
+		BinaryPrimitives.WriteUInt16LittleEndian( b, v );
+		s.Write( b );
+	}
+
+	private static void WriteU32( Stream s, uint v )
+	{
+		Span<byte> b = stackalloc byte[ 4 ];
+		BinaryPrimitives.WriteUInt32LittleEndian( b, v );
+		s.Write( b );
+	}
+
+	private static void WriteU64( Stream s, ulong v )
+	{
+		Span<byte> b = stackalloc byte[ 8 ];
+		BinaryPrimitives.WriteUInt64LittleEndian( b, v );
+		s.Write( b );
+	}
+}
+
+/// <summary>Edge-case and binary-format robustness tests for <see cref="SwFileReader"/>, <see cref="OlePropertySet"/>, and <see cref="SwStreamStore"/>.</summary>
+public sealed class SwFileReaderRobustnessTests : IDisposable
+{
+	private readonly TempDir _dir = new( "sw-robust" );
+	private readonly SwFileReader _reader = new();
+	public void Dispose() => this._dir.Dispose();
+
+	[Theory]
+	[InlineData( "part.SLDPRT", true, false )]
+	[InlineData( "part.sldprt", true, false )]
+	[InlineData( "assy.SLDASM", true, false )]
+	[InlineData( "drawing.SLDDRW", true, true )]
+	[InlineData( "notes.txt", false, false )]
+	[InlineData( "", false, false )]
+	[InlineData( null, false, false )]
+	public void SwDocumentTypes_IsSolidWorks_And_IsDrawing_MatchExpectedKind( string? path, bool expectedSolidWorks, bool expectedDrawing )
+	{
+		Assert.Equal( expectedSolidWorks, SwDocumentTypes.IsSolidWorks( path ) );
+		Assert.Equal( expectedDrawing, SwDocumentTypes.IsDrawing( path ) );
+	}
+
+	[Fact]
+	public void GetReferences_PreservesCaretInDirectoryName_WhileExcludingVirtualComponents()
+	{
+		byte[] bytes = Container(
+			Chunk(
+				"SwDocContentMgr/SwDocContentMgrInfo",
+				Encoding.Unicode.GetBytes(
+					@"C:\Vault\Rev^2\Top.SLDASM" + "\0" +
+					@"C:\Vault\Rev^2\Bracket.SLDPRT" + "\0" +
+					@"C:\Vault\Rev^2\VirtPart^Top.SLDPRT" + "\0" ) ) );
+		SwStreamStore store = SwStreamStore.FromBytes( bytes );
+
+		List<string> refs = SwFileReader.GetReferences( store, "Top.SLDASM" );
+		Assert.Equal( [ @"C:\Vault\Rev^2\Bracket.SLDPRT" ], refs );
+	}
+
+	[Fact]
+	public void GetReferences_FallbackAndStandaloneBehavior_ForSwDocContentMgrInfo()
+	{
+		// Empty/corrupt SwDocContentMgrInfo (no valid UTF-16 paths) falls back to Header2
+		byte[] fallbackBytes = Container(
+			Chunk( "SwDocContentMgr/SwDocContentMgrInfo", [ 0x00, 0x01, 0x02 ] ),
+			Chunk( "Header2", SyntheticOleBuilder.BuildOleHeader2Refs( @"C:\Vault\Fallback.SLDPRT" ) ) );
+		Assert.Equal(
+			[ @"C:\Vault\Fallback.SLDPRT" ],
+			SwFileReader.GetReferences( SwStreamStore.FromBytes( fallbackBytes ), "Top.SLDASM" ) );
+
+		// Valid standalone part (only self-path in SwDocContentMgrInfo) does NOT leak stale Header2 refs
+		byte[] standaloneBytes = Container(
+			Chunk( "SwDocContentMgr/SwDocContentMgrInfo", Encoding.Unicode.GetBytes( @"C:\Vault\Standalone.SLDPRT" + "\0" ) ),
+			Chunk( "Header2", SyntheticOleBuilder.BuildOleHeader2Refs( @"C:\Vault\Stale.SLDPRT" ) ) );
+		Assert.Empty( SwFileReader.GetReferences( SwStreamStore.FromBytes( standaloneBytes ), "Standalone.SLDPRT" ) );
+	}
+
+	[Fact]
+	public void Drawing_ReadsDependenciesAndFileProperties_AndSkipsConfigurationProperties()
+	{
+		string path = this._dir.WriteBytes( "sheet.SLDDRW", Container(
+			Chunk( "SwDocContentMgr/SwDocContentMgrInfo",
+				Encoding.Unicode.GetBytes( @"C:\Vault\sheet.SLDDRW" + "\0" + @"C:\Vault\model.SLDASM" + "\0" ) ),
+			Chunk( "docProps/custom.xml",
+				"<Properties><propertySection name=\"UserDefinedProperties\"><property name=\"DrawnBy\"><lpstr>JJ</lpstr></property></propertySection></Properties>" ),
+			Chunk( "docProps/Config-0-Properties.xml",
+				"<Properties><propertySection name=\"UserDefinedProperties\"><property name=\"ShouldSkip\"><lpstr>No</lpstr></property></propertySection></Properties>" ) ) );
+
+		Assert.Equal( [ [ "model.SLDASM", @"C:\Vault\model.SLDASM" ] ], this._reader.GetDependencies( path ) );
+		List<Tuple<string, string, string, object>> props = this._reader.GetProperties( path )!;
+		Tuple<string, string, string, object> single = Assert.Single( props );
+		Assert.Equal( ( "", "DrawnBy", "text", (object)"JJ" ), ( single.Item1, single.Item2, single.Item3, single.Item4 ) );
+	}
+
+	[Fact]
+	public void MalformedCustomXml_FallsBackToOleDocumentSummaryInformation()
+	{
+		byte[] bytes = new SyntheticOleBuilder()
+			.AddStream( "docProps/custom.xml", "<Properties><broken"u8.ToArray() )
+			.AddStream( "\u0005DocumentSummaryInformation", SyntheticOleBuilder.BuildOlePropertySet(
+			[
+				( "FallbackProp", OlePropertySet.VarType.LpStr, "FromOle" ),
+			] ) )
+			.Build();
+
+		List<SwFileReader.SwProperty> props = SwFileReader.ReadProperties( SwStreamStore.FromBytes( bytes ) );
+		SwFileReader.SwProperty p = Assert.Single( props );
+		Assert.Equal( ( "", "FallbackProp", "text", (object)"FromOle" ), ( p.Configuration, p.Name, p.Type, p.Value ) );
+	}
+
+	[Fact]
+	public void ModernXmlProperties_MapAllTypesIncludingNumericFileTimeAndFallbacks()
+	{
+		long ft = new DateTime( 2025, 06, 15, 12, 0, 0, DateTimeKind.Utc ).ToFileTimeUtc();
+		string xml = $"""
+			<Properties><propertySection name="UserDefinedProperties">
+			  <property name="TextA"><lpstr>Hello</lpstr></property>
+			  <property name="TextB"><lpwstr>World</lpwstr></property>
+			  <property name="TextC"><bstr>BStrVal</bstr></property>
+			  <property name="BoolYes"><bool>yes</bool></property>
+			  <property name="BoolNegOne"><bool>-1</bool></property>
+			  <property name="BoolFalse"><bool>no</bool></property>
+			  <property name="DateIso"><date>2025-01-02T03:04:05Z</date></property>
+			  <property name="FileTimeNumeric"><filetime>{ft}</filetime></property>
+			  <property name="BadFileTime"><filetime>not-a-date</filetime></property>
+			  <property name="IntVal"><i4>42</i4></property>
+			  <property name="DecVal"><decimal>12.5</decimal></property>
+			  <property name="BadNum"><r8>NaN</r8></property>
+			</propertySection></Properties>
+			""";
+		Dictionary<string, SwFileReader.SwProperty> props = SwFileReader.ReadProperties( SwStreamStore.FromBytes( Container(
+			Chunk( "docProps/custom.xml", xml ) ) ) ).ToDictionary( p => p.Name );
+
+		Assert.Equal( ( "text", (object)"Hello" ), ( props[ "TextA" ].Type, props[ "TextA" ].Value ) );
+		Assert.Equal( ( "text", (object)"World" ), ( props[ "TextB" ].Type, props[ "TextB" ].Value ) );
+		Assert.Equal( ( "text", (object)"BStrVal" ), ( props[ "TextC" ].Type, props[ "TextC" ].Value ) );
+		Assert.Equal( ( "yesno", (object)true ), ( props[ "BoolYes" ].Type, props[ "BoolYes" ].Value ) );
+		Assert.Equal( ( "yesno", (object)true ), ( props[ "BoolNegOne" ].Type, props[ "BoolNegOne" ].Value ) );
+		Assert.Equal( ( "yesno", (object)false ), ( props[ "BoolFalse" ].Type, props[ "BoolFalse" ].Value ) );
+		Assert.Equal( "date", props[ "DateIso" ].Type );
+		Assert.Equal( ( "date", (object)DateTime.FromFileTimeUtc( ft ) ), ( props[ "FileTimeNumeric" ].Type, props[ "FileTimeNumeric" ].Value ) );
+		Assert.Equal( ( "", (object)"not-a-date" ), ( props[ "BadFileTime" ].Type, props[ "BadFileTime" ].Value ) );
+		Assert.Equal( ( "number", (object)42m ), ( props[ "IntVal" ].Type, props[ "IntVal" ].Value ) );
+		Assert.Equal( ( "number", (object)12.5m ), ( props[ "DecVal" ].Type, props[ "DecVal" ].Value ) );
+		Assert.Equal( "", props[ "BadNum" ].Type );
+	}
+
+	[Fact]
+	public void OleProperties_DecodeExtendedVarTypes_AndUnicodeCodePage1200()
+	{
+		DateTime oaDate = new( 2024, 3, 4, 0, 0, 0, DateTimeKind.Utc );
+		DateTime ftDate = new( 2025, 7, 8, 9, 10, 0, DateTimeKind.Utc );
+		byte[] stream = SyntheticOleBuilder.BuildOlePropertySet(
+		[
+			( "SignedByte", OlePropertySet.VarType.I1, (sbyte)-7 ),
+			( "UnsignedByte", OlePropertySet.VarType.UI1, (byte)200 ),
+			( "ShortVal", OlePropertySet.VarType.I2, (short)-123 ),
+			( "UShortVal", OlePropertySet.VarType.UI2, (ushort)50000 ),
+			( "IntVal", OlePropertySet.VarType.I4, -99 ),
+			( "UIntVal", OlePropertySet.VarType.UI4, 3000000000u ),
+			( "LongVal", OlePropertySet.VarType.I8, -5000000000L ),
+			( "ULongVal", OlePropertySet.VarType.UI8, 9000000000UL ),
+			( "FloatVal", OlePropertySet.VarType.R4, 1.5f ),
+			( "DoubleVal", OlePropertySet.VarType.R8, 2.25 ),
+			( "CurrencyVal", OlePropertySet.VarType.Cy, 123.4567m ),
+			( "BoolVal", OlePropertySet.VarType.Bool, true ),
+			( "DateVal", OlePropertySet.VarType.Date, oaDate ),
+			( "FileTimeVal", OlePropertySet.VarType.FileTime, ftDate ),
+			( "BStrVal", OlePropertySet.VarType.BStr, "Unicode_Śruba" ),
+		], codePage: 1200 );
+
+		byte[] container = new SyntheticOleBuilder().AddStream( "\u0005DocumentSummaryInformation", stream ).Build();
+		Dictionary<string, SwFileReader.SwProperty> props = SwFileReader.ReadProperties( SwStreamStore.FromBytes( container ) ).ToDictionary( p => p.Name );
+
+		Assert.Equal( -7m, props[ "SignedByte" ].Value );
+		Assert.Equal( 200m, props[ "UnsignedByte" ].Value );
+		Assert.Equal( -123m, props[ "ShortVal" ].Value );
+		Assert.Equal( 50000m, props[ "UShortVal" ].Value );
+		Assert.Equal( -99m, props[ "IntVal" ].Value );
+		Assert.Equal( 3000000000m, props[ "UIntVal" ].Value );
+		Assert.Equal( -5000000000m, props[ "LongVal" ].Value );
+		Assert.Equal( 9000000000m, props[ "ULongVal" ].Value );
+		Assert.Equal( 1.5m, props[ "FloatVal" ].Value );
+		Assert.Equal( 2.25m, props[ "DoubleVal" ].Value );
+		Assert.Equal( 123.4567m, props[ "CurrencyVal" ].Value );
+		Assert.Equal( true, props[ "BoolVal" ].Value );
+		Assert.Equal( oaDate, props[ "DateVal" ].Value );
+		Assert.Equal( DateTimeKind.Utc, Assert.IsType<DateTime>( props[ "DateVal" ].Value ).Kind );
+		Assert.Equal( ftDate, props[ "FileTimeVal" ].Value );
+		Assert.Equal( DateTimeKind.Utc, Assert.IsType<DateTime>( props[ "FileTimeVal" ].Value ).Kind );
+		Assert.Equal( ( "text", (object)"Unicode_Śruba" ), ( props[ "BStrVal" ].Type, props[ "BStrVal" ].Value ) );
+	}
+
+	[Fact]
+	public void OlePropertySet_CodePage1252_DecodesWindowsAnsiCharacters()
+	{
+		// SyntheticOleBuilder writes CP1252 strings via Latin-1 bytes; 0x80='€', 0x97='—', 0x94='”' in Windows-1252.
+		byte[] stream = SyntheticOleBuilder.BuildOlePropertySet(
+		[
+			( "AnsiText", OlePropertySet.VarType.LpStr, "\u0080100\u0097\u0094" ),
+		], codePage: 1252 );
+
+		List<(string Name, ushort VarType, object? Value)> props = OlePropertySet.ReadUserDefined( stream );
+		(string Name, ushort VarType, object? Value) ansi = Assert.Single( props );
+		Assert.Equal( "AnsiText", ansi.Name );
+		Assert.Equal( "\u20AC100\u2014\u201D", ansi.Value );
+	}
+
+	[Fact]
+	public void OlePropertySet_InvalidOaDateAndFileTime_ReturnNullWithoutThrowing()
+	{
+		byte[] stream = BuildOlePropertySetWithInvalidDates();
+		Dictionary<string, object?> byName = OlePropertySet.ReadUserDefined( stream ).ToDictionary( p => p.Name, p => p.Value );
+		Assert.True( byName.ContainsKey( "BadOaDate" ) );
+		Assert.True( byName.ContainsKey( "BadFileTime" ) );
+		Assert.Null( byName[ "BadOaDate" ] );
+		Assert.Null( byName[ "BadFileTime" ] );
+	}
+
+	internal static byte[] BuildOlePropertySetWithInvalidDates()
+	{
+		DateTime sentinelOa = new( 2024, 3, 4, 5, 6, 7, DateTimeKind.Utc );
+		DateTime sentinelFt = new( 2025, 7, 8, 9, 10, 11, DateTimeKind.Utc );
+		byte[] stream = SyntheticOleBuilder.BuildOlePropertySet(
+		[
+			( "BadOaDate", OlePropertySet.VarType.Date, sentinelOa ),
+			( "BadFileTime", OlePropertySet.VarType.FileTime, sentinelFt ),
+		], codePage: 1252 );
+
+		byte[] oaNeedle = new byte[ 8 ];
+		BinaryPrimitives.WriteDoubleLittleEndian( oaNeedle, sentinelOa.ToOADate() );
+		int oaPos = stream.AsSpan().IndexOf( oaNeedle );
+		Assert.True( oaPos >= 0 );
+		BinaryPrimitives.WriteDoubleLittleEndian( stream.AsSpan( oaPos, 8 ), double.NaN );
+
+		byte[] ftNeedle = new byte[ 8 ];
+		BinaryPrimitives.WriteInt64LittleEndian( ftNeedle, sentinelFt.ToFileTimeUtc() );
+		int ftPos = stream.AsSpan().IndexOf( ftNeedle );
+		Assert.True( ftPos >= 0 );
+		BinaryPrimitives.WriteInt64LittleEndian( stream.AsSpan( ftPos, 8 ), -1L );
+
+		return stream;
+	}
+
+	[Fact]
+	public void SwStreamStore_FileBackedMode_StreamsModernAndOleContainersWithoutFullMemoryBuffer()
+	{
+		byte[] padding = new byte[ 80 * 1024 ];
+		new Random( 42 ).NextBytes( padding );
+		const string expectedXml = "<Properties><property name=\"PartNo\"><lpstr>BIG-ASM-01</lpstr></property></Properties>";
+		byte[] modernBytes = Container(
+			Chunk( "Body/LargePayload", padding ),
+			Chunk( "docProps/custom.xml", expectedXml ) );
+
+		string modernPath = this._dir.WriteBytes( "large-modern.SLDASM", modernBytes );
+		using( FileStream held = new( modernPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete ) ) {
+			SwStreamStore modernStore = SwStreamStore.Open( modernPath, inMemoryThresholdBytes: 1024 );
+			Assert.True( modernStore.IsFileBacked );
+			Assert.Equal( SwStreamStore.ContainerFormat.Modern, modernStore.Format );
+			Assert.Equal( expectedXml, modernStore.GetText( "docProps/custom.xml" ) );
+			Assert.Equal( padding, modernStore.Get( "Body/LargePayload" ) );
+		}
+
+		byte[] regularPayload = new byte[ 5000 ];
+		for( int i = 0; i < regularPayload.Length; i++ )
+			regularPayload[ i ] = (byte)( i & 0xFF );
+		byte[] miniPayload = Encoding.UTF8.GetBytes( "small-mini-stream-payload" );
+		byte[] zlbPayload = SyntheticOleBuilder.BuildOleHeader2Refs( @"C:\Vault\StreamedRef.SLDPRT" );
+		byte[] oleBytes = new SyntheticOleBuilder()
+			.AddStream( "Contents/LargeRegular", regularPayload )
+			.AddStream( "Contents/SmallMini", miniPayload )
+			.AddZlbStream( "Header2", zlbPayload )
+			.Build();
+
+		string olePath = this._dir.WriteBytes( "large-ole.SLDASM", oleBytes );
+		SwStreamStore oleStore = SwStreamStore.Open( olePath, inMemoryThresholdBytes: 1024 );
+		Assert.True( oleStore.IsFileBacked );
+		Assert.Equal( SwStreamStore.ContainerFormat.Ole, oleStore.Format );
+		Assert.Equal( regularPayload, oleStore.Get( "Contents/LargeRegular" ) );
+		Assert.Equal( miniPayload, oleStore.Get( "Contents/SmallMini" ) );
+		Assert.Equal( zlbPayload, oleStore.Get( "Header2" ) );
+	}
+
+	[Fact]
+	public void OleZlbStreams_RoundTripValidPayload_AndRejectOversizedBomb()
+	{
+		byte[] expected = SyntheticOleBuilder.BuildOleHeader2Refs( @"C:\Vault\ZlibRef.SLDPRT" );
+		byte[] zlbOle = new SyntheticOleBuilder().AddZlbStream( "Header2", expected ).Build();
+		Assert.Equal( expected, SwStreamStore.FromBytes( zlbOle ).Get( "Header2" ) );
+
+		// >128 MiB compressed payload of zeros (~130 MiB uncompressed) stays tiny compressed (~130 KB)
+		byte[] bombPayload = new byte[ 129 * 1024 * 1024 ];
+		byte[] bombOle = new SyntheticOleBuilder().AddZlbStream( "Header2", bombPayload ).Build();
+		Assert.Null( SwStreamStore.FromBytes( bombOle ).Get( "Header2" ) );
+	}
+
+	[Fact]
+	public void ConfigurationNames_ResolveCutlistActiveAndFallbackNames()
+	{
+		SwStreamStore cutlistStore = SwStreamStore.FromBytes( Container(
+			Chunk( "docProps/Config-0-Cutlist-Properties.xml",
+				"<CutList><Configuration Name=\"Weldment-A\" /></CutList>" ) ) );
+		Assert.Equal( "Weldment-A", SwFileReader.ConfigurationNames( cutlistStore, [ 0 ] )[ 0 ] );
+
+		SwStreamStore activeStore = SwStreamStore.FromBytes( Container(
+			Chunk( "docProps/ISolidWorksInformation.xml",
+				"<ISolidWorksInformation><property name=\"SW-Configuration Name\"><lpstr>ActiveCfg</lpstr></property></ISolidWorksInformation>" ) ) );
+		Assert.Equal( "ActiveCfg", SwFileReader.ConfigurationNames( activeStore, [ 0 ] )[ 0 ] );
+
+		SwStreamStore emptyStore = SwStreamStore.FromBytes( Container(
+			Chunk( "PreviewPNG", TestKit.MinimalPng ) ) );
+		Assert.Equal( "Config-2", SwFileReader.ConfigurationNames( emptyStore, [ 2 ] )[ 2 ] );
+	}
+}
+
+/// <summary>Verifies SolidWorks format parser fallback warnings are emitted via <see cref="HackLogger"/>.</summary>
+[Collection( SharedStateCollection.Name )]
+public sealed class SwFormatLoggingTests : IAsyncLifetime
+{
+	private readonly TempDir _logDir = new( "sw-format-log" );
+
+	public async Task InitializeAsync()
+	{
+		await HackLogger.FlushAsync();
+		HackLogger.Configure( this._logDir.Path, HackLogLevel.Warning, maxFileBytes: 64 * 1024, maxRetainedFiles: 2 );
+	}
+
+	public async Task DisposeAsync()
+	{
+		try {
+			await HackLogger.FlushAsync();
+		} catch {
+		}
+		HackLogger.ResetToDefaults();
+		this._logDir.Dispose();
+	}
+
+	private string ReadLogs()
+		=> string.Concat( Directory.GetFiles( this._logDir.Path, "hackpdm-*.log" ).Select( File.ReadAllText ) );
+
+	[Fact]
+	public async Task OlePropertySet_InvalidDates_LogWarningsToHackLogger()
+	{
+		byte[] stream = SwFileReaderRobustnessTests.BuildOlePropertySetWithInvalidDates();
+		_ = OlePropertySet.ReadUserDefined( stream );
+
+		await HackLogger.FlushAsync();
+		string logs = this.ReadLogs();
+		Assert.Contains( "[OlePropertySet]", logs );
+		Assert.Contains( "VT_DATE", logs );
+		Assert.Contains( "VT_FILETIME", logs );
+	}
+
+	[Fact]
+	public async Task ConfigHeaderReader_MalformedStream_LogsWarningToHackLogger()
+	{
+		byte[] badHeader = [ 0xFF, 0xFF, 0x01, 0x00, 0x02, 0x00, (byte)'A', (byte)'B', 0x01, 0x00, 0x00, 0x00 ];
+		SwStreamStore store = StoreFrom(
+			Chunk( "_MO_VERSION_12500/Header", [ 0 ] ),
+			Chunk( "Contents/CMgrHdr2", badHeader ) );
+
+		Assert.Empty( ConfigHeaderReader.ReadNames( store ) );
+
+		await HackLogger.FlushAsync();
+		string logs = this.ReadLogs();
+		Assert.Contains( "[ConfigHeaderReader]", logs );
+	}
+}

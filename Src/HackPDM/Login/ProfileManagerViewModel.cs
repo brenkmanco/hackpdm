@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Credentials;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
@@ -27,6 +28,9 @@ namespace HackPDM.Login;
 public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBase
 {
 	private const string ProfileExtension = ".json";
+	private const string KeyringDegradedTitle = "Session-only credentials (system keyring unavailable)";
+	private const string DefaultKeyringDegradedWarning =
+		"The operating system keyring is unavailable or locked. Your Odoo password is kept in memory for this session only and will not be saved to disk.";
 
 	private static readonly string[] SharedCategoryFilterOptions =
 	[
@@ -104,6 +108,10 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ), nameof( CancelOperationCommand ) )]
 	public partial bool IsTestingConnection { get; set; }
 
+	[ObservableProperty] public partial bool IsKeyringDegraded { get; set; }
+	[ObservableProperty] public partial string KeyringWarningTitle { get; set; } = string.Empty;
+	[ObservableProperty] public partial string KeyringWarningMessage { get; set; } = string.Empty;
+
 	[ObservableProperty] public partial string LoginStatusText { get; set; } = string.Empty;
 	[ObservableProperty] public partial string ConnectionTargetText { get; set; } = string.Empty;
 	[ObservableProperty] public partial int SelectedCategoryFilterIndex { get; set; }
@@ -139,9 +147,10 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	protected override void OnAttached()
 	{
-		_session.MessageLogged += OnSessionMessageLogged;
-		_session.MessagesCleared += OnSessionMessagesCleared;
-		SyncFromSession();
+		this._session.MessageLogged += this.OnSessionMessageLogged;
+		this._session.MessagesCleared += this.OnSessionMessagesCleared;
+		this.SyncFromSession();
+		this.RefreshKeyringWarning();
 	}
 
 	protected override void OnDetached()
@@ -158,6 +167,23 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		LoginCommand.NotifyCanExecuteChanged();
 		LogoutCommand.NotifyCanExecuteChanged();
 		LoadProfileCommand.NotifyCanExecuteChanged();
+	}
+
+	public void RefreshKeyringWarning()
+	{
+		if( !CrossPlatformCredentialManager.IsDegraded ) {
+			this.IsKeyringDegraded = false;
+			this.KeyringWarningTitle = string.Empty;
+			this.KeyringWarningMessage = string.Empty;
+			return;
+		}
+
+		string? detail = CrossPlatformCredentialManager.DegradedWarning;
+		this.IsKeyringDegraded = true;
+		this.KeyringWarningTitle = KeyringDegradedTitle;
+		this.KeyringWarningMessage = string.IsNullOrWhiteSpace( detail )
+			? DefaultKeyringDegradedWarning
+			: detail.Trim();
 	}
 
 	public void RefreshConnectionSummary() => _ = RefreshConnectionSummaryAsync();
@@ -377,6 +403,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		if( !applied )
 			return;
 
+		this.RefreshKeyringWarning();
 		string targetSummary = await Task.Run( FormatConnectionTarget, token );
 		LogBanner( StatusMessage.INFO, ProfileStatusCategory.Configuration, $"Loaded profile '{fileName}' ({targetSummary})." );
 		if( string.IsNullOrEmpty( profile.Password ) )
@@ -472,12 +499,16 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		_search.LoadLookups();
 
 		bool savedCredentials = await Task.Run( () => odoo.SaveCredentials(), token );
-		LogSession(
-			savedCredentials ? StatusMessage.INFO : StatusMessage.WARNING,
+		this.RefreshKeyringWarning();
+		bool storedPersistently = savedCredentials && !this.IsKeyringDegraded;
+		this.LogSession(
+			storedPersistently ? StatusMessage.INFO : StatusMessage.WARNING,
 			ProfileStatusCategory.Settings,
-			savedCredentials
+			storedPersistently
 				? $"Credentials saved to keyring ({odoo.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials})."
-				: "Credentials were not stored in the system keyring." );
+				: this.IsKeyringDegraded && this.KeyringWarningMessage.Length > 0
+					? this.KeyringWarningMessage
+					: "Credentials could not be stored in the system keyring; password is kept in memory for this session only." );
 		LogBanner( StatusMessage.SUCCESS, ProfileStatusCategory.Login,
 			$"Signed in as '{odoo.OdooUser}' (uid {odoo.OdooId}) on '{odoo.OdooDb}'." );
 		LoginStatusText = "Opening File Manager…";
@@ -633,7 +664,8 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 			if( token.IsCancellationRequested )
 				return;
 
-			ConnectionTargetText = target;
+			this.ConnectionTargetText = target;
+			this.RefreshKeyringWarning();
 			string fingerprint = string.Join( '|', findings.Select( static f => $"{(int)f.Status}:{f.Category}:{f.Message}" ) );
 			if( forceLog || !string.Equals( _session.LastReadinessFingerprint, fingerprint, StringComparison.Ordinal ) )
 			{
@@ -703,6 +735,13 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		{
 			var (secStatus, secMsg) = EvaluateEndpointSecurity( url, useHttps, forTest: false );
 			findings.Add( (secStatus, ProfileStatusCategory.Connection, secMsg) );
+		}
+		if( CrossPlatformCredentialManager.IsDegraded ) {
+			string? detail = CrossPlatformCredentialManager.DegradedWarning;
+			string keyringMessage = string.IsNullOrWhiteSpace( detail )
+				? DefaultKeyringDegradedWarning
+				: detail.Trim();
+			findings.Add( (StatusMessage.WARNING, ProfileStatusCategory.Settings, keyringMessage) );
 		}
 		if( _inspectSettings() is { } settingsItems )
 			findings.AddRange( settingsItems );

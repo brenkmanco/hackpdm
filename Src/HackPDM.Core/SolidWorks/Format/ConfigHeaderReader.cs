@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 
+using HackPDM.Core.Configuration;
+
 namespace HackPDM.Core.SolidWorks.Format;
 
 /// <summary>
@@ -30,14 +32,13 @@ public static class ConfigHeaderReader
 		byte[]? stream = store.Get( "Contents/CMgrHdr2" ) ?? store.Get( "Contents/CMgrHdr" );
 		if( stream is null || DocumentVersion( store ) is not int version )
 			return names;
-		try
-		{
+		try {
 			Reader reader = new( stream );
 			Parse( ref reader, version, names );
-		}
-		catch( Exception e ) when( e is ArgumentOutOfRangeException or InvalidDataException )
-		{
+		} catch( Exception e ) when( e is ArgumentOutOfRangeException or InvalidDataException ) {
 			// keep what was read before the stream stopped making sense
+			HackLogger.Warn( nameof( ConfigHeaderReader ),
+				$"Stopped reading configuration header (doc version {version}) after {names.Count} entries: {e.Message}" );
 		}
 		return names;
 	}

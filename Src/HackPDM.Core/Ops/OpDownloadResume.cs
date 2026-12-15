@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.Channels;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
@@ -143,11 +144,19 @@ internal sealed class DownloadCheckpointTracker
 	private readonly Lock _writeLock = new();
 	private readonly DownloadResumeState _state;
 	private readonly HashSet<int> _remainingVersionIds = [];
+	private readonly Channel<byte> _flushChannel = Channel.CreateBounded<byte>(
+		new BoundedChannelOptions( 1 )
+		{
+			SingleReader = true,
+			SingleWriter = false,
+			FullMode = BoundedChannelFullMode.DropWrite,
+		} );
+	private Task? _flushWorkerTask;
 	private int _dirtyItems;
 	private long _lastFlushTick = Environment.TickCount64;
 	private long _latestStateSeq;
-	private int _asyncFlushScheduled;
 	private bool _cleared;
+	private bool _completed;
 
 	public DownloadCheckpointTracker(
 		OpDownloadResume store, string accountKey, string vaultPath, string operationKind, string label,
@@ -195,24 +204,58 @@ internal sealed class DownloadCheckpointTracker
 		if( versionId <= 0 )
 			return;
 		bool shouldFlush;
-		lock( _gate )
-		{
-			if( _cleared )
+		Task? workerToStart = null;
+		lock( this._gate ) {
+			if( this._cleared || this._completed )
 				return;
-			if( _remainingVersionIds.Remove( versionId ) )
-				_state.CompletedCount++;
+			if( this._remainingVersionIds.Remove( versionId ) )
+				this._state.CompletedCount++;
 			if( downloadedBytes > 0 )
-				_state.DownloadedBytes += downloadedBytes;
+				this._state.DownloadedBytes += downloadedBytes;
 			long now = Environment.TickCount64;
-			shouldFlush = ++_dirtyItems >= FlushItemThreshold || now - _lastFlushTick >= FlushIntervalMs;
-			if( shouldFlush )
-			{
-				_dirtyItems = 0;
-				_lastFlushTick = now;
+			shouldFlush = ++this._dirtyItems >= FlushItemThreshold || now - this._lastFlushTick >= FlushIntervalMs;
+			if( shouldFlush ) {
+				this._dirtyItems = 0;
+				this._lastFlushTick = now;
+				if( this._flushWorkerTask is null )
+					workerToStart = this._flushWorkerTask = this.RunFlushLoopAsync();
 			}
 		}
-		if( shouldFlush && Interlocked.CompareExchange( ref _asyncFlushScheduled, 1, 0 ) == 0 )
-			_ = Task.Run( () => CaptureAndWrite( fromAsync: true ) );
+		_ = workerToStart;
+		if( shouldFlush )
+			this._flushChannel.Writer.TryWrite( 0 );
+	}
+
+	public void Complete()
+	{
+		lock( this._gate ) {
+			if( this._completed )
+				return;
+			this._completed = true;
+		}
+		this._flushChannel.Writer.TryComplete();
+	}
+
+	public async Task CompleteAsync()
+	{
+		Task? worker;
+		lock( this._gate ) {
+			this._completed = true;
+			worker = this._flushWorkerTask;
+		}
+		this._flushChannel.Writer.TryComplete();
+		if( worker is not null )
+			await worker.ConfigureAwait( false );
+	}
+
+	private async Task RunFlushLoopAsync()
+	{
+		try {
+			await foreach( byte _ in this._flushChannel.Reader.ReadAllAsync().ConfigureAwait( false ) )
+				this.CaptureAndWrite( fromAsync: true );
+		} catch( Exception ex ) {
+			HackLogger.Warn( nameof( OpDownloadResume ), $"Background checkpoint persistence loop faulted: {ex.Message}", ex );
+		}
 	}
 
 	public void SaveFailedOnly( IEnumerable<int> failedVersionIds )
@@ -273,37 +316,26 @@ internal sealed class DownloadCheckpointTracker
 	{
 		DownloadResumeState? snapshot;
 		long seq;
-		try
-		{
-			lock( _gate )
-			{
-				if( fromAsync )
-					Volatile.Write( ref _asyncFlushScheduled, 0 );
-				else
-				{
-					_dirtyItems = 0;
-					_lastFlushTick = Environment.TickCount64;
+		try {
+			lock( this._gate ) {
+				if( !fromAsync ) {
+					this._dirtyItems = 0;
+					this._lastFlushTick = Environment.TickCount64;
 				}
-				if( !HasWorkLocked() )
+				if( !this.HasWorkLocked() )
 					return;
-				snapshot = _state.Snapshot( [ .. _remainingVersionIds ] );
-				seq = ++_latestStateSeq;
+				snapshot = this._state.Snapshot( [ .. this._remainingVersionIds ] );
+				seq = ++this._latestStateSeq;
 			}
 
-			lock( _writeLock )
-			{
-				lock( _gate )
-				{
-					if( _cleared || seq < _latestStateSeq )
+			lock( this._writeLock ) {
+				lock( this._gate ) {
+					if( this._cleared || seq < this._latestStateSeq )
 						return;
 				}
-				_store.Save( snapshot );
+				this._store.Save( snapshot );
 			}
-		}
-		catch( Exception ex )
-		{
-			if( fromAsync )
-				Volatile.Write( ref _asyncFlushScheduled, 0 );
+		} catch( Exception ex ) {
 			HackLogger.Warn( nameof( OpDownloadResume ), $"Could not persist download checkpoint: {ex.Message}", ex );
 		}
 	}

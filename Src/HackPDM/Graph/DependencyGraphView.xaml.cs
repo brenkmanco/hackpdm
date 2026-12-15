@@ -41,6 +41,7 @@ public sealed partial class DependencyGraphView : Page
 		new( AppComposition.EntryDetails, new PreviewImageLoader(), AppComposition.FileManagerState );
 
 	private readonly CancellationTokenSource _leaveCts = new();
+	private readonly Dictionary<TreeViewNode, Task> _expandingFolders = [];
 	private bool _quietSelection;
 	private bool _themeSubscribed;
 	private bool _left;
@@ -69,8 +70,9 @@ public sealed partial class DependencyGraphView : Page
 		ViewModel.ZoomRequested += factor => Graph.ZoomBy( factor );
 		ViewModel.FitRequested += () => Graph.Fit();
 
-		FolderTree.SelectionChanged += OnFolderSelectionChanged;
-		FolderBreadcrumb.ItemClicked += FolderBreadcrumb_ItemClicked;
+		this.FolderTree.SelectionChanged += this.OnFolderSelectionChanged;
+		this.GraphFoldersCard.NodeExpansionChanged += this.OnFolderNodeExpansionChanged;
+		this.FolderBreadcrumb.ItemClicked += this.FolderBreadcrumb_ItemClicked;
 		EntryList.SelectionChanged += ( _, _ ) => OnEntrySelectionChanged();
 		SelectAll.Checked += ( _, _ ) => SetAllSelected( true );
 		SelectAll.Unchecked += ( _, _ ) => SetAllSelected( false );
@@ -155,9 +157,11 @@ public sealed partial class DependencyGraphView : Page
 		if( _left )
 			return;
 		_left = true;
-		Loaded -= OnLoaded;
-		Unloaded -= OnUnloaded;
-		SetThemeSubscription( false );
+		this.Loaded -= this.OnLoaded;
+		this.Unloaded -= this.OnUnloaded;
+		this.GraphFoldersCard.NodeExpansionChanged -= this.OnFolderNodeExpansionChanged;
+		this._expandingFolders.Clear();
+		this.SetThemeSubscription( false );
 		Graph.CancelPendingRenders();
 		ViewModel.SaveNavigationState( _selectedFolderNode?.LinkedData.FullPath );
 		ViewModel.GraphArranged -= OnGraphArranged;
@@ -247,11 +251,26 @@ public sealed partial class DependencyGraphView : Page
 			return;
 		}
 
-		string? path = ViewModel.SavedFolderPath ?? AppComposition.FileManagerState.SelectedPath;
-		TreeViewNode target = ( path is null ? null : FolderTree.FindTreeNode( path )?.Node ) ?? first;
-		SyncFolderSelection( target );
-		FolderTree.SelectedNode = target;
-		target.LinkedData.EnsureVisible( FolderTree );
+		string? path = this.ViewModel.SavedFolderPath ?? AppComposition.FileManagerState.SelectedPath;
+		TreeViewNode? target = path is null ? null : this.FolderTree.FindTreeNode( path )?.Node;
+		if( target is null && !string.IsNullOrEmpty( path ) ) {
+			string[] segments = PwaPaths.Segments( path );
+			if( segments.Length > 0 ) {
+				await this.ViewModel.EnsureDirectoryPathLoadedAsync( segments, token );
+				if( !await this.YieldIfTreeReadyAsync( token ) ) {
+					return;
+				}
+				target = await this.MaterializePathInTreeAsync( this.FolderTree.RootNodes[ 0 ], segments, token );
+				if( this.IsAborted( token ) ) {
+					return;
+				}
+			}
+		}
+		target ??= first;
+		this.SyncFolderSelection( target );
+		this.FolderTree.SelectedNode = target;
+		target.LinkedData.EnsureVisible( this.FolderTree );
+		this.GraphFoldersCard.RefreshBranchGuides();
 
 		if( !await YieldIfActiveAsync( token ) || !ReferenceEquals( _selectedFolderNode, target ) )
 			return;
@@ -486,6 +505,111 @@ public sealed partial class DependencyGraphView : Page
 	}
 
 	// ------------------------------------------------------------------ folder & pane event handlers
+
+	private void OnFolderNodeExpansionChanged( TreeViewNode? node, bool expanded )
+	{
+		if( node is null || !expanded || this._left ) {
+			return;
+		}
+		if( node.Children.Count == 0 && node.HasUnrealizedChildren ) {
+			_ = this.EnsureFolderLayerMaterializedAsync( node );
+		}
+	}
+
+	private Task EnsureFolderLayerMaterializedAsync( TreeViewNode node )
+	{
+		if( this._left || string.IsNullOrEmpty( node.LinkedData.FullPath ) ) {
+			return Task.CompletedTask;
+		}
+		if( this._expandingFolders.TryGetValue( node, out Task? inFlight ) ) {
+			return inFlight;
+		}
+		Task task = this.ExpandFolderLayerCoreAsync( node );
+		if( !task.IsCompleted ) {
+			this._expandingFolders[ node ] = task;
+		}
+		return task;
+	}
+
+	private async Task ExpandFolderLayerCoreAsync( TreeViewNode node )
+	{
+		TreeData nodeData = node.LinkedData;
+		string? fullPath = nodeData.FullPath;
+		if( string.IsNullOrEmpty( fullPath ) ) {
+			return;
+		}
+
+		CancellationToken token = this._leaveCts.Token;
+		try {
+			DirectoryNode? updatedParent = await this.ViewModel.LoadDirectoryLayerAsync( fullPath, token );
+			if( this.IsAborted( token ) || updatedParent is null ) {
+				return;
+			}
+			IReadOnlyList<TreePlanNode> childPlans = this.ViewModel.ReadTreeLocked( _ =>
+				TreeRules.BuildChildrenPlan(
+					updatedParent,
+					fullPath,
+					Math.Max( 0, node.Depth ),
+					nodeData.IsLastSibling,
+					nodeData.AncestorContinuations,
+					expandedPaths: null,
+					token ) );
+			if( this.IsAborted( token ) ) {
+				return;
+			}
+			await DirectoryTreeBuilder.PopulateChildrenLayerAsync( this.FolderTree, node, childPlans, sliceBudgetMs: 4, token );
+			if( !this.IsAborted( token ) ) {
+				this.GraphFoldersCard.RefreshBranchGuides();
+			}
+		} catch( OperationCanceledException ) {
+		} catch( ObjectDisposedException ) {
+		} catch( Exception ex ) {
+			HackLogger.Warn( LogCategory, $"Expanding folder '{fullPath}' failed: {ex.Message}", ex );
+		} finally {
+			this._expandingFolders.Remove( node );
+		}
+	}
+
+	private async Task<TreeViewNode?> MaterializePathInTreeAsync(
+		TreeViewNode rootNode,
+		IReadOnlyList<string> segments,
+		CancellationToken token )
+	{
+		TreeViewNode current = rootNode;
+		for( int i = 0; i < segments.Count; i++ ) {
+			if( this.IsAborted( token ) ) {
+				return null;
+			}
+			string part = segments[ i ];
+			TreeViewNode? next = FindChildByName( current, part );
+			if( next is null ) {
+				await this.EnsureFolderLayerMaterializedAsync( current );
+				if( this.IsAborted( token ) ) {
+					return null;
+				}
+				next = FindChildByName( current, part );
+			}
+			if( next is null ) {
+				return current;
+			}
+			if( !current.IsExpanded ) {
+				current.LinkedData.IsExpanded = true;
+			}
+			current = next;
+		}
+		return current;
+	}
+
+	private static TreeViewNode? FindChildByName( TreeViewNode parent, string name )
+	{
+		for( int i = 0; i < parent.Children.Count; i++ ) {
+			TreeViewNode candidate = parent.Children[ i ];
+			if( string.Equals( candidate.LinkedData.Name, name, StringComparison.OrdinalIgnoreCase ) ) {
+				return candidate;
+			}
+		}
+		return null;
+	}
 
 	private void OnFolderSelectionChanged( TreeView sender, TreeViewSelectionChangedEventArgs args )
 	{

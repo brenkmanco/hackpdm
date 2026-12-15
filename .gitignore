@@ -397,21 +397,12 @@ FodyWeavers.xsd
 # JetBrains Rider
 *.sln.iml
 
-# For Odoo
-*.py[co]
-__pycache__/
-*.egg-info
-*~
-*#
-/Odoo/odoo-app/*
-/Odoo/odoo-venv/*
-Odoo/addons/hackpdm/models/.__init__.py.swp
-Odoo/addons/queue_job
+# Optional local wyrmpdm-odoo checkout
+/deps/odoo/
 
 /.tmp.driveupload
 /Src/.tmp.driveupload
 *.cd
-/Odoo/odoo-app
 
 *.tmp.driveupload
 
@@ -420,11 +411,5 @@ Odoo/addons/queue_job
 /desktop.ini
 
 LATER_USE_READ.md
-/Odoo/.venv
-/Odoo/config/odoo.conf
-/Odoo/deploy/.env
 
 /support_files/KitBot FRC 2026_SW2026
-
-# Smoke-test report written to the working directory by a local run (CI writes it under TestResults/)
-/smoke-report.json

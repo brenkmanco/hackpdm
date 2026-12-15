@@ -35,7 +35,8 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	/// <summary>Reads file-level and per-configuration custom properties straight from the file.</summary>
 	public List<Tuple<string, string, string, object>>? GetProperties( string fileName )
 		=> OpenStore( fileName, noInterrupt: false ) is { } store
-			? [ .. ReadProperties( store ).Select( static p => Tuple.Create( p.Configuration, p.Name, p.Type, p.Value ) ) ]
+			? [ .. ReadProperties( store, includeConfigurations: !SwDocumentTypes.IsDrawing( fileName ) )
+				.Select( static p => Tuple.Create( p.Configuration, p.Name, p.Type, p.Value ) ) ]
 			: null;
 
 	/// <summary>Reads the preview image saved in a SolidWorks file.</summary>
@@ -54,24 +55,22 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		bool IsSelf( string path ) => ownFileName is not null && SwReferenceResolver.FileName( path ).Equals( ownFileName, StringComparison.OrdinalIgnoreCase );
 		void TryAddRef( string path )
 		{
-			if( !path.Contains( '^' ) && !IsSelf( path ) && seen.Add( path ) ) // "Part1^Assem1.sldprt" is a virtual component
+			if( !SwReferenceResolver.FileName( path ).Contains( '^' ) && !IsSelf( path ) && seen.Add( path ) ) // "Part1^Assem1.sldprt" is a virtual component
 				paths.Add( path );
 		}
 
-		if( store.Get( "SwDocContentMgr/SwDocContentMgrInfo" ) is { } contentMgr )
-		{
+		if( store.Get( "SwDocContentMgr/SwDocContentMgrInfo" ) is { } contentMgr ) {
 			bool first = true;
-			foreach( string path in Utf16Paths( contentMgr, allowNullDelimitedUnicode: true ) )
-			{
-				if( first )
-				{
+			foreach( string path in Utf16Paths( contentMgr, allowNullDelimitedUnicode: true ) ) {
+				if( first ) {
 					first = false;
 					seen.Add( path );
 					continue;
 				}
 				TryAddRef( path );
 			}
-			return paths;
+			if( !first )
+				return paths;
 		}
 
 		// Only decompress & parse COMPINSTANCETREE when SwDocContentMgrInfo is absent (pre-2015 or fallback)
@@ -96,15 +95,18 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	}
 
 	/// <summary>Reads file-level custom properties followed by each configuration's in index order.</summary>
-	public static List<SwProperty> ReadProperties( SwStreamStore store )
+	public static List<SwProperty> ReadProperties( SwStreamStore store, bool includeConfigurations = true )
 	{
 		List<SwProperty> result = [];
 
-		// file level: 2015+ XML, else the OLE user-defined property set
-		if( store.GetText( "docProps/custom.xml" ) is { } customXml )
-			result.AddRange( MapXmlProperties( customXml, "" ) );
+		// file level: 2015+ XML when valid, else the OLE user-defined property set
+		if( ParseXml( store.GetText( "docProps/custom.xml" ) ) is { } customDoc )
+			result.AddRange( MapXmlProperties( customDoc, "" ) );
 		else if( store.Get( "\u0005DocumentSummaryInformation" ) is { } summary )
 			result.AddRange( MapOleProperties( summary, "" ) );
+
+		if( !includeConfigurations )
+			return result;
 
 		// configurations: "docProps/Config-N-Properties.xml" (2015+) or "Config-N-Properties" (OLE)
 		SortedDictionary<int, (string Name, bool Xml)> configStreams = [];
@@ -159,15 +161,12 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	{
 		if( !SwDocumentTypes.IsSolidWorks( fileName ) )
 			return null;
-		try
-		{
+		try {
 			SwStreamStore store = SwStreamStore.Open( fileName );
 			if( store.Format == SwStreamStore.ContainerFormat.Unknown )
 				throw new InvalidDataException( $"not a recognised SolidWorks file format: {fileName}" );
 			return store;
-		}
-		catch( Exception e ) when( noInterrupt && e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentOutOfRangeException )
-		{
+		} catch( Exception e ) when( noInterrupt && e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException ) {
 			return null;
 		}
 	}
@@ -216,15 +215,14 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	// Pure mapping helpers
 
 	private static IEnumerable<SwProperty> MapXmlProperties( string xml, string configuration )
-	{
-		if( ParseXml( xml ) is not { } doc )
-			yield break;
+		=> ParseXml( xml ) is { } doc ? MapXmlProperties( doc, configuration ) : [];
 
+	private static IEnumerable<SwProperty> MapXmlProperties( XDocument doc, string configuration )
+	{
 		XElement? section = doc.Descendants().FirstOrDefault( static e => e.Name.LocalName == "propertySection" && (string?)e.Attribute( "name" ) == "UserDefinedProperties" );
 		if( section is null )
 			yield break;
-		foreach( XElement property in section.Elements().Where( static e => e.Name.LocalName == "property" ) )
-		{
+		foreach( XElement property in section.Elements().Where( static e => e.Name.LocalName == "property" ) ) {
 			string name = (string?)property.Attribute( "name" ) ?? "";
 			if( name.Length == 0 )
 				continue;
@@ -240,18 +238,20 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 	private static IEnumerable<SwProperty> MapOleProperties( byte[] stream, string configuration )
 	{
-		foreach( (string name, ushort varType, object? value) in OlePropertySet.ReadUserDefined( stream ) )
-		{
+		foreach( (string name, ushort varType, object? value) in OlePropertySet.ReadUserDefined( stream ) ) {
 			if( name.Length == 0 || value is null )
 				continue;
-			(string type, object converted) = varType switch
-			{
-				OlePropertySet.VarType.LpStr or OlePropertySet.VarType.LpWStr => ( "text", value ),
+			(string type, object converted) = varType switch {
+				OlePropertySet.VarType.LpStr or OlePropertySet.VarType.LpWStr or OlePropertySet.VarType.BStr => ( "text", value ),
 				OlePropertySet.VarType.Bool => ( "yesno", value ),
 				OlePropertySet.VarType.Date or OlePropertySet.VarType.FileTime => ( "date", value ),
-				OlePropertySet.VarType.I2 or OlePropertySet.VarType.I4 or OlePropertySet.VarType.Int
-					or OlePropertySet.VarType.UI4 or OlePropertySet.VarType.UInt or OlePropertySet.VarType.I8
+				OlePropertySet.VarType.I1 or OlePropertySet.VarType.UI1
+					or OlePropertySet.VarType.I2 or OlePropertySet.VarType.UI2
+					or OlePropertySet.VarType.I4 or OlePropertySet.VarType.Int
+					or OlePropertySet.VarType.UI4 or OlePropertySet.VarType.UInt
+					or OlePropertySet.VarType.I8 or OlePropertySet.VarType.UI8
 					or OlePropertySet.VarType.R4 or OlePropertySet.VarType.R8
+					or OlePropertySet.VarType.Cy
 					=> TryToDecimal( value, out decimal num ) ? ( "number", (object)num ) : ( "", value ),
 				_ => ( "", value ),
 			};
@@ -259,19 +259,34 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		}
 	}
 
-	private static (string Type, object Value) MapXmlValue( string vt, string text ) => vt switch
-	{
+	private static (string Type, object Value) MapXmlValue( string vt, string text ) => vt switch {
 		"lpstr" or "lpwstr" or "bstr" => ( "text", text ),
 		"bool" => ( "yesno", text.Trim().ToLowerInvariant() is "yes" or "true" or "1" or "-1" ),
 		"filetime" or "date" => DateTime.TryParse( text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime date )
 			? ( "date", date )
-			: ( "", text ),
+			: string.Equals( vt, "filetime", StringComparison.Ordinal )
+				&& TryFromFileTimeUtc( text, out DateTime ftDate )
+				? ( "date", ftDate )
+				: ( "", text ),
 		"i1" or "i2" or "i4" or "i8" or "ui1" or "ui2" or "ui4" or "ui8" or "int" or "uint" or "r4" or "r8" or "decimal" or "cy"
 			=> decimal.TryParse( text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal number )
 				? ( "number", number )
 				: ( "", text ),
 		_ => ( "", text ),
 	};
+
+	private static bool TryFromFileTimeUtc( string text, out DateTime date )
+	{
+		if( long.TryParse( text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ft ) && ft >= 0 ) {
+			try {
+				date = DateTime.FromFileTimeUtc( ft );
+				return true;
+			} catch( ArgumentOutOfRangeException ) {
+			}
+		}
+		date = default;
+		return false;
+	}
 
 	private static bool TryToDecimal( object value, out decimal result )
 	{

@@ -18,6 +18,7 @@ public static class PwaPaths
 		OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
 	internal static readonly char[] AnySeparator = [ '\\', '/' ];
+	private static readonly string[] DirectorySeparatorOnly = [ DirectorySeparator ];
 	private static readonly string[] MixedSeparators = [ DirectorySeparator, "\\", "/" ];
 	private static readonly char[] OsSeparators = Path.DirectorySeparatorChar == Path.AltDirectorySeparatorChar
 		? [ Path.DirectorySeparatorChar ]
@@ -32,7 +33,7 @@ public static class PwaPaths
 	{
 		if( string.IsNullOrEmpty( serverPath ) )
 			return [];
-		string[] segments = serverPath.Split( MixedSeparators, StringSplitOptions.RemoveEmptyEntries );
+		string[] segments = SplitServerPath( serverPath );
 		return segments is [ var first, .. ] && IsRootName( first.AsSpan() ) ? segments[ 1.. ] : segments;
 	}
 
@@ -41,9 +42,14 @@ public static class PwaPaths
 	{
 		if( string.IsNullOrWhiteSpace( completeName ) )
 			return [];
-		string[] parts = completeName.Split( MixedSeparators, StringSplitOptions.RemoveEmptyEntries );
+		string[] parts = SplitServerPath( completeName );
 		return parts.Length <= 1 ? [] : parts[ 1.. ];
 	}
+
+	private static string[] SplitServerPath( string serverPath )
+		=> serverPath.Contains( DirectorySeparator, StringComparison.Ordinal ) && !serverPath.Contains( '\\' )
+			? serverPath.Split( DirectorySeparatorOnly, StringSplitOptions.RemoveEmptyEntries )
+			: serverPath.Split( MixedSeparators, StringSplitOptions.RemoveEmptyEntries );
 
 	public static bool SameTreePath( string? a, string? b ) => MatchTreePath( a, b, exact: true );
 	public static bool IsSameOrAncestorTreePath( string? ancestor, string? descendant )
@@ -74,7 +80,7 @@ public static class PwaPaths
 		string rootDirectory, string relativePath, bool matchExistingCase = true, bool allowRoot = false )
 	{
 		string? resolved = ResolveInsideRoot( rootDirectory, relativePath, allowRoot );
-		return resolved is null || !matchExistingCase || OperatingSystem.IsWindows() || string.IsNullOrEmpty( relativePath )
+		return resolved is null || !matchExistingCase || string.IsNullOrEmpty( relativePath )
 			? resolved
 			: ResolveExistingSegmentsCaseInsensitive( rootDirectory, relativePath, resolved, allowRoot );
 	}
@@ -295,7 +301,8 @@ public static class PwaPaths
 	private static string? ResolveExistingSegmentsCaseInsensitive(
 		string rootDirectory, string relativePath, string exactTarget, bool allowRoot )
 	{
-		if( Path.Exists( exactTarget ) )
+		bool caseSensitiveFs = !OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS();
+		if( caseSensitiveFs && Path.Exists( exactTarget ) )
 			return exactTarget;
 		try
 		{
@@ -312,7 +319,7 @@ public static class PwaPaths
 				if( stillExists )
 				{
 					string exactSeg = Path.Combine( current, seg );
-					if( isLast ? Path.Exists( exactSeg ) : Directory.Exists( exactSeg ) )
+					if( caseSensitiveFs && ( isLast ? Path.Exists( exactSeg ) : Directory.Exists( exactSeg ) ) )
 					{
 						current = exactSeg;
 						continue;
@@ -337,9 +344,12 @@ public static class PwaPaths
 
 	private static string? FindCaseInsensitiveEntry( string parentDir, string targetName, bool directoriesOnly )
 	{
+		string pattern = OperatingSystem.IsWindows() && !targetName.AsSpan().ContainsAny( '*', '?' )
+			? targetName
+			: "*";
 		IEnumerable<string> entries = directoriesOnly
-			? Directory.EnumerateDirectories( parentDir, "*", FileOps.ShallowEnumOptions )
-			: Directory.EnumerateFileSystemEntries( parentDir, "*", FileOps.ShallowEnumOptions );
+			? Directory.EnumerateDirectories( parentDir, pattern, FileOps.ShallowEnumOptions )
+			: Directory.EnumerateFileSystemEntries( parentDir, pattern, FileOps.ShallowEnumOptions );
 		return entries
 			.Where( c => string.Equals( Path.GetFileName( c ), targetName, StringComparison.OrdinalIgnoreCase ) )
 			.OrderBy( Path.GetFileName, StringComparer.Ordinal )
@@ -429,6 +439,8 @@ public static class PwaPaths
 
 	private ref struct SegmentEnumerator( ReadOnlySpan<char> path )
 	{
+		private readonly bool _useDirectorySeparatorOnly =
+			path.Contains( DirectorySeparator, StringComparison.Ordinal ) && !path.Contains( '\\' );
 		private ReadOnlySpan<char> _remaining = path;
 		private bool _firstChecked;
 		public ReadOnlySpan<char> Current { get; private set; }
@@ -437,10 +449,20 @@ public static class PwaPaths
 		{
 			while( !_remaining.IsEmpty )
 			{
-				int idxDir = _remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
-				int idxSlash = _remaining.IndexOfAny( '\\', '/' );
-				int splitAt = idxDir >= 0 && ( idxSlash < 0 || idxDir <= idxSlash ) ? idxDir : idxSlash;
-				int sepLen = splitAt == idxDir && idxDir >= 0 ? DirectorySeparator.Length : 1;
+				int splitAt;
+				int sepLen;
+				if( _useDirectorySeparatorOnly )
+				{
+					splitAt = _remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
+					sepLen = DirectorySeparator.Length;
+				}
+				else
+				{
+					int idxDir = _remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
+					int idxSlash = _remaining.IndexOfAny( '\\', '/' );
+					splitAt = idxDir >= 0 && ( idxSlash < 0 || idxDir <= idxSlash ) ? idxDir : idxSlash;
+					sepLen = splitAt == idxDir && idxDir >= 0 ? DirectorySeparator.Length : 1;
+				}
 				ReadOnlySpan<char> seg = splitAt >= 0 ? _remaining[ ..splitAt ] : _remaining;
 				_remaining = splitAt >= 0 ? _remaining[ ( splitAt + sepLen ).. ] : default;
 				if( seg.IsEmpty )

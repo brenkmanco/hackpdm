@@ -50,6 +50,18 @@ public interface IPdmWorkflowService
 		int directoryId, bool withSubdirectories = false, CancellationToken token = default );
 	Task<bool> IsCurrentUserPdmAdminAsync( CancellationToken token = default );
 	Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken token = default );
+	Task<bool> PermanentDeleteAsync(
+		IReadOnlyList<int> entryIds, bool forceReleased, CancellationToken token = default )
+		=> this.PermanentDeleteAsync( entryIds, token );
+	Task<Result<DirectoryDeleteResult>> LogicalDeleteDirectoriesAsync(
+		IReadOnlyList<int> directoryIds, CancellationToken token = default )
+		=> Task.FromResult( Result<DirectoryDeleteResult>.Success( DirectoryDeleteResult.Empty ) );
+	Task<Result<DirectoryDeleteResult>> PermanentDeleteDirectoriesAsync(
+		IReadOnlyList<int> directoryIds, bool forceReleased = false, CancellationToken token = default )
+		=> Task.FromResult( Result<DirectoryDeleteResult>.Success( DirectoryDeleteResult.Empty ) );
+	Task<Result<IReadOnlyList<int>>> RestoreDirectoriesAsync(
+		IReadOnlyList<int> directoryIds, bool recursive = true, CancellationToken token = default )
+		=> Task.FromResult( Result<IReadOnlyList<int>>.Success( [] ) );
 	Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId, CancellationToken token = default );
 	Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds, CancellationToken token = default );
 	DownloadResumeState? GetResumableDownload();
@@ -117,16 +129,21 @@ public sealed class PdmWorkflowService(
 	public async Task WaitActiveCommitCleanupAsync( TimeSpan timeout )
 	{
 		Task? task;
-		lock( _stateGate )
-			task = _activeCommitTask;
+		lock( this._stateGate )
+			task = this._activeCommitTask;
 		if( task is null || task.IsCompleted )
 			return;
-		try
-		{
+		try {
 			await task.WaitAsync( timeout ).ConfigureAwait( false );
-		}
-		catch
-		{
+		} catch( TimeoutException ex ) {
+			HackLogger.Warn(
+				nameof( PdmWorkflowService ),
+				$"Timed out waiting for active commit cleanup after {timeout.TotalMilliseconds:F0}ms: {ex.Message}",
+				ex );
+		} catch( OperationCanceledException ) {
+			// Active commit wait was cancelled.
+		} catch( Exception ex ) {
+			HackLogger.Warn( nameof( PdmWorkflowService ), $"Active commit cleanup failed: {ex.Message}", ex );
 		}
 	}
 
@@ -165,18 +182,63 @@ public sealed class PdmWorkflowService(
 		=> OpRunner.RunFuncAsync( ctx => OpDelete.RestoreDirectoryAsync( directoryId, withSubdirectories, ctx ),
 			CreateOpContext(), new OpRunOptions( "Restore", "Logically UnDelete Files" ), externalToken );
 
-	public async Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken externalToken = default )
+	public Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken externalToken = default )
+	{
+		return this.PermanentDeleteAsync( entryIds, forceReleased: false, externalToken );
+	}
+
+	public async Task<bool> PermanentDeleteAsync(
+		IReadOnlyList<int> entryIds, bool forceReleased, CancellationToken externalToken = default )
 	{
 		externalToken.ThrowIfCancellationRequested();
-		if( !HasItemsOrThrowIfLocked( entryIds, "Permanent Delete" ) )
+		if( !this.HasItemsOrThrowIfLocked( entryIds, "Permanent Delete" ) )
 			return false;
 		OpRunResult<bool> result = await OpRunner.RunFuncAsync(
-			ctx => OpDelete.PermanentDeleteEntry( entryIds, ctx.Log, ctx.Token ),
-			CreateOpContext(), new OpRunOptions( "Permanent Delete", "Permanently Delete Files" ), externalToken )
+			ctx => OpDelete.PermanentDeleteEntry( entryIds, forceReleased, ctx.Log, ctx.Token ),
+			this.CreateOpContext(), new OpRunOptions( "Permanent Delete", "Permanently Delete Files" ), externalToken )
 			.ConfigureAwait( false );
 		if( result.Completed && result.Value )
 			reporter.Log( StatusMessage.SUCCESS, "Completed permanent delete" );
 		return result.Completed && result.Value;
+	}
+
+	public async Task<Result<DirectoryDeleteResult>> LogicalDeleteDirectoriesAsync(
+		IReadOnlyList<int> directoryIds, CancellationToken externalToken = default )
+	{
+		externalToken.ThrowIfCancellationRequested();
+		if( !this.HasItemsOrThrowIfLocked( directoryIds, "Delete" ) )
+			return Result<DirectoryDeleteResult>.Success( DirectoryDeleteResult.Empty );
+		OpRunResult<Result<DirectoryDeleteResult>> result = await OpRunner.RunFuncAsync(
+			ctx => OpDelete.LogicalDeleteDirectoriesAsync( directoryIds, ctx.Log, ctx.Token ),
+			this.CreateOpContext(), new OpRunOptions( "Delete", "Logically Delete Directories" ), externalToken )
+			.ConfigureAwait( false );
+		return result.Completed ? result.Value : Result<DirectoryDeleteResult>.Fail( "Cancelled" );
+	}
+
+	public async Task<Result<DirectoryDeleteResult>> PermanentDeleteDirectoriesAsync(
+		IReadOnlyList<int> directoryIds, bool forceReleased = false, CancellationToken externalToken = default )
+	{
+		externalToken.ThrowIfCancellationRequested();
+		if( !this.HasItemsOrThrowIfLocked( directoryIds, "Permanent Delete" ) )
+			return Result<DirectoryDeleteResult>.Success( DirectoryDeleteResult.Empty );
+		OpRunResult<Result<DirectoryDeleteResult>> result = await OpRunner.RunFuncAsync(
+			ctx => OpDelete.PermanentDeleteDirectoriesAsync( directoryIds, forceReleased, ctx.Log, ctx.Token ),
+			this.CreateOpContext(), new OpRunOptions( "Permanent Delete", "Permanently Delete Directories" ), externalToken )
+			.ConfigureAwait( false );
+		return result.Completed ? result.Value : Result<DirectoryDeleteResult>.Fail( "Cancelled" );
+	}
+
+	public async Task<Result<IReadOnlyList<int>>> RestoreDirectoriesAsync(
+		IReadOnlyList<int> directoryIds, bool recursive = true, CancellationToken externalToken = default )
+	{
+		externalToken.ThrowIfCancellationRequested();
+		if( !this.HasItemsOrThrowIfLocked( directoryIds, "Restore" ) )
+			return Result<IReadOnlyList<int>>.Success( [] );
+		OpRunResult<Result<IReadOnlyList<int>>> result = await OpRunner.RunFuncAsync(
+			ctx => OpDelete.RestoreDirectoriesAsync( directoryIds, recursive, ctx.Log, ctx.Token ),
+			this.CreateOpContext(), new OpRunOptions( "Restore", "Restore Directories" ), externalToken )
+			.ConfigureAwait( false );
+		return result.Completed ? result.Value : Result<IReadOnlyList<int>>.Fail( "Cancelled" );
 	}
 
 	public Task CheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => CheckoutAsync( entryIds, false, token );
@@ -240,40 +302,50 @@ public sealed class PdmWorkflowService(
 		return new CheckoutPlan( selected, dependencyIds, modifiedPaths );
 	}
 
-	public Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken externalToken = default )
+	public async Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken externalToken = default )
 	{
 		externalToken.ThrowIfCancellationRequested();
 		List<HackFile> files = [ .. hackFiles ];
-		if( !HasItemsOrThrowIfLocked( files, "Commit" ) )
-			return Task.CompletedTask;
+		if( !this.HasItemsOrThrowIfLocked( files, "Commit" ) )
+			return;
 
 		TaskCompletionSource commitDone = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		lock( _stateGate )
+		bool commitRegistered = false;
+		void CleanupCommit()
 		{
-			_activeCommitCount++;
-			_activeCommitTask = commitDone.Task;
+			lock( this._stateGate ) {
+				if( commitRegistered ) {
+					commitRegistered = false;
+					this._activeCommitCount--;
+				}
+				if( ReferenceEquals( this._activeCommitTask, commitDone.Task ) )
+					this._activeCommitTask = null;
+			}
+			commitDone.TrySetResult();
 		}
 
-		return OpRunner.RunFuncAsync(
-			ctx => OpCommit.RunWorkflowAsync( files, ctx ),
-			CreateOpContext(),
-			new OpRunOptions(
-				OperationName: "Commit", Caption: "Commit Files", CanPause: true, SuspendWatcher: true,
-				OnPauseChanged: MakePauseHandler(
-					"Commit paused at a safe stopping point. Click Resume to continue (commits do not persist across app restarts).",
-					"Resuming commit..." ),
-				OnCancelledAsync: ext => NotifyIfUserCancelledAsync( ext, "Cancelled Commit" ),
-				FinallyAction: () =>
-				{
-					commitDone.TrySetResult();
-					lock( _stateGate )
-					{
-						_activeCommitCount--;
-						if( ReferenceEquals( _activeCommitTask, commitDone.Task ) )
-							_activeCommitTask = null;
-					}
-				} ),
-			externalToken );
+		try {
+			await OpRunner.RunFuncAsync(
+				ctx => OpCommit.RunWorkflowAsync( files, ctx ),
+				this.CreateOpContext(),
+				new OpRunOptions(
+					OperationName: "Commit", Caption: "Commit Files", CanPause: true, SuspendWatcher: true,
+					OnPauseChanged: this.MakePauseHandler(
+						"Commit paused at a safe stopping point. Click Resume to continue (commits do not persist across app restarts).",
+						"Resuming commit..." ),
+					OnCancelledAsync: ext => this.NotifyIfUserCancelledAsync( ext, "Cancelled Commit" ),
+					BeforeRun: _ => {
+						lock( this._stateGate ) {
+							commitRegistered = true;
+							this._activeCommitCount++;
+							this._activeCommitTask = commitDone.Task;
+						}
+					},
+					FinallyAction: CleanupCommit ),
+				externalToken ).ConfigureAwait( false );
+		} finally {
+			CleanupCommit();
+		}
 	}
 
 	public async Task<HashSet<HackFile>> CollectCommitFilesAsync(
@@ -501,15 +573,14 @@ public sealed class PdmWorkflowService(
 						_activeDownloadCheckpoint = checkpoint;
 					}
 				},
-				FinallyAction: () =>
-				{
-					lock( _stateGate )
-					{
-						if( ReferenceEquals( _activeDownloadCheckpoint, checkpoint ) )
-							_activeDownloadCheckpoint = null;
-						_shutdownPreservingDownload = false;
+				FinallyAction: () => {
+					checkpoint?.Complete();
+					lock( this._stateGate ) {
+						if( ReferenceEquals( this._activeDownloadCheckpoint, checkpoint ) )
+							this._activeDownloadCheckpoint = null;
+						this._shutdownPreservingDownload = false;
 					}
-					ResumableDownloadChanged?.Invoke();
+					this.ResumableDownloadChanged?.Invoke();
 				} ),
 			externalToken );
 	}

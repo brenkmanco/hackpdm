@@ -23,7 +23,8 @@ public sealed record OpRunOptions(
 	Action<OperationPauseState>? OnPauseChanged = null,
 	Func<CancellationToken, Task>? OnCancelledAsync = null,
 	Action<OpContext>? BeforeRun = null,
-	Action? FinallyAction = null );
+	Action? FinallyAction = null,
+	Action<Exception?>? OnRollback = null );
 
 /// <summary>Shared execution context passed through an operation's Prep, Execute, Finish, and Rollback phases.</summary>
 public sealed class OpContext(
@@ -72,7 +73,12 @@ public static class OpRunner
 			? context.OperationLock.AcquireOrThrow( opName ) : null;
 		CancellationTokenSource cancellation = context.Reporter.BeginOperation( options.CanPause );
 		using CancellationTokenRegistration extReg = externalToken.CanBeCanceled
-			? externalToken.Register( static s => ( (CancellationTokenSource)s! ).Cancel(), cancellation )
+			? externalToken.Register( static s => {
+				try {
+					( (CancellationTokenSource)s! ).Cancel();
+				} catch( ObjectDisposedException ) {
+				}
+			}, cancellation )
 			: default;
 
 		OperationPauseController? pause = options.CanPause ? context.Reporter.PauseController : context.Pause;
@@ -100,36 +106,28 @@ public static class OpRunner
 
 			return completed
 				? new OpRunResult<TRes>( true, result )
-				: await CompleteCancelledAsync().ConfigureAwait( false );
-		}
-		catch( OperationCanceledException )
-		{
-			return await CompleteCancelledAsync().ConfigureAwait( false );
-		}
-		catch
-		{
-			if( hasPlan && !rollbackHandled )
-			{
+				: await CompleteCancelledAsync( cancelError: null ).ConfigureAwait( false );
+		} catch( OperationCanceledException ex ) {
+			return await CompleteCancelledAsync( ex ).ConfigureAwait( false );
+		} catch( Exception ex ) {
+			if( hasPlan && !rollbackHandled ) {
 				rollbackHandled = true;
-				await SafeRollbackAsync( op, plan!, context ).ConfigureAwait( false );
+				await SafeRollbackAsync( op, plan!, context, options, ex ).ConfigureAwait( false );
 			}
 			throw;
-		}
-		finally
-		{
+		} finally {
 			if( pause is not null && options.OnPauseChanged is not null )
 				pause.StateChanged -= options.OnPauseChanged;
 			options.FinallyAction?.Invoke();
 			context.Reporter.Complete();
 		}
 
-		async Task<OpRunResult<TRes>> CompleteCancelledAsync()
+		async Task<OpRunResult<TRes>> CompleteCancelledAsync( Exception? cancelError )
 		{
-			if( !rollbackHandled )
-			{
+			if( !rollbackHandled ) {
 				rollbackHandled = true;
 				if( hasPlan )
-					await SafeRollbackAsync( op, plan!, context ).ConfigureAwait( false );
+					await SafeRollbackAsync( op, plan!, context, options, cancelError ).ConfigureAwait( false );
 				if( options.OnCancelledAsync is not null )
 					await options.OnCancelledAsync( externalToken ).ConfigureAwait( false );
 			}
@@ -144,16 +142,18 @@ public static class OpRunner
 		=> RunAsync( FuncOp<TRes>.Instance, body, context, options, externalToken );
 
 	private static async Task SafeRollbackAsync<TReq, TPlan, TOutcome, TRes>(
-		IOp<TReq, TPlan, TOutcome, TRes> op, TPlan plan, OpContext context )
+		IOp<TReq, TPlan, TOutcome, TRes> op,
+		TPlan plan,
+		OpContext context,
+		OpRunOptions options,
+		Exception? triggerError )
 	{
-		try
-		{
+		try {
 			await op.RollbackAsync( plan, context ).ConfigureAwait( false );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( nameof( OpRunner ), $"Rollback failed: {ex.Message}", ex );
 		}
+		options.OnRollback?.Invoke( triggerError );
 	}
 
 	private sealed class FuncOp<TRes> : IOp<Func<OpContext, Task<TRes>>, Func<OpContext, Task<TRes>>, TRes, TRes>

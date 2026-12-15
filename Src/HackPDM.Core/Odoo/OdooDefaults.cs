@@ -160,12 +160,16 @@ public sealed record OdooLookupCache
 
 	public bool? RestrictTypes { get; init; }
 	public bool? RestrictProperties { get; init; }
+	public bool? EnforceSandboxIsolation { get; init; }
+	public string? ProtocolVersion { get; init; }
+	public string? ClientReleasesJson { get; init; }
 	public string? SwApi { get; init; }
 	public int? MaxBatchSize { get; init; }
 	public int? MaxConcurrency { get; init; }
 
-	public int DownloadBatchSize => MaxBatchSize is > 0 and int size ? size : DefaultBatchSize;
-	public int ConcurrencySize => MaxConcurrency is > 0 and int count ? count : DefaultConcurrency;
+	public int DownloadBatchSize => this.MaxBatchSize is > 0 and int size ? size : DefaultBatchSize;
+	public int ConcurrencySize => this.MaxConcurrency is > 0 and int count ? count : DefaultConcurrency;
+	public bool IsSandboxIsolationEnforced => this.EnforceSandboxIsolation ?? true;
 
 	public string[] EntryFilterPatterns
 	{
@@ -236,6 +240,9 @@ public sealed record OdooLookupCache
 			SettingsError = settingsRes.Ok ? null : settingsRes.Error ?? $"failed reading {HpSetting.ModelName}",
 			RestrictTypes = settings is null ? null : Setting( PdmConstants.RestrictTypesKey )?.bool_value ?? true,
 			RestrictProperties = settings is null ? null : Setting( PdmConstants.RestrictPropKey )?.bool_value ?? true,
+			EnforceSandboxIsolation = settings is null ? null : Setting( PdmConstants.EnforceSandboxIsolationKey )?.bool_value ?? true,
+			ProtocolVersion = settings is null ? null : Setting( PdmConstants.ProtocolVersionKey )?.char_value,
+			ClientReleasesJson = settings is null ? null : Setting( PdmConstants.ClientReleasesJsonKey )?.char_value,
 			SwApi = settings is null ? null : Setting( PdmConstants.SwKeyName )?.char_value ?? "",
 			MaxBatchSize = Setting( "max_batch_size" )?.int_value,
 			MaxConcurrency = Setting( "max_concurrency" )?.int_value,
@@ -451,9 +458,12 @@ public sealed class OdooDefaults
 	public int DownloadBatchSize => Lookups.DownloadBatchSize;
 	public int ConcurrencySize => Lookups.ConcurrencySize;
 	public HpSetting[]? HpSettings => Lookups.HpSettings;
-	public string? SwApi => Lookups.SwApi;
-	public bool? RestrictProperties => Lookups.RestrictProperties;
-	public bool? RestrictTypes => Lookups.RestrictTypes;
+	public string? SwApi => this.Lookups.SwApi;
+	public bool? RestrictProperties => this.Lookups.RestrictProperties;
+	public bool? RestrictTypes => this.Lookups.RestrictTypes;
+	public bool EnforceSandboxIsolation => this.Lookups.IsSandboxIsolationEnforced;
+	public string? ProtocolVersion => this.Lookups.ProtocolVersion;
+	public string? ClientReleasesJson => this.Lookups.ClientReleasesJson;
 	public HpEntryNameFilter[]? HpEntryNameFilters => Lookups.HpEntryNameFilters;
 	public HpCategory[]? HpCategories => Lookups.HpCategories;
 	public HpType[]? HpTypes => Lookups.HpTypes;

@@ -30,7 +30,6 @@ public sealed class ThemeService
 	public const string PanelCornerKey = "HackPanelCornerRadius";
 	public const string PanelThicknessKey = "HackPanelBorderThickness";
 	public const string TableViewRowAlternateKey = "TableViewRowBackgroundAlternate";
-	public const string SmokeThemeVariable = "HACKPDM_SMOKE_THEME";
 
 	private sealed record ThemeDictionaryBinding(
 		ResourceDictionary? ThemeDictionary,
@@ -111,11 +110,6 @@ public sealed class ThemeService
 
 	public static (PaletteName Palette, FormName Form) StartupTheme( ThemeSettings saved )
 	{
-#if SMOKE_TESTS
-		if( HackPDM.SmokeTests.SmokeTestRunner.IsEnabled
-			&& Environment.GetEnvironmentVariable( SmokeThemeVariable )?.Split( ':' ) is [ var palette, var form ] )
-			return (ThemePresets.ParsePalette( palette ), ThemePresets.ParseForm( form ));
-#endif
 		return (saved.ResolvePalette( SystemIsDark ), saved.Form);
 	}
 

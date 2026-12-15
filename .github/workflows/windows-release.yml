@@ -215,6 +215,15 @@ jobs:
       - uses: actions/checkout@v4
         if: steps.check.outputs.enabled == 'true'
 
+      - name: Checkout release publisher from wyrmpdm-odoo
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: moonxbears/wyrmpdm-odoo
+          ref: main
+          path: deps/odoo
+          sparse-checkout: deploy/publish_client_release.py
+
       - uses: actions/download-artifact@v4
         if: steps.check.outputs.enabled == 'true'
         with:
@@ -249,8 +258,12 @@ jobs:
               ;;
           esac
 
-          python3 Odoo/deploy/publish_client_release.py \
+          python3 deps/odoo/deploy/publish_client_release.py \
             "${VERSION_RULE}" \
             "${DOWNLOAD_URL}" \
             "${SHA256}" \
-            --latest-version "${VERSION}"
+            --edition lite \
+            --rid win-x64 \
+            --latest-version "${VERSION}" \
+            --release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
+            --update-legacy-scalars

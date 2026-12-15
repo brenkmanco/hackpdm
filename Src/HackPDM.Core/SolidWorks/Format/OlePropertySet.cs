@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Text;
 
+using HackPDM.Core.Configuration;
+
 namespace HackPDM.Core.SolidWorks.Format;
 
 /// <summary>
@@ -15,15 +17,19 @@ public static class OlePropertySet
 
 	private const uint PidDictionary = 0, PidCodePage = 1;
 
+	static OlePropertySet()
+	{
+		Encoding.RegisterProvider( CodePagesEncodingProvider.Instance );
+	}
+
 	/// <summary>Reads the named properties of the user-defined section of an OLE property set stream.</summary>
 	/// <param name="stream">The raw property set stream, e.g. "\u0005DocumentSummaryInformation" or "Config-N-Properties".</param>
 	/// <returns>
 	/// (name, VT type, value) for each named property, in dictionary order. The value is a short, int, uint, long, float,
-	/// double, bool, <see cref="DateTime"/> or string for the types in <see cref="VarType"/>, and null for other types or a
-	/// truncated value. Empty when the stream isn't a property set or has no user-defined section.
+	/// double, bool, UTC <see cref="DateTime"/> or string for the types in <see cref="VarType"/>, and null for other types or a
+	/// truncated/invalid value. Empty when the stream isn't a property set or has no user-defined section.
 	/// </returns>
-	/// <remarks>Strings use the section's code page; code pages other than UTF-8, UTF-16 and those built into .NET are read as Latin-1.</remarks>
-	/// <exception cref="ArgumentException">A VT_DATE value is not a valid OLE Automation date.</exception>
+	/// <remarks>Strings use the section's code page (including Windows ANSI code pages via <see cref="CodePagesEncodingProvider"/>), falling back to Latin-1 only for unrecognized code pages.</remarks>
 	public static List<(string Name, ushort VarType, object? Value)> ReadUserDefined( byte[] stream )
 	{
 		List<(string, ushort, object?)> result = [];
@@ -71,7 +77,7 @@ public static class OlePropertySet
 		{
 			if( pid is PidDictionary or PidCodePage || !offsets.TryGetValue( pid, out int valueAt ) )
 				continue;
-			(ushort type, object? value) = ReadValue( data, valueAt, codePage, encoding );
+			(ushort type, object? value) = ReadValue( data, valueAt, codePage, encoding, name );
 			result.Add( ( name, type, value ) );
 		}
 	}
@@ -99,33 +105,38 @@ public static class OlePropertySet
 		return names;
 	}
 
-	private static (ushort Type, object? Value) ReadValue( ReadOnlySpan<byte> data, int at, int codePage, Encoding encoding )
+	private static (ushort Type, object? Value) ReadValue( ReadOnlySpan<byte> data, int at, int codePage, Encoding encoding, string propertyName )
 	{
 		if( at + 4 > data.Length )
 			return ( 0, null );
 		ushort type = SwStreamStore.U16( data, at );
 		ReadOnlySpan<byte> v = data[ ( at + 4 ).. ];
-		try
-		{
-			object? value = type switch
-			{
+		try {
+			object? value = type switch {
+				VarType.I1 => v.Length >= 1 ? (sbyte)v[ 0 ] : throw new ArgumentOutOfRangeException( nameof( v ) ),
+				VarType.UI1 => v.Length >= 1 ? v[ 0 ] : throw new ArgumentOutOfRangeException( nameof( v ) ),
 				VarType.I2 => BinaryPrimitives.ReadInt16LittleEndian( v ),
+				VarType.UI2 => SwStreamStore.U16( v ),
 				VarType.I4 or VarType.Int => BinaryPrimitives.ReadInt32LittleEndian( v ),
 				VarType.UI4 or VarType.UInt => SwStreamStore.U32( v ),
 				VarType.I8 => BinaryPrimitives.ReadInt64LittleEndian( v ),
+				VarType.UI8 => BinaryPrimitives.ReadUInt64LittleEndian( v ),
 				VarType.R4 => BinaryPrimitives.ReadSingleLittleEndian( v ),
 				VarType.R8 => BinaryPrimitives.ReadDoubleLittleEndian( v ),
+				VarType.Cy => BinaryPrimitives.ReadInt64LittleEndian( v ) / 10_000m,
 				VarType.Bool => BinaryPrimitives.ReadInt16LittleEndian( v ) != 0,
-				VarType.Date => DateTime.FromOADate( BinaryPrimitives.ReadDoubleLittleEndian( v ) ),
+				VarType.Date => DateTime.SpecifyKind( DateTime.FromOADate( BinaryPrimitives.ReadDoubleLittleEndian( v ) ), DateTimeKind.Utc ),
 				VarType.FileTime => DateTime.FromFileTimeUtc( BinaryPrimitives.ReadInt64LittleEndian( v ) ),
-				VarType.LpStr => ReadLengthPrefixedString( v, codePage == 1200, encoding ),
+				VarType.LpStr or VarType.BStr => ReadLengthPrefixedString( v, codePage == 1200, encoding ),
 				VarType.LpWStr => ReadLengthPrefixedString( v, unicode: true, Encoding.Unicode ),
 				_ => null,
 			};
 			return ( type, value );
-		}
-		catch( ArgumentException )
-		{
+		} catch( ArgumentException e ) {
+			if( type is VarType.Date or VarType.FileTime ) {
+				string kind = type == VarType.Date ? "VT_DATE" : "VT_FILETIME";
+				HackLogger.Warn( nameof( OlePropertySet ), $"Dropped invalid OLE {kind} value for property '{propertyName}': {e.Message}" );
+			}
 			return ( type, null );
 		}
 	}
@@ -141,25 +152,23 @@ public static class OlePropertySet
 
 	private static Encoding EncodingFor( int codePage )
 	{
-		try
-		{
-			return codePage switch
-			{
+		try {
+			return codePage switch {
 				65001 => Encoding.UTF8,
 				1200 => Encoding.Unicode,
 				_ => Encoding.GetEncoding( codePage ),
 			};
-		}
-		catch( Exception e ) when( e is ArgumentException or NotSupportedException )
-		{
-			return Encoding.Latin1; // code pages beyond Latin-1/UTF need System.Text.Encoding.CodePages
+		} catch( Exception e ) when( e is ArgumentException or NotSupportedException ) {
+			HackLogger.Warn( nameof( OlePropertySet ), $"Unsupported OLE property code page {codePage}; falling back to Latin-1: {e.Message}" );
+			return Encoding.Latin1;
 		}
 	}
 
 	/// <summary>The VARENUM codes property sets use (also the TypeID in the 2015+ XML).</summary>
 	public static class VarType
 	{
-		public const ushort I2 = 2, I4 = 3, R4 = 4, R8 = 5, Date = 7, Bool = 11, I8 = 20,
-			UI4 = 19, Int = 22, UInt = 23, LpStr = 30, LpWStr = 31, FileTime = 64;
+		public const ushort I2 = 2, I4 = 3, R4 = 4, R8 = 5, Cy = 6, Date = 7, BStr = 8, Bool = 11,
+			I1 = 16, UI1 = 17, UI2 = 18, UI4 = 19, I8 = 20, UI8 = 21, Int = 22, UInt = 23,
+			LpStr = 30, LpWStr = 31, FileTime = 64;
 	}
 }

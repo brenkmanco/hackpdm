@@ -115,6 +115,90 @@ internal static class EntryListRules
 		return [ .. entries.Where( e => e.Name is { } name && nameSet.Contains( name ) ) ];
 	}
 
+	public static bool AreRowsEquivalent( IReadOnlyList<EntryRow> current, IReadOnlyList<EntryRow> updated )
+	{
+		ArgumentNullException.ThrowIfNull( current );
+		ArgumentNullException.ThrowIfNull( updated );
+		if( ReferenceEquals( current, updated ) )
+			return true;
+		if( current.Count != updated.Count )
+			return false;
+		for( int i = 0; i < current.Count; i++ ) {
+			if( !AreRowEquivalent( current[ i ], updated[ i ] ) )
+				return false;
+		}
+		return true;
+	}
+
+	public static bool AreRowEquivalent( EntryRow left, EntryRow right )
+	{
+		ArgumentNullException.ThrowIfNull( left );
+		ArgumentNullException.ThrowIfNull( right );
+		if( ReferenceEquals( left, right ) )
+			return true;
+		return left.Id == right.Id
+			&& left.Status == right.Status
+			&& left.Size == right.Size
+			&& left.LatestId == right.LatestId
+			&& left.LatestReleaseId == right.LatestReleaseId
+			&& left.ReprType == right.ReprType
+			&& left.LocalDate == right.LocalDate
+			&& left.RemoteDate == right.RemoteDate
+			&& left.Checkout?.id == right.Checkout?.id
+			&& left.Category?.id == right.Category?.id
+			&& string.Equals( left.Name, right.Name, StringComparison.Ordinal )
+			&& string.Equals( left.Type, right.Type, StringComparison.Ordinal )
+			&& string.Equals( left.FullName, right.FullName, StringComparison.Ordinal )
+			&& string.Equals( left.Checkout?.name, right.Checkout?.name, StringComparison.Ordinal )
+			&& string.Equals( left.Category?.name, right.Category?.name, StringComparison.Ordinal );
+	}
+
+	public static Dictionary<EntryRow, EntryRow?> BuildRowReplacementMap(
+		IReadOnlyList<EntryRow> previousSelection,
+		IReadOnlyList<EntryRow> updatedRows )
+	{
+		ArgumentNullException.ThrowIfNull( previousSelection );
+		ArgumentNullException.ThrowIfNull( updatedRows );
+		Dictionary<EntryRow, EntryRow?> replacements = new( previousSelection.Count );
+		if( previousSelection.Count == 0 )
+			return replacements;
+
+		Dictionary<int, EntryRow> byId = new( updatedRows.Count );
+		Dictionary<string, EntryRow> byName = new( updatedRows.Count, PwaPaths.PathComparer );
+		for( int i = 0; i < updatedRows.Count; i++ ) {
+			EntryRow row = updatedRows[ i ];
+			if( row.Id is int id and > 0 )
+				byId.TryAdd( id, row );
+			if( row.Name is { Length: > 0 } name )
+				byName.TryAdd( name, row );
+		}
+
+		for( int i = 0; i < previousSelection.Count; i++ ) {
+			EntryRow previous = previousSelection[ i ];
+			EntryRow? match = null;
+			if( previous.Id is int prevId and > 0 )
+				byId.TryGetValue( prevId, out match );
+			if( match is null && previous.Name is { Length: > 0 } prevName )
+				byName.TryGetValue( prevName, out match );
+			replacements[ previous ] = match;
+		}
+		return replacements;
+	}
+
+	public static bool AreSameSelection( IReadOnlyList<EntryRow> left, IReadOnlyList<EntryRow> right )
+	{
+		ArgumentNullException.ThrowIfNull( left );
+		ArgumentNullException.ThrowIfNull( right );
+		if( ReferenceEquals( left, right ) )
+			return true;
+		if( left.Count != right.Count )
+			return false;
+		for( int i = 0; i < left.Count; i++ ) {
+			if( !ReferenceEquals( left[ i ], right[ i ] ) )
+				return false;
+		}
+		return true;
+	}
 }
 
 /// <summary>Null-safe, heterogeneous-type-safe comparer shared by sorting and grouping.</summary>

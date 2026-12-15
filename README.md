@@ -29,8 +29,8 @@
 | Component | Requirement | Notes |
 | :--- | :--- | :--- |
 | **Client Build / Runtime** | [.NET 10 SDK](https://dotnet.microsoft.com/download) (`10.0.103`, `Uno.Sdk` `6.7.30`) | Pinned in [`global.json`](global.json); self-contained releases require no preinstalled .NET runtime for end users. |
-| **Server** | **Odoo 16.0** + **PostgreSQL 15** | Runs `Odoo/addons/hackpdm` (`16.0.1.2.0`) with `python-magic` / `libmagic1` behind a TLS reverse proxy (Caddy or nginx). |
-| **Containers** | **Docker** & Docker Compose | Used for production Odoo deployment ([`Odoo/deploy/docker-compose.prod.yml`](Odoo/deploy/docker-compose.prod.yml)) and ephemeral E2E tests ([`tests/e2e/`](tests/e2e/README.md)). |
+| **Server** | **Odoo 16.0** + **PostgreSQL 15** | Runs [`wyrmpdm-odoo`](https://github.com/moonxbears/wyrmpdm-odoo) (`addons/hackpdm`, `16.0.1.2.0`) with `python-magic` / `libmagic1` behind a TLS reverse proxy (Caddy or nginx). |
+| **Containers** | **Docker** & Docker Compose | Used for production Odoo deployment and live integration tests via [`wyrmpdm-odoo`](https://github.com/moonxbears/wyrmpdm-odoo). |
 | **SolidWorks (Optional)** | SolidWorks Document Manager (`SWDocMgr`) | Optional on Windows via `SolidWorks.Interop.swdocumentmgr.dll`; cross-platform `SwFileReader` works without SolidWorks installed. |
 
 ---
@@ -49,10 +49,11 @@ See the [Engineer Quick-Start Guide](docs/ENGINEER_QUICKSTART.md) for first-time
 
 ### 2. Deploy the Odoo 16.0 Backend (Administrators)
 
-Mount and install **only** `Odoo/addons/hackpdm` (never `hackpdm_test`) behind TLS (Caddy or nginx):
+The Odoo 16.0 `hackpdm` server addon (`LGPL-3`), Docker Compose stack, TLS proxy templates, backup/restore scripts, and server tests now live in [`moonxbears/wyrmpdm-odoo`](https://github.com/moonxbears/wyrmpdm-odoo). Mount and install **only** `addons/hackpdm` (never `hackpdm_test`) behind TLS (Caddy or nginx):
 
 ```bash
-cd Odoo/deploy
+git clone https://github.com/moonxbears/wyrmpdm-odoo.git
+cd wyrmpdm-odoo/deploy
 cp .env.example .env
 chmod 600 .env
 # Edit .env with your HACKPDM_DOMAIN, ODOO_DB, and strong POSTGRES_PASSWORD / ODOO_ADMIN_PASSWD
@@ -66,7 +67,7 @@ docker compose -f docker-compose.prod.yml run --rm odoo \
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-See [`Odoo/deploy/README.md`](Odoo/deploy/README.md) and the [Administrator Runbook](docs/ADMIN_RUNBOOK.md) for bare-metal setup, RBAC hardening, backups, and monitoring.
+See the [`wyrmpdm-odoo` deploy README](https://github.com/moonxbears/wyrmpdm-odoo/blob/main/deploy/README.md) and the [Administrator Runbook](docs/ADMIN_RUNBOOK.md) for bare-metal setup, RBAC hardening, backups, and monitoring.
 
 ### 3. Build, Run & Test from Source (Contributors)
 
@@ -82,18 +83,9 @@ dotnet run --project Src/HackPDM/HackPDM.csproj -f net10.0-desktop
 
 # Run offline unit tests (excludes live-Odoo integration tests)
 dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj --filter "FullyQualifiedName!~Integration"
-
-# Run opaque-box E2E tests (Python 3.10+ stdlib unittest + Docker; see tests/e2e/README.md)
-python3 tests/e2e/run_e2e.py --suite self-check --json-out TestResults/e2e/self-check.json
-python3 tests/e2e/run_e2e.py --suite all --tier all --json-out TestResults/e2e/report.json
 ```
 
-To run the Odoo 16.0 server addon test suite directly against an Odoo container (`Odoo/ci`):
-
-```bash
-docker build -t hackpdm-odoo:16.0 Odoo/ci
-odoo -d hackpdm_tests -i hackpdm --without-demo=all --test-enable --test-tags /hackpdm --stop-after-init
-```
+To run the Odoo 16.0 server addon tests or build the Odoo CI container, see [`moonxbears/wyrmpdm-odoo`](https://github.com/moonxbears/wyrmpdm-odoo).
 
 ---
 
@@ -134,12 +126,11 @@ See the [Release & Update Rollout Guide](docs/RELEASING.md) for signing, rollout
 | [docs/ADMIN_RUNBOOK.md](docs/ADMIN_RUNBOOK.md) | Administrators | Production topology, RBAC/guards, `hp.settings`, migrations, backups, healthchecks, and log analysis |
 | [docs/RELEASING.md](docs/RELEASING.md) | Maintainers & Admins | Versioning, Windows/Desktop CI workflows, code signing, `publish_client_release.py`, and auto-updater |
 | [docs/AUTOMATION.md](docs/AUTOMATION.md) | Integrators & QA | Local NDJSON JSON-RPC 2.0 automation bridge, discovery, command catalog, events, and plugin API |
-| [Odoo/deploy/README.md](Odoo/deploy/README.md) | DevOps / Admins | Docker Compose & bare-metal Odoo 16.0 deployment, TLS reverse proxies, and security hardening |
-| [tests/e2e/README.md](tests/e2e/README.md) | QA & Contributors | Opaque-box E2E harness (`run_e2e.py`), ephemeral Docker stack, security/client tiers, and strict vs. baseline mode |
+| [Odoo Server (`wyrmpdm-odoo`)](https://github.com/moonxbears/wyrmpdm-odoo) | DevOps / Admins | Odoo 16.0 `hackpdm` addon, Docker Compose & bare-metal deployment, TLS reverse proxies, and server security tests |
 | [docs/analysis/PRODUCTION_AUDIT_REPORT.md](docs/analysis/PRODUCTION_AUDIT_REPORT.md) | Maintainers & Auditors | Production hardening, SRP/async UI remediation, Odoo 16.0 ORM security audit, and verification report |
 
 ---
 
 ## License
 
-HackPDM (`Src/`, `tests/`) is licensed under the [GNU General Public License v3.0](LICENSE). The Odoo addon (`Odoo/addons/hackpdm/`) declares `LGPL-3` in [`__manifest__.py`](Odoo/addons/hackpdm/__manifest__.py).
+HackPDM (`Src/`) is licensed under the [GNU General Public License v3.0](LICENSE). The Odoo addon in [`wyrmpdm-odoo`](https://github.com/moonxbears/wyrmpdm-odoo) declares `LGPL-3` in its manifest.

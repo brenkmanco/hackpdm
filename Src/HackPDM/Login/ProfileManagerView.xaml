@@ -52,6 +52,31 @@
 		</Border>
 
 		<StackPanel Grid.Row="1" Spacing="8">
+			<!--  Degraded keyring session-only warning  -->
+			<Border
+				x:Name="KeyringWarningBanner"
+				Style="{StaticResource HackBannerWarningStyle}"
+				Visibility="{x:Bind ViewModel.IsKeyringDegraded, Mode=OneWay}">
+				<Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+					<FontIcon
+						VerticalAlignment="Center"
+						FontSize="16"
+						Foreground="{ThemeResource OnTertiaryContainerBrush}"
+						Glyph="&#xE7BA;" />
+					<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+						<TextBlock
+							Foreground="{ThemeResource OnTertiaryContainerBrush}"
+							Style="{StaticResource TitleSmall}"
+							Text="{x:Bind ViewModel.KeyringWarningTitle, Mode=OneWay}" />
+						<TextBlock
+							Foreground="{ThemeResource OnTertiaryContainerBrush}"
+							Style="{StaticResource BodySmall}"
+							Text="{x:Bind ViewModel.KeyringWarningMessage, Mode=OneWay}"
+							TextWrapping="Wrap" />
+					</StackPanel>
+				</Grid>
+			</Border>
+
 			<!--  Result banner  -->
 			<Border
 				x:Name="ResultBanner"

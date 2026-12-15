@@ -89,21 +89,12 @@ public sealed partial class HackApp : Application
 				HackLogger.Critical( "App", $"Fatal error in {source}: {ex.Message}", ex );
 		}
 		catch { }
-		TerminateIfNotSmokeTest();
+		TerminateProcess();
 	}
 
-	private static bool IsSmokeTestActive()
+	private static void TerminateProcess()
 	{
-#if SMOKE_TESTS
-		return HackPDM.SmokeTests.SmokeTestRunner.IsEnabled;
-#else
-		return false;
-#endif
-	}
-
-	private static void TerminateIfNotSmokeTest()
-	{
-		if( IsSmokeTestActive() || Interlocked.Exchange( ref _terminating, 1 ) != 0 )
+		if( Interlocked.Exchange( ref _terminating, 1 ) != 0 )
 			return;
 		RunQuiet( Automation.AutomationHost.Stop );
 		RunQuiet( AppComposition.DisposeLocalFilesIfCreated );
@@ -154,10 +145,6 @@ public sealed partial class HackApp : Application
 				+ $"(UI config loaded={UIStorage.GlobalData.IsLoadedFromFile}, logs={HackLogger.LogDirectory})" );
 
 			Automation.AutomationHost.Initialize( Window );
-#if SMOKE_TESTS
-			if( HackPDM.SmokeTests.SmokeTestRunner.IsEnabled )
-				HackPDM.SmokeTests.SmokeTestRunner.Start();
-#endif
 		}
 		catch( Exception ex )
 		{
@@ -203,7 +190,7 @@ public sealed partial class HackApp : Application
 
 	private async void MainWindow_Closing( AppWindow sender, AppWindowClosingEventArgs args )
 	{
-		if( _closeSaveCompleted || IsSmokeTestActive() )
+		if( _closeSaveCompleted )
 			return;
 
 		args.Cancel = true;
@@ -249,17 +236,6 @@ public sealed partial class HackApp : Application
 	private void Window_Closed( object sender, WindowEventArgs args )
 	{
 		RunQuiet( AppComposition.DisposeLocalFilesIfCreated );
-		if( IsSmokeTestActive() )
-		{
-			RunQuiet( Automation.AutomationHost.Stop );
-			if( !_closeSaveCompleted )
-			{
-				_closeSaveCompleted = true;
-				CaptureAllStateSafe( logErrors: false );
-				_ = UIStorage.BeginFlushFromUiThread();
-			}
-			return;
-		}
 		if( _closeSaveCompleted )
 		{
 			RunQuiet( Automation.AutomationHost.Stop );

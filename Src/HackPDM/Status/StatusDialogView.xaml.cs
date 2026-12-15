@@ -120,17 +120,6 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		SizeChanged += ( _, _ ) => UpdateDensity();
 	}
 
-#if SMOKE_TESTS
-	internal bool IsMinimalMode => _isMinimal;
-	internal void OpenHoverPopupForTest( StatusMessage kind ) => ShowHoverPopup( kind, PillFor( kind ) );
-
-	internal void ClickHoverPopupForTest()
-	{
-		HideHoverPopup();
-		AppComposition.Dialogs.ShowFullStatusWindow();
-	}
-#endif
-
 	public void SetHostMode( bool isDocked )
 	{
 		_isDocked = isDocked;

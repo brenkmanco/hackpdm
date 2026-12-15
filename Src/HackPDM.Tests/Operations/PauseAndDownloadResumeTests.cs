@@ -41,10 +41,10 @@ public sealed class PauseAndDownloadResumeTests
 		ctrl.RequestPause();
 		Assert.Equal( OperationPauseState.Pausing, ctrl.State );
 
-		Task blockedWaiter = Task.Run( async () => await ctrl.WaitIfPausedAsync() );
+		Task blockedWaiter = ctrl.WaitIfPausedAsync().AsTask();
+		Assert.False( blockedWaiter.IsCompleted );
 		scope.Dispose();
 		Assert.Equal( OperationPauseState.Paused, ctrl.State );
-		await Task.Delay( 40 );
 		Assert.False( blockedWaiter.IsCompleted );
 
 		ctrl.Resume();
@@ -140,7 +140,6 @@ public sealed class PauseAndDownloadResumeTests
 		Task adaptiveTask = OpDownload.DownloadAdaptiveAsync(
 			versions, CancellationToken.None, summary, maxBatchCount: 2, maxConcurrency: 1, pause: adaptivePause );
 		await TestKit.WaitUntilAsync( () => adaptivePause.State == OperationPauseState.Paused );
-		await Task.Delay( 50 );
 		Assert.Equal( 1, Volatile.Read( ref readBatchCount ) );
 
 		adaptivePause.Resume();
@@ -160,7 +159,6 @@ public sealed class PauseAndDownloadResumeTests
 			largeVersion, chunkCts.Token, pause: chunkPause );
 
 		await TestKit.WaitUntilAsync( () => chunkPause.State == OperationPauseState.Paused );
-		await Task.Delay( 50 );
 		Assert.Equal( 1, Volatile.Read( ref chunkCallCount ) );
 
 		chunkCts.Cancel();
@@ -187,9 +185,7 @@ public sealed class PauseAndDownloadResumeTests
 				firstReporter.PauseController?.RequestPause();
 		} );
 
-		await RunPausedShutdownDownloadAsync( host, firstReporter, wf =>
-		{
-			Thread.Sleep( 50 );
+		await RunPausedShutdownDownloadAsync( host, firstReporter, wf => {
 			Assert.Equal( 1, Volatile.Read( ref phase1ContentReads ) );
 			Assert.False( wf.PrepareForShutdown() );
 		} );
@@ -265,7 +261,6 @@ public sealed class PauseAndDownloadResumeTests
 		}
 
 		var (svcA, repA, commitA) = await StartPausedCommitAsync();
-		await Task.Delay( 50 );
 		Assert.Null( host.ResumeStore.Load() );
 		repA.PauseController!.Resume();
 		await commitA.Wait5s();
@@ -306,5 +301,23 @@ public sealed class PauseAndDownloadResumeTests
 			return order;
 		}
 		Assert.Equal( DrainIds( versions ), DrainIds( [ .. versions.Reverse() ] ) );
+	}
+
+	[Fact]
+	public async Task DownloadVersionsAsync_ClearsResumeCheckpoint_WhenAllVersionsSucceed()
+	{
+		byte[] payload = "hist-v1"u8.ToArray();
+		await using OdooTestHost host = OdooMock.Create()
+			.OnRows( HpVersion.ModelName, "read",
+				OdooRows.Version( 601, "hist.txt", payload, includeContents: true, entryId: 61 ) )
+			.OnRows( HpEntry.ModelName, "read", new { id = 61, checkout_user = false } )
+			.Host();
+
+		PdmWorkflowService workflow = host.Workflow();
+		IReadOnlyList<int> failed = await workflow.DownloadVersionsAsync( [ 601 ] );
+
+		Assert.Empty( failed );
+		Assert.True( File.Exists( Path.Combine( host.Vault, "hist.txt" ) ) );
+		AssertNoResumeCheckpoint( host, workflow );
 	}
 }

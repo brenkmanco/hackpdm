@@ -350,9 +350,6 @@
 		<Setter Property="HeaderRowHeight" Value="36" />
 		<Setter Property="controls:RowSizing.BaseHeight" Value="36" />
 		<Setter Property="controls:RowSizing.BaseFontSize" Value="14" />
-		<Setter Property="controls:SmoothScroll.IsEnabled" Value="True" />
-		<Setter Property="controls:SmoothScroll.CacheLength" Value="1.5" />
-		<Setter Property="controls:SmoothScroll.DisableContainerTransitions" Value="True" />
 		<Setter Property="GridLinesVisibility" Value="None" />
 		<Setter Property="HeaderGridLinesVisibility" Value="None" />
 		<Setter Property="ColumnHeaderStyle" Value="{StaticResource CompactTableViewColumnHeaderStyle}" />
@@ -382,9 +379,6 @@
 		<Setter Property="BorderThickness" Value="0" />
 		<Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto" />
 		<Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
-		<Setter Property="controls:SmoothScroll.IsEnabled" Value="True" />
-		<Setter Property="controls:SmoothScroll.CacheLength" Value="1.5" />
-		<Setter Property="controls:SmoothScroll.DisableContainerTransitions" Value="True" />
 	</Style>
 	<Style x:Key="HackFolderTreeViewItemStyle" TargetType="TreeViewItem">
 		<Setter Property="Margin" Value="0" />

@@ -66,6 +66,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private readonly IQueryEntryDetails _details;
 	private readonly IPreviewImageLoader _previews;
 	private readonly FileManagerState? _state;
+	private readonly QueryTree _queryTree = new();
 	private readonly CancellationTokenSource _lifetimeCts = new();
 	private readonly CancellationTokenSource?[] _opSlots = new CancellationTokenSource?[ 7 ];
 
@@ -365,27 +366,131 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 
 	// ------------------------------------------------------------------ loading & filtering
 
+	private FileManagerState ActiveFileManagerState => this._state ?? AppComposition.FileManagerState;
+	private Lock SharedTreeLock => this.ActiveFileManagerState.TreeLock;
+
 	public Task<DirectoryNode?> LoadDirectoryTreeAsync()
-		=> RunOpAsync<DirectoryNode?>(
+		=> this.RunOpAsync<DirectoryNode?>(
 			OpSlot.Tree,
 			async ( token, _ ) =>
 			{
-				IsTreeLoading = true;
-				DirectoryNode? root = AppComposition.FileManagerState.Tree
-					?? await Task.Run( () => new QueryTree().LoadAsync( progress: null, token ), token );
-				if( !IsActive( token ) )
-					return null;
-				if( root is null )
-				{
-					StatusText = "The folder tree could not be read from the server.";
+				this.IsTreeLoading = true;
+				FileManagerState state = this.ActiveFileManagerState;
+				DirectoryNode? root;
+				lock( state.TreeLock ) {
+					root = state.Tree;
+				}
+				root ??= await Task.Run( () => this._queryTree.LoadRootLayerAsync( progress: null, token ), token );
+				if( !this.IsActive( token ) ) {
 					return null;
 				}
-				AppComposition.FileManagerState.Tree ??= root;
+				if( root is null ) {
+					this.StatusText = "The folder tree could not be read from the server.";
+					return null;
+				}
+				lock( state.TreeLock ) {
+					state.Tree ??= root;
+					root = state.Tree;
+				}
 				return root;
 			},
 			"Loading folder tree failed",
-			onError: msg => StatusText = $"The folder tree could not be read: {msg}",
-			onFinally: () => IsTreeLoading = false );
+			onError: msg => this.StatusText = $"The folder tree could not be read: {msg}",
+			onFinally: () => this.IsTreeLoading = false );
+
+	internal T ReadTreeLocked<T>( Func<DirectoryNode?, T> reader )
+	{
+		ArgumentNullException.ThrowIfNull( reader );
+		FileManagerState state = this.ActiveFileManagerState;
+		lock( state.TreeLock ) {
+			return reader( state.Tree );
+		}
+	}
+
+	internal DirectoryNode? FindDirectoryNode( string? treePath )
+	{
+		if( string.IsNullOrEmpty( treePath ) ) {
+			return null;
+		}
+		FileManagerState state = this.ActiveFileManagerState;
+		lock( state.TreeLock ) {
+			DirectoryNode? root = state.Tree;
+			if( root is null ) {
+				return null;
+			}
+			if( string.Equals( treePath, root.Name, StringComparison.OrdinalIgnoreCase ) ) {
+				return root;
+			}
+			string[] segments = PwaPaths.Segments( treePath );
+			if( segments.Length == 0 ) {
+				return root;
+			}
+			DirectoryNode? found = root.FindBySegments( segments );
+			if( found is null && string.Equals( segments[ 0 ], root.Name, StringComparison.OrdinalIgnoreCase ) ) {
+				found = segments.Length == 1 ? root : root.FindBySegments( segments.AsSpan( 1 ) );
+			}
+			return found;
+		}
+	}
+
+	internal async Task<DirectoryNode?> LoadDirectoryLayerAsync( string? treePath, CancellationToken token = default )
+	{
+		if( this.IsDisposed || string.IsNullOrEmpty( treePath ) ) {
+			return null;
+		}
+		Lock treeLock = this.SharedTreeLock;
+		DirectoryNode? node = this.FindDirectoryNode( treePath );
+		if( node is null ) {
+			return null;
+		}
+		lock( treeLock ) {
+			if( node.ChildrenLoaded ) {
+				return node;
+			}
+		}
+		using CancellationTokenSource? linked = CtsHelper.TryLink( token, this._lifetimeCts );
+		if( linked is null ) {
+			return null;
+		}
+		CancellationToken ct = linked.Token;
+		bool loaded = await Task.Run( async () =>
+		{
+			if( ct.IsCancellationRequested ) {
+				return false;
+			}
+			return await this._queryTree.LoadChildrenLayerAsync(
+				node, treePath, forceRemote: false, treeLock: treeLock, token: ct ).ConfigureAwait( false );
+		}, ct );
+		return loaded && !this.IsDisposed && !ct.IsCancellationRequested ? node : null;
+	}
+
+	internal async Task<DirectoryNode?> EnsureDirectoryPathLoadedAsync( IReadOnlyList<string> segmentsBelowRoot, CancellationToken token = default )
+	{
+		if( this.IsDisposed ) {
+			return null;
+		}
+		Lock treeLock = this.SharedTreeLock;
+		DirectoryNode? root = this.ReadTreeLocked( static r => r );
+		if( root is null ) {
+			return null;
+		}
+		if( segmentsBelowRoot.Count == 0 ) {
+			return root;
+		}
+		using CancellationTokenSource? linked = CtsHelper.TryLink( token, this._lifetimeCts );
+		if( linked is null ) {
+			return null;
+		}
+		CancellationToken ct = linked.Token;
+		return await Task.Run( async () =>
+		{
+			if( ct.IsCancellationRequested ) {
+				return null;
+			}
+			return await this._queryTree.EnsurePathLoadedAsync(
+				root, segmentsBelowRoot, forceRemote: false, treeLock: treeLock, token: ct ).ConfigureAwait( false );
+		}, ct );
+	}
 
 	public Task LoadEntriesAsync( int? directoryId, bool debounce = false )
 	{

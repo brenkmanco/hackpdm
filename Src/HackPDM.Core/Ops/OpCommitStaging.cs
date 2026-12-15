@@ -269,12 +269,9 @@ public static class OpCommitStaging
 
 	private static byte[]? ReadContents( HackFile hack )
 	{
-		try
-		{
+		try {
 			return File.ReadAllBytes( hack.FullPath ?? "" );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException ) {
 			HackLogger.Error( nameof( OpCommitStaging ), $"Failed reading '{hack.FullPath}': {ex.Message}", ex );
 			return null;
 		}

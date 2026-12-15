@@ -80,12 +80,13 @@ public static class OpCheckout
 	{
 		int me = OdooDefaults.Instance.OdooId;
 		List<HpEntry> eligible = new( entries.Length );
-		foreach( HpEntry entry in entries )
-		{
-			if( entry.CanCheckOut() )
+		foreach( HpEntry entry in entries ) {
+			if( entry.CanCheckOut() ) {
 				eligible.Add( entry );
-			else if( CheckOutBlockedReason( entry, me, includeSelf: false ) is { } reason )
+			} else if( CheckOutBlockedReason( entry, me, includeSelf: false ) is { } reason ) {
+				entry.LastError = reason;
 				log?.Invoke( StatusMessage.ERROR, $"Cannot check out {entry.name}: {reason}" );
+			}
 		}
 
 		log?.Invoke( StatusMessage.INFO, $"{eligible.Count} check outs" );

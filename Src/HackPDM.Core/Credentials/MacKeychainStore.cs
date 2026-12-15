@@ -6,121 +6,249 @@ namespace HackPDM.Core.Credentials;
 
 /// <summary>
 /// The macOS login keychain: one generic password per target (service "HackPDM", account = target), the
-/// secret being the user name and password as JSON. Uses the SecKeychain generic-password calls of
-/// Security.framework, which take plain C arguments.
+/// secret being the user name and password as JSON. Uses the modern <c>SecItem*</c> APIs of
+/// Security.framework backed by CoreFoundation dictionaries.
 /// </summary>
 [SupportedOSPlatform( "macos" )]
-internal sealed unsafe partial class MacKeychainStore : ICredentialStore
+internal sealed partial class MacKeychainStore : ICredentialStore
 {
 	private const string Security = "/System/Library/Frameworks/Security.framework/Security";
 	private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+	private const uint CfStringEncodingUtf8 = 0x08000100;
+	private const int ErrSecSuccess = 0;
+	private const int ErrSecDuplicateItem = -25299;
 	private const int ErrSecItemNotFound = -25300;
-	private static readonly byte[] Service = Encoding.UTF8.GetBytes( "HackPDM" );
+	private static readonly byte[] s_service = Encoding.UTF8.GetBytes( "HackPDM" );
+	private static readonly Lock s_symbolsGate = new();
+	private static SecSymbols? s_symbols;
 
 	public string Name => "macOS Keychain";
 
 	public StoredCredential? Read( string target )
-		=> RunWithFind( "read", target, default( StoredCredential? ), ( _, status, length, ref data, _ ) =>
-		{
-			if( status == ErrSecItemNotFound || !CheckStatus( "read", status ) || data == IntPtr.Zero || length > int.MaxValue )
-				return null;
-			return CredentialSecret.Decode( Marshal.PtrToStringUTF8( data, (int)length ) );
+	{
+		return this.RunWithQuery( "read", target, default( StoredCredential? ), ( symbols, query ) => {
+			CFDictionarySetValue( query, symbols.SecReturnData, symbols.CfBooleanTrue );
+			CFDictionarySetValue( query, symbols.SecMatchLimit, symbols.SecMatchLimitOne );
+
+			IntPtr result = IntPtr.Zero;
+			try {
+				int status = SecItemCopyMatching( query, out result );
+				if( status == ErrSecItemNotFound || !this.CheckStatus( "read", status ) || result == IntPtr.Zero ) {
+					return null;
+				}
+				nint length = CFDataGetLength( result );
+				IntPtr bytes = CFDataGetBytePtr( result );
+				if( bytes == IntPtr.Zero || length <= 0 || length > int.MaxValue ) {
+					return null;
+				}
+				return CredentialSecret.Decode( Marshal.PtrToStringUTF8( bytes, ( int )length ) );
+			} finally {
+				Release( result );
+			}
 		} );
+	}
 
 	public bool Write( string target, string userName, string password )
 	{
-		if( string.IsNullOrEmpty( target ) || userName is null || password is null )
+		if( string.IsNullOrEmpty( target ) || userName is null || password is null ) {
 			return false;
-		byte[] secret = Encoding.UTF8.GetBytes( CredentialSecret.Encode( userName, password ) );
-		try
-		{
-			return RunWithFind( "write", target, false, ( account, status, _, ref old, item ) =>
-			{
-				FreeContent( ref old );
-				if( status == 0 && item != IntPtr.Zero )
-					status = SecKeychainItemModifyAttributesAndData( item, IntPtr.Zero, (uint)secret.Length, secret );
-				else if( status == ErrSecItemNotFound )
-					status = SecKeychainAddGenericPassword( IntPtr.Zero, (uint)Service.Length, Service, (uint)account.Length, account, (uint)secret.Length, secret, IntPtr.Zero );
-				return CheckStatus( "write", status );
-			} );
 		}
-		finally
-		{
+		byte[] secret = Encoding.UTF8.GetBytes( CredentialSecret.Encode( userName, password ) );
+		try {
+			return this.RunWithQuery( "write", target, false, ( symbols, query ) => {
+				IntPtr secretData = IntPtr.Zero;
+				IntPtr updateDict = IntPtr.Zero;
+				IntPtr addDict = IntPtr.Zero;
+				try {
+					secretData = CFDataCreate( IntPtr.Zero, secret, secret.Length );
+					updateDict = CreateDictionary( symbols );
+					if( secretData == IntPtr.Zero || updateDict == IntPtr.Zero ) {
+						return false;
+					}
+					CFDictionarySetValue( updateDict, symbols.SecValueData, secretData );
+
+					int status = SecItemUpdate( query, updateDict );
+					if( status == ErrSecItemNotFound ) {
+						addDict = CreateBaseQuery( symbols, target, out IntPtr addService, out IntPtr addAccount );
+						try {
+							if( addDict == IntPtr.Zero ) {
+								return false;
+							}
+							CFDictionarySetValue( addDict, symbols.SecValueData, secretData );
+							status = SecItemAdd( addDict, IntPtr.Zero );
+							if( status == ErrSecDuplicateItem ) {
+								status = SecItemUpdate( query, updateDict );
+							}
+						} finally {
+							Release( addService );
+							Release( addAccount );
+						}
+					}
+					return this.CheckStatus( "write", status );
+				} finally {
+					Release( addDict );
+					Release( updateDict );
+					Release( secretData );
+				}
+			} );
+		} finally {
 			Array.Clear( secret );
 		}
 	}
 
 	public bool Delete( string target )
-		=> RunWithFind( "delete", target, false, ( _, status, _, ref data, item ) =>
-		{
-			if( status == ErrSecItemNotFound )
-				return true;
-			if( !CheckStatus( "delete", status ) || item == IntPtr.Zero )
-				return false;
-			FreeContent( ref data );
-			return CheckStatus( "delete", SecKeychainItemDelete( item ) );
+	{
+		return this.RunWithQuery( "delete", target, false, ( _, query ) => {
+			int status = SecItemDelete( query );
+			return status == ErrSecItemNotFound || this.CheckStatus( "delete", status );
 		} );
+	}
 
 	private bool CheckStatus( string action, int status )
 	{
-		if( status != 0 )
-			CredentialLog.Warn( Name, action, $"OSStatus {status}" );
-		return status == 0;
+		if( status != ErrSecSuccess ) {
+			CredentialLog.Warn( this.Name, action, $"OSStatus {status}" );
+		}
+		return status == ErrSecSuccess;
 	}
 
-	private delegate T KeychainFindHandler<out T>( byte[] account, int status, uint length, ref IntPtr data, IntPtr item );
-
-	private T RunWithFind<T>( string action, string target, T failureResult, KeychainFindHandler<T> handler )
+	private T RunWithQuery<T>( string action, string target, T failureResult, Func<SecSymbols, IntPtr, T> handler )
 	{
-		if( string.IsNullOrEmpty( target ) )
+		if( string.IsNullOrEmpty( target ) ) {
 			return failureResult;
-		try
-		{
-			byte[] account = Encoding.UTF8.GetBytes( target );
-			IntPtr data = IntPtr.Zero;
-			IntPtr item = IntPtr.Zero;
-			try
-			{
-				int status = SecKeychainFindGenericPassword( IntPtr.Zero, (uint)Service.Length, Service, (uint)account.Length, account, out uint length, out data, out item );
-				return handler( account, status, length, ref data, item );
-			}
-			finally
-			{
-				FreeContent( ref data );
-				if( item != IntPtr.Zero )
-					CFRelease( item );
-			}
 		}
-		catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException )
-		{
-			CredentialLog.Warn( Name, action, e.Message );
+		try {
+			SecSymbols symbols = ResolveSymbols();
+			IntPtr query = CreateBaseQuery( symbols, target, out IntPtr serviceStr, out IntPtr accountStr );
+			try {
+				if( query == IntPtr.Zero ) {
+					return failureResult;
+				}
+				return handler( symbols, query );
+			} finally {
+				Release( query );
+				Release( serviceStr );
+				Release( accountStr );
+			}
+		} catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException ) {
+			CredentialLog.Warn( this.Name, action, e.Message );
 			return failureResult;
 		}
 	}
 
-	private static void FreeContent( ref IntPtr data )
+	private static IntPtr CreateDictionary( SecSymbols symbols )
 	{
-		if( data != IntPtr.Zero )
-		{
-			_ = SecKeychainItemFreeContent( IntPtr.Zero, data );
-			data = IntPtr.Zero;
+		return CFDictionaryCreateMutable(
+			IntPtr.Zero, 0, symbols.CfTypeDictionaryKeyCallBacks, symbols.CfTypeDictionaryValueCallBacks );
+	}
+
+	private static IntPtr CreateBaseQuery( SecSymbols symbols, string target, out IntPtr serviceStr, out IntPtr accountStr )
+	{
+		serviceStr = IntPtr.Zero;
+		accountStr = IntPtr.Zero;
+		IntPtr query = CreateDictionary( symbols );
+		if( query == IntPtr.Zero ) {
+			return IntPtr.Zero;
+		}
+
+		serviceStr = CreateCfString( s_service );
+		accountStr = CreateCfString( Encoding.UTF8.GetBytes( target ) );
+		if( serviceStr == IntPtr.Zero || accountStr == IntPtr.Zero ) {
+			Release( query );
+			return IntPtr.Zero;
+		}
+
+		CFDictionarySetValue( query, symbols.SecClass, symbols.SecClassGenericPassword );
+		CFDictionarySetValue( query, symbols.SecAttrService, serviceStr );
+		CFDictionarySetValue( query, symbols.SecAttrAccount, accountStr );
+		return query;
+	}
+
+	private static IntPtr CreateCfString( byte[] utf8Bytes )
+	{
+		return CFStringCreateWithBytes(
+			IntPtr.Zero, utf8Bytes, utf8Bytes.Length, CfStringEncodingUtf8, isExternalRepresentation: 0 );
+	}
+
+	private static void Release( IntPtr handle )
+	{
+		if( handle != IntPtr.Zero ) {
+			CFRelease( handle );
 		}
 	}
 
-	[LibraryImport( Security )]
-	private static partial int SecKeychainFindGenericPassword( IntPtr keychainOrArray, uint serviceNameLength, byte[] serviceName, uint accountNameLength, byte[] accountName, out uint passwordLength, out IntPtr passwordData, out IntPtr itemRef );
+	private static SecSymbols ResolveSymbols()
+	{
+		lock( s_symbolsGate ) {
+			if( s_symbols is not null ) {
+				return s_symbols;
+			}
+
+			IntPtr sec = NativeLibrary.Load( Security );
+			IntPtr cf = NativeLibrary.Load( CoreFoundation );
+			s_symbols = new(
+				SecClass: ReadCfConstant( sec, "kSecClass" ),
+				SecClassGenericPassword: ReadCfConstant( sec, "kSecClassGenericPassword" ),
+				SecAttrService: ReadCfConstant( sec, "kSecAttrService" ),
+				SecAttrAccount: ReadCfConstant( sec, "kSecAttrAccount" ),
+				SecValueData: ReadCfConstant( sec, "kSecValueData" ),
+				SecReturnData: ReadCfConstant( sec, "kSecReturnData" ),
+				SecMatchLimit: ReadCfConstant( sec, "kSecMatchLimit" ),
+				SecMatchLimitOne: ReadCfConstant( sec, "kSecMatchLimitOne" ),
+				CfBooleanTrue: ReadCfConstant( cf, "kCFBooleanTrue" ),
+				CfTypeDictionaryKeyCallBacks: NativeLibrary.GetExport( cf, "kCFTypeDictionaryKeyCallBacks" ),
+				CfTypeDictionaryValueCallBacks: NativeLibrary.GetExport( cf, "kCFTypeDictionaryValueCallBacks" ) );
+			return s_symbols;
+		}
+	}
+
+	private static IntPtr ReadCfConstant( IntPtr library, string symbol )
+	{
+		return Marshal.ReadIntPtr( NativeLibrary.GetExport( library, symbol ) );
+	}
+
+	private sealed record SecSymbols(
+		IntPtr SecClass,
+		IntPtr SecClassGenericPassword,
+		IntPtr SecAttrService,
+		IntPtr SecAttrAccount,
+		IntPtr SecValueData,
+		IntPtr SecReturnData,
+		IntPtr SecMatchLimit,
+		IntPtr SecMatchLimitOne,
+		IntPtr CfBooleanTrue,
+		IntPtr CfTypeDictionaryKeyCallBacks,
+		IntPtr CfTypeDictionaryValueCallBacks );
 
 	[LibraryImport( Security )]
-	private static partial int SecKeychainAddGenericPassword( IntPtr keychain, uint serviceNameLength, byte[] serviceName, uint accountNameLength, byte[] accountName, uint passwordLength, byte[] passwordData, IntPtr itemRef );
+	private static partial int SecItemCopyMatching( IntPtr query, out IntPtr result );
 
 	[LibraryImport( Security )]
-	private static partial int SecKeychainItemModifyAttributesAndData( IntPtr itemRef, IntPtr attrList, uint length, byte[] data );
+	private static partial int SecItemAdd( IntPtr attributes, IntPtr result );
 
 	[LibraryImport( Security )]
-	private static partial int SecKeychainItemFreeContent( IntPtr attrList, IntPtr data );
+	private static partial int SecItemUpdate( IntPtr query, IntPtr attributesToUpdate );
 
 	[LibraryImport( Security )]
-	private static partial int SecKeychainItemDelete( IntPtr itemRef );
+	private static partial int SecItemDelete( IntPtr query );
+
+	[LibraryImport( CoreFoundation )]
+	private static partial IntPtr CFDictionaryCreateMutable( IntPtr allocator, nint capacity, IntPtr keyCallBacks, IntPtr valueCallBacks );
+
+	[LibraryImport( CoreFoundation )]
+	private static partial void CFDictionarySetValue( IntPtr dict, IntPtr key, IntPtr value );
+
+	[LibraryImport( CoreFoundation )]
+	private static partial IntPtr CFStringCreateWithBytes( IntPtr allocator, byte[] bytes, nint numBytes, uint encoding, byte isExternalRepresentation );
+
+	[LibraryImport( CoreFoundation )]
+	private static partial IntPtr CFDataCreate( IntPtr allocator, byte[] bytes, nint length );
+
+	[LibraryImport( CoreFoundation )]
+	private static partial nint CFDataGetLength( IntPtr data );
+
+	[LibraryImport( CoreFoundation )]
+	private static partial IntPtr CFDataGetBytePtr( IntPtr data );
 
 	[LibraryImport( CoreFoundation )]
 	private static partial void CFRelease( IntPtr cf );

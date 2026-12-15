@@ -21,12 +21,6 @@ public sealed partial class MessageBox : Page
 {
 	private const int ButtonRow = 3;
 
-#if SMOKE_TESTS
-	internal static Action<MessageBox, MessageBoxButtons>? TestOpenedCallback;
-	internal Button? DefaultButtonForTest => _defaultButton;
-	internal void CloseForTest( DialogResult result ) => Close( result );
-#endif
-
 	internal sealed record OpenDialog(
 		int Id, string Caption, string Message, MessageBoxButtons Buttons, DateTimeOffset OpenedAt, MessageBox Page );
 
@@ -142,9 +136,6 @@ public sealed partial class MessageBox : Page
 		void FocusDefault()
 		{
 			_defaultButton?.Focus( FocusState.Programmatic );
-#if SMOKE_TESTS
-			TestOpenedCallback?.Invoke( this, buttons );
-#endif
 		}
 		if( IsLoaded )
 			FocusDefault();

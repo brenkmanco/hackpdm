@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,16 +13,22 @@ using HackPDM.Dialogs;
 namespace HackPDM.Login;
 
 /// <summary>
-/// Checks server <c>client_version</c> policy, offers non-blocking prompts for <c>client_latest_version</c>,
-/// and supports on-demand checks against Odoo or GitHub Releases.
+/// Checks server <c>client_version</c> and <c>client_releases_json</c> policy, offers non-blocking prompts for newer
+/// releases, and supports on-demand checks against Odoo or GitHub Releases.
 /// </summary>
 internal static class HackUpdater
 {
 	private const string LogCategory = "Updater";
-	private static bool _promptedRecommendedThisSession;
+	private static bool s_promptedRecommendedThisSession;
 
-	public static string? RequiredVersionRequirement => Setting( PdmConstants.ClientVersionKey );
-	public static string? LatestServerVersion => Setting( PdmConstants.ClientLatestVersionKey );
+	public static string? RequiredVersionRequirement
+		=> ClientUpdate.ResolveRequiredVersion( Setting( PdmConstants.ClientVersionKey ), ClientReleasesJson );
+
+	public static string? LatestServerVersion
+		=> ClientUpdate.ResolveLatestVersion( Setting( PdmConstants.ClientLatestVersionKey ), ClientReleasesJson );
+
+	private static string? ClientReleasesJson
+		=> OdooDefaults.Instance?.ClientReleasesJson ?? Setting( PdmConstants.ClientReleasesJsonKey );
 
 	private static string? Setting( string name )
 		=> OdooDefaults.Instance?.HpSettings?.FirstOrDefault( s => s.name == name )?.char_value;
@@ -32,23 +37,22 @@ internal static class HackUpdater
 	{
 		token.ThrowIfCancellationRequested();
 		VersionCheckResult check = ClientUpdate.CheckVersion( ClientUpdate.Current, RequiredVersionRequirement );
-		if( !check.IsAllowed )
-		{
+		if( !check.IsAllowed ) {
 			HackLogger.Warn( LogCategory, $"Client version check denied access: {check.Reason}" );
-			if( showOutdatedUpdater )
+			if( showOutdatedUpdater ) {
 				await NotifyVersionDeniedAsync( check.Reason, token );
+			}
 			return false;
 		}
 
-		if( showOutdatedUpdater && !_promptedRecommendedThisSession && GetServerUpdateInfo( isMandatory: false ) is { } serverUpdate )
-		{
-			_promptedRecommendedThisSession = true;
+		if( showOutdatedUpdater && !s_promptedRecommendedThisSession && GetServerUpdateInfo( isMandatory: false ) is { } serverUpdate ) {
+			s_promptedRecommendedThisSession = true;
 			HackLogger.Info(
 				LogCategory,
 				$"Recommended client update {serverUpdate.Version} available from server (current {ClientUpdate.CurrentText})." );
 			await PromptInstallAsync(
 				serverUpdate,
-				$"A newer version of HackPDM ({serverUpdate.Version}) is available (you are running {ClientUpdate.CurrentText}).\n\nDownload and install the update now?",
+				UpdateRules.FormatRecommendedUpdatePrompt( serverUpdate, ClientUpdate.CurrentText ),
 				"HackPDM Update Available",
 				MessageBoxIcon.Information,
 				token );
@@ -60,8 +64,9 @@ internal static class HackUpdater
 	{
 		token.ThrowIfCancellationRequested();
 		VersionCheckResult serverCheck = ClientUpdate.CheckVersion( ClientUpdate.Current, RequiredVersionRequirement );
-		if( GetServerUpdateInfo( isMandatory: !serverCheck.IsAllowed ) is { } serverUpdate )
+		if( GetServerUpdateInfo( isMandatory: !serverCheck.IsAllowed ) is { } serverUpdate ) {
 			return Result<UpdateInfo?>.Success( serverUpdate );
+		}
 
 		return allowGitHubFallback
 			? await Task.Run( () => ClientUpdate.CheckGitHubLatestReleaseAsync( token: token ), token )
@@ -70,49 +75,58 @@ internal static class HackUpdater
 
 	public static async Task<bool> InstallUpdateAsync( UpdateInfo update, CancellationToken token = default )
 	{
+		ArgumentNullException.ThrowIfNull( update );
 		IDialogService dialogs = AppComposition.Dialogs;
 		HackLogger.Info( LogCategory, $"Starting client update download from '{update.DownloadUrl ?? "(unset)"}'" );
 		Result<string> installer = await Task.Run(
 			() => ClientUpdate.DownloadInstallerAsync( update.DownloadUrl, update.Sha256, token: token ), token );
 		token.ThrowIfCancellationRequested();
-		if( !installer.Ok )
-		{
+		if( !installer.Ok ) {
 			HackLogger.Error( LogCategory, $"Client update aborted: {installer.Error}" );
-			await dialogs.ShowMessageAsync( $"The update was not installed: {installer.Error}", "Update", MessageBoxButtons.OK, MessageBoxIcon.Warning );
-			return false;
-		}
-
-		string installerPath = installer.Value!;
-		HackLogger.Info( LogCategory, $"Verified update package ready at '{installerPath}'" );
-		bool started = await Task.Run( () => OperatingSystem.IsWindows()
-			? LaunchWindowsInstaller( installerPath )
-			: ShellLauncher.OpenFolder( Path.GetDirectoryName( installerPath )! ), token );
-
-		if( !started )
-		{
-			HackLogger.Warn( LogCategory, $"Could not launch verified update at '{installerPath}'" );
 			await dialogs.ShowMessageAsync(
-				$"The update was downloaded to {installerPath} but could not be opened; run it from there.",
+				UpdateRules.FormatDownloadFailedMessage( installer.Error, update.DownloadUrl ),
 				"Update",
 				MessageBoxButtons.OK,
 				MessageBoxIcon.Warning );
 			return false;
 		}
 
-		if( OperatingSystem.IsWindows() )
-		{
+		string installerPath = installer.Value!;
+		HackLogger.Info( LogCategory, $"Verified update package ready at '{installerPath}'" );
+		UpdateDownloadAction action = UpdateRules.GetDownloadAction( installerPath );
+
+		if( action == UpdateDownloadAction.LaunchWindowsInstaller ) {
+			bool started = await Task.Run( () => LaunchWindowsInstaller( installerPath ), token );
+			if( !started ) {
+				HackLogger.Warn( LogCategory, $"Could not launch verified update at '{installerPath}'" );
+				await dialogs.ShowMessageAsync(
+					UpdateRules.FormatLaunchFailedMessage( installerPath ),
+					"Update",
+					MessageBoxButtons.OK,
+					MessageBoxIcon.Warning );
+				return false;
+			}
+
 			HackLogger.Info( LogCategory, "Installer launched; exiting HackPDM for upgrade." );
 			await HackApp.ShutdownForUpdateAsync( CancellationToken.None );
 			Environment.Exit( 0 );
+			return true;
 		}
-		else
-		{
-			await dialogs.ShowMessageAsync(
-				$"The checked update is in {installerPath}. Close HackPDM and install it.",
-				"Update",
-				MessageBoxButtons.OK,
-				MessageBoxIcon.Information );
+
+		string? folderPath = UpdateRules.ResolveDownloadFolderPath( installerPath );
+		bool folderOpened = !string.IsNullOrWhiteSpace( folderPath )
+			&& await Task.Run( () => ShellLauncher.OpenFolder( folderPath ), token );
+		if( !folderOpened ) {
+			HackLogger.Warn(
+				LogCategory,
+				$"Could not open download folder '{folderPath ?? "(unresolved)"}' for verified archive '{installerPath}'." );
 		}
+
+		await dialogs.ShowMessageAsync(
+			UpdateRules.FormatManualExtractMessage( installerPath, folderOpened ),
+			"Update Downloaded",
+			MessageBoxButtons.OK,
+			folderOpened ? MessageBoxIcon.Information : MessageBoxIcon.Warning );
 		return true;
 	}
 
@@ -123,7 +137,7 @@ internal static class HackUpdater
 		return GetServerUpdateInfo( isMandatory: true ) is { } mandatoryUpdate
 			? PromptInstallAsync(
 				mandatoryUpdate,
-				$"{baseMsg}\n\nDownload and install the published version now?",
+				UpdateRules.FormatMandatoryUpdatePrompt( mandatoryUpdate, reason ),
 				title,
 				MessageBoxIcon.Warning,
 				token )
@@ -137,33 +151,37 @@ internal static class HackUpdater
 		MessageBoxIcon icon,
 		CancellationToken token )
 	{
-		if( await AppComposition.Dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.YesNo, icon ) == DialogResult.Yes )
+		if( await AppComposition.Dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.YesNo, icon ) == DialogResult.Yes ) {
 			await InstallUpdateAsync( update, token );
+		}
 	}
 
 	private static UpdateInfo? GetServerUpdateInfo( bool isMandatory )
 	{
 		UpdateInfo? info = UpdateRules.ResolveServerUpdateInfo(
-			ClientUpdate.Current, RequiredVersionRequirement, LatestServerVersion,
-			Setting( PdmConstants.ClientDownloadUrlKey ), Setting( PdmConstants.ClientDownloadSha256Key ),
-			isMandatory, out string? rejectionReason );
-		if( rejectionReason is not null )
+			ClientUpdate.Current,
+			Setting( PdmConstants.ClientVersionKey ),
+			ClientReleasesJson,
+			Setting( PdmConstants.ClientLatestVersionKey ),
+			Setting( PdmConstants.ClientDownloadUrlKey ),
+			Setting( PdmConstants.ClientDownloadSha256Key ),
+			isMandatory,
+			out string? rejectionReason );
+		if( rejectionReason is not null ) {
 			HackLogger.Warn( LogCategory, rejectionReason );
+		}
 		return info;
 	}
 
 	private static bool LaunchWindowsInstaller( string path )
 	{
-		try
-		{
-			if( path.EndsWith( ".exe", StringComparison.OrdinalIgnoreCase ) )
-			{
+		try {
+			if( path.EndsWith( ".exe", StringComparison.OrdinalIgnoreCase ) ) {
 				using Process? _ = Process.Start( new ProcessStartInfo( path ) { Arguments = "/CLOSEAPPLICATIONS", UseShellExecute = true } );
 				return true;
 			}
-		}
-		catch
-		{
+		} catch( Exception ex ) {
+			HackLogger.Warn( LogCategory, $"Direct Windows installer launch failed for '{path}': {ex.Message}", ex );
 		}
 		return ShellLauncher.OpenFile( path );
 	}

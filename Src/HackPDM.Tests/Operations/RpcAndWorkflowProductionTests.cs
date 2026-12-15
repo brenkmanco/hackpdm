@@ -47,19 +47,25 @@ public sealed class RpcAndWorkflowProductionTests
 	[Fact]
 	public async Task OdooDefaults_InitializeLoginAsync_ConcurrentCalls_LoginOnlyOnce()
 	{
+		using RpcGate gate = new();
 		int loginCount = 0;
 		await using OdooTestHost host = OdooMock.Create()
-			.On( "common", "login", _ =>
-			{
+			.On( "common", "login", _ => {
 				Interlocked.Increment( ref loginCount );
-				Thread.Sleep( 60 );
-				return 77;
+				return gate.Enter<int>( 77 );
 			} )
 			.Default( (object?)null )
 			.Host();
 		OdooDefaults.Instance.OdooId = 0;
 
-		await Task.WhenAll( Enumerable.Range( 0, 3 ).Select( _ => OdooDefaults.Instance.InitializeLoginAsync().AsTask() ) );
+		Task[] loginTasks = [ .. Enumerable.Range( 0, 3 ).Select( _ => OdooDefaults.Instance.InitializeLoginAsync().AsTask() ) ];
+		try {
+			gate.WaitStarted();
+			Assert.All( loginTasks, static t => Assert.False( t.IsCompleted ) );
+		} finally {
+			gate.Release();
+		}
+		await Task.WhenAll( loginTasks );
 		Assert.Equal( 1, loginCount );
 		Assert.Equal( 77, OdooDefaults.Instance.OdooId );
 	}
@@ -732,12 +738,13 @@ public sealed class RpcAndWorkflowProductionTests
 
 		watcher.Watch( root1.Path );
 		Directory.Delete( root1.Path, recursive: true );
-		await Task.Delay( 1300 );
 		Assert.False( Directory.Exists( root1.Path ) );
 
 		watcher.Watch( root2.Path );
-		await File.WriteAllTextAsync( root2.Combine( "fresh.txt" ), "ok" );
-		await Task.Delay( 900 );
+		string freshPath = root2.Combine( "fresh.txt" );
+		await File.WriteAllTextAsync( freshPath, "ok" );
+		await TestKit.WaitUntilAsync( () => seen.Any( c => string.Equals( c.FullPath, freshPath, PwaPaths.PathComparison ) ) );
+		Assert.False( Directory.Exists( root1.Path ) );
 		Assert.DoesNotContain( seen, c => c.FullPath.StartsWith( root1.Path, StringComparison.OrdinalIgnoreCase ) );
 	}
 
@@ -770,6 +777,117 @@ public sealed class RpcAndWorkflowProductionTests
 		await using( MemoryStream s2 = new( content ) )
 			Assert.True( ( await ContentTransfer.UploadAsync( s2, precomputedSha1: "not-a-valid-sha" ) ).Ok );
 		Assert.Equal( TestKit.Sha1Hex( content ), sentHashes[ 1 ] );
+	}
+
+	[Fact]
+	public async Task ContentTransfer_UploadAsync_ParsesInt64ChunkOffsetsAboveIntMaxValue()
+	{
+		const long totalSize = (long)int.MaxValue + 1024L;
+		const long firstAckOffset = (long)int.MaxValue + 512L;
+		List<long> seenOffsets = [];
+		await using OdooTestHost host = OdooMock.Create()
+			.On( "hp.upload", "upload_begin", new { id = 42, received = 0L } )
+			.On( "hp.upload", "upload_chunk", call => {
+				long sentOffset = call.Args[ 6 ].GetInt64();
+				seenOffsets.Add( sentOffset );
+				return sentOffset == 0L ? firstAckOffset : totalSize;
+			} )
+			.On( "hp.upload", "upload_finish", true )
+			.Host();
+
+		using IDisposable _ = TestKit.TransferLimits( chunkBytes: 512 );
+		using VirtualSizedStream stream = new( totalSize );
+		Result<int> result = await ContentTransfer.UploadAsync(
+			stream,
+			precomputedSha1: new string( 'a', 40 ) );
+
+		Assert.True( result.Ok, result.Error );
+		Assert.Equal( 42, result.Value );
+		Assert.Equal<long>( [ 0L, firstAckOffset ], seenOffsets );
+	}
+
+	[Fact]
+	public async Task ContentTransfer_DownloadToTempFileAsync_StagingDirectoryFailure_ReturnsFailureResult()
+	{
+		using TempDir temp = new( "ct-staging-fail" );
+		string blockingFile = temp.WriteText( "file-instead-of-dir", "blocker" );
+		HpVersion version = TestKit.HpVer( 501, "part.bin", "payload"u8.ToArray() );
+
+		Result<string> result = await ContentTransfer.DownloadToTempFileAsync(
+			version,
+			stagingDirectory: Path.Combine( blockingFile, "nested" ),
+			token: CancellationToken.None );
+
+		Assert.False( result.Ok );
+		Assert.Contains( "could not write a temporary file", result.Error, StringComparison.OrdinalIgnoreCase );
+	}
+
+	[Fact]
+	public async Task PdmWorkflowService_CommitAsync_PreTryFailure_ClearsActiveCommitState()
+	{
+		await using OdooTestHost host = OdooMock.Commit( 910 ).Host();
+		string filePath = host.WriteVaultText( "pre-try-fail.txt", "payload" );
+		HackFile file = HackFile.GetFromPath( filePath )!;
+
+		PdmWorkflowService failSvc = host.Workflow( new ThrowOnBeginReporter() );
+		await Assert.ThrowsAsync<InvalidOperationException>( () => failSvc.CommitAsync( [ file ] ) );
+
+		Assert.False( failSvc.HasActiveCommit );
+		await failSvc.WaitActiveCommitCleanupAsync( TimeSpan.FromSeconds( 5 ) ).Wait5s();
+	}
+
+	private sealed class VirtualSizedStream( long length ) : Stream
+	{
+		public override bool CanRead => true;
+		public override bool CanSeek => true;
+		public override bool CanWrite => false;
+		public override long Length => length;
+		public override long Position { get; set; }
+
+		public override int Read( byte[] buffer, int offset, int count )
+		{
+			long remaining = length - this.Position;
+			if( remaining <= 0 )
+				return 0;
+			int take = (int)Math.Min( count, remaining );
+			buffer.AsSpan( offset, take ).Fill( 0x5A );
+			this.Position += take;
+			return take;
+		}
+
+		public override long Seek( long offset, SeekOrigin origin )
+		{
+			this.Position = origin switch {
+				SeekOrigin.Begin => offset,
+				SeekOrigin.Current => this.Position + offset,
+				SeekOrigin.End => length + offset,
+				_ => throw new ArgumentOutOfRangeException( nameof( origin ) ),
+			};
+			return this.Position;
+		}
+
+		public override void Flush()
+		{
+		}
+
+		public override void SetLength( long value ) => throw new NotSupportedException();
+		public override void Write( byte[] buffer, int offset, int count ) => throw new NotSupportedException();
+	}
+
+	private sealed class ThrowOnBeginReporter : IOperationReporter
+	{
+		public void Log( StatusMessage status, string message ) { }
+		public void ShowWindow() { }
+		public CancellationTokenSource BeginOperation() => throw new InvalidOperationException( "begin-failed" );
+		public CancellationTokenSource BeginOperation( bool canPause ) => throw new InvalidOperationException( "begin-failed" );
+		public void Cancel() { }
+		public void SetTotal( int total ) { }
+		public void Advance( int processed, int skipped = 0 ) { }
+		public void SetProcessed( int processed ) { }
+		public void AddDownloadedBytes( long bytes ) { }
+		public void AddUploadedBytes( long bytes ) { }
+		public void Complete() { }
+		public Task NotifyAsync( string message, string caption = "Status" ) => Task.CompletedTask;
 	}
 
 	[Fact]

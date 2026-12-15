@@ -145,9 +145,6 @@
 						<ListView
 							x:Name="EntryList"
 							Padding="4,0"
-							controls:SmoothScroll.CacheLength="1.5"
-							controls:SmoothScroll.DisableContainerTransitions="True"
-							controls:SmoothScroll.IsEnabled="True"
 							ItemsSource="{x:Bind ViewModel.Entries}"
 							SelectionMode="Extended">
 							<ListView.ItemContainerStyle>

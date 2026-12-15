@@ -30,14 +30,6 @@
     <ApplicationIcon>Assets\hackpdm-icon.ico</ApplicationIcon>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(EnableSmokeTests)' == 'true'">
-    <DefineConstants>$(DefineConstants);SMOKE_TESTS</DefineConstants>
-  </PropertyGroup>
-
-  <ItemGroup Condition="'$(EnableSmokeTests)' == 'true'">
-    <Compile Include="..\HackPDM.SmokeTests\*.cs" Link="SmokeTests\%(Filename)%(Extension)" />
-  </ItemGroup>
-
   <PropertyGroup Condition="'$(DisableHasPackageAndPublishMenuAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
     <HasPackageAndPublishMenu>true</HasPackageAndPublishMenu>
   </PropertyGroup>

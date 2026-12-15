@@ -29,6 +29,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private const int EntryInitialSeedCount = 16;
 	private const int EntrySliceSize = 24;
 	private const int EntrySliceBudgetMs = 4;
+	private const int FlatImmediateReplaceThreshold = 200;
 	private static readonly Func<EntryRow, IComparable?> GroupByStatus = static row => row.Status;
 
 	private readonly FileManagerState _state;
@@ -39,7 +40,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private readonly IQueryEntryList _entryList;
 	private readonly ILocalFileWatcher _localFiles;
 	private readonly IFilePickerService? _pickers;
-	private readonly Lock _treeLock = new();
+	private readonly Lock _treeLock;
 	private readonly CancellationTokenSource _pageCancellation = new();
 	private readonly Timer _settingsSaveTimer;
 	private readonly bool _restoring;
@@ -61,6 +62,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private bool _changesListsPopulated;
 	private bool _active;
 	private bool _isTreeLoadRunning;
+	private bool _isFullTreeLoaded;
 	private bool _pendingTreeReload;
 	private bool _pendingTreeReloadFromServer;
 
@@ -84,6 +86,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		_entryList = entryList;
 		_localFiles = localFiles;
 		_pickers = pickers;
+		this._treeLock = state.TreeLock;
 		DetailStore = new EntryDetailStore( details );
 
 		_settingsSaveTimer = new Timer(
@@ -132,8 +135,18 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	public bool IsDisposed { get; private set; }
 
 	protected override bool IsShuttingDown => IsDisposed;
-	public bool HasKeptTree => _state.Tree is not null && ( _state.Stale & FileManagerRefresh.Tree ) == 0;
-	public bool IsEntriesStale => ( _state.Stale & FileManagerRefresh.Entries ) != 0;
+	public bool HasKeptTree => this._state.Tree is not null && ( this._state.Stale & FileManagerRefresh.Tree ) == 0;
+	public bool IsEntriesStale => ( this._state.Stale & FileManagerRefresh.Entries ) != 0;
+	internal bool IsFullTreeLoaded => Volatile.Read( ref this._isFullTreeLoaded );
+
+	internal DirectoryNode? CurrentTreeRoot
+	{
+		get
+		{
+			lock( this._treeLock )
+				return this._state.Tree;
+		}
+	}
 
 	[ObservableProperty] public partial bool IsTreeLoaded { get; set; }
 	partial void OnIsTreeLoadedChanged( bool value ) => UpdateLoadedTcs( value, ref _treeLoadedTcs );
@@ -350,16 +363,163 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	internal Task<(TreePlanNode? Plan, int ShownCount, int TotalCount)> BuildTreePlanAsync(
 		DirectoryNode root, string query, CancellationToken token = default )
-		=> Task.Run( () =>
-		{
+		=> Task.Run( () => {
 			if( token.IsCancellationRequested )
 				return (null, 0, 0);
-			lock( _treeLock )
-			{
-				HashSet<string> expandedSnapshot = new( _state.ExpandedPaths, StringComparer.OrdinalIgnoreCase );
+			lock( this._treeLock ) {
+				HashSet<string> expandedSnapshot = new( this._state.ExpandedPaths, StringComparer.OrdinalIgnoreCase );
 				return TreeRules.TryFilterAndBuildPlan( root, query, expandedSnapshot, token );
 			}
-		} );
+		}, token );
+
+	internal T ReadTreeLocked<T>( Func<DirectoryNode?, HashSet<string>, T> reader )
+	{
+		ArgumentNullException.ThrowIfNull( reader );
+		lock( this._treeLock ) {
+			HashSet<string> expandedSnapshot = new( this._state.ExpandedPaths, StringComparer.OrdinalIgnoreCase );
+			return reader( this._state.Tree, expandedSnapshot );
+		}
+	}
+
+	internal DirectoryNode? FindDirectoryNode( string? treePath )
+	{
+		lock( this._treeLock )
+			return FindNodeLocked( this._state.Tree, treePath );
+	}
+
+	internal async Task<DirectoryNode?> LoadDirectoryLayerAsync(
+		string? treePath,
+		bool forceRemote = false,
+		CancellationToken token = default )
+	{
+		if( this.IsDisposed || token.IsCancellationRequested )
+			return null;
+
+		DirectoryNode? node;
+		string resolvedPath;
+		lock( this._treeLock ) {
+			DirectoryNode? root = this._state.Tree;
+			if( root is null )
+				return null;
+			string[] segments = ExtractSegmentsBelowRoot( treePath, root.Name );
+			node = segments.Length == 0 ? root : root.FindBySegments( segments );
+			if( node is null )
+				return null;
+			if( !forceRemote && node.ChildrenLoaded )
+				return node;
+			resolvedPath = BuildTreePath( root.Name, segments );
+		}
+
+		CancellationTokenSource? linked = CtsHelper.TryLink( token, this._pageCancellation );
+		if( linked is null )
+			return null;
+		using CancellationTokenSource guard = linked;
+		CancellationToken linkedToken = linked.Token;
+
+		try {
+			bool loaded = await Task.Run( async () => {
+				if( linkedToken.IsCancellationRequested )
+					return false;
+				return await this._directoryTree.LoadChildrenLayerAsync(
+					node, resolvedPath, forceRemote, this._treeLock, linkedToken ).ConfigureAwait( false );
+			}, linkedToken );
+			if( !loaded || linkedToken.IsCancellationRequested || this.IsDisposed )
+				return null;
+			return node;
+		} catch( OperationCanceledException ) {
+			return null;
+		} catch( ObjectDisposedException ) {
+			return null;
+		} catch( Exception ex ) {
+			HackLogger.Warn( "FileManager", $"Loading folder layer '{resolvedPath}' failed: {ex.Message}", ex );
+			return null;
+		}
+	}
+
+	internal async Task<DirectoryNode?> EnsureDirectoryPathLoadedAsync(
+		IReadOnlyList<string> segmentsBelowRoot,
+		bool forceRemote = false,
+		CancellationToken token = default )
+	{
+		ArgumentNullException.ThrowIfNull( segmentsBelowRoot );
+		if( this.IsDisposed || token.IsCancellationRequested )
+			return null;
+
+		string[] cleanedSegments = FilterNonEmptySegments( segmentsBelowRoot );
+		DirectoryNode? root;
+		lock( this._treeLock ) {
+			root = this._state.Tree;
+			if( root is null )
+				return null;
+			if( cleanedSegments.Length == 0 )
+				return root;
+			if( !forceRemote && root.FindBySegments( cleanedSegments ) is { } existing )
+				return existing;
+		}
+
+		CancellationTokenSource? linked = CtsHelper.TryLink( token, this._pageCancellation );
+		if( linked is null )
+			return null;
+		using CancellationTokenSource guard = linked;
+		CancellationToken linkedToken = linked.Token;
+
+		try {
+			DirectoryNode? resolved = await Task.Run( async () => {
+				if( linkedToken.IsCancellationRequested )
+					return null;
+				return await this._directoryTree.EnsurePathLoadedAsync(
+					root, cleanedSegments, forceRemote, this._treeLock, linkedToken ).ConfigureAwait( false );
+			}, linkedToken );
+			return linkedToken.IsCancellationRequested || this.IsDisposed ? null : resolved;
+		} catch( OperationCanceledException ) {
+			return null;
+		} catch( ObjectDisposedException ) {
+			return null;
+		} catch( Exception ex ) {
+			HackLogger.Warn( "FileManager", $"Ensuring folder path failed: {ex.Message}", ex );
+			return null;
+		}
+	}
+
+	internal async Task<DirectoryNode?> EnsureFullTreeForFilterAsync( CancellationToken token = default )
+	{
+		if( this.IsDisposed || token.IsCancellationRequested )
+			return null;
+
+		lock( this._treeLock ) {
+			if( this._isFullTreeLoaded && this._state.Tree is { } existing && this.HasKeptTree )
+				return existing;
+		}
+
+		CancellationTokenSource? linked = CtsHelper.TryLink( token, this._pageCancellation );
+		if( linked is null )
+			return null;
+		using CancellationTokenSource guard = linked;
+		CancellationToken linkedToken = linked.Token;
+
+		try {
+			DirectoryNode? fullRoot = await Task.Run<DirectoryNode?>( async () => {
+				if( linkedToken.IsCancellationRequested )
+					return null;
+				return await this._directoryTree.LoadAsync( progress: null, linkedToken ).ConfigureAwait( false );
+			}, linkedToken );
+			if( fullRoot is null || linkedToken.IsCancellationRequested || this.IsDisposed )
+				return null;
+
+			lock( this._treeLock ) {
+				this._state.TreeRefreshed( fullRoot );
+				Volatile.Write( ref this._isFullTreeLoaded, true );
+			}
+			return fullRoot;
+		} catch( OperationCanceledException ) {
+			return null;
+		} catch( ObjectDisposedException ) {
+			return null;
+		} catch( Exception ex ) {
+			HackLogger.Warn( "FileManager", $"Loading full folder tree for filter failed: {ex.Message}", ex );
+			return null;
+		}
+	}
 
 	public (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? Activate()
 	{
@@ -425,8 +585,13 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public void RefreshFromServer()
 	{
-		ClearLoadError();
-		RequestRefresh( FileManagerRefresh.All );
+		this.ClearLoadError();
+		Volatile.Write( ref this._isFullTreeLoaded, false );
+		if( this.LastSelectedNodePath is { Length: > 0 } activePath ) {
+			this._state.InvalidateEntries( activePath );
+			this._state.InvalidateTreeLayer( activePath );
+		}
+		this.RequestRefresh( FileManagerRefresh.All );
 	}
 
 	[RelayCommand]
@@ -464,110 +629,120 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public async Task LoadDirectoryTreeAsync( bool fromServer = false )
 	{
-		if( IsDisposed )
+		if( this.IsDisposed )
 			return;
-		if( _isTreeLoadRunning )
-		{
-			_pendingTreeReload = true;
-			_pendingTreeReloadFromServer |= fromServer;
-			CtsHelper.CancelAndDispose( ref _treeLoadCancellation );
+		if( this._isTreeLoadRunning ) {
+			this._pendingTreeReload = true;
+			this._pendingTreeReloadFromServer |= fromServer;
+			CtsHelper.CancelAndDispose( ref this._treeLoadCancellation );
 			return;
 		}
 
-		_isTreeLoadRunning = true;
-		try
-		{
+		this._isTreeLoadRunning = true;
+		try {
 			bool nextFromServer = fromServer;
-			while( !IsDisposed )
-			{
-				_pendingTreeReload = false;
-				_pendingTreeReloadFromServer = false;
-				IsTreeLoaded = false;
-				IsTreeLoading = true;
-				ClearLoadError();
-				TreeLoadingStatus = !nextFromServer && HasKeptTree ? "Restoring folder tree…" : "Fetching folder structure from Odoo…";
+			while( !this.IsDisposed ) {
+				this._pendingTreeReload = false;
+				this._pendingTreeReloadFromServer = false;
+				this.IsTreeLoaded = false;
+				this.IsTreeLoading = true;
+				this.ClearLoadError();
+				bool reuseKeptTree = !nextFromServer && this.HasKeptTree;
+				this.TreeLoadingStatus = reuseKeptTree
+					? "Restoring folder tree…"
+					: "Fetching folder structure from Odoo…";
 
-				CancellationTokenSource iterCts = CtsHelper.Replace( ref _treeLoadCancellation );
-				await RunLinkedLoadAsync( iterCts.Token, async token =>
-				{
-					IProgress<string> progress = new UiThreadProgress<string>( status =>
-					{
-						if( !IsDisposed && IsTreeLoading )
-							TreeLoadingStatus = status;
+				CancellationTokenSource iterCts = CtsHelper.Replace( ref this._treeLoadCancellation );
+				await this.RunLinkedLoadAsync( iterCts.Token, async token => {
+					IProgress<string> progress = new UiThreadProgress<string>( status => {
+						if( !this.IsDisposed && this.IsTreeLoading )
+							this.TreeLoadingStatus = status;
 					} );
-					DirectoryNode? root = !nextFromServer && HasKeptTree
-						? _state.Tree
-						: token.IsCancellationRequested
-							? null
-							: await Task.Run<DirectoryNode?>( async () =>
-								token.IsCancellationRequested
-									? null
-									: await _directoryTree.LoadAsync( progress, token ).ConfigureAwait( false ) );
+
+					DirectoryNode? root;
+					if( reuseKeptTree ) {
+						lock( this._treeLock )
+							root = this._state.Tree;
+					} else if( token.IsCancellationRequested ) {
+						root = null;
+					} else {
+						(List<string> expandedSnapshot, string? selectedPath) = this.SnapshotExpansionTargets();
+						root = await Task.Run<DirectoryNode?>( async () => {
+							if( token.IsCancellationRequested )
+								return null;
+							DirectoryNode? loadedRoot = await this._directoryTree.LoadRootLayerAsync( progress, token )
+								.ConfigureAwait( false );
+							if( loadedRoot is null || token.IsCancellationRequested )
+								return loadedRoot;
+							await this.ReloadExpandedLayersAsync(
+								loadedRoot, expandedSnapshot, selectedPath, forceRemote: nextFromServer, token )
+								.ConfigureAwait( false );
+							return loadedRoot;
+						}, token );
+					}
+
 					if( token.IsCancellationRequested )
 						return;
-					if( root is not null && !ReferenceEquals( root, _state.Tree ) )
-						_state.TreeRefreshed( root );
-					if( root is not null && !IsDisposed && TreeLoaded is { } handler )
+					if( root is not null ) {
+						lock( this._treeLock ) {
+							if( !ReferenceEquals( root, this._state.Tree ) ) {
+								this._state.TreeRefreshed( root );
+								Volatile.Write( ref this._isFullTreeLoaded, false );
+							}
+						}
+					}
+					if( root is not null && !this.IsDisposed && this.TreeLoaded is { } handler )
 						await handler( root );
-				}, ex => SetLoadError( "Loading directory tree", ex, "Failed to load folder tree" ) );
+				}, ex => this.SetLoadError( "Loading directory tree", ex, "Failed to load folder tree" ) );
 
-				if( !_pendingTreeReload || _pageCancellation.IsCancellationRequested )
+				if( !this._pendingTreeReload || this._pageCancellation.IsCancellationRequested )
 					break;
-				nextFromServer = _pendingTreeReloadFromServer;
+				nextFromServer = this._pendingTreeReloadFromServer;
 			}
-		}
-		finally
-		{
-			CtsHelper.CancelAndDispose( ref _treeLoadCancellation );
-			if( !IsDisposed )
-			{
-				IsTreeLoading = false;
-				IsTreeLoaded = true;
+		} finally {
+			CtsHelper.CancelAndDispose( ref this._treeLoadCancellation );
+			if( !this.IsDisposed ) {
+				this.IsTreeLoading = false;
+				this.IsTreeLoaded = true;
 			}
-			_isTreeLoadRunning = false;
+			this._isTreeLoadRunning = false;
 		}
 	}
 
 	public async Task LoadEntriesAsync( CancellationToken token = default )
 	{
-		if( IsDisposed )
+		if( this.IsDisposed )
 			return;
-		IsListLoaded = false;
-		CtsHelper.CancelAndDispose( ref _sortCancellation );
-		int generation = Interlocked.Increment( ref _entriesLoadGeneration );
-		_pendingChangesDuringLoad.Clear();
-		ClearLoadError();
+		this.IsListLoaded = false;
+		CtsHelper.CancelAndDispose( ref this._sortCancellation );
+		int generation = Interlocked.Increment( ref this._entriesLoadGeneration );
+		this._pendingChangesDuringLoad.Clear();
+		this.ClearLoadError();
 
-		if( SelectedDirectory is { } target && !_state.TryGetEntries( target.TreePath, ShowInactive, out _ ) )
-			BeginEntriesLoadingBanner( $"Opening {target.Name}…", resetPercent: true );
+		if( this.SelectedDirectory is { } target
+			&& !this._state.TryGetCachedEntries( target.TreePath, this.ShowInactive, out _, out _ ) ) {
+			this.BeginEntriesLoadingBanner( $"Opening {target.Name}…", resetPercent: true );
+		}
 
 		bool wasCancelled = true;
-		try
-		{
-			wasCancelled = await RunLinkedLoadAsync(
+		try {
+			wasCancelled = await this.RunLinkedLoadAsync(
 				token,
-				linkedToken => LoadEntriesCoreAsync( generation, linkedToken ),
-				ex =>
-				{
-					if( generation == Volatile.Read( ref _entriesLoadGeneration ) )
-						SetLoadError( "Loading entries", ex, "Could not load folder entries" );
+				linkedToken => this.LoadEntriesCoreAsync( generation, linkedToken ),
+				ex => {
+					if( generation == Volatile.Read( ref this._entriesLoadGeneration ) )
+						this.SetLoadError( "Loading entries", ex, "Could not load folder entries" );
 				} );
-		}
-		finally
-		{
-			if( !IsDisposed )
-			{
-				bool currentGen = generation == Volatile.Read( ref _entriesLoadGeneration );
+		} finally {
+			if( !this.IsDisposed ) {
+				bool currentGen = generation == Volatile.Read( ref this._entriesLoadGeneration );
 				if( currentGen )
-					IsEntriesLoading = false;
-				if( !wasCancelled )
-				{
-					IsListLoaded = true;
-					ReplayPendingDuringLoadIfAny();
-				}
-				else if( currentGen )
-				{
-					_pendingChangesDuringLoad.Clear();
+					this.IsEntriesLoading = false;
+				if( !wasCancelled ) {
+					this.IsListLoaded = true;
+					this.ReplayPendingDuringLoadIfAny();
+				} else if( currentGen ) {
+					this._pendingChangesDuringLoad.Clear();
 				}
 			}
 		}
@@ -575,63 +750,224 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	private async Task LoadEntriesCoreAsync( int generation, CancellationToken linkedToken )
 	{
-		await WaitForTreeLoadedAsync( linkedToken );
-		if( SelectedDirectory is not { } directory )
-		{
-			Entries.ClearIfNonEmpty();
-			SelectedEntries = [];
-			ClearDetails();
-			Preview = null;
-			IsDetailsLoading = false;
-			IsPreviewLoading = false;
-			IsEmptyDirectory = false;
+		await this.WaitForTreeLoadedAsync( linkedToken );
+		if( this.SelectedDirectory is not { } directory ) {
+			this.Entries.ClearIfNonEmpty();
+			this.SelectedEntries = [];
+			this.ClearDetails();
+			this.Preview = null;
+			this.IsDetailsLoading = false;
+			this.IsPreviewLoading = false;
+			this.IsEmptyDirectory = false;
 			return;
 		}
 
-		bool includeDeleted = ShowInactive;
-		if( !_state.TryGetEntries( directory.TreePath, includeDeleted, out EntryListResult? result ) )
-		{
-			Entries.ClearIfNonEmpty();
-			BeginEntriesLoadingBanner( $"Fetching {directory.Name}…", resetPercent: false );
-
-			IProgress<EntryLoadProgress> progress = new UiThreadProgress<EntryLoadProgress>( p =>
-			{
-				if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
-					return;
-				EntriesLoadingStatus = p.Phase;
-				IsEntriesProgressIndeterminate = p.Total <= 0;
-				if( p.Total > 0 )
-					EntriesLoadingPercent = Math.Clamp( p.Completed * 100.0 / p.Total, 0, 100 );
-			} );
-
-			result = await Task.Run<EntryListResult?>( async () =>
-				linkedToken.IsCancellationRequested
-					? null
-					: await _entryList.LoadAsync(
-						directory.DirectoryId, directory.TreePath, includeDeleted,
-						filterUnknownTypes: true, progress, linkedToken ).ConfigureAwait( false ) );
-			if( result is null || linkedToken.IsCancellationRequested )
+		bool includeDeleted = this.ShowInactive;
+		if( this._state.TryGetCachedEntries( directory.TreePath, includeDeleted, out EntryListResult? cached, out bool isStale ) ) {
+			await this.ApplyLoadedEntriesAsync( cached, generation, preserveSelection: false, linkedToken );
+			if( !isStale || this.IsDisposed || linkedToken.IsCancellationRequested || generation != Volatile.Read( ref this._entriesLoadGeneration ) )
 				return;
-			_state.RememberEntries( directory.TreePath, includeDeleted, result );
+
+			// Stale-while-revalidate: cached rows are already visible without flicker; revalidate from Odoo in background.
+			EntryListResult? fresh = await this.FetchEntriesAsync( directory, includeDeleted, progress: null, linkedToken );
+			if( fresh is null || this.IsDisposed || linkedToken.IsCancellationRequested || generation != Volatile.Read( ref this._entriesLoadGeneration ) )
+				return;
+			this._state.RememberEntries( directory.TreePath, includeDeleted, fresh );
+			await this.ApplyLoadedEntriesAsync( fresh, generation, preserveSelection: true, linkedToken );
+			return;
 		}
 
-		(string Field, bool Descending)? sort = _state.Sort;
-		PreparedEntriesPresentation? prepared = await Task.Run( () =>
-			linkedToken.IsCancellationRequested ? null : EntryListRules.PreparePresentation( result, sort ) );
-		if( prepared is null || linkedToken.IsCancellationRequested || IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+		this.Entries.ClearIfNonEmpty();
+		this.BeginEntriesLoadingBanner( $"Fetching {directory.Name}…", resetPercent: false );
+
+		IProgress<EntryLoadProgress> progress = new UiThreadProgress<EntryLoadProgress>( p => {
+			if( this.IsDisposed || generation != Volatile.Read( ref this._entriesLoadGeneration ) )
+				return;
+			this.EntriesLoadingStatus = p.Phase;
+			this.IsEntriesProgressIndeterminate = p.Total <= 0;
+			if( p.Total > 0 )
+				this.EntriesLoadingPercent = Math.Clamp( p.Completed * 100.0 / p.Total, 0, 100 );
+		} );
+
+		EntryListResult? fetched = await this.FetchEntriesAsync( directory, includeDeleted, progress, linkedToken );
+		if( fetched is null || this.IsDisposed || linkedToken.IsCancellationRequested || generation != Volatile.Read( ref this._entriesLoadGeneration ) )
 			return;
-
-		await ApplyEntriesSlicedAsync( prepared.Rows, generation, linkedToken );
-		if( IsDisposed || linkedToken.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
-			return;
-
-		IsEmptyDirectory = Entries.Count == 0;
-		ApplyEntryLabels( result, prepared.LocalPending, prepared.RemotePending, prepared.ModifiedCount, generation, immediate: false );
-		GroupingChanged?.Invoke();
-
-		if( IsChangesTabSelected )
-			await PopulateChangesListsSlicedAsync( prepared.LocalPending, prepared.RemotePending, generation, linkedToken );
+		this._state.RememberEntries( directory.TreePath, includeDeleted, fetched );
+		await this.ApplyLoadedEntriesAsync( fetched, generation, preserveSelection: false, linkedToken );
 	}
+
+	private Task<EntryListResult?> FetchEntriesAsync(
+		DirectoryRef directory,
+		bool includeDeleted,
+		IProgress<EntryLoadProgress>? progress,
+		CancellationToken linkedToken )
+		=> Task.Run<EntryListResult?>( async () =>
+			linkedToken.IsCancellationRequested
+				? null
+				: await this._entryList.LoadAsync(
+					directory.DirectoryId, directory.TreePath, includeDeleted,
+					filterUnknownTypes: true, progress, linkedToken ).ConfigureAwait( false ),
+			linkedToken );
+
+	private static Task<PreparedEntriesPresentation?> PreparePresentationAsync(
+		EntryListResult result,
+		(string Field, bool Descending)? sort,
+		CancellationToken token )
+	{
+		if( token.IsCancellationRequested )
+			return Task.FromResult<PreparedEntriesPresentation?>( null );
+		if( result.Rows.Count <= FlatImmediateReplaceThreshold )
+			return Task.FromResult<PreparedEntriesPresentation?>( EntryListRules.PreparePresentation( result, sort ) );
+		return Task.Run( () =>
+			token.IsCancellationRequested ? null : EntryListRules.PreparePresentation( result, sort ), token );
+	}
+
+	private async Task ApplyLoadedEntriesAsync(
+		EntryListResult result,
+		int generation,
+		bool preserveSelection,
+		CancellationToken linkedToken )
+	{
+		(string Field, bool Descending)? sort = this._state.Sort;
+		PreparedEntriesPresentation? prepared = await PreparePresentationAsync( result, sort, linkedToken );
+		if( prepared is null || linkedToken.IsCancellationRequested || this.IsDisposed || generation != Volatile.Read( ref this._entriesLoadGeneration ) )
+			return;
+
+		bool flatInSync =
+#if WINDOWS
+			true;
+#else
+			this.IsGroupingEnabled || this.FlatEntries.Count == this.Entries.Count;
+#endif
+		if( flatInSync && EntryListRules.AreRowsEquivalent( this.Entries, prepared.Rows ) ) {
+			this.IsEmptyDirectory = this.Entries.Count == 0;
+			if( !preserveSelection ) {
+				this.ApplyEntryLabels( result, prepared.LocalPending, prepared.RemotePending, prepared.ModifiedCount, generation, immediate: false );
+				if( this.IsChangesTabSelected )
+					await this.PopulateChangesListsSlicedAsync( prepared.LocalPending, prepared.RemotePending, generation, linkedToken );
+			}
+			return;
+		}
+
+		Dictionary<EntryRow, EntryRow?>? replacements = preserveSelection && this.SelectedEntries.Count > 0
+			? EntryListRules.BuildRowReplacementMap( this.SelectedEntries, prepared.Rows )
+			: null;
+
+		if( preserveSelection )
+			this.LiveBatchApplying?.Invoke( true );
+		try {
+			await this.ApplyEntriesSlicedAsync( prepared.Rows, generation, linkedToken );
+			if( this.IsDisposed || linkedToken.IsCancellationRequested || generation != Volatile.Read( ref this._entriesLoadGeneration ) )
+				return;
+
+			this.IsEmptyDirectory = this.Entries.Count == 0;
+			this.ApplyEntryLabels( result, prepared.LocalPending, prepared.RemotePending, prepared.ModifiedCount, generation, immediate: false );
+			if( replacements is not null )
+				this.RowsReplaced?.Invoke( replacements );
+			this.GroupingChanged?.Invoke();
+
+			if( this.IsChangesTabSelected )
+				await this.PopulateChangesListsSlicedAsync( prepared.LocalPending, prepared.RemotePending, generation, linkedToken );
+		} finally {
+			if( preserveSelection )
+				this.LiveBatchApplying?.Invoke( false );
+		}
+	}
+
+	private (List<string> ExpandedPaths, string? SelectedPath) SnapshotExpansionTargets()
+	{
+		lock( this._treeLock ) {
+			List<string> expanded = this._state.ExpandedPaths.Count > 0 ? [ .. this._state.ExpandedPaths ] : [];
+			return (expanded, this._state.SelectedPath);
+		}
+	}
+
+	private async Task ReloadExpandedLayersAsync(
+		DirectoryNode root,
+		IReadOnlyList<string> expandedPaths,
+		string? selectedPath,
+		bool forceRemote,
+		CancellationToken token )
+	{
+		if( token.IsCancellationRequested )
+			return;
+
+		// Ensure the ancestor chain to the previously selected folder is loaded so selection restores cleanly.
+		if( !string.IsNullOrWhiteSpace( selectedPath ) ) {
+			string[] selectedSegments = ExtractSegmentsBelowRoot( selectedPath, root.Name );
+			if( selectedSegments.Length > 1 ) {
+				string[] parentSegments = selectedSegments[ ..^1 ];
+				_ = await this._directoryTree.EnsurePathLoadedAsync( root, parentSegments, forceRemote, this._treeLock, token )
+					.ConfigureAwait( false );
+			}
+		}
+
+		if( expandedPaths.Count == 0 || token.IsCancellationRequested )
+			return;
+
+		// Sort expanded paths shallowest-first so parent layers load before deeper expanded descendants.
+		List<string[]> expandedSegments = new( expandedPaths.Count );
+		HashSet<string> seen = new( StringComparer.OrdinalIgnoreCase );
+		for( int i = 0; i < expandedPaths.Count; i++ ) {
+			string[] segments = ExtractSegmentsBelowRoot( expandedPaths[ i ], root.Name );
+			if( segments.Length == 0 )
+				continue;
+			string canonical = BuildTreePath( root.Name, segments );
+			if( seen.Add( canonical ) )
+				expandedSegments.Add( segments );
+		}
+		expandedSegments.Sort( static ( a, b ) => a.Length.CompareTo( b.Length ) );
+
+		for( int i = 0; i < expandedSegments.Count; i++ ) {
+			if( token.IsCancellationRequested )
+				return;
+			string[] segments = expandedSegments[ i ];
+			DirectoryNode? parent = root.FindBySegments( segments );
+			if( parent is null || parent.ChildrenLoaded )
+				continue;
+			string parentPath = BuildTreePath( root.Name, segments );
+			_ = await this._directoryTree.LoadChildrenLayerAsync( parent, parentPath, forceRemote, this._treeLock, token )
+				.ConfigureAwait( false );
+		}
+	}
+
+	private static DirectoryNode? FindNodeLocked( DirectoryNode? root, string? treePath )
+	{
+		if( root is null )
+			return null;
+		if( string.IsNullOrWhiteSpace( treePath ) )
+			return root;
+		string[] segments = ExtractSegmentsBelowRoot( treePath, root.Name );
+		return segments.Length == 0 ? root : root.FindBySegments( segments );
+	}
+
+	private static string[] ExtractSegmentsBelowRoot( string? treePath, string rootName )
+	{
+		if( string.IsNullOrWhiteSpace( treePath ) )
+			return [];
+		string[] segments = PwaPaths.Segments( treePath );
+		if( segments.Length > 0 && string.Equals( segments[ 0 ], rootName, StringComparison.OrdinalIgnoreCase ) )
+			return segments.Length == 1 ? [] : segments[ 1.. ];
+		return segments;
+	}
+
+	private static string[] FilterNonEmptySegments( IReadOnlyList<string> segmentsBelowRoot )
+	{
+		if( segmentsBelowRoot.Count == 0 )
+			return [];
+		List<string> cleaned = new( segmentsBelowRoot.Count );
+		for( int i = 0; i < segmentsBelowRoot.Count; i++ ) {
+			string segment = segmentsBelowRoot[ i ];
+			if( segment.Length > 0 )
+				cleaned.Add( segment );
+		}
+		return cleaned.Count == 0 ? [] : [ .. cleaned ];
+	}
+
+	private static string BuildTreePath( string rootName, string[] segmentsBelowRoot )
+		=> segmentsBelowRoot.Length == 0
+			? rootName
+			: string.Concat( rootName, "\\", string.Join( '\\', segmentsBelowRoot ) );
 
 	public async Task EnsureChangesListsPopulatedAsync()
 	{
@@ -653,12 +989,17 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public Task SyncFlatEntriesSlicedAsync()
 	{
-		if( IsDisposed || IsGroupingEnabled )
+		if( this.IsDisposed || this.IsGroupingEnabled )
 			return Task.CompletedTask;
-		List<EntryRow> snapshot = [ .. Entries ];
-		return RunSlotLoadAsync( ref _flatSyncCancellation, token => FlatEntries.ReplaceSlicedAsync(
+		CtsHelper.CancelAndDispose( ref this._flatSyncCancellation );
+		if( this.Entries.Count <= FlatImmediateReplaceThreshold ) {
+			this.FlatEntries.ReplaceAll( this.Entries );
+			return Task.CompletedTask;
+		}
+		List<EntryRow> snapshot = [ .. this.Entries ];
+		return this.RunSlotLoadAsync( ref this._flatSyncCancellation, token => this.FlatEntries.ReplaceSlicedAsync(
 			snapshot, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
-			shouldContinue: () => !IsDisposed && !IsGroupingEnabled, token: token ) );
+			shouldContinue: () => !this.IsDisposed && !this.IsGroupingEnabled, token: token ) );
 	}
 
 	[RelayCommand]
@@ -849,25 +1190,28 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	private Task ApplyEntriesSlicedAsync( List<EntryRow> rows, int generation, CancellationToken token )
 	{
-#if WINDOWS
 		token.ThrowIfCancellationRequested();
-		if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+		if( this.IsDisposed || generation != Volatile.Read( ref this._entriesLoadGeneration ) )
 			return Task.CompletedTask;
+#if WINDOWS
 		// On WinUI 3, TableView virtualizes rows via ItemsStackPanel (~1.5 viewport buffer) and CollectionView
 		// groups in a single O(N) pass on Reset, avoiding hundreds of per-item Add notifications and layout jumps.
-		Entries.ReplaceAll( rows );
+		this.Entries.ReplaceAll( rows );
 		return Task.CompletedTask;
 #else
-		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
-		Entries.ReplaceAll( rows );
-		if( IsGroupingEnabled )
-		{
-			FlatEntries.ClearIfNonEmpty();
+		CtsHelper.CancelAndDispose( ref this._flatSyncCancellation );
+		this.Entries.ReplaceAll( rows );
+		if( this.IsGroupingEnabled ) {
+			this.FlatEntries.ClearIfNonEmpty();
 			return Task.CompletedTask;
 		}
-		return FlatEntries.ReplaceSlicedAsync(
+		if( rows.Count <= FlatImmediateReplaceThreshold ) {
+			this.FlatEntries.ReplaceAll( rows );
+			return Task.CompletedTask;
+		}
+		return this.FlatEntries.ReplaceSlicedAsync(
 			rows, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
-			shouldContinue: () => !IsDisposed && !IsGroupingEnabled && generation == Volatile.Read( ref _entriesLoadGeneration ),
+			shouldContinue: () => !this.IsDisposed && !this.IsGroupingEnabled && generation == Volatile.Read( ref this._entriesLoadGeneration ),
 			token: token );
 #endif
 	}
@@ -880,15 +1224,27 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	{
 		if( ( localPending.Count > 0 || remotePending.Count > 0 ) && !await UiDispatcher.TryYieldSliceAsync( token ) )
 			return;
-		Func<bool> isCurrent = () => !IsDisposed && generation == Volatile.Read( ref _entriesLoadGeneration );
-		bool localDone = await LocalChanges.ReplaceSlicedAsync(
-			localPending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );
-		if( !localDone )
+		Func<bool> isCurrent = () => !this.IsDisposed && generation == Volatile.Read( ref this._entriesLoadGeneration );
+		if( !isCurrent() || token.IsCancellationRequested )
 			return;
-		await RemoteChanges.ReplaceSlicedAsync(
-			remotePending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );
-		if( !IsDisposed && !token.IsCancellationRequested && generation == Volatile.Read( ref _entriesLoadGeneration ) )
-			_changesListsPopulated = true;
+		if( localPending.Count <= FlatImmediateReplaceThreshold ) {
+			this.LocalChanges.ReplaceAll( localPending );
+		} else {
+			bool localDone = await this.LocalChanges.ReplaceSlicedAsync(
+				localPending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );
+			if( !localDone )
+				return;
+		}
+		if( !isCurrent() || token.IsCancellationRequested )
+			return;
+		if( remotePending.Count <= FlatImmediateReplaceThreshold ) {
+			this.RemoteChanges.ReplaceAll( remotePending );
+		} else {
+			await this.RemoteChanges.ReplaceSlicedAsync(
+				remotePending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );
+		}
+		if( !this.IsDisposed && !token.IsCancellationRequested && generation == Volatile.Read( ref this._entriesLoadGeneration ) )
+			this._changesListsPopulated = true;
 	}
 
 	private void ApplyEntryLabels(

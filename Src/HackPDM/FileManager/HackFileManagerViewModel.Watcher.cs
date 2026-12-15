@@ -228,40 +228,46 @@ public sealed partial class HackFileManagerViewModel
 			if( IsDisposed )
 				return;
 
-			string? activeFolder = LastSelectedNodePath;
-			string? listed = IsListLoaded ? activeFolder : null;
-			bool entriesLoading = !IsListLoaded && activeFolder is not null;
-			DirectoryNode? treeSnapshot = _state.Tree;
+			string? activeFolder = this.LastSelectedNodePath;
+			string? listed = this.IsListLoaded ? activeFolder : null;
+			bool entriesLoading = !this.IsListLoaded && activeFolder is not null;
+			DirectoryNode? treeSnapshot = this._state.Tree;
 
-			ClassifiedWatcherBatch classified = await Task.Run(
-				() => WatcherRules.ClassifyChanges( batch, listed, activeFolder, treeSnapshot, _treeLock, entriesLoading ),
-				_pageCancellation.Token );
-			if( IsDisposed )
+			LocalizedWatcherWork work = await Task.Run(
+				() => ClassifyAndTrackLocalizedPaths( batch, listed, activeFolder, treeSnapshot, this._treeLock, entriesLoading ),
+				this._pageCancellation.Token );
+			if( this.IsDisposed ) {
 				return;
+			}
 
-			if( classified.Pending.Count > 0 )
-			{
-				if( IsListLoaded && PwaPaths.SameTreePath( LastSelectedNodePath, activeFolder ) )
-				{
-					listed ??= LastSelectedNodePath;
+			ClassifiedWatcherBatch classified = work.Classified;
+			this.InvalidateLocalizedCaches( work );
+
+			if( classified.Pending.Count > 0 ) {
+				if( this.IsListLoaded && PwaPaths.SameTreePath( this.LastSelectedNodePath, activeFolder ) ) {
+					listed ??= this.LastSelectedNodePath;
 					classified.Here.AddRange( classified.Pending );
-				}
-				else if( !IsListLoaded )
-				{
-					_pendingChangesDuringLoad.AddRange( classified.Pending );
+				} else if( !this.IsListLoaded ) {
+					this._pendingChangesDuringLoad.AddRange( classified.Pending );
 				}
 			}
 
-			if( classified.FallbackSelectedPath is not null )
-				LastSelectedNodePath = classified.FallbackSelectedPath;
-			if( classified.TreeChanged && treeSnapshot is not null && !IsDisposed && TreeLoaded is { } onTreeLoaded )
+			if( classified.FallbackSelectedPath is not null ) {
+				this.LastSelectedNodePath = classified.FallbackSelectedPath;
+			}
+			if( classified.TreeChanged && treeSnapshot is not null && !this.IsDisposed && this.TreeLoaded is { } onTreeLoaded ) {
 				await onTreeLoaded( treeSnapshot );
-			foreach( var (folder, kind) in classified.Elsewhere )
-				FolderChanged?.Invoke( folder, kind );
+			}
+			foreach( KeyValuePair<string, LocalChangeKind> pair in classified.Elsewhere ) {
+				this.FolderChanged?.Invoke( pair.Key, pair.Value );
+			}
 
-			if( classified.ReloadCurrentEntries || classified.Here.Count > MaxSingleRowUpdates )
-			{
-				RequestRefresh( FileManagerRefresh.Entries );
+			if( classified.ReloadCurrentEntries || classified.Here.Count > MaxSingleRowUpdates ) {
+				this._state.InvalidateEntries( activeFolder );
+				if( listed is not null && !PwaPaths.SameTreePath( listed, activeFolder ) ) {
+					this._state.InvalidateEntries( listed );
+				}
+				this.RefreshRequested?.Invoke( FileManagerRefresh.Entries );
 				return;
 			}
 			if( classified.Here.Count == 0 || listed is null )
@@ -331,6 +337,71 @@ public sealed partial class HackFileManagerViewModel
 		finally
 		{
 			LiveBatchApplying?.Invoke( false );
+		}
+	}
+
+	private readonly record struct LocalizedWatcherWork(
+		ClassifiedWatcherBatch Classified,
+		HashSet<string> AffectedDirectoryParents,
+		HashSet<string> DeletedDirectories );
+
+	private static LocalizedWatcherWork ClassifyAndTrackLocalizedPaths(
+		IReadOnlyList<LocalFileChange> batch,
+		string? listed,
+		string? activeFolder,
+		DirectoryNode? treeSnapshot,
+		Lock treeLock,
+		bool entriesLoading )
+	{
+		HashSet<string> affectedDirectoryParents = new( PwaPaths.PathComparer );
+		HashSet<string> deletedDirectories = new( PwaPaths.PathComparer );
+
+		for( int i = 0; i < batch.Count; i++ ) {
+			LocalFileChange change = batch[ i ];
+			string? itemServerPath = PwaPaths.ToServerName( change.FullPath );
+			string? parentFolder = PwaPaths.ToServerName( Path.GetDirectoryName( change.FullPath ) );
+			if( itemServerPath is null && parentFolder is null ) {
+				continue;
+			}
+
+			bool isDirectory = change.IsDirectory
+				|| ( change.Kind != LocalChangeKind.Deleted && Directory.Exists( change.FullPath ) );
+			if( !isDirectory && change.Kind == LocalChangeKind.Deleted && treeSnapshot is not null && itemServerPath is not null ) {
+				string[] segments = PwaPaths.Segments( itemServerPath );
+				if( segments.Length > 0 ) {
+					lock( treeLock ) {
+						isDirectory = treeSnapshot.FindBySegments( segments ) is not null;
+					}
+				}
+			}
+
+			if( isDirectory ) {
+				if( parentFolder is not null ) {
+					affectedDirectoryParents.Add( parentFolder );
+				}
+				if( change.Kind == LocalChangeKind.Deleted && itemServerPath is not null ) {
+					deletedDirectories.Add( itemServerPath );
+				}
+			}
+		}
+
+		ClassifiedWatcherBatch classified = WatcherRules.ClassifyChanges(
+			batch, listed, activeFolder, treeSnapshot, treeLock, entriesLoading );
+		return new LocalizedWatcherWork( classified, affectedDirectoryParents, deletedDirectories );
+	}
+
+	private void InvalidateLocalizedCaches( LocalizedWatcherWork work )
+	{
+		foreach( string parentTreePath in work.AffectedDirectoryParents ) {
+			this._state.InvalidateTreeLayer( parentTreePath );
+			this._state.InvalidateEntries( parentTreePath );
+		}
+		foreach( string deletedDirPath in work.DeletedDirectories ) {
+			this._state.InvalidateTreeLayer( deletedDirPath );
+			this._state.InvalidateEntries( deletedDirPath, includeDescendants: true );
+		}
+		foreach( string folder in work.Classified.Elsewhere.Keys ) {
+			this._state.InvalidateEntries( folder );
 		}
 	}
 

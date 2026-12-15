@@ -157,7 +157,12 @@ public static class OpDownload
 			onProgress: ( processed, skipped ) => context.Reporter.Advance( processed, skipped ),
 			onBytesDownloaded: bytes => context.Reporter.AddDownloadedBytes( bytes ),
 			log: context.Log ).ConfigureAwait( false );
-		return failed.Ids();
+		int[] failedIds = failed.Ids();
+		if( failedIds.Length > 0 )
+			checkpoint?.SaveFailedOnly( failedIds );
+		else
+			checkpoint?.Clear();
+		return failedIds;
 	}
 
 	internal static Task<Result<IReadOnlyList<int>>> QueryRecursiveDependenciesAsync(
@@ -320,7 +325,7 @@ public static class OpDownload
 		string[] failed = [ .. summary.Failed ];
 		string overflow = failed.Length > 15 ? $"\n...and {failed.Length - 15} more (see the status log)" : "";
 		await context.Reporter.NotifyAsync(
-			$"Completed with {failed.Length} file(s) NOT downloaded ({summary.Downloaded} downloaded, {summary.Skipped} up to date):\n"
+			$"Completed with {failed.Length} file(s) NOT downloaded ({summary.Downloaded} downloaded, {summary.Skipped} skipped):\n"
 				+ string.Join( "\n", failed.Take( 15 ) ) + overflow + ( listKeptOnFailure ? kept : "" ),
 			caption ).ConfigureAwait( false );
 		return false;
