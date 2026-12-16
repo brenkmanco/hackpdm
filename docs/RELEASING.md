@@ -29,7 +29,7 @@ Pushing any `v*` tag (or dispatching [`.github/workflows/release.yml`](../.githu
 ### 1. Release Orchestrator ([`.github/workflows/release.yml`](../.github/workflows/release.yml))
 1. **Parallel reusable workflows (`workflow_call`, `secrets: inherit`):** Calls `odoo-integration.yml`, `windows-release.yml`, and `desktop-release.yml`.
 2. **`release` job (`needs: [odoo-integration, windows, desktop]`):** Gated on green Odoo integration tests and all platform builds. Downloads all `hackpdm-*` artifacts (`merge-multiple: true`) and creates a single GitHub Release via `softprops/action-gh-release@v2` (`generate_release_notes: true`, marking tags containing `-` as prereleases).
-3. **`rollout-odoo` job (`needs: release`, stable tags only):** Runs when the tag does **not** contain `-` (skipping prereleases like `v1.2.0-rc1`) and all four `ODOO_*` secrets are set. Sparse-checks out `deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo` (pinned to `6af970946ac1d92ed312c64e447762b0638c33c2`, `main` as of 2026-12-15) into `deps/odoo/`, downloads the `hackpdm-*-win-x64` artifact, and executes `python3 deps/odoo/deploy/publish_client_release.py` with `--edition lite --rid win-x64 --latest-version "${VERSION}" --release-notes-url ... --update-legacy-scalars` to update Odoo's `hp.settings`.
+3. **`rollout-odoo` job (`needs: release`, stable tags only):** Runs when the tag does **not** contain `-` (skipping prereleases like `v1.2.0-rc1`) and all four `ODOO_*` secrets are set. Sparse-checks out `deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo` (pinned to `6af970946ac1d92ed312c64e447762b0638c33c2`, `main` as of 2026-12-15) into `deps/odoo/`, downloads all `hackpdm-*` artifacts, publishes `win-x64` via `python3 deps/odoo/deploy/publish_client_release.py` with `--edition lite --rid win-x64 --latest-version "${VERSION}" --release-notes-url ... --update-legacy-scalars`, and also publishes each available desktop `.tar.gz` RID (`linux-x64`, `osx-arm64`, `osx-x64`) into `client_releases_json` without `--update-legacy-scalars`.
 
 ### 2. Windows Build & Installer ([`.github/workflows/windows-release.yml`](../.github/workflows/windows-release.yml))
 Called by `release.yml` via `workflow_call`, and also runs independently on branch pushes/PRs touching `Src/**`, `installer/**`, `global.json`, `Directory.Build.props`, or `.github/workflows/windows-release.yml`, and on `workflow_dispatch`:
@@ -113,10 +113,11 @@ Odoo's `hp.settings` records control how connected desktop clients react to a re
 
 | `hp.settings` Key | Behavior |
 | :--- | :--- |
+| `protocol_version` | **Protocol compatibility gate.** Enforced at login by [`ClientUpdate.CheckProtocolVersion`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs) against `ClientUpdate.SupportedProtocolVersion` (`1`). Unset/blank values are allowed (for legacy servers); integer (`1`) or `major.minor` (`1.2`) strings are accepted when the major version equals `1`. A different major version or malformed value logs a warning, notifies the user, and denies login. |
 | `client_releases_json` | **Schema-1 multi-platform manifest.** Evaluated first by [`ClientUpdate.ResolveServerUpdateInfo`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs): checks `schema == 1`, reads optional `required_version`, and selects the matching package under `editions.lite.packages.<rid>` (with fallback to `editions.full` or other editions providing that RID), falling back to legacy scalar keys if no package applies. |
 | `client_version` | **Hard compatibility gate.** Supported formats in [`ClientUpdate.CheckVersion`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs): exact (`1.2.0`), comparator clauses separated by `,` or `;` (`>=1.2.0, <2.0.0`, `<=1.3.0`, `==1.2.0`), or inclusive hyphen range (`1.1.0 - 1.3.0`). Takes precedence over `client_releases_json.required_version` when set; clients outside range are denied login. |
 | `client_latest_version` | **Legacy scalar soft/recommended version** (e.g., `1.2.0`). Must satisfy `client_version` (validated by [`UpdateRules.ResolveServerUpdateInfo`](../Src/HackPDM/Login/UpdateRules.cs)). Compatible older clients can log in and receive one non-blocking prompt per session. |
-| `client_download_url` | Legacy scalar `https://` URL or UNC network share (`\\server\share\...`). (`ClientUpdate.DownloadInstallerAsync` also handles `http://` and `file://`, whereas `publish_client_release.py` restricts URLs to `https://` or UNC paths for production safety.) |
+| `client_download_url` | Legacy scalar `https://` URL (or loopback `http://`) or UNC network share (`\\server\share\...`). (`ClientUpdate.DownloadInstallerAsync` allows `https://`, loopback `http://`, `file://`, and local/UNC paths while rejecting non-loopback plaintext `http://`; `publish_client_release.py` restricts URLs to `https://` or UNC paths for production safety.) |
 | `client_download_sha256` | Required 64-character lowercase SHA-256 hex digest. Downloads failing SHA-256 verification are deleted immediately and never executed. |
 
 ### Rollout Modes in CI (`release.yml` & `rollout-update.yml`)
@@ -127,7 +128,7 @@ Given tag `vMAJOR.MINOR.PATCH` (`VERSION=X.Y.Z`):
 - `custom`: uses the exact range string supplied in `custom_version_rule` / `CLIENT_VERSION_RULE`.
 
 > [!NOTE]
-> The automated `rollout-odoo` and `rollout-update.yml` workflows publish the Windows setup artifact (`HackPDM-X.Y.Z-win-x64-setup.exe`) under `--edition lite --rid win-x64 --update-legacy-scalars`. Linux and macOS clients fall back to GitHub Releases per-platform assets via **Settings -> About & Updates** unless their RIDs (`linux-x64`, `osx-arm64`, `osx-x64`) are also published into `client_releases_json`.
+> Both `rollout-odoo` (`release.yml`) and `rollout-update.yml` publish `win-x64` (`HackPDM-X.Y.Z-win-x64-setup.exe`) under `--edition lite --rid win-x64 --update-legacy-scalars`, and also publish every available desktop `.tar.gz` RID (`linux-x64`, `osx-arm64`, `osx-x64`) into `client_releases_json` without `--update-legacy-scalars`. Any RID not present in `client_releases_json` falls back to GitHub Releases per-platform assets via **Settings -> About & Updates**.
 
 ---
 
@@ -139,12 +140,13 @@ Run **Actions -> Roll out client update to Odoo -> Run workflow** ([`.github/wor
 - **`rollout_mode`**: `soft`, `mandatory`, `exact`, or `custom`.
 - **`custom_version_rule`**: Required when `rollout_mode` is `custom`.
 
-The workflow sparse-checks out `deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo` (pinned to `6af970946ac1d92ed312c64e447762b0638c33c2`) into `deps/odoo/`, downloads `HackPDM-${VERSION}-win-x64-setup.exe.sha256` from the GitHub Release, and updates Odoo's `hp.settings`.
+The workflow sparse-checks out `deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo` (pinned to `6af970946ac1d92ed312c64e447762b0638c33c2`) into `deps/odoo/`, downloads all `.sha256` checksum assets from the GitHub Release, publishes `win-x64` with `--update-legacy-scalars`, and publishes each available desktop `.tar.gz` RID (`linux-x64`, `osx-arm64`, `osx-x64`) into `client_releases_json` without `--update-legacy-scalars`.
 
 ### Option B: CLI Helper (`deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo`)
 Connects via Odoo XML-RPC (`/xmlrpc/2/common` and `/xmlrpc/2/object`) to upsert `hp.settings` (`client_releases_json` and, with `--update-legacy-scalars`, the four legacy scalar keys):
 
 ```bash
+# Publish Windows (also updates legacy scalar hp.settings keys)
 ODOO_URL=https://pdm.example.com ODOO_DB=hackpdm_prod ODOO_USER=admin ODOO_PASSWORD=<api-key-or-pw> \
   python3 deps/odoo/deploy/publish_client_release.py \
   ">=1.1.0, <2.0.0" \
@@ -155,6 +157,17 @@ ODOO_URL=https://pdm.example.com ODOO_DB=hackpdm_prod ODOO_USER=admin ODOO_PASSW
   --latest-version "1.2.0" \
   --release-notes-url "https://github.com/moonxbears/wyrmpdm/releases/tag/v1.2.0" \
   --update-legacy-scalars
+
+# Publish additional desktop RIDs (linux-x64, osx-arm64, osx-x64) into client_releases_json only
+ODOO_URL=https://pdm.example.com ODOO_DB=hackpdm_prod ODOO_USER=admin ODOO_PASSWORD=<api-key-or-pw> \
+  python3 deps/odoo/deploy/publish_client_release.py \
+  ">=1.1.0, <2.0.0" \
+  "https://github.com/moonxbears/wyrmpdm/releases/download/v1.2.0/HackPDM-1.2.0-linux-x64.tar.gz" \
+  "<64-char-lowercase-sha256>" \
+  --edition lite \
+  --rid linux-x64 \
+  --latest-version "1.2.0" \
+  --release-notes-url "https://github.com/moonxbears/wyrmpdm/releases/tag/v1.2.0"
 ```
 
 ---
@@ -162,6 +175,7 @@ ODOO_URL=https://pdm.example.com ODOO_DB=hackpdm_prod ODOO_USER=admin ODOO_PASSW
 ## 6. Client Auto-Updater Internals ([`HackUpdater.cs`](../Src/HackPDM/Login/HackUpdater.cs), [`UpdateRules.cs`](../Src/HackPDM/Login/UpdateRules.cs), [`ClientUpdate.cs`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs))
 
 1. **Login Check (`ProfileManagerViewModel` -> `HackUpdater.EnsureUpdatedAsync`):**
+   - First enforces `ClientUpdate.CheckProtocolVersion( OdooDefaults.Instance?.ProtocolVersion )` against `ClientUpdate.SupportedProtocolVersion` (`1`). Legacy servers with unset/blank `protocol_version` are allowed; `1` or `1.x` passes, while any other major version or invalid value logs a warning, notifies the user, and denies login.
    - Resolves the required version via `ClientUpdate.ResolveRequiredVersion` (preferring scalar `client_version`, then `client_releases_json.required_version`) and checks `ClientUpdate.Current`.
    - If outside range (mandatory), denies login and prompts to download/install if `client_releases_json` (for the active RID) or legacy `client_download_url` + `client_download_sha256` resolves a valid package.
    - If inside range and `ClientUpdate.IsOutdated(Current, latestVersion)`, logs in and shows a non-blocking update dialog once per session.
@@ -169,6 +183,7 @@ ODOO_URL=https://pdm.example.com ODOO_DB=hackpdm_prod ODOO_USER=admin ODOO_PASSW
    - Available under **Settings -> About & Updates -> Check for Updates**.
    - Queries Odoo `hp.settings` (`client_releases_json` for `CurrentRuntimeIdentifier()`, then legacy scalar fallback) first; if no server update applies, queries `https://api.github.com/repos/moonxbears/wyrmpdm/releases/latest`, matching the platform asset (`-win-x64-setup.exe`, `-linux-x64.tar.gz`, `-osx-arm64.tar.gz`, or `-osx-x64.tar.gz`) and its `.sha256` file.
 3. **Download, Verification & Install (`ClientUpdate.DownloadInstallerAsync`):**
-   - Streams download into `<temp>/hackpdm-update-<guid>/<file>.download` while computing SHA-256 incrementally (`IncrementalHash`). On mismatch or error, deletes the partial file and aborts.
-   - **Windows:** Launches the verified `.exe` with `/CLOSEAPPLICATIONS`, awaits `HackApp.ShutdownForUpdateAsync` (capturing window layouts, flushing `UIStorage`, stopping `AutomationHost`, disposing `LocalFileWatcher`, flushing `HackLogger`), and exits (`Environment.Exit(0)`).
+   - Rejects plaintext `http://` URLs targeting non-loopback hosts (allowing `https://`, loopback `http://` such as `localhost`/`127.0.0.1`/`[::1]`, `file://`, and local/UNC paths).
+   - Prunes stale `<temp>/hackpdm-update-*` directories older than 1 hour best-effort (`ClientUpdate.CleanupStaleUpdateDirectories`), then streams the download into `<temp>/hackpdm-update-<guid>/<file>.download` while computing SHA-256 incrementally (`IncrementalHash`). On mismatch or error, deletes the partial file and aborts.
+   - **Windows:** Launches the verified `.exe` directly with `/CLOSEAPPLICATIONS` (returning `false` if `Process.Start` fails or is canceled at UAC/SmartScreen without re-prompting via shell open), awaits `HackApp.ShutdownForUpdateAsync` (capturing window layouts, flushing `UIStorage`, stopping `AutomationHost`, disposing `LocalFileWatcher`, flushing `HackLogger`), and exits (`Environment.Exit(0)`).
    - **Linux / macOS:** Opens the folder containing the verified `.tar.gz` and prompts the user to close HackPDM and extract/install the archive manually.

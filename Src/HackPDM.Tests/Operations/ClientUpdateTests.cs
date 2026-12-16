@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 
 namespace HackPDM.Tests.Operations;
@@ -495,6 +497,137 @@ public class ClientUpdateTests : IDisposable
 	[InlineData( "not-a-hash  file.exe", null )]
 	public void ParseSha256File_ExtractsValidDigest( string content, string? expected )
 		=> Assert.Equal( expected, ClientUpdate.ParseSha256File( content ) );
+
+	[Theory]
+	[InlineData( "http://example.com/HackPDM-setup.exe" )]
+	[InlineData( "http://intranet.local/releases/HackPDM-setup.exe" )]
+	[InlineData( "http://10.0.0.5/HackPDM-setup.exe" )]
+	public async Task Download_RejectsNonLoopbackHttpUrls( string insecureUrl )
+	{
+		string target = this._dir.Combine( "insecure-out" );
+		Result<string> got = await ClientUpdate.DownloadInstallerAsync( insecureUrl, ValidSha, target );
+		Assert.False( got.Ok );
+		Assert.Contains( "insecure HTTP", got.Error, StringComparison.OrdinalIgnoreCase );
+		Assert.False( Directory.Exists( target ) );
+	}
+
+	[Fact]
+	public async Task Download_AllowsLoopbackHttpAndVerifiesSha256()
+	{
+		byte[] payload = RandomNumberGenerator.GetBytes( 32_768 );
+		string expectedSha = Convert.ToHexStringLower( SHA256.HashData( payload ) );
+
+		using TcpListener listener = new( IPAddress.Loopback, 0 );
+		listener.Start();
+		int port = ( (IPEndPoint)listener.LocalEndpoint ).Port;
+		Task serveTask = Task.Run( async () =>
+		{
+			using TcpClient client = await listener.AcceptTcpClientAsync();
+			await using NetworkStream stream = client.GetStream();
+			byte[] reqBuf = new byte[ 4096 ];
+			_ = await stream.ReadAsync( reqBuf );
+			byte[] headers = Encoding.ASCII.GetBytes(
+				$"HTTP/1.1 200 OK\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n" );
+			await stream.WriteAsync( headers );
+			await stream.WriteAsync( payload );
+			await stream.FlushAsync();
+		} );
+
+		string target = this._dir.Combine( "loopback-out" );
+		Result<string> got = await ClientUpdate.DownloadInstallerAsync(
+			$"http://127.0.0.1:{port}/HackPDM-setup.exe",
+			expectedSha,
+			target );
+		await serveTask;
+
+		Assert.True( got.Ok, got.Error );
+		Assert.Equal( Path.Combine( target, "HackPDM-setup.exe" ), got.Value );
+		Assert.Equal( payload, File.ReadAllBytes( got.Value! ) );
+	}
+
+	[Theory]
+	[InlineData( "https://127.0.0.1" )]
+	[InlineData( "http://localhost" )]
+	[InlineData( "http://[::1]" )]
+	public async Task Download_AllowsHttpsAndLoopbackHosts( string schemeAndHost )
+	{
+		using TcpListener closedPortListener = new( IPAddress.Loopback, 0 );
+		closedPortListener.Start();
+		int closedPort = ( (IPEndPoint)closedPortListener.LocalEndpoint ).Port;
+		closedPortListener.Stop();
+
+		string target = this._dir.Combine( Guid.NewGuid().ToString( "N" ) );
+		Result<string> got = await ClientUpdate.DownloadInstallerAsync(
+			$"{schemeAndHost}:{closedPort}/HackPDM-setup.exe",
+			ValidSha,
+			target );
+
+		Assert.False( got.Ok );
+		Assert.DoesNotContain( "insecure HTTP", got.Error, StringComparison.OrdinalIgnoreCase );
+		Assert.Contains( "could not download", got.Error, StringComparison.OrdinalIgnoreCase );
+	}
+
+	[Fact]
+	public void CleanupStaleUpdateDirectories_RemovesOldAndPreservesRecentAndUnrelated()
+	{
+		string root = this._dir.Combine( "cleanup-root" );
+		Directory.CreateDirectory( root );
+
+		string oldDirWithFile = Path.Combine( root, "hackpdm-update-old1" );
+		Directory.CreateDirectory( oldDirWithFile );
+		File.WriteAllText( Path.Combine( oldDirWithFile, "setup.exe.download" ), "partial" );
+		Directory.SetLastWriteTimeUtc( oldDirWithFile, DateTime.UtcNow.AddHours( -2 ) );
+
+		string oldEmptyDir = Path.Combine( root, "hackpdm-update-old2" );
+		Directory.CreateDirectory( oldEmptyDir );
+		Directory.SetLastWriteTimeUtc( oldEmptyDir, DateTime.UtcNow.AddHours( -3 ) );
+
+		string recentDir = Path.Combine( root, "hackpdm-update-recent" );
+		Directory.CreateDirectory( recentDir );
+		File.WriteAllText( Path.Combine( recentDir, "setup.exe.download" ), "active" );
+
+		string unrelatedDir = Path.Combine( root, "other-temp-dir" );
+		Directory.CreateDirectory( unrelatedDir );
+		Directory.SetLastWriteTimeUtc( unrelatedDir, DateTime.UtcNow.AddDays( -5 ) );
+
+		int removed = ClientUpdate.CleanupStaleUpdateDirectories( root );
+
+		Assert.Equal( 2, removed );
+		Assert.False( Directory.Exists( oldDirWithFile ) );
+		Assert.False( Directory.Exists( oldEmptyDir ) );
+		Assert.True( Directory.Exists( recentDir ) );
+		Assert.True( Directory.Exists( unrelatedDir ) );
+		Assert.Equal( 0, ClientUpdate.CleanupStaleUpdateDirectories( Path.Combine( root, "missing" ) ) );
+		Assert.Throws<ArgumentOutOfRangeException>( () => ClientUpdate.CleanupStaleUpdateDirectories( root, TimeSpan.FromMinutes( -1 ) ) );
+	}
+
+	[Theory]
+	[InlineData( null, true )]
+	[InlineData( "", true )]
+	[InlineData( "   ", true )]
+	[InlineData( "1", true )]
+	[InlineData( "1.0", true )]
+	[InlineData( "1.2", true )]
+	[InlineData( " 1.2 ", true )]
+	[InlineData( "0", false )]
+	[InlineData( "2", false )]
+	[InlineData( "2.0", false )]
+	[InlineData( "invalid", false )]
+	[InlineData( "1.2.3", false )]
+	[InlineData( "1.", false )]
+	[InlineData( ".1", false )]
+	[InlineData( "-1", false )]
+	public void CheckProtocolVersion_EnforcesSupportedMajorVersion( string? serverProtocolVersion, bool expectedAllowed )
+	{
+		Assert.Equal( 1, ClientUpdate.SupportedProtocolVersion );
+		VersionCheckResult result = ClientUpdate.CheckProtocolVersion( serverProtocolVersion );
+		Assert.Equal( expectedAllowed, result.IsAllowed );
+		if( expectedAllowed ) {
+			Assert.Null( result.Reason );
+		} else {
+			Assert.False( string.IsNullOrWhiteSpace( result.Reason ) );
+		}
+	}
 }
 
 [Collection( SharedStateCollection.Name )]

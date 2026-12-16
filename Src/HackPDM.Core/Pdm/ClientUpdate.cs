@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.ComponentModel;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -23,6 +24,9 @@ public static class ClientUpdate
 	public const string DefaultReleaseNotesUrl = "https://github.com/moonxbears/wyrmpdm/releases";
 	public const string DefaultEdition = "lite";
 	public const int SupportedManifestSchema = 1;
+	public const int SupportedProtocolVersion = 1;
+	private const string UpdateTempDirectoryPrefix = "hackpdm-update-";
+	private static readonly TimeSpan s_defaultTempDirectoryMaxAge = TimeSpan.FromHours( 1 );
 
 	private readonly record struct ParsedVersion( Version Core, string[] Prerelease ) : IComparable<ParsedVersion>
 	{
@@ -113,6 +117,28 @@ public static class ClientUpdate
 			return new( false, $"Invalid client version '{current}'." );
 		}
 		return CheckVersionCore( parsedCurrent, current!.Trim(), requirement );
+	}
+
+	public static VersionCheckResult CheckProtocolVersion( string? serverProtocolVersion )
+	{
+		if( string.IsNullOrWhiteSpace( serverProtocolVersion ) ) {
+			return new( true, null );
+		}
+
+		string trimmed = serverProtocolVersion.Trim();
+		if( !TryParseProtocolVersion( trimmed, out int major ) ) {
+			return new(
+				false,
+				$"Invalid server protocol_version '{trimmed}' (expected integer or major.minor version; supported major: {SupportedProtocolVersion})." );
+		}
+
+		if( major != SupportedProtocolVersion ) {
+			return new(
+				false,
+				$"Server protocol version '{trimmed}' (major {major}) is not supported by this client (supported protocol major: {SupportedProtocolVersion})." );
+		}
+
+		return new( true, null );
 	}
 
 	public static string CurrentRuntimeIdentifier()
@@ -312,7 +338,15 @@ public static class ClientUpdate
 		}
 
 		source = source.Trim();
-		bool web = Uri.TryCreate( source, UriKind.Absolute, out Uri? uri ) && uri.Scheme is "http" or "https";
+		bool hasUri = Uri.TryCreate( source, UriKind.Absolute, out Uri? uri );
+		if( hasUri && string.Equals( uri!.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase ) && !uri.IsLoopback ) {
+			HackLogger.Warn( "Updater", $"Refusing insecure plaintext HTTP installer URL '{source}'." );
+			return Result<string>.Fail(
+				$"refusing insecure HTTP installer URL '{source}'; installer downloads require HTTPS (http:// is allowed only for loopback hosts)" );
+		}
+
+		bool web = hasUri && ( string.Equals( uri!.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase )
+			|| string.Equals( uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase ) );
 		string localSource = uri is { IsFile: true } ? uri.LocalPath : source;
 		string fileName = Path.GetFileName( web ? uri!.AbsolutePath : localSource );
 		if( string.IsNullOrEmpty( fileName ) ) {
@@ -320,7 +354,10 @@ public static class ClientUpdate
 		}
 
 		bool createdTempDir = targetDirectory is null;
-		targetDirectory ??= Path.Combine( Path.GetTempPath(), $"hackpdm-update-{Guid.NewGuid():N}" );
+		if( targetDirectory is null ) {
+			_ = CleanupStaleUpdateDirectories();
+			targetDirectory = Path.Combine( Path.GetTempPath(), $"{UpdateTempDirectoryPrefix}{Guid.NewGuid():N}" );
+		}
 		string target = Path.Combine( targetDirectory, fileName );
 		string partial = target + ".download";
 
@@ -347,6 +384,33 @@ public static class ClientUpdate
 			CleanupFailedDownload( partial, createdTempDir ? targetDirectory : null );
 			throw;
 		}
+	}
+
+	public static int CleanupStaleUpdateDirectories( string? baseTempDirectory = null, TimeSpan? minAge = null )
+	{
+		TimeSpan age = minAge ?? s_defaultTempDirectoryMaxAge;
+		if( age < TimeSpan.Zero ) {
+			throw new ArgumentOutOfRangeException( nameof( minAge ), minAge, "Minimum age cannot be negative." );
+		}
+
+		string root = string.IsNullOrWhiteSpace( baseTempDirectory )
+			? Path.GetTempPath()
+			: baseTempDirectory;
+		if( !Directory.Exists( root ) ) {
+			return 0;
+		}
+
+		DateTime cutoffUtc = DateTime.UtcNow - age;
+		int removed = 0;
+		try {
+			foreach( string dir in Directory.EnumerateDirectories( root, $"{UpdateTempDirectoryPrefix}*", SearchOption.TopDirectoryOnly ) ) {
+				if( TryDeleteIfStale( dir, cutoffUtc ) ) {
+					removed++;
+				}
+			}
+		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException ) {
+		}
+		return removed;
 	}
 
 	public static string? ParseSha256File( string? content )
@@ -644,6 +708,22 @@ public static class ClientUpdate
 		return true;
 	}
 
+	private static bool TryParseProtocolVersion( string text, out int major )
+	{
+		major = 0;
+		int dotIndex = text.IndexOf( '.' );
+		if( dotIndex < 0 ) {
+			return int.TryParse( text, NumberStyles.None, CultureInfo.InvariantCulture, out major );
+		}
+
+		ReadOnlySpan<char> span = text.AsSpan();
+		ReadOnlySpan<char> majorSpan = span[ ..dotIndex ];
+		ReadOnlySpan<char> minorSpan = span[ ( dotIndex + 1 ).. ];
+		return minorSpan.IndexOf( '.' ) < 0
+			&& int.TryParse( majorSpan, NumberStyles.None, CultureInfo.InvariantCulture, out major )
+			&& int.TryParse( minorSpan, NumberStyles.None, CultureInfo.InvariantCulture, out int _ );
+	}
+
 	private static int ComparePrereleaseIdentifier( string left, string right )
 	{
 		bool leftNum = IsAsciiDigits( left );
@@ -745,6 +825,19 @@ public static class ClientUpdate
 				Directory.Delete( autoCreatedDirectory, recursive: false );
 			}
 		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException ) {
+		}
+	}
+
+	private static bool TryDeleteIfStale( string directory, DateTime cutoffUtc )
+	{
+		try {
+			if( Directory.GetLastWriteTimeUtc( directory ) > cutoffUtc ) {
+				return false;
+			}
+			Directory.Delete( directory, recursive: true );
+			return true;
+		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException ) {
+			return false;
 		}
 	}
 

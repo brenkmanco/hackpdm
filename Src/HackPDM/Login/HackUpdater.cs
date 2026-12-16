@@ -36,6 +36,15 @@ internal static class HackUpdater
 	public static async Task<bool> EnsureUpdatedAsync( bool showOutdatedUpdater = false, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
+		VersionCheckResult protocolCheck = ClientUpdate.CheckProtocolVersion( OdooDefaults.Instance?.ProtocolVersion );
+		if( !protocolCheck.IsAllowed ) {
+			HackLogger.Warn( LogCategory, $"Protocol version check denied access: {protocolCheck.Reason}" );
+			if( showOutdatedUpdater ) {
+				await NotifyVersionDeniedAsync( protocolCheck.Reason, token );
+			}
+			return false;
+		}
+
 		VersionCheckResult check = ClientUpdate.CheckVersion( ClientUpdate.Current, RequiredVersionRequirement );
 		if( !check.IsAllowed ) {
 			HackLogger.Warn( LogCategory, $"Client version check denied access: {check.Reason}" );
@@ -175,13 +184,14 @@ internal static class HackUpdater
 
 	private static bool LaunchWindowsInstaller( string path )
 	{
-		try {
-			if( path.EndsWith( ".exe", StringComparison.OrdinalIgnoreCase ) ) {
+		if( path.EndsWith( ".exe", StringComparison.OrdinalIgnoreCase ) ) {
+			try {
 				using Process? _ = Process.Start( new ProcessStartInfo( path ) { Arguments = "/CLOSEAPPLICATIONS", UseShellExecute = true } );
 				return true;
+			} catch( Exception ex ) {
+				HackLogger.Warn( LogCategory, $"Direct Windows installer launch failed for '{path}': {ex.Message}", ex );
+				return false;
 			}
-		} catch( Exception ex ) {
-			HackLogger.Warn( LogCategory, $"Direct Windows installer launch failed for '{path}': {ex.Message}", ex );
 		}
 		return ShellLauncher.OpenFile( path );
 	}
