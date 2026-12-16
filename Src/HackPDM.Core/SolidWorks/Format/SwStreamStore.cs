@@ -61,7 +61,7 @@ public sealed class SwStreamStore
 
 	internal static SwStreamStore Open( string path, long inMemoryThresholdBytes )
 	{
-		using FileStream stream = new( path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete );
+		using FileStream stream = OpenReadStream( path );
 		if( stream.CanSeek && stream.Length > inMemoryThresholdBytes )
 			return new( path, stream );
 		if( stream.CanSeek && stream.Length > int.MaxValue )
@@ -75,36 +75,31 @@ public sealed class SwStreamStore
 	public static SwStreamStore FromBytes( byte[] data ) => new( data );
 
 	/// <summary>Names of all indexed streams.</summary>
-	public IEnumerable<string> Names => _sources.Keys;
+	public IEnumerable<string> Names => this._sources.Keys;
 
 	/// <summary>Gets a stream's decompressed contents, caching the result on first read.</summary>
 	public byte[]? Get( string name )
 	{
-		if( _decoded.TryGetValue( name, out byte[]? cached ) )
+		if( this._decoded.TryGetValue( name, out byte[]? cached ) )
 			return cached;
 		byte[]? result = null;
-		if( _sources.TryGetValue( name, out List<StreamSource>? candidates ) )
-		{
+		if( this._sources.TryGetValue( name, out List<StreamSource>? candidates ) ) {
 			// Modern SolidWorks files append updated copies later in the file, leaving stale/damaged
 			// copies earlier; scan newest-to-oldest so intact streams resolve first without errors.
-			for( int i = candidates.Count - 1; i >= 0; i-- )
-			{
-				try
-				{
-					if( ( result = ReadSource( candidates[ i ] ) ) is not null )
+			for( int i = candidates.Count - 1; i >= 0; i-- ) {
+				try {
+					if( ( result = this.ReadSource( candidates[ i ] ) ) is not null )
 						break;
-				}
-				catch( Exception e ) when( e is InvalidDataException or ArgumentOutOfRangeException )
-				{
+				} catch( Exception e ) when( e is InvalidDataException or ArgumentOutOfRangeException ) {
 				}
 			}
 		}
-		_decoded[ name ] = result;
+		this._decoded[ name ] = result;
 		return result;
 	}
 
 	/// <summary>Gets a stream's contents decoded as UTF-8 text.</summary>
-	public string? GetText( string name ) => Get( name ) is { } bytes ? Encoding.UTF8.GetString( bytes ) : null;
+	public string? GetText( string name ) => this.Get( name ) is { } bytes ? Encoding.UTF8.GetString( bytes ) : null;
 
 	/// <summary>Identifies the container layout from the first bytes of a file.</summary>
 	public static ContainerFormat DetectFormat( ReadOnlySpan<byte> data )
@@ -151,12 +146,15 @@ public sealed class SwStreamStore
 		return ReadAtMost( stream, destination ) == destination.Length;
 	}
 
+	private static FileStream OpenReadStream( string path )
+		=> new( path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete );
+
 	private byte[]? ReadFileRange( long offset, int length )
 	{
 		if( this._filePath is null || offset < 0 || length < 0 )
 			return null;
 		try {
-			using FileStream stream = new( this._filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete );
+			using FileStream stream = OpenReadStream( this._filePath );
 			byte[] buffer = new byte[ length ];
 			return TryReadExactAt( stream, offset, buffer ) ? buffer : null;
 		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
@@ -169,6 +167,21 @@ public sealed class SwStreamStore
 	private static ReadOnlySpan<byte> ChunkMarker => [ 0x14, 0x00, 0x06, 0x00, 0x08, 0x00 ];
 	private const int ChunkHeaderSize = 26;
 	private const int MaxNameSize = 512;
+
+	private static bool TryParseModernHeader(
+		ReadOnlySpan<byte> header, long marker, long totalLength,
+		out uint crc, out uint compressed, out uint uncompressed, out uint nameSize, out long nameStart, out long payloadStart )
+	{
+		crc = U32( header, 10 );
+		compressed = U32( header, 14 );
+		uncompressed = U32( header, 18 );
+		nameSize = U32( header, 22 );
+		nameStart = marker + ChunkHeaderSize;
+		payloadStart = nameStart + nameSize;
+		return nameSize is > 0 and <= MaxNameSize
+			&& compressed <= int.MaxValue
+			&& payloadStart + compressed <= totalLength;
+	}
 
 	private void IndexModernFromMemory( byte[] backing )
 	{
@@ -187,16 +200,11 @@ public sealed class SwStreamStore
 			if( marker + ChunkHeaderSize > data.Length )
 				break;
 
-			uint crc = U32( data, marker + 10 );
-			uint compressed = U32( data, marker + 14 );
-			uint uncompressed = U32( data, marker + 18 );
-			uint nameSize = U32( data, marker + 22 );
-			if( nameSize is 0 or > MaxNameSize )
+			if( !TryParseModernHeader(
+				data.Slice( marker, ChunkHeaderSize ), marker, data.Length,
+				out uint crc, out uint compressed, out uint uncompressed, out uint nameSize, out long nameStart, out long payloadStart ) ) {
 				continue;
-			long nameStart = marker + ChunkHeaderSize;
-			long payloadStart = nameStart + nameSize;
-			if( compressed > int.MaxValue || payloadStart + compressed > data.Length )
-				continue;
+			}
 			if( DecodeName( data.Slice( (int)nameStart, (int)nameSize ), key ) is not { } name )
 				continue;
 
@@ -234,16 +242,11 @@ public sealed class SwStreamStore
 			if( header.Length < ChunkHeaderSize )
 				break;
 
-			uint crc = U32( header, 10 );
-			uint compressed = U32( header, 14 );
-			uint uncompressed = U32( header, 18 );
-			uint nameSize = U32( header, 22 );
-			if( nameSize is 0 or > MaxNameSize )
+			if( !TryParseModernHeader(
+				header, marker, this._length,
+				out uint crc, out uint compressed, out uint uncompressed, out uint nameSize, out long nameStart, out long payloadStart ) ) {
 				continue;
-			long nameStart = marker + ChunkHeaderSize;
-			long payloadStart = nameStart + nameSize;
-			if( compressed > int.MaxValue || payloadStart + compressed > this._length )
-				continue;
+			}
 
 			ReadOnlySpan<byte> nameBytes = ReadMetadataSlice( stream, nameStart, (int)nameSize, scanBuf, bufFileStart, bufLen, metaBuf );
 			if( nameBytes.Length < (int)nameSize )
@@ -360,8 +363,7 @@ public sealed class SwStreamStore
 		int btype = ( payload[ 0 ] >> 1 ) & 0x03;
 		if( btype == 3 )
 			return false;
-		if( btype == 0 )
-		{
+		if( btype == 0 ) {
 			if( payload.Length < 5 )
 				return false;
 			ushort len = U16( payload, 1 );
@@ -394,14 +396,7 @@ public sealed class SwStreamStore
 		if( this._length < 512 )
 			throw new InvalidDataException( "OLE file is shorter than its 512-byte header" );
 		byte[]? headerBuf = this._data is null ? new byte[ 512 ] : null;
-		ReadOnlySpan<byte> header;
-		if( this._data is not null ) {
-			header = this._data.AsSpan( 0, 512 );
-		} else {
-			if( stream is null || !TryReadExactAt( stream, 0, headerBuf! ) )
-				throw new InvalidDataException( "OLE file header could not be read" );
-			header = headerBuf!;
-		}
+		ReadOnlySpan<byte> header = this.ReadSpanAt( 0, 512, stream, headerBuf, "OLE file header could not be read" );
 
 		ushort sectorShift = U16( header, 0x1E );
 		ushort miniShift = U16( header, 0x20 );
@@ -424,22 +419,31 @@ public sealed class SwStreamStore
 		if( root.Start < EndOfChain )
 			this._miniStream = this.Chain( root.Start, stream, sectorBuf, root.Size );
 
-		// Walk the red-black tree of each storage to build "Storage/Stream" paths
+		// Walk the red-black tree of each storage iteratively to build "Storage/Stream" paths without recursion overflow.
 		HashSet<uint> visited = [];
-		void Walk( uint index, string prefix )
-		{
-			if( index >= entries.Count || !visited.Add( index ) )
-				return;
-			DirEntry entry = entries[ (int)index ];
-			Walk( entry.Left, prefix );
-			string path = prefix + entry.Name;
-			if( entry.Type == 1 )
-				Walk( entry.Child, path + "/" );
-			else if( entry.Type == 2 )
-				this.AddOleStream( path, entry );
-			Walk( entry.Right, prefix );
+		Stack<(uint Index, string Prefix)> stack = new();
+		if( root.Child < (uint)entries.Count ) {
+			stack.Push( (root.Child, "") );
 		}
-		Walk( root.Child, "" );
+		while( stack.Count > 0 ) {
+			(uint index, string prefix) = stack.Pop();
+			if( index >= (uint)entries.Count || !visited.Add( index ) ) {
+				continue;
+			}
+			DirEntry entry = entries[ (int)index ];
+			string path = prefix + entry.Name;
+			if( entry.Right < (uint)entries.Count ) {
+				stack.Push( (entry.Right, prefix) );
+			}
+			if( entry.Type == 1 && entry.Child < (uint)entries.Count ) {
+				stack.Push( (entry.Child, path + "/") );
+			} else if( entry.Type == 2 ) {
+				this.AddOleStream( path, entry );
+			}
+			if( entry.Left < (uint)entries.Count ) {
+				stack.Push( (entry.Left, prefix) );
+			}
+		}
 	}
 
 	private void LoadFat( ReadOnlySpan<byte> header, uint fatSectors, uint difatStart, uint difatSectors, FileStream? stream, byte[]? sectorBuf )
@@ -484,8 +488,7 @@ public sealed class SwStreamStore
 	private static List<DirEntry> ParseDirectory( ReadOnlySpan<byte> directory )
 	{
 		List<DirEntry> entries = new( directory.Length / 128 );
-		for( int off = 0; off + 128 <= directory.Length; off += 128 )
-		{
+		for( int off = 0; off + 128 <= directory.Length; off += 128 ) {
 			ReadOnlySpan<byte> e = directory.Slice( off, 128 );
 			int nameLen = Math.Max( U16( e, 0x40 ) - 2, 0 );
 			entries.Add( new DirEntry(
@@ -505,7 +508,7 @@ public sealed class SwStreamStore
 	{
 		const string zlb = "__ZLB";
 		bool isZlb = path.EndsWith( zlb, StringComparison.Ordinal );
-		Add(
+		this.Add(
 			isZlb ? path[ ..^zlb.Length ] : path,
 			new StreamSource( isZlb ? SourceKind.OleZlb : SourceKind.OleRaw, entry.Start, 0, entry.Size, 0 ) );
 	}
@@ -552,11 +555,16 @@ public sealed class SwStreamStore
 		long offset = ( (long)id + 1 ) * this._sectorSize;
 		if( offset + this._sectorSize > this._length )
 			throw new InvalidDataException( $"sector {id} is past the end of the file" );
+		return this.ReadSpanAt( offset, this._sectorSize, stream, sectorBuf, $"sector {id} could not be read from file" );
+	}
+
+	private ReadOnlySpan<byte> ReadSpanAt( long offset, int length, FileStream? stream, byte[]? scratch, string errorMessage )
+	{
 		if( this._data is not null )
-			return this._data.AsSpan( (int)offset, this._sectorSize );
-		if( stream is null || sectorBuf is null || !TryReadExactAt( stream, offset, sectorBuf.AsSpan( 0, this._sectorSize ) ) )
-			throw new InvalidDataException( $"sector {id} could not be read from file" );
-		return sectorBuf.AsSpan( 0, this._sectorSize );
+			return this._data.AsSpan( (int)offset, length );
+		if( stream is null || scratch is null || !TryReadExactAt( stream, offset, scratch.AsSpan( 0, length ) ) )
+			throw new InvalidDataException( errorMessage );
+		return scratch.AsSpan( 0, length );
 	}
 
 	private byte[] Chain( uint start, FileStream? stream, byte[]? sectorBuf, long maxBytes = -1 )
@@ -587,7 +595,7 @@ public sealed class SwStreamStore
 			return null;
 		int total = (int)size;
 		try {
-			using FileStream stream = new( this._filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete );
+			using FileStream stream = OpenReadStream( this._filePath );
 			if( size > (ulong)stream.Length )
 				return null;
 			byte[] output = new byte[ total ];
@@ -622,8 +630,7 @@ public sealed class SwStreamStore
 		int written = 0;
 		uint sector = start;
 		HashSet<uint> visited = [];
-		for( int guard = 0; sector < EndOfChain && written < total && guard <= fat.Length; guard++ )
-		{
+		for( int guard = 0; sector < EndOfChain && written < total && guard <= fat.Length; guard++ ) {
 			if( !visited.Add( sector ) )
 				return null;
 			long offset = ( (long)sector + sectorBase ) * sectorSize;

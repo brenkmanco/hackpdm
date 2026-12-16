@@ -65,6 +65,7 @@ public sealed class CredentialStoreTests : IDisposable
 	private sealed class FakeKeychain( bool reachable = true ) : ICredentialStore
 	{
 		public bool Reachable { get; set; } = reachable;
+		public bool CanWrite { get; set; } = true;
 		public Dictionary<string, StoredCredential> Items { get; } = [];
 		public string Name => "fake keychain";
 
@@ -75,10 +76,11 @@ public sealed class CredentialStoreTests : IDisposable
 
 		public bool Write( string target, string userName, string password )
 		{
-			if( this.Reachable ) {
+			if( this.Reachable && this.CanWrite ) {
 				this.Items[ target ] = new( userName, password );
+				return true;
 			}
-			return this.Reachable;
+			return false;
 		}
 
 		public bool Delete( string target )
@@ -263,5 +265,47 @@ public sealed class CredentialStoreTests : IDisposable
 		for( int i = 0; i < 12; i++ ) {
 			Assert.Equal( ($"user-{i}", $"pass-{i}"), ReadSess( $"worker-{i}" ) );
 		}
+	}
+
+	[Fact]
+	public void ReadCredential_PrefersNewerSessionEntryOverStaleKeychain_AndMigratesWhenWritable()
+	{
+		FakeKeychain keychain = new();
+		CrossPlatformCredentialManager.PlatformStore = keychain;
+		WriteCred( "HackPDM-OdooUser", "engineer", "stale-pass" );
+
+		// Keychain becomes read-only (write fails while stale read still succeeds).
+		keychain.CanWrite = false;
+		WriteCred( "HackPDM-OdooUser", "engineer", "newer-pass" );
+		Assert.True( CrossPlatformCredentialManager.IsDegraded );
+		Assert.Equal( ("engineer", "newer-pass"), ReadCred( "HackPDM-OdooUser" ) );
+		Assert.Equal( "stale-pass", keychain.Items[ "HackPDM-OdooUser" ].Password );
+
+		// Once keychain becomes writable again, ReadCredential migrates the newer session entry into it.
+		keychain.CanWrite = true;
+		Assert.Equal( ("engineer", "newer-pass"), ReadCred( "HackPDM-OdooUser" ) );
+		Assert.Equal( new StoredCredential( "engineer", "newer-pass" ), keychain.Items[ "HackPDM-OdooUser" ] );
+		Assert.Null( ReadSess( "HackPDM-OdooUser" ) );
+		Assert.False( CrossPlatformCredentialManager.IsDegraded );
+		Assert.Null( CrossPlatformCredentialManager.DegradedWarning );
+	}
+
+	[Fact]
+	public void DeleteCredential_ResetsDegradedState_WhenLastSessionEntryIsRemoved()
+	{
+		FakeKeychain keychain = new( reachable: false );
+		CrossPlatformCredentialManager.PlatformStore = keychain;
+
+		WriteCred( "target-a", "u1", "p1" );
+		WriteCred( "target-b", "u2", "p2" );
+		Assert.True( CrossPlatformCredentialManager.IsDegraded );
+		Assert.NotNull( CrossPlatformCredentialManager.DegradedWarning );
+
+		CrossPlatformCredentialManager.DeleteCredential( "target-a" );
+		Assert.True( CrossPlatformCredentialManager.IsDegraded );
+
+		CrossPlatformCredentialManager.DeleteCredential( "target-b" );
+		Assert.False( CrossPlatformCredentialManager.IsDegraded );
+		Assert.Null( CrossPlatformCredentialManager.DegradedWarning );
 	}
 }

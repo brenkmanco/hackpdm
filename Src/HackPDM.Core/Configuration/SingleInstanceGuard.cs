@@ -8,17 +8,16 @@ public sealed class SingleInstanceGuard : IDisposable
 	public const string LockFileName = "hackpdm.instance.lock";
 	public const string AllowMultiInstanceEnvVar = "HACKPDM_ALLOW_MULTI_INSTANCE";
 
-	private readonly bool _isBypassed;
 	private FileStream? _stream;
 
 	public string LockFilePath { get; }
-	public bool IsBypassed => this._isBypassed;
+	public bool IsBypassed { get; }
 
 	private SingleInstanceGuard( string lockFilePath, FileStream? stream, bool isBypassed )
 	{
 		this.LockFilePath = lockFilePath;
 		this._stream = stream;
-		this._isBypassed = isBypassed;
+		this.IsBypassed = isBypassed;
 	}
 
 	/// <summary>
@@ -39,13 +38,9 @@ public sealed class SingleInstanceGuard : IDisposable
 
 		Directory.CreateDirectory( canonicalDir );
 		try {
-			FileStream stream = new(
-				lockPath,
-				FileMode.OpenOrCreate,
-				FileAccess.ReadWrite,
-				FileShare.None,
-				4096,
-				FileOptions.DeleteOnClose );
+			// On Unix, DeleteOnClose unlinks after flock release, racing a concurrent opener into creating a second inode.
+			FileOptions options = OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None;
+			FileStream stream = new( lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 4096, options );
 			try {
 				stream.SetLength( 0 );
 				byte[] pidBytes = Encoding.UTF8.GetBytes( $"{Environment.ProcessId}{Environment.NewLine}" );
@@ -56,9 +51,18 @@ public sealed class SingleInstanceGuard : IDisposable
 				stream.Dispose();
 				throw;
 			}
-		} catch( IOException ) {
+		} catch( IOException ex ) when( IsLockContention( ex ) ) {
 			return null;
 		}
+	}
+
+	internal static bool IsLockContention( IOException ex )
+	{
+		if( ex.GetType() != typeof( IOException ) ) {
+			return false;
+		}
+		// Win32 ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION; Unix flock EAGAIN/EWOULDBLOCK (Linux=11, macOS/BSD=35).
+		return ex.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021) or 11 or 35;
 	}
 
 	public void Dispose()

@@ -118,4 +118,61 @@ public sealed class SingleInstanceGuardTests : IDisposable
 	{
 		Assert.Throws<ArgumentException>( () => SingleInstanceGuard.TryAcquire( invalidDir ) );
 	}
+
+	[Fact]
+	public void TryAcquire_NonLockFilesystemErrors_PropagateInsteadOfReturningNull()
+	{
+		if( OperatingSystem.IsWindows() ) {
+			HashSet<char> usedDrives = [ .. DriveInfo.GetDrives().Select( static d => char.ToUpperInvariant( d.Name[ 0 ] ) ) ];
+			char unusedDrive = Enumerable.Range( 'D', 23 )
+				.Select( static c => (char)c )
+				.FirstOrDefault( c => !usedDrives.Contains( c ) );
+			if( unusedDrive != '\0' ) {
+				string missingDriveDir = $"{unusedDrive}:\\hackpdm-missing-drive\\data";
+				Assert.Throws<DirectoryNotFoundException>( () => SingleInstanceGuard.TryAcquire( missingDriveDir ) );
+			}
+		}
+
+		string overlongDir = Path.Combine( this._dir.Path, new string( 'a', 40000 ) );
+		Assert.Throws<PathTooLongException>( () => SingleInstanceGuard.TryAcquire( overlongDir ) );
+
+		// When lockPath already exists as a directory, opening it as a lock file fails with a non-lock error.
+		string dirAsLockRoot = this._dir.SubDir( "dir-as-lock" );
+		Directory.CreateDirectory( Path.Combine( dirAsLockRoot, SingleInstanceGuard.LockFileName ) );
+		if( OperatingSystem.IsWindows() ) {
+			Assert.Throws<UnauthorizedAccessException>( () => SingleInstanceGuard.TryAcquire( dirAsLockRoot ) );
+		} else {
+			Assert.Throws<IOException>( () => SingleInstanceGuard.TryAcquire( dirAsLockRoot ) );
+		}
+	}
+
+	[Fact]
+	public void IsLockContention_DistinguishesLockViolationsFromFilesystemErrors()
+	{
+		Assert.False( SingleInstanceGuard.IsLockContention( new DirectoryNotFoundException( "missing dir" ) ) );
+		Assert.False( SingleInstanceGuard.IsLockContention( new PathTooLongException( "path too long" ) ) );
+		Assert.False( SingleInstanceGuard.IsLockContention( new DriveNotFoundException( "missing drive" ) ) );
+		Assert.False( SingleInstanceGuard.IsLockContention( new IOException( "disk full", unchecked((int)0x80070070) ) ) );
+		Assert.False( SingleInstanceGuard.IsLockContention( new IOException( "is directory", 21 ) ) );
+
+		Assert.True( SingleInstanceGuard.IsLockContention( new IOException( "sharing violation", unchecked((int)0x80070020) ) ) );
+		Assert.True( SingleInstanceGuard.IsLockContention( new IOException( "lock violation", unchecked((int)0x80070021) ) ) );
+		Assert.True( SingleInstanceGuard.IsLockContention( new IOException( "unix EAGAIN", 11 ) ) );
+	}
+
+	[Fact]
+	public void Dispose_LockFileRetention_MatchesPlatformSemantics()
+	{
+		string dataDir = this._dir.SubDir( "data-platform-close" );
+		string lockPath;
+		using( SingleInstanceGuard? guard = SingleInstanceGuard.TryAcquire( dataDir ) ) {
+			Assert.NotNull( guard );
+			lockPath = guard.LockFilePath;
+			Assert.True( File.Exists( lockPath ) );
+		}
+
+		Assert.Equal( !OperatingSystem.IsWindows(), File.Exists( lockPath ) );
+		using SingleInstanceGuard? reacquired = SingleInstanceGuard.TryAcquire( dataDir );
+		Assert.NotNull( reacquired );
+	}
 }

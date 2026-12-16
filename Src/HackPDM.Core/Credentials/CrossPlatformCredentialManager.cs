@@ -59,7 +59,7 @@ public static class CrossPlatformCredentialManager
 	public static bool IsDegraded {
 		get {
 			lock( s_sessionGate ) {
-				return s_platformStore is null || s_platformStoreFailed || s_sessionStore.Count > 0;
+				return IsDegradedLocked();
 			}
 		}
 	}
@@ -70,16 +70,13 @@ public static class CrossPlatformCredentialManager
 	public static string? DegradedWarning {
 		get {
 			lock( s_sessionGate ) {
-				if( s_platformFailureWarning is not null ) {
-					return s_platformFailureWarning;
-				}
-				if( s_platformStore is null || s_platformStoreFailed || s_sessionStore.Count > 0 ) {
-					return DisabledStoreWarning;
-				}
-				return null;
+				return s_platformFailureWarning ?? ( IsDegradedLocked() ? DisabledStoreWarning : null );
 			}
 		}
 	}
+
+	private static bool IsDegradedLocked()
+		=> s_platformStore is null || s_platformStoreFailed || s_sessionStore.Count > 0;
 
 	internal static ICredentialStore? CreatePlatformStore()
 	{
@@ -99,7 +96,7 @@ public static class CrossPlatformCredentialManager
 		return null;
 	}
 
-	/// <summary>Reads the login saved under <paramref name="target"/>, from the platform keychain first and then from the in-memory session store.</summary>
+	/// <summary>Reads the login saved under <paramref name="target"/>, checking the in-memory session store first (migrating to the platform keychain if available) before falling back to the platform keychain.</summary>
 	/// <param name="target">The credential name, such as the profile's OdooCredentialTarget.</param>
 	/// <returns>The saved user name and password, or null when nothing is saved under <paramref name="target"/>.</returns>
 	/// <remarks>
@@ -117,16 +114,16 @@ public static class CrossPlatformCredentialManager
 			return null;
 		}
 		ICredentialStore? store = forceSessionOnly ? null : PlatformStore;
-		if( store?.Read( target ) is { } saved ) {
-			return (saved.UserName, saved.Password);
+		(string? UserName, string? Password)? fromSession = ReadSession( target );
+		if( fromSession is not null ) {
+			// held in memory while the keychain was unreachable: migrate it into the keychain once available
+			if( fromSession is { UserName: { } user, Password: { } password } && store is not null && store.Write( target, user, password ) ) {
+				RemoveSessionAndClearFailureIfEmpty( target );
+			}
+			return fromSession;
 		}
 
-		(string? UserName, string? Password)? fromSession = ReadSession( target );
-		// held in memory while the keychain was unreachable: migrate it into the keychain once available
-		if( fromSession is { UserName: { } user, Password: { } password } && store is not null && store.Write( target, user, password ) ) {
-			RemoveSessionAndClearFailureIfEmpty( target );
-		}
-		return fromSession;
+		return store?.Read( target ) is { } saved ? (saved.UserName, saved.Password) : null;
 	}
 
 	/// <summary>Saves a login under <paramref name="target"/> in the platform keychain, failing closed to the in-memory session store when unavailable.</summary>
@@ -175,7 +172,7 @@ public static class CrossPlatformCredentialManager
 			return;
 		}
 		PlatformStore?.Delete( target );
-		RemoveSession( target );
+		RemoveSessionAndClearFailureIfEmpty( target );
 	}
 
 	// ---------------------------------------------------------------- in-memory session store
@@ -202,16 +199,6 @@ public static class CrossPlatformCredentialManager
 		}
 	}
 
-	internal static void RemoveSession( string target )
-	{
-		if( string.IsNullOrEmpty( target ) ) {
-			return;
-		}
-		lock( s_sessionGate ) {
-			_ = s_sessionStore.Remove( target );
-		}
-	}
-
 	internal static void ClearSessionStore()
 	{
 		lock( s_sessionGate ) {
@@ -223,6 +210,9 @@ public static class CrossPlatformCredentialManager
 
 	private static void RemoveSessionAndClearFailureIfEmpty( string target )
 	{
+		if( string.IsNullOrEmpty( target ) ) {
+			return;
+		}
 		lock( s_sessionGate ) {
 			_ = s_sessionStore.Remove( target );
 			if( s_sessionStore.Count == 0 ) {

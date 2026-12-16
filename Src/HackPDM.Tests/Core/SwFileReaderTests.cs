@@ -432,6 +432,83 @@ public sealed class SwHardeningTests : IDisposable
 	}
 
 	[Fact]
+	public void SwStreamStore_DeepNonCyclicOleChain_IndexesWithoutStackOverflow()
+	{
+		const int chainLength = 15000;
+		const int totalEntries = chainLength + 1;
+		const int sectorSize = 512;
+		const int dirSectorCount = ( totalEntries + 3 ) / 4;
+		const int streamSectorCount = 8; // 4096 bytes >= miniCutoff so no mini-stream/mini-FAT is needed
+		const int totalDataSectors = dirSectorCount + streamSectorCount;
+		const int fatSectorCount = ( totalDataSectors + 126 ) / 127;
+		const uint streamStart = (uint)fatSectorCount;
+		const uint dirStart = streamStart + streamSectorCount;
+
+		byte[] data = InitOleHeader(
+			sectorCount: 1 + fatSectorCount + totalDataSectors,
+			fatSectors: (uint)fatSectorCount,
+			dirStart: dirStart,
+			difatStart: 0xFFFFFFFE,
+			difatSectors: 0 );
+		for( int f = 0; f < fatSectorCount; f++ ) {
+			BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x4C + f * 4 ), (uint)f );
+		}
+
+		static void WriteFatEntry( byte[] buf, int fatCount, uint sectorIndex, uint value )
+		{
+			int fatSector = (int)( sectorIndex / 128 );
+			int slot = (int)( sectorIndex % 128 );
+			if( fatSector < fatCount ) {
+				BinaryPrimitives.WriteUInt32LittleEndian( buf.AsSpan( ( 1 + fatSector ) * sectorSize + slot * 4 ), value );
+			}
+		}
+
+		for( uint f = 0; f < fatSectorCount; f++ ) {
+			WriteFatEntry( data, fatSectorCount, f, 0xFFFFFFFD );
+		}
+		for( uint i = 0; i < streamSectorCount; i++ ) {
+			WriteFatEntry( data, fatSectorCount, streamStart + i, i == streamSectorCount - 1 ? 0xFFFFFFFE : streamStart + i + 1 );
+		}
+		for( uint i = 0; i < dirSectorCount; i++ ) {
+			WriteFatEntry( data, fatSectorCount, dirStart + i, i == dirSectorCount - 1 ? 0xFFFFFFFE : dirStart + i + 1 );
+		}
+
+		byte[] expectedPayload = new byte[ streamSectorCount * sectorSize ];
+		for( int i = 0; i < expectedPayload.Length; i++ ) {
+			expectedPayload[ i ] = (byte)( ( i * 31 + 7 ) & 0xFF );
+		}
+		expectedPayload.CopyTo( data, ( 1 + (int)streamStart ) * sectorSize );
+
+		static void WriteDirEntry( Span<byte> entry, string name, byte type, uint right, uint child, uint start, uint size )
+		{
+			byte[] utf16 = Encoding.Unicode.GetBytes( name + "\0" );
+			utf16.CopyTo( entry );
+			U16( entry, 0x40, (ushort)utf16.Length );
+			entry[ 0x42 ] = type;
+			U32s( entry, ( 0x44, 0xFFFFFFFF ), ( 0x48, right ), ( 0x4C, child ), ( 0x74, start ), ( 0x78, size ) );
+		}
+
+		int dirByteBase = ( 1 + (int)dirStart ) * sectorSize;
+		WriteDirEntry( data.AsSpan( dirByteBase, 128 ), "Root Entry", 5, 0xFFFFFFFF, 1, 0xFFFFFFFE, 0 );
+		for( int i = 1; i < chainLength; i++ ) {
+			WriteDirEntry( data.AsSpan( dirByteBase + i * 128, 128 ), $"S{i}", 2, (uint)( i + 1 ), 0xFFFFFFFF, 0xFFFFFFFE, 0 );
+		}
+		WriteDirEntry(
+			data.AsSpan( dirByteBase + chainLength * 128, 128 ),
+			"DeepLeaf",
+			2,
+			0xFFFFFFFF,
+			0xFFFFFFFF,
+			streamStart,
+			(uint)expectedPayload.Length );
+
+		SwStreamStore store = SwStreamStore.FromBytes( data );
+		Assert.Equal( SwStreamStore.ContainerFormat.Ole, store.Format );
+		Assert.Equal( expectedPayload, store.Get( "DeepLeaf" ) );
+		Assert.Equal( Array.Empty<byte>(), store.Get( "S1" ) );
+	}
+
+	[Fact]
 	public void SwStreamStore_Open_ReadsFileHeldWithReadWriteShare()
 	{
 		string path = _dir.WriteBytes( "locked.SLDPRT", Container( Chunk( "docProps/custom.xml", "<Properties />" ) ) );

@@ -258,25 +258,47 @@ public static class HackLogger
 		Exception? ex,
 		string? correlationId )
 	{
-		string lvl = level switch
-		{
-			HackLogLevel.Trace => "TRC",
-			HackLogLevel.Debug => "DBG",
-			HackLogLevel.Information => "INF",
-			HackLogLevel.Warning => "WRN",
-			HackLogLevel.Error => "ERR",
-			HackLogLevel.Critical => "CRT",
-			_ => "LOG",
-		};
-		string safeCategory = string.IsNullOrWhiteSpace( category ) ? "General" : category;
-		string safeMessage = LogRedactor.Redact( message );
-		string corr = string.IsNullOrWhiteSpace( correlationId ) ? "-" : correlationId;
-		string header = string.Create( CultureInfo.InvariantCulture,
-			$"[{timestampUtc:yyyy-MM-ddTHH:mm:ss.fffZ}] [{lvl}] [{safeCategory}] [{corr}] {safeMessage}" );
+		string header = FormatHeader( timestampUtc, level, category, message, correlationId );
 		return ex is null
 			? header
 			: $"{header}{Environment.NewLine}  {LogRedactor.Redact( ex.ToString() ).Replace( "\n", "\n  " )}";
 	}
+
+	private static string FormatHeader(
+		DateTimeOffset timestampUtc,
+		HackLogLevel level,
+		string category,
+		string message,
+		string? correlationId )
+	{
+		string safeCategory = string.IsNullOrWhiteSpace( category ) ? "General" : category;
+		string safeMessage = LogRedactor.Redact( message );
+		string corr = string.IsNullOrWhiteSpace( correlationId ) ? "-" : correlationId;
+		return string.Create( CultureInfo.InvariantCulture,
+			$"[{timestampUtc:yyyy-MM-ddTHH:mm:ss.fffZ}] [{LevelTag( level )}] [{safeCategory}] [{corr}] {safeMessage}" );
+	}
+
+	private static string FormatFallbackLine( PendingLogEntry entry, Exception formatEx )
+	{
+		string exType = formatEx.GetType().Name;
+		try {
+			string header = FormatHeader( entry.TimestampUtc, entry.Level, entry.Category, entry.Message, entry.CorrelationId );
+			return $"{header}{Environment.NewLine}  [Exception formatting failed: {exType}]";
+		} catch {
+			return string.Create( CultureInfo.InvariantCulture,
+				$"[{entry.TimestampUtc:yyyy-MM-ddTHH:mm:ss.fffZ}] [{LevelTag( entry.Level )}] [Logger] [-] [Log formatting failed: {exType}]" );
+		}
+	}
+
+	private static string LevelTag( HackLogLevel level ) => level switch {
+		HackLogLevel.Trace => "TRC",
+		HackLogLevel.Debug => "DBG",
+		HackLogLevel.Information => "INF",
+		HackLogLevel.Warning => "WRN",
+		HackLogLevel.Error => "ERR",
+		HackLogLevel.Critical => "CRT",
+		_ => "LOG",
+	};
 
 	private static Task StartWriterLoop()
 		=> Task.Factory.StartNew(
@@ -308,37 +330,49 @@ public static class HackLogger
 			AppendPayloadSafe( batchTimestamp, batchEpoch, payload, payloadBytes );
 		}
 
-		while( await reader.WaitToReadAsync().ConfigureAwait( false ) )
-		{
-			while( reader.TryRead( out PendingLogEntry entry ) )
-			{
-				if( entry.FlushBarrier is { } barrier )
-				{
-					FlushBatch();
-					barrier.TrySetResult();
+		while( await reader.WaitToReadAsync().ConfigureAwait( false ) ) {
+			while( reader.TryRead( out PendingLogEntry entry ) ) {
+				if( entry.FlushBarrier is { } barrier ) {
+					try {
+						FlushBatch();
+					} finally {
+						barrier.TrySetResult();
+					}
 					continue;
 				}
-				if( entry.Epoch != Volatile.Read( ref _configEpoch ) )
+				if( entry.Epoch != Volatile.Read( ref _configEpoch ) ) {
 					continue;
-
-				string line = FormatLine( entry.TimestampUtc, entry.Level, entry.Category, entry.Message, entry.Exception, entry.CorrelationId );
-				int lineBytes = Encoding.UTF8.GetByteCount( line ) + Encoding.UTF8.GetByteCount( Environment.NewLine );
-
-				if( batchLines > 0
-					&& ( batchEpoch != entry.Epoch
-						|| DayKey( batchTimestamp ) != DayKey( entry.TimestampUtc )
-						|| batchLines >= MaxBatchLines
-						|| ( _cachedFileBytes + batchByteCount + lineBytes > Volatile.Read( ref _maxFileBytes ) && batchByteCount > 0 ) ) )
-					FlushBatch();
-
-				if( batchLines == 0 )
-				{
-					batchTimestamp = entry.TimestampUtc;
-					batchEpoch = entry.Epoch;
 				}
-				batch.Append( line ).AppendLine();
-				batchLines++;
-				batchByteCount += lineBytes;
+
+				try {
+					string line;
+					try {
+						line = FormatLine( entry.TimestampUtc, entry.Level, entry.Category, entry.Message, entry.Exception, entry.CorrelationId );
+					} catch( Exception formatEx ) {
+						line = FormatFallbackLine( entry, formatEx );
+					}
+					int lineBytes = Encoding.UTF8.GetByteCount( line ) + Encoding.UTF8.GetByteCount( Environment.NewLine );
+
+					if( batchLines > 0
+						&& ( batchEpoch != entry.Epoch
+							|| DayKey( batchTimestamp ) != DayKey( entry.TimestampUtc )
+							|| batchLines >= MaxBatchLines
+							|| ( _cachedFileBytes + batchByteCount + lineBytes > Volatile.Read( ref _maxFileBytes ) && batchByteCount > 0 ) ) ) {
+						FlushBatch();
+					}
+
+					if( batchLines == 0 ) {
+						batchTimestamp = entry.TimestampUtc;
+						batchEpoch = entry.Epoch;
+					}
+					batch.Append( line ).AppendLine();
+					batchLines++;
+					batchByteCount += lineBytes;
+				} catch {
+					batch.Clear();
+					batchLines = 0;
+					batchByteCount = 0;
+				}
 			}
 			FlushBatch();
 		}
@@ -471,8 +505,9 @@ public static class HackLogger
 	private static HackLogLevel ResolveDefaultLevel()
 	{
 		if( Environment.GetEnvironmentVariable( LogLevelEnvVar ) is { Length: > 0 } env
-			&& Enum.TryParse<HackLogLevel>( env, ignoreCase: true, out var parsed ) )
+			&& Enum.TryParse<HackLogLevel>( env, ignoreCase: true, out HackLogLevel parsed ) ) {
 			return parsed;
+		}
 #if DEBUG
 		return HackLogLevel.Debug;
 #else
