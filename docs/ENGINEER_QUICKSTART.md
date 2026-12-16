@@ -127,16 +127,16 @@ Use the left navigation rail to move between top-level views: **Files** (`Ctrl+1
   - **Size preset & fine-tune sliders:** Pick `Extra small`, `Small`, `Medium`, `Large`, or `Extra large`, or fine-tune individual sliders (`List font` `9–18 px`, `Chrome` `10–18 px`, `Row height` `18–50 px`, `Tree row` `18–45 px`, `Cell pad X` `2–12 px`, `Tracking` `-0.02–0.05 em`). Changes apply live across every open window.
   - **High-contrast text:** Draws primary and secondary text, icons, and dividers in full-strength colors without changing sizes.
   - **Comfortable row spacing:** Adds `8 px` vertical breathing room to rows in folder trees, entry lists, and tables.
-- **About & Updates:** View client/runtime version, check for updates, open release notes, open logs, or open project documentation.
+- **About & Updates:** View client/runtime version, check for updates, open release notes, open logs, export a redacted diagnostics `.zip` bundle (**Export Diagnostics Bundle**), or open project documentation.
 
 ---
 
 ## 7. Reporting Issues & Exporting Diagnostics
 
 If you encounter an error:
-1. Open the **Status** drawer (`Alt+S`), which can run in either **Full Log** (3-pane **Operations**, **Info**, and **Warnings & Errors**, docked or detached) or compact **Minimal** mode. In **Minimal** mode, hovering **Info**, **Warnings**, or **Errors** displays a live hover preview card (up to 8 recent entries); clicking any pill (including **Processing**), a hover card, or **Full Log** switches to the full Status view.
-2. Click **Copy Diagnostics** to copy a redacted summary (client version, OS, runtime, server URL/DB, log tail, and error counts) to your clipboard. Passwords, API keys, URL credentials, and large base64 payloads are automatically redacted.
-3. Click **Logs Folder** (also available under **Settings -> About & Updates -> Open Logs Folder**) to attach the latest `hackpdm-YYYYMMDD.log` or `crash-*.log` from:
+1. **Export a Diagnostics Bundle (Recommended for Administrator Support):** Open **Settings (`Ctrl+5`) -> About & Updates -> Export Diagnostics Bundle** and choose where to save `hackpdm-diagnostics-YYYYMMDD-HHmmss.zip`. This packages a sanitized `summary.json` (client version, OS/runtime, server address/DB, credential store status, and feature flags), `logs/` (`.log` and `.txt` files including recent crash dumps), and `config/` (`.json` settings) with passwords, API keys, URL credentials, and `swdocmgr_key` automatically redacted (and symlinks skipped) so the archive can be shared safely with your administrator.
+2. **Copy a Quick Status Summary (`Alt+S`):** Open the **Status** drawer (`Alt+S`), which can run in either **Full Log** (3-pane **Operations**, **Info**, and **Warnings & Errors**, docked or detached) or compact **Minimal** mode. In **Minimal** mode, hovering **Info**, **Warnings**, or **Errors** displays a live hover preview card (up to 8 recent entries); clicking any pill (including **Processing**), a hover card, or **Full Log** switches to the full Status view. Click **Copy Diagnostics** to copy a redacted text summary (client version, OS, runtime, server URL/DB, log tail, and error counts) to your clipboard.
+3. **Open Logs Directly:** Click **Logs Folder** in **Status** (or **Settings (`Ctrl+5`) -> About & Updates -> Open Logs Folder**) to inspect or attach `hackpdm-YYYYMMDD.log` or `crash-*.log` from:
    - **Windows:** `%LOCALAPPDATA%\HackPDM\logs`
    - **Linux:** `${XDG_DATA_HOME:-~/.local/share}/HackPDM/logs`
    - **macOS:** `~/Library/Application Support/HackPDM/logs` (falling back to `~/.local/share/HackPDM/logs`; all platforms honor `$HACKPDM_DATA_DIR/logs` if set)
