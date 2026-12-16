@@ -6,6 +6,7 @@ name: Odoo integration
 
 on:
   push:
+    branches: ["**"]
     paths:
       - "Src/**"
       - "global.json"
@@ -18,6 +19,7 @@ on:
       - "Directory.Build.props"
       - ".github/workflows/odoo-integration.yml"
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
   group: odoo-integration-${{ github.ref }}
@@ -60,7 +62,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: moonxbears/wyrmpdm-odoo
-          ref: main
+          ref: 6af970946ac1d92ed312c64e447762b0638c33c2 # moonxbears/wyrmpdm-odoo main as of 2026-12-15
           path: deps/odoo
 
       - name: Build wyrmpdm-odoo CI image

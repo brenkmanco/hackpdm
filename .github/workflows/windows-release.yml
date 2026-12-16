@@ -2,26 +2,18 @@ name: Windows build
 
 # Builds the Windows client (the main platform) in Release, runs the unit tests on Windows, and
 # packages a self-contained win-x64 build as a zip and a per-user installer, each with its SHA-256.
-# A tag vX.Y.Z builds version X.Y.Z and publishes a GitHub release with those files.
+# Called via workflow_call from .github/workflows/release.yml for v* tag releases and Odoo rollouts,
+# and runs independently on branch pushes, PRs, and manual workflow_dispatch.
 #
 # Code signing runs only when these repository secrets are set:
 #   WINDOWS_CERT_PFX_BASE64  the code-signing certificate (.pfx), base64-encoded
 #   WINDOWS_CERT_PASSWORD    its password
-#
-# Automatic update rollout to Odoo runs on v* tags when these repository secrets are set:
-#   ODOO_URL                 e.g. https://pdm.example.com
-#   ODOO_DB                  Odoo database name
-#   ODOO_USER                Admin login
-#   ODOO_PASSWORD            Admin password or API key
 # Optional repository variable:
-#   CLIENT_VERSION_RULE      Required client_version range (defaults to ">=1.1.0, <2.0.0" for soft rollout,
-#                            or set to "exact" / "min" / custom range like ">=1.2.0, <2.0.0").
-# You can also roll out or roll back any release manually via .github/workflows/rollout-update.yml.
+#   REQUIRE_WINDOWS_SIGNING  set to "true" to fail unsigned tag/release builds instead of warning
 
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
     paths:
       - "Src/**"
       - "installer/**"
@@ -36,6 +28,18 @@ on:
       - "Directory.Build.props"
       - ".github/workflows/windows-release.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.2.0) when invoked from release.yml"
+        required: false
+        default: ""
+        type: string
+      is_release:
+        description: "True when invoked for a tag/release build"
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: windows-build-${{ github.ref }}
@@ -54,6 +58,7 @@ jobs:
       WINDOWS_TFM: net10.0-windows10.0.26100.0
       # "true" when the signing certificate secret is set (a step's if cannot read secrets)
       HAS_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+      REQUIRE_WINDOWS_SIGNING: ${{ vars.REQUIRE_WINDOWS_SIGNING }}
 
     steps:
       - uses: actions/checkout@v4
@@ -66,9 +71,18 @@ jobs:
       - name: Version
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF -match '^refs/tags/v(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$') {
+          $explicitTag = "${{ inputs.tag }}".Trim() -replace '^refs/tags/', ''
+          if (-not [string]::IsNullOrWhiteSpace($explicitTag)) {
+            if ($explicitTag -notmatch '^v(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$') {
+              throw "Invalid release tag input '$explicitTag' (expected vX.Y.Z)"
+            }
+            $refToParse = "refs/tags/$explicitTag"
+          } else {
+            $refToParse = $env:GITHUB_REF
+          }
+          if ($refToParse -match '^refs/tags/v(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$') {
             $version = $Matches[1]
-            $tagName = $env:GITHUB_REF -replace '^refs/tags/', ''
+            $tagName = $refToParse -replace '^refs/tags/', ''
             $isPrerelease = $tagName.Contains('-')
           } elseif ((Get-Content Directory.Build.props -Raw) -match '<HackPdmVersion[^>]*>([^<]+)</HackPdmVersion>') {
             $version = $Matches[1].Trim()
@@ -100,6 +114,16 @@ jobs:
           $file = $exe.VersionInfo.FileVersion
           if ($file -ne "$env:HACKPDM_VERSION.0") { throw "HackPDM.exe is version $file, expected $env:HACKPDM_VERSION.0" }
 
+      - name: Check Windows signing configuration
+        if: env.HAS_CERT != 'true' && (inputs.is_release || startsWith(github.ref, 'refs/tags/v'))
+        shell: pwsh
+        run: |
+          if ($env:REQUIRE_WINDOWS_SIGNING -eq 'true') {
+            Write-Host "::error::WINDOWS_CERT_PFX_BASE64 is not configured and REQUIRE_WINDOWS_SIGNING=true; failing unsigned release build."
+            exit 1
+          }
+          Write-Host "::warning::WINDOWS_CERT_PFX_BASE64 is not configured; Windows binaries and installer will be built unsigned."
+
       - name: Sign and verify the app
         if: env.HAS_CERT == 'true'
         env:
@@ -123,8 +147,13 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: |
-          choco install innosetup --no-progress -y
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:HACKPDM_VERSION" "/DSourceDir=..\publish\HackPDM" "/DOutputDir=..\artifacts" installer\HackPDM.iss
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --version=6.4.3 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc" }
+          & $iscc "/DAppVersion=$env:HACKPDM_VERSION" "/DSourceDir=..\publish\HackPDM" "/DOutputDir=..\artifacts" installer\HackPDM.iss
           if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
 
       - name: Sign and verify the installer
@@ -170,100 +199,3 @@ jobs:
           name: windows-test-results
           path: TestResults
           if-no-files-found: ignore
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: hackpdm-*-win-x64
-          path: artifacts
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/*
-          generate_release_notes: true
-
-  rollout-odoo:
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
-    needs: release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      ODOO_URL: ${{ secrets.ODOO_URL }}
-      ODOO_DB: ${{ secrets.ODOO_DB }}
-      ODOO_USER: ${{ secrets.ODOO_USER }}
-      ODOO_PASSWORD: ${{ secrets.ODOO_PASSWORD }}
-      CLIENT_VERSION_RULE: ${{ vars.CLIENT_VERSION_RULE }}
-    steps:
-      - name: Check Odoo rollout secrets
-        id: check
-        shell: bash
-        run: |
-          if [ -n "$ODOO_URL" ] && [ -n "$ODOO_DB" ] && [ -n "$ODOO_USER" ] && [ -n "$ODOO_PASSWORD" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping automatic Odoo rollout (ODOO_URL / ODOO_DB / ODOO_USER / ODOO_PASSWORD secrets not configured)."
-          fi
-
-      - uses: actions/checkout@v4
-        if: steps.check.outputs.enabled == 'true'
-
-      - name: Checkout release publisher from wyrmpdm-odoo
-        if: steps.check.outputs.enabled == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: moonxbears/wyrmpdm-odoo
-          ref: main
-          path: deps/odoo
-          sparse-checkout: deploy/publish_client_release.py
-
-      - uses: actions/download-artifact@v4
-        if: steps.check.outputs.enabled == 'true'
-        with:
-          pattern: hackpdm-*-win-x64
-          path: artifacts
-          merge-multiple: true
-
-      - name: Publish release metadata to Odoo hp.settings
-        if: steps.check.outputs.enabled == 'true'
-        shell: bash
-        run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          VERSION="${TAG#v}"
-          SETUP_FILE="$(basename "$(ls artifacts/HackPDM-*-win-x64-setup.exe | head -n1)")"
-          SHA256="$(awk '{print $1}' "artifacts/${SETUP_FILE}.sha256" | tr -d '[:space:]')"
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${SETUP_FILE}"
-          MAJOR="${VERSION%%.*}"
-          NEXT_MAJOR=$((MAJOR + 1))
-
-          case "${CLIENT_VERSION_RULE}" in
-            ""|"soft")
-              VERSION_RULE=">=${MAJOR}.0.0, <${NEXT_MAJOR}.0.0"
-              ;;
-            "min")
-              VERSION_RULE=">=${VERSION}, <${NEXT_MAJOR}.0.0"
-              ;;
-            "exact")
-              VERSION_RULE="${VERSION}"
-              ;;
-            *)
-              VERSION_RULE="${CLIENT_VERSION_RULE}"
-              ;;
-          esac
-
-          python3 deps/odoo/deploy/publish_client_release.py \
-            "${VERSION_RULE}" \
-            "${DOWNLOAD_URL}" \
-            "${SHA256}" \
-            --edition lite \
-            --rid win-x64 \
-            --latest-version "${VERSION}" \
-            --release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
-            --update-legacy-scalars

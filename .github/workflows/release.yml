@@ -1,0 +1,174 @@
+name: Release
+
+# Orchestrates v* tag releases and manual release dispatches:
+#   1. Runs live Odoo integration tests (odoo-integration.yml), Windows build/signing/installer
+#      (windows-release.yml), and Linux/macOS desktop builds (desktop-release.yml) in parallel.
+#   2. Gates GitHub Release creation on all three passing, downloading all hackpdm-* artifacts
+#      and publishing a single GitHub Release via softprops/action-gh-release@v2.
+#   3. For stable tags (no '-' prerelease suffix) when ODOO_* secrets are configured, updates
+#      Odoo hp.settings via moonxbears/wyrmpdm-odoo deploy/publish_client_release.py.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build, test, and publish (e.g. v1.2.0 or v1.2.0-rc1). Defaults to the tag ref when dispatched on a tag."
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  odoo-integration:
+    uses: ./.github/workflows/odoo-integration.yml
+
+  windows:
+    uses: ./.github/workflows/windows-release.yml
+    with:
+      tag: ${{ inputs.tag != '' && inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
+      is_release: true
+    secrets: inherit
+
+  desktop:
+    uses: ./.github/workflows/desktop-release.yml
+    with:
+      tag: ${{ inputs.tag != '' && inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
+      is_release: true
+    secrets: inherit
+
+  release:
+    needs: [odoo-integration, windows, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      is_prerelease: ${{ steps.tag.outputs.is_prerelease }}
+    steps:
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ] && [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          TAG="${TAG#refs/tags/}"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release requires a valid vX.Y.Z tag (got '$TAG'). Pass the 'tag' input when running workflow_dispatch from a branch."
+            exit 1
+          fi
+          IS_PRERELEASE=false
+          if [[ "$TAG" == *-* ]]; then
+            IS_PRERELEASE=true
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hackpdm-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Verify release artifacts
+        shell: bash
+        run: |
+          ls -la artifacts
+          test -n "$(ls -A artifacts)"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          prerelease: ${{ steps.tag.outputs.is_prerelease == 'true' }}
+          files: artifacts/*
+          generate_release_notes: true
+
+  rollout-odoo:
+    if: ${{ needs.release.outputs.is_prerelease != 'true' }}
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      ODOO_URL: ${{ secrets.ODOO_URL }}
+      ODOO_DB: ${{ secrets.ODOO_DB }}
+      ODOO_USER: ${{ secrets.ODOO_USER }}
+      ODOO_PASSWORD: ${{ secrets.ODOO_PASSWORD }}
+      CLIENT_VERSION_RULE: ${{ vars.CLIENT_VERSION_RULE }}
+    steps:
+      - name: Check Odoo rollout secrets
+        id: check
+        shell: bash
+        run: |
+          if [ -n "$ODOO_URL" ] && [ -n "$ODOO_DB" ] && [ -n "$ODOO_USER" ] && [ -n "$ODOO_PASSWORD" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping automatic Odoo rollout (ODOO_URL / ODOO_DB / ODOO_USER / ODOO_PASSWORD secrets not configured)."
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.enabled == 'true'
+
+      - name: Checkout release publisher from wyrmpdm-odoo
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: moonxbears/wyrmpdm-odoo
+          ref: 6af970946ac1d92ed312c64e447762b0638c33c2 # moonxbears/wyrmpdm-odoo main as of 2026-12-15
+          path: deps/odoo
+          sparse-checkout: deploy/publish_client_release.py
+
+      - uses: actions/download-artifact@v4
+        if: steps.check.outputs.enabled == 'true'
+        with:
+          pattern: hackpdm-*-win-x64
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish release metadata to Odoo hp.settings
+        if: steps.check.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          TAG="${{ needs.release.outputs.tag }}"
+          VERSION="${TAG#v}"
+          SETUP_FILE="$(basename "$(ls artifacts/HackPDM-*-win-x64-setup.exe | head -n1)")"
+          SHA256="$(awk '{print $1}' "artifacts/${SETUP_FILE}.sha256" | tr -d '[:space:]')"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${SETUP_FILE}"
+          MAJOR="${VERSION%%.*}"
+          NEXT_MAJOR=$((MAJOR + 1))
+
+          case "${CLIENT_VERSION_RULE}" in
+            ""|"soft")
+              VERSION_RULE=">=${MAJOR}.0.0, <${NEXT_MAJOR}.0.0"
+              ;;
+            "min")
+              VERSION_RULE=">=${VERSION}, <${NEXT_MAJOR}.0.0"
+              ;;
+            "exact")
+              VERSION_RULE="${VERSION}"
+              ;;
+            *)
+              VERSION_RULE="${CLIENT_VERSION_RULE}"
+              ;;
+          esac
+
+          python3 deps/odoo/deploy/publish_client_release.py \
+            "${VERSION_RULE}" \
+            "${DOWNLOAD_URL}" \
+            "${SHA256}" \
+            --edition lite \
+            --rid win-x64 \
+            --latest-version "${VERSION}" \
+            --release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
+            --update-legacy-scalars
