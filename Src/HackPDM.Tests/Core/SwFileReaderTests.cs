@@ -1290,6 +1290,76 @@ public sealed class SwFileReaderRobustnessTests : IDisposable
 			Chunk( "PreviewPNG", TestKit.MinimalPng ) ) );
 		Assert.Equal( "Config-2", SwFileReader.ConfigurationNames( emptyStore, [ 2 ] )[ 2 ] );
 	}
+
+	[Fact]
+	public void GetReferences_AdversarialLongContiguousAsciiRun_CompletesFastWithoutBacktrackingStall()
+	{
+		string longAsciiA = new( 'A', 200_000 );
+		byte[] headerNoMatch = Encoding.Unicode.GetBytes( longAsciiA );
+		SwStreamStore noMatchHeaderStore = SwStreamStore.FromBytes( Container(
+			Chunk( "Header2", headerNoMatch ) ) );
+
+		System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+		List<string> noMatchHeaderRefs = SwFileReader.GetReferences( noMatchHeaderStore );
+		sw.Stop();
+
+		Assert.Empty( noMatchHeaderRefs );
+		Assert.True( sw.Elapsed < TimeSpan.FromSeconds( 2 ), $"Header2 no-match scan took {sw.Elapsed.TotalMilliseconds:F1}ms" );
+
+		byte[] headerWithTrailingPath =
+		[
+			.. headerNoMatch,
+			0x00, 0x00,
+			.. Encoding.Unicode.GetBytes( @"C:\Vault\ActualPart.SLDPRT" + "\0" ),
+		];
+		SwStreamStore headerTrailingStore = SwStreamStore.FromBytes( Container(
+			Chunk( "Header2", headerWithTrailingPath ) ) );
+
+		sw.Restart();
+		List<string> headerTrailingRefs = SwFileReader.GetReferences( headerTrailingStore );
+		sw.Stop();
+
+		Assert.Equal( [ @"C:\Vault\ActualPart.SLDPRT" ], headerTrailingRefs );
+		Assert.True( sw.Elapsed < TimeSpan.FromSeconds( 2 ), $"Header2 trailing-path scan took {sw.Elapsed.TotalMilliseconds:F1}ms" );
+
+		string longAsciiB = new( 'B', 200_000 );
+		byte[] contentMgrBytes = Encoding.Unicode.GetBytes(
+			longAsciiB + "\0" + @"C:\Vault\Top.SLDASM" + "\0" + @"C:\Vault\Sub.SLDPRT" + "\0" );
+		SwStreamStore contentMgrStore = SwStreamStore.FromBytes( Container(
+			Chunk( "SwDocContentMgr/SwDocContentMgrInfo", contentMgrBytes ) ) );
+
+		sw.Restart();
+		List<string> contentMgrRefs = SwFileReader.GetReferences( contentMgrStore, "Top.SLDASM" );
+		sw.Stop();
+
+		Assert.Equal( [ @"C:\Vault\Sub.SLDPRT" ], contentMgrRefs );
+		Assert.True( sw.Elapsed < TimeSpan.FromSeconds( 2 ), $"SwDocContentMgrInfo scan took {sw.Elapsed.TotalMilliseconds:F1}ms" );
+	}
+
+	[Fact]
+	public void GetReferences_ExtractsWindowsUncForwardSlashMfcUnicodeAndNullDelimitedPaths()
+	{
+		byte[] headerBytes =
+		[
+			.. Encoding.Unicode.GetBytes( @"\\fileserver\cad\Frame.SLDASM" + "\0" + "D:/Projects/Bracket.sldprt" + "\0" ),
+			0xFF, 0xFE, 0xFF, 0x01,
+			.. Encoding.Unicode.GetBytes( "日本語_Sheet.SlDdRw" + "\0" ),
+		];
+		SwStreamStore headerStore = SwStreamStore.FromBytes( Container(
+			Chunk( "Header2", headerBytes ) ) );
+
+		List<string> headerRefs = SwFileReader.GetReferences( headerStore );
+		Assert.Equal(
+			[ @"\\fileserver\cad\Frame.SLDASM", "D:/Projects/Bracket.sldprt", "日本語_Sheet.SlDdRw" ],
+			headerRefs );
+
+		byte[] contentMgrBytes = Encoding.Unicode.GetBytes( "日本語_Top.SLDASM\0日本語_Sub.SLDPRT\0" );
+		SwStreamStore contentMgrStore = SwStreamStore.FromBytes( Container(
+			Chunk( "SwDocContentMgr/SwDocContentMgrInfo", contentMgrBytes ) ) );
+
+		List<string> contentMgrRefs = SwFileReader.GetReferences( contentMgrStore, "日本語_Top.SLDASM" );
+		Assert.Equal( [ "日本語_Sub.SLDPRT" ], contentMgrRefs );
+	}
 }
 
 /// <summary>Verifies SolidWorks format parser fallback warnings are emitted via <see cref="HackLogger"/>.</summary>

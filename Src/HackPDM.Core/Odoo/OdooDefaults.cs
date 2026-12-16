@@ -11,6 +11,7 @@ namespace HackPDM.Core.Odoo;
 /// <summary>Connection settings backed by local JSON settings and the OS credential store.</summary>
 public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 {
+	private readonly Lock _gate = new();
 	private ISettingsProvider? _settings = settings;
 	private string? _user;
 	private string? _pass;
@@ -20,42 +21,111 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 	private string? _url;
 	private string? _credentialTarget;
 	private bool? _useHttps;
+	private long _epoch;
+
+	public long Epoch => Volatile.Read( ref this._epoch );
 
 	public ISettingsProvider? Settings
 	{
-		get => _settings;
+		get
+		{
+			lock( this._gate )
+			{
+				return this._settings;
+			}
+		}
 		set
 		{
-			if( ReferenceEquals( _settings, value ) )
-				return;
-			_settings = value;
-			_user = null;
-			_pass = null;
-			_address = null;
-			_port = null;
-			_db = null;
-			_url = null;
-			_credentialTarget = null;
-			_useHttps = null;
+			lock( this._gate )
+			{
+				if( ReferenceEquals( this._settings, value ) )
+					return;
+				this._settings = value;
+				this._user = null;
+				this._pass = null;
+				this._address = null;
+				this._port = null;
+				this._db = null;
+				this._url = null;
+				this._credentialTarget = null;
+				this._useHttps = null;
+				Interlocked.Increment( ref this._epoch );
+			}
 		}
 	}
 
-	private (string? UserName, string? Password)? ReadCreds()
-		=> CrossPlatformCredentialManager.ReadCredential( OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
+	private (string? UserName, string? Password)? ReadCredsLocked()
+		=> CrossPlatformCredentialManager.ReadCredential( this.GetCredentialTargetLocked() ?? PdmConstants.DefaultOdooCredentials );
+
+	private string? GetUserLocked()
+		=> !string.IsNullOrEmpty( this._user ) ? this._user : this._user = this.ReadCredsLocked()?.UserName;
+
+	private string? GetPassLocked()
+		=> this._pass ??= this.ReadCredsLocked()?.Password;
+
+	private string? GetAddressLocked()
+		=> this.GetSettingLocked( ref this._address, nameof( this.OdooAddress ) );
+
+	private string? GetPortLocked()
+		=> this.GetSettingLocked( ref this._port, nameof( this.OdooPort ) );
+
+	private bool GetUseHttpsLocked()
+		=> this._useHttps ??= this._settings?.Get( nameof( this.OdooUseHttps ), true ) ?? true;
+
+	private string? GetCredentialTargetLocked()
+		=> this.GetSettingLocked( ref this._credentialTarget, nameof( this.OdooCredentialTarget ), PdmConstants.DefaultOdooCredentials );
 
 	public string? OdooUser
 	{
-		get => !string.IsNullOrEmpty( _user ) ? _user : _user = ReadCreds()?.UserName;
-		set => _user = value;
+		get
+		{
+			lock( this._gate )
+			{
+				return this.GetUserLocked();
+			}
+		}
+		set
+		{
+			lock( this._gate )
+			{
+				this._user = value;
+				Interlocked.Increment( ref this._epoch );
+			}
+		}
 	}
 
 	public string? OdooPass
 	{
-		get => _pass ??= ReadCreds()?.Password;
-		set => _pass = value;
+		get
+		{
+			lock( this._gate )
+			{
+				return this.GetPassLocked();
+			}
+		}
+		set
+		{
+			lock( this._gate )
+			{
+				this._pass = value;
+				Interlocked.Increment( ref this._epoch );
+			}
+		}
 	}
 
-	public bool SaveCredentials() => SaveCredentials( OdooUser, OdooPass, OdooCredentialTarget );
+	public bool SaveCredentials()
+	{
+		string? user;
+		string? pass;
+		string? target;
+		lock( this._gate )
+		{
+			user = this.GetUserLocked();
+			pass = this.GetPassLocked();
+			target = this.GetCredentialTargetLocked();
+		}
+		return SaveCredentials( user, pass, target );
+	}
 
 	public static bool SaveCredentials( string? username, string? password, string? credentialName = null )
 	{
@@ -65,78 +135,176 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 		return true;
 	}
 
-	private string? GetSetting( ref string? cache, string key, string? fallback = null )
-		=> cache ??= fallback is null ? _settings?.Get<string>( key ) : _settings?.Get( key, fallback );
+	private string? GetSettingLocked( ref string? cache, string key, string? fallback = null )
+		=> cache ??= fallback is null ? this._settings?.Get<string>( key ) : this._settings?.Get( key, fallback );
 
-	private void ApplySetting<T>(
+	private void ApplySettingLocked<T>(
 		ref T cache, T value, string key, bool clearUrl = false, List<KeyValuePair<string, object?>>? batch = null )
 	{
 		cache = value;
 		if( clearUrl )
-			_url = null;
+			this._url = null;
+		Interlocked.Increment( ref this._epoch );
 		if( batch is not null )
 			batch.Add( new( key, value ) );
 		else
-			_settings?.Set( key, value );
+			this._settings?.Set( key, value );
 	}
 
-	private void UpdateCredentialTarget( string? value, List<KeyValuePair<string, object?>>? batch = null )
+	private void UpdateCredentialTargetLocked( string? value, List<KeyValuePair<string, object?>>? batch = null )
 	{
-		if( !string.Equals( _credentialTarget, value, StringComparison.Ordinal ) )
-			_user = _pass = null;
-		ApplySetting( ref _credentialTarget, value, nameof( OdooCredentialTarget ), batch: batch );
+		if( !string.Equals( this._credentialTarget, value, StringComparison.Ordinal ) )
+		{
+			this._user = null;
+			this._pass = null;
+		}
+		this.ApplySettingLocked( ref this._credentialTarget, value, nameof( this.OdooCredentialTarget ), batch: batch );
 	}
 
 	public string? OdooAddress
 	{
-		get => GetSetting( ref _address, nameof( OdooAddress ) );
-		set => ApplySetting( ref _address, value, nameof( OdooAddress ), clearUrl: true );
+		get
+		{
+			lock( this._gate )
+			{
+				return this.GetAddressLocked();
+			}
+		}
+		set
+		{
+			lock( this._gate )
+			{
+				this.ApplySettingLocked( ref this._address, value, nameof( this.OdooAddress ), clearUrl: true );
+			}
+		}
 	}
 
 	public string? OdooPort
 	{
-		get => GetSetting( ref _port, nameof( OdooPort ) );
-		set => ApplySetting( ref _port, value, nameof( OdooPort ), clearUrl: true );
+		get
+		{
+			lock( this._gate )
+			{
+				return this.GetPortLocked();
+			}
+		}
+		set
+		{
+			lock( this._gate )
+			{
+				this.ApplySettingLocked( ref this._port, value, nameof( this.OdooPort ), clearUrl: true );
+			}
+		}
 	}
 
 	public string? OdooDb
 	{
-		get => GetSetting( ref _db, nameof( OdooDb ) );
-		set => ApplySetting( ref _db, value, nameof( OdooDb ) );
+		get
+		{
+			lock( this._gate )
+			{
+				return this.GetSettingLocked( ref this._db, nameof( this.OdooDb ) );
+			}
+		}
+		set
+		{
+			lock( this._gate )
+			{
+				this.ApplySettingLocked( ref this._db, value, nameof( this.OdooDb ) );
+			}
+		}
 	}
 
 	public bool OdooUseHttps
 	{
-		get => _useHttps ??= _settings?.Get( nameof( OdooUseHttps ), true ) ?? true;
-		set => ApplySetting( ref _useHttps, (bool?)value, nameof( OdooUseHttps ), clearUrl: true );
+		get
+		{
+			lock( this._gate )
+			{
+				return this.GetUseHttpsLocked();
+			}
+		}
+		set
+		{
+			lock( this._gate )
+			{
+				this.ApplySettingLocked( ref this._useHttps, (bool?)value, nameof( this.OdooUseHttps ), clearUrl: true );
+			}
+		}
 	}
 
 	public string? OdooUrl
 	{
-		get => _url ??= OdooEndpoint.BuildUrl( OdooAddress, OdooPort, OdooUseHttps );
-		set => _url = value;
+		get
+		{
+			lock( this._gate )
+			{
+				return this._url ??= OdooEndpoint.BuildUrl( this.GetAddressLocked(), this.GetPortLocked(), this.GetUseHttpsLocked() );
+			}
+		}
+		set
+		{
+			lock( this._gate )
+			{
+				this._url = value;
+				Interlocked.Increment( ref this._epoch );
+			}
+		}
 	}
 
 	public string? OdooCredentialTarget
 	{
-		get => GetSetting( ref _credentialTarget, nameof( OdooCredentialTarget ), PdmConstants.DefaultOdooCredentials );
-		set => UpdateCredentialTarget( value );
+		get
+		{
+			lock( this._gate )
+			{
+				return this.GetCredentialTargetLocked();
+			}
+		}
+		set
+		{
+			lock( this._gate )
+			{
+				this.UpdateCredentialTargetLocked( value );
+			}
+		}
 	}
 
 	internal void ApplyBatch(
 		string? address, string? port, string? db, bool? useHttps, string? credentialTarget,
 		List<KeyValuePair<string, object?>> batch )
 	{
-		if( address is not null )
-			ApplySetting( ref _address, address, nameof( OdooAddress ), clearUrl: true, batch: batch );
-		if( port is not null )
-			ApplySetting( ref _port, port, nameof( OdooPort ), clearUrl: true, batch: batch );
-		if( db is not null )
-			ApplySetting( ref _db, db, nameof( OdooDb ), batch: batch );
-		if( useHttps is bool https )
-			ApplySetting( ref _useHttps, (bool?)https, nameof( OdooUseHttps ), clearUrl: true, batch: batch );
-		if( credentialTarget is not null )
-			UpdateCredentialTarget( credentialTarget, batch );
+		lock( this._gate )
+		{
+			bool applied = false;
+			if( address is not null )
+			{
+				this.ApplySettingLocked( ref this._address, address, nameof( this.OdooAddress ), clearUrl: true, batch: batch );
+				applied = true;
+			}
+			if( port is not null )
+			{
+				this.ApplySettingLocked( ref this._port, port, nameof( this.OdooPort ), clearUrl: true, batch: batch );
+				applied = true;
+			}
+			if( db is not null )
+			{
+				this.ApplySettingLocked( ref this._db, db, nameof( this.OdooDb ), batch: batch );
+				applied = true;
+			}
+			if( useHttps is bool https )
+			{
+				this.ApplySettingLocked( ref this._useHttps, (bool?)https, nameof( this.OdooUseHttps ), clearUrl: true, batch: batch );
+				applied = true;
+			}
+			if( credentialTarget is not null )
+			{
+				this.UpdateCredentialTargetLocked( credentialTarget, batch );
+				applied = true;
+			}
+			if( !applied )
+				Interlocked.Increment( ref this._epoch );
+		}
 	}
 }
 
@@ -381,75 +549,191 @@ public sealed class OdooDefaults
 {
 	public static OdooDefaults Instance { get; set; } = new();
 
-	public OdooConnectionSettings Connection { get; }
-	public OdooLookupCache Lookups { get; set; } = OdooLookupCache.Empty;
+	private readonly Lock _stateGate = new();
+	private readonly SemaphoreSlim _loginGate = new( 1, 1 );
+	private OdooLookupCache _lookups = OdooLookupCache.Empty;
+	private int _odooId;
+	private string? _loginError;
+	private long _authEpoch;
 
-	public OdooDefaults() => Connection = new OdooConnectionSettings( null );
+	public OdooConnectionSettings Connection { get; }
+
+	public long ConnectionEpoch => this.Connection.Epoch + Interlocked.Read( ref this._authEpoch );
+
+	public OdooLookupCache Lookups
+	{
+		get
+		{
+			lock( this._stateGate )
+			{
+				return this._lookups;
+			}
+		}
+		set
+		{
+			lock( this._stateGate )
+			{
+				this._lookups = value;
+			}
+		}
+	}
+
+	public OdooDefaults() => this.Connection = new OdooConnectionSettings( null );
 
 	public OdooDefaults( ISettingsProvider settingsProvider )
 	{
-		Connection = new OdooConnectionSettings( settingsProvider );
+		this.Connection = new OdooConnectionSettings( settingsProvider );
 		if( Instance is not null )
 			Instance.Settings = settingsProvider;
 		else
 			Instance = this;
 	}
 
-	public ISettingsProvider? Settings { get => Connection.Settings; set => Connection.Settings = value; }
-	public string? OdooUser { get => Connection.OdooUser; set => Connection.OdooUser = value; }
-	public string? OdooPass { get => Connection.OdooPass; set => Connection.OdooPass = value; }
-	public string? OdooAddress { get => Connection.OdooAddress; set => Connection.OdooAddress = value; }
-	public string? OdooPort { get => Connection.OdooPort; set => Connection.OdooPort = value; }
-	public string? OdooDb { get => Connection.OdooDb; set => Connection.OdooDb = value; }
-	public string? OdooUrl { get => Connection.OdooUrl; set => Connection.OdooUrl = value; }
-	public bool OdooUseHttps { get => Connection.OdooUseHttps; set => Connection.OdooUseHttps = value; }
-	public string? OdooCredentialTarget { get => Connection.OdooCredentialTarget; set => Connection.OdooCredentialTarget = value; }
+	public ISettingsProvider? Settings { get => this.Connection.Settings; set => this.Connection.Settings = value; }
+	public string? OdooUser { get => this.Connection.OdooUser; set => this.Connection.OdooUser = value; }
+	public string? OdooPass { get => this.Connection.OdooPass; set => this.Connection.OdooPass = value; }
+	public string? OdooAddress { get => this.Connection.OdooAddress; set => this.Connection.OdooAddress = value; }
+	public string? OdooPort { get => this.Connection.OdooPort; set => this.Connection.OdooPort = value; }
+	public string? OdooDb { get => this.Connection.OdooDb; set => this.Connection.OdooDb = value; }
+	public string? OdooUrl { get => this.Connection.OdooUrl; set => this.Connection.OdooUrl = value; }
+	public bool OdooUseHttps { get => this.Connection.OdooUseHttps; set => this.Connection.OdooUseHttps = value; }
+	public string? OdooCredentialTarget { get => this.Connection.OdooCredentialTarget; set => this.Connection.OdooCredentialTarget = value; }
 
-	public bool SaveCredentials() => Connection.SaveCredentials();
+	public bool SaveCredentials() => this.Connection.SaveCredentials();
 
-	private readonly SemaphoreSlim _loginGate = new( 1, 1 );
+	public int OdooId
+	{
+		get
+		{
+			lock( this._stateGate )
+			{
+				return this._odooId;
+			}
+		}
+		set
+		{
+			lock( this._stateGate )
+			{
+				this._odooId = value;
+				if( value == 0 )
+					Interlocked.Increment( ref this._authEpoch );
+			}
+		}
+	}
 
-	public int OdooId { get; set; }
-	public string? LoginError { get; private set; }
+	public string? LoginError
+	{
+		get
+		{
+			lock( this._stateGate )
+			{
+				return this._loginError;
+			}
+		}
+		private set
+		{
+			lock( this._stateGate )
+			{
+				this._loginError = value;
+			}
+		}
+	}
+
+	public void ClearCachedOdooAuth()
+	{
+		lock( this._stateGate )
+		{
+			Interlocked.Increment( ref this._authEpoch );
+			this._odooId = 0;
+			this._loginError = null;
+			this._lookups = OdooLookupCache.Empty;
+		}
+	}
+
+	internal void ClearOdooIdFromLoginFailure( long expectedEpoch )
+	{
+		lock( this._stateGate )
+		{
+			if( this.ConnectionEpoch == expectedEpoch )
+				this._odooId = 0;
+		}
+	}
+
+	internal bool TryCommitLogin( long expectedEpoch, int uid )
+	{
+		lock( this._stateGate )
+		{
+			if( this.ConnectionEpoch != expectedEpoch )
+				return false;
+			this._odooId = uid;
+			this._loginError = null;
+			return true;
+		}
+	}
 
 	public async ValueTask InitializeLoginAsync( CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
-		if( OdooId != 0 )
+		if( this.OdooId != 0 )
 			return;
-		await _loginGate.WaitAsync( token ).ConfigureAwait( false );
+		await this._loginGate.WaitAsync( token ).ConfigureAwait( false );
 		try
 		{
-			if( OdooId != 0 )
+			if( this.OdooId != 0 )
 				return;
+			long startEpoch = this.ConnectionEpoch;
 			Result<int> login = await OdooRpc.LoginAsync( 7000, token ).ConfigureAwait( false );
-			LoginError = login.Error;
-			OdooId = login.ValueOr( 0 );
+			lock( this._stateGate )
+			{
+				if( this.ConnectionEpoch != startEpoch )
+					throw new OperationCanceledException( "Odoo connection settings changed during login.", token );
+				this._loginError = login.Error;
+				this._odooId = login.ValueOr( 0 );
+			}
 		}
 		finally
 		{
-			_loginGate.Release();
+			this._loginGate.Release();
 		}
 	}
 
-	public Task InitializeAsync( CancellationToken token ) => InitializeAsync( progress: null, token );
+	public Task InitializeAsync( CancellationToken token ) => this.InitializeAsync( progress: null, token );
 
 	public async Task InitializeAsync( IProgress<string>? progress = null, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
+		long startEpoch = this.ConnectionEpoch;
 		progress?.Report( "Signing in to Odoo…" );
-		await InitializeLoginAsync( token ).ConfigureAwait( false );
-		if( OdooId == 0 )
-			throw new Exception( $"login failed: {LoginError ?? "no user id"}" );
-		OdooLookupCache lookups = await OdooLookupCache.LoadAsync( progress, token ).ConfigureAwait( false );
-		if( lookups.HpSettings is null )
+		await this.InitializeLoginAsync( token ).ConfigureAwait( false );
+
+		int uid;
+		string? loginError;
+		long postLoginEpoch = this.ConnectionEpoch;
+		lock( this._stateGate )
 		{
-			OdooId = 0;
-			Lookups = OdooLookupCache.Empty;
-			LoginError = lookups.SettingsError ?? "could not load server settings";
-			throw new InvalidOperationException( $"settings load failed: {LoginError}" );
+			uid = this._odooId;
+			loginError = this._loginError;
 		}
-		Lookups = lookups;
+		if( postLoginEpoch != startEpoch )
+			throw new OperationCanceledException( "Odoo connection settings changed during login.", token );
+		if( uid == 0 )
+			throw new Exception( $"login failed: {loginError ?? "no user id"}" );
+
+		OdooLookupCache lookups = await OdooLookupCache.LoadAsync( progress, token ).ConfigureAwait( false );
+		lock( this._stateGate )
+		{
+			if( this.ConnectionEpoch != startEpoch || this._odooId == 0 )
+				throw new OperationCanceledException( "Odoo connection settings changed while loading server metadata.", token );
+
+			if( lookups.HpSettings is null )
+			{
+				this._odooId = 0;
+				this._lookups = OdooLookupCache.Empty;
+				this._loginError = lookups.SettingsError ?? "could not load server settings";
+				throw new InvalidOperationException( $"settings load failed: {this._loginError}" );
+			}
+			this._lookups = lookups;
+		}
 	}
 
 	public HpNode? MyNode => Lookups.MyNode;

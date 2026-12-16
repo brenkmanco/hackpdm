@@ -139,9 +139,11 @@ public static class OdooRpc
 
 	public static async Task<Result<int>> LoginAsync( int? timeoutMs = null, CancellationToken token = default )
 	{
-		static Result<int> FailLogin( string error )
+		long startEpoch = Settings.ConnectionEpoch;
+
+		Result<int> FailLogin( string error )
 		{
-			Settings.OdooId = 0;
+			Settings.ClearOdooIdFromLoginFailure( startEpoch );
 			return Result<int>.Fail( error );
 		}
 
@@ -162,14 +164,16 @@ public static class OdooRpc
 
 		int uid = raw.Value.ValueKind switch
 		{
-			JsonValueKind.Number => raw.Value.GetInt32(),
+			JsonValueKind.Number when raw.Value.TryGetInt32( out int parsedUid ) => parsedUid,
 			JsonValueKind.String when int.TryParse( raw.Value.GetString(), out int parsed ) => parsed,
 			_ => 0,
 		};
 		if( uid <= 0 )
 			return FailLogin( "login username or password failed" );
 
-		Settings.OdooId = uid;
+		if( !Settings.TryCommitLogin( startEpoch, uid ) )
+			return Result<int>.Fail( "connection settings changed during login" );
+
 		return Result<int>.Success( uid );
 	}
 
@@ -322,7 +326,13 @@ public static class OdooRpc
 			if( typeof( T ) == typeof( bool ) )
 				return Ok( json.ValueKind == JsonValueKind.True );
 			if( typeof( T ) == typeof( int ) )
-				return Ok( json.ValueKind == JsonValueKind.Number ? json.GetInt32() : 0 );
+			{
+				if( json.ValueKind != JsonValueKind.Number )
+					return Ok( 0 );
+				return json.TryGetInt32( out int intValue )
+					? Ok( intValue )
+					: Result<T>.Fail( $"unexpected result for {typeof( T ).Name}: value {json.GetRawText()} is outside Int32 range" );
+			}
 			if( typeof( T ) == typeof( string ) )
 				return Ok( json.ValueKind == JsonValueKind.String ? json.GetString() : null );
 			if( typeof( T ) == typeof( IReadOnlyList<int> ) )
@@ -335,7 +345,7 @@ public static class OdooRpc
 				return Result<T>.Success( (T)OdooValues.FromJson( json )! );
 			return Result<T>.Fail( $"unsupported RPC result type {typeof( T ).Name}" );
 		}
-		catch( Exception e ) when( e is JsonException or InvalidOperationException or FormatException or InvalidCastException )
+		catch( Exception e ) when( e is JsonException or InvalidOperationException or FormatException or InvalidCastException or OverflowException )
 		{
 			return Result<T>.Fail( $"unexpected result for {typeof( T ).Name}: {e.Message}" );
 		}

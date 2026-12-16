@@ -90,7 +90,8 @@ public static class OdooValues
 		=> value is null or false ? null : value switch
 		{
 			int i => i,
-			long l => (int)l,
+			long l when l is >= int.MinValue and <= int.MaxValue => (int)l,
+			long => null,
 			_ => 0,
 		};
 

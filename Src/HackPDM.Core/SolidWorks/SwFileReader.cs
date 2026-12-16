@@ -185,11 +185,10 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 	private static IEnumerable<string> Utf16Paths( byte[] stream, bool allowNullDelimitedUnicode )
 	{
-		// match on the bytes as Latin-1 so each byte is one char; decode UTF-16 directly from stream
-		string bytes = Encoding.Latin1.GetString( stream );
-		Regex pattern = allowNullDelimitedUnicode ? Utf16NullDelimitedPathPattern() : Utf16PathPattern();
-		foreach( Match m in pattern.Matches( bytes ) )
-			yield return Encoding.Unicode.GetString( stream, m.Index, m.Length );
+		int cursor = 0;
+		int searchFrom = 0;
+		while( TryFindNextUtf16Path( stream, allowNullDelimitedUnicode, ref cursor, ref searchFrom, out int start, out int length ) )
+			yield return Encoding.Unicode.GetString( stream, start, length );
 	}
 
 	private static IEnumerable<string> TreePaths( XDocument doc )
@@ -307,23 +306,158 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		}
 	}
 
-	private const string Utf16CodeUnit = @"(?:[\x20-\x7E\xA0-\xFF]\x00|[\x00-\xFF][\x01-\xFD]|[\x00-\xFE]\xFE|[\x00-\xFD]\xFF)";
-	private const string SwUtf16Ext = @"\.\x00[sS]\x00[lL]\x00[dD]\x00(?:[pP]\x00[rR]\x00[tT]|[aA]\x00[sS]\x00[mM]|[dD]\x00[rR]\x00[wW])\x00";
-	private const string WindowsRootPrefix = @"(?:[A-Za-z]\x00:\x00[\\/]\x00|\\\x00\\\x00)";
-	private const string MfcUnicodePrefix = @"(?<=\xFF\xFE\xFF[\x01-\xFE])";
-	private const string AsciiUtf16Unit = @"[\x20-\x7E\xA0-\xFF]\x00";
+	private const int SwUtf16ExtBytes = 14; // ".\0" + "sld" + "prt|asm|drw" in UTF-16LE
+	private static ReadOnlySpan<byte> DotUtf16 => [ (byte)'.', 0x00 ];
 
-	[GeneratedRegex(
-		WindowsRootPrefix + Utf16CodeUnit + @"*?" + SwUtf16Ext +
-		@"|" + MfcUnicodePrefix + Utf16CodeUnit + @"+?" + SwUtf16Ext +
-		@"|" + AsciiUtf16Unit + @"+?" + SwUtf16Ext )]
-	private static partial Regex Utf16PathPattern();
+	private static bool TryFindNextUtf16Path(
+		ReadOnlySpan<byte> data,
+		bool allowNullDelimitedUnicode,
+		ref int cursor,
+		ref int searchFrom,
+		out int matchStart,
+		out int matchLength )
+	{
+		while( searchFrom <= data.Length - SwUtf16ExtBytes )
+		{
+			int rel = data[ searchFrom.. ].IndexOf( DotUtf16 );
+			if( rel < 0 )
+				break;
 
-	[GeneratedRegex(
-		WindowsRootPrefix + Utf16CodeUnit + @"*?" + SwUtf16Ext +
-		@"|(?<=\x00\x00|\A)" + Utf16CodeUnit + @"+?" + SwUtf16Ext +
-		@"|" + AsciiUtf16Unit + @"+?" + SwUtf16Ext )]
-	private static partial Regex Utf16NullDelimitedPathPattern();
+			int extIdx = searchFrom + rel;
+			if( !IsSwUtf16Extension( data, extIdx ) )
+			{
+				searchFrom = extIdx + 2;
+				continue;
+			}
+
+			int start = FindMatchStart( data, cursor, extIdx, allowNullDelimitedUnicode );
+			if( start >= 0 )
+			{
+				int end = extIdx + SwUtf16ExtBytes;
+				matchStart = start;
+				matchLength = end - start;
+				cursor = end;
+				searchFrom = end;
+				return true;
+			}
+
+			searchFrom = extIdx + SwUtf16ExtBytes;
+		}
+
+		matchStart = 0;
+		matchLength = 0;
+		return false;
+	}
+
+	private static bool IsSwUtf16Extension( ReadOnlySpan<byte> data, int extIdx )
+	{
+		if( extIdx + SwUtf16ExtBytes > data.Length )
+			return false;
+		if( data[ extIdx + 3 ] != 0 || data[ extIdx + 5 ] != 0 || data[ extIdx + 7 ] != 0
+			|| data[ extIdx + 9 ] != 0 || data[ extIdx + 11 ] != 0 || data[ extIdx + 13 ] != 0 )
+			return false;
+		if( ( data[ extIdx + 2 ] | 0x20 ) != 's'
+			|| ( data[ extIdx + 4 ] | 0x20 ) != 'l'
+			|| ( data[ extIdx + 6 ] | 0x20 ) != 'd' )
+			return false;
+
+		int c1 = data[ extIdx + 8 ] | 0x20;
+		int c2 = data[ extIdx + 10 ] | 0x20;
+		int c3 = data[ extIdx + 12 ] | 0x20;
+		return ( c1 == 'p' && c2 == 'r' && c3 == 't' )
+			|| ( c1 == 'a' && c2 == 's' && c3 == 'm' )
+			|| ( c1 == 'd' && c2 == 'r' && c3 == 'w' );
+	}
+
+	private static int FindMatchStart( ReadOnlySpan<byte> data, int cursor, int extIdx, bool allowNullDelimitedUnicode )
+	{
+		int utf16Start = extIdx;
+		int asciiStart = extIdx;
+		bool asciiEnded = false;
+
+		for( int pos = extIdx - 2; pos >= cursor; pos -= 2 )
+		{
+			byte b0 = data[ pos ];
+			byte b1 = data[ pos + 1 ];
+			if( !IsUtf16CodeUnit( b0, b1 ) )
+				break;
+
+			utf16Start = pos;
+			if( !asciiEnded )
+			{
+				if( IsAsciiUtf16Unit( b0, b1 ) )
+					asciiStart = pos;
+				else
+					asciiEnded = true;
+			}
+		}
+
+		int bestStart = asciiStart < extIdx ? asciiStart : int.MaxValue;
+
+		if( allowNullDelimitedUnicode )
+		{
+			if( utf16Start < extIdx && ( utf16Start == 0 || ( utf16Start >= 2 && data[ utf16Start - 2 ] == 0 && data[ utf16Start - 1 ] == 0 ) ) )
+				bestStart = Math.Min( bestStart, utf16Start );
+		}
+		else
+		{
+			if( utf16Start < extIdx && HasMfcUnicodePrefix( data, utf16Start ) )
+				bestStart = Math.Min( bestStart, utf16Start );
+			else if( utf16Start + 2 < extIdx && utf16Start + 2 >= cursor && HasMfcUnicodePrefix( data, utf16Start + 2 ) )
+				bestStart = Math.Min( bestStart, utf16Start + 2 );
+		}
+
+		if( bestStart > utf16Start )
+		{
+			int winLimit = Math.Min( bestStart - 2, extIdx - 4 );
+			for( int pos = utf16Start; pos <= winLimit; pos += 2 )
+			{
+				if( HasWindowsRootPrefix( data, pos, extIdx ) )
+				{
+					bestStart = pos;
+					break;
+				}
+			}
+		}
+
+		return bestStart < int.MaxValue ? bestStart : -1;
+	}
+
+	private static bool IsAsciiUtf16Unit( byte b0, byte b1 )
+		=> b1 == 0 && ( ( b0 >= 0x20 && b0 <= 0x7E ) || b0 >= 0xA0 );
+
+	private static bool IsUtf16CodeUnit( byte b0, byte b1 )
+	{
+		if( b1 == 0 )
+			return ( b0 >= 0x20 && b0 <= 0x7E ) || b0 >= 0xA0;
+		if( b1 <= 0xFD )
+			return true;
+		if( b1 == 0xFE )
+			return b0 <= 0xFE;
+		return b0 <= 0xFD;
+	}
+
+	private static bool HasMfcUnicodePrefix( ReadOnlySpan<byte> data, int pos )
+		=> pos >= 4
+			&& data[ pos - 4 ] == 0xFF
+			&& data[ pos - 3 ] == 0xFE
+			&& data[ pos - 2 ] == 0xFF
+			&& data[ pos - 1 ] is >= 0x01 and <= 0xFE;
+
+	private static bool HasWindowsRootPrefix( ReadOnlySpan<byte> data, int pos, int extIdx )
+	{
+		if( pos + 4 <= extIdx
+			&& data[ pos ] == '\\' && data[ pos + 1 ] == 0
+			&& data[ pos + 2 ] == '\\' && data[ pos + 3 ] == 0 )
+			return true;
+
+		return pos + 6 <= extIdx
+			&& ( data[ pos ] is ( >= (byte)'A' and <= (byte)'Z' ) or ( >= (byte)'a' and <= (byte)'z' ) )
+			&& data[ pos + 1 ] == 0
+			&& data[ pos + 2 ] == ':' && data[ pos + 3 ] == 0
+			&& ( data[ pos + 4 ] == '\\' || data[ pos + 4 ] == '/' )
+			&& data[ pos + 5 ] == 0;
+	}
 
 	[GeneratedRegex( @"^docProps/Config-(\d+)-Properties\.xml$" )]
 	private static partial Regex ConfigXmlStream();

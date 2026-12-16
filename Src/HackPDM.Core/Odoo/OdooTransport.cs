@@ -61,6 +61,7 @@ public static class OdooTransport
 	{
 		SocketsHttpHandler handler = new()
 		{
+			AllowAutoRedirect = false,
 			AutomaticDecompression = DecompressionMethods.All,
 			PooledConnectionLifetime = pooled ? TimeSpan.FromMinutes( 5 ) : TimeSpan.Zero,
 			ConnectTimeout = TimeSpan.FromSeconds( 15 ),
@@ -153,10 +154,18 @@ public static class OdooTransport
 			writer.WriteEndObject();
 		}
 
-		var (rented, length) = buffer.DetachBuffer();
+		(byte[] rented, int length) = buffer.DetachBuffer();
 		PooledJsonContent content = new( rented, length );
-		content.Headers.ContentType = new MediaTypeHeaderValue( "application/json" ) { CharSet = "utf-8" };
-		return content;
+		try
+		{
+			content.Headers.ContentType = new MediaTypeHeaderValue( "application/json" ) { CharSet = "utf-8" };
+			return content;
+		}
+		catch
+		{
+			content.Dispose();
+			throw;
+		}
 	}
 
 	private sealed class PooledBufferWriter( int initialCapacity ) : IBufferWriter<byte>, IDisposable
@@ -167,46 +176,57 @@ public static class OdooTransport
 		public void Advance( int count )
 		{
 			ArgumentOutOfRangeException.ThrowIfNegative( count );
-			_written += count;
+			byte[] current = this._buffer ?? throw new ObjectDisposedException( nameof( PooledBufferWriter ) );
+			if( count > current.Length - this._written )
+				throw new ArgumentOutOfRangeException( nameof( count ) );
+			this._written += count;
 		}
 
 		public Memory<byte> GetMemory( int sizeHint = 0 )
 		{
-			EnsureCapacity( sizeHint );
-			return _buffer!.AsMemory( _written );
+			this.EnsureCapacity( sizeHint );
+			return this._buffer!.AsMemory( this._written );
 		}
 
 		public Span<byte> GetSpan( int sizeHint = 0 )
 		{
-			EnsureCapacity( sizeHint );
-			return _buffer!.AsSpan( _written );
+			this.EnsureCapacity( sizeHint );
+			return this._buffer!.AsSpan( this._written );
 		}
 
 		public (byte[] Buffer, int Length) DetachBuffer()
 		{
-			byte[]? buf = Interlocked.Exchange( ref _buffer, null )
+			byte[]? buf = Interlocked.Exchange( ref this._buffer, null )
 				?? throw new ObjectDisposedException( nameof( PooledBufferWriter ) );
-			return ( buf, _written );
+			return ( buf, this._written );
 		}
 
 		public void Dispose()
 		{
-			if( Interlocked.Exchange( ref _buffer, null ) is { } buf )
-				ArrayPool<byte>.Shared.Return( buf );
+			if( Interlocked.Exchange( ref this._buffer, null ) is { } buf )
+				ArrayPool<byte>.Shared.Return( buf, clearArray: true );
 		}
 
 		private void EnsureCapacity( int sizeHint )
 		{
-			byte[] current = _buffer ?? throw new ObjectDisposedException( nameof( PooledBufferWriter ) );
+			byte[] current = this._buffer ?? throw new ObjectDisposedException( nameof( PooledBufferWriter ) );
 			int needed = Math.Max( sizeHint, 1 );
-			if( current.Length - _written >= needed )
+			if( current.Length - this._written >= needed )
 				return;
 
-			int nextSize = Math.Max( current.Length * 2, _written + needed );
+			int nextSize = Math.Max( current.Length * 2, this._written + needed );
 			byte[] next = ArrayPool<byte>.Shared.Rent( nextSize );
-			current.AsSpan( 0, _written ).CopyTo( next );
-			_buffer = next;
-			ArrayPool<byte>.Shared.Return( current );
+			try
+			{
+				current.AsSpan( 0, this._written ).CopyTo( next );
+			}
+			catch
+			{
+				ArrayPool<byte>.Shared.Return( next, clearArray: true );
+				throw;
+			}
+			this._buffer = next;
+			ArrayPool<byte>.Shared.Return( current, clearArray: true );
 		}
 	}
 
@@ -216,27 +236,27 @@ public static class OdooTransport
 		private readonly int _length = length;
 
 		protected override Task SerializeToStreamAsync( Stream stream, TransportContext? context )
-			=> SerializeToStreamAsync( stream, context, CancellationToken.None );
+			=> this.SerializeToStreamAsync( stream, context, CancellationToken.None );
 
 		private byte[] BufferOrThrow()
-			=> Volatile.Read( ref _buffer ) ?? throw new ObjectDisposedException( nameof( PooledJsonContent ) );
+			=> Volatile.Read( ref this._buffer ) ?? throw new ObjectDisposedException( nameof( PooledJsonContent ) );
 
 		protected override Task SerializeToStreamAsync( Stream stream, TransportContext? context, CancellationToken cancellationToken )
-			=> stream.WriteAsync( BufferOrThrow().AsMemory( 0, _length ), cancellationToken ).AsTask();
+			=> stream.WriteAsync( this.BufferOrThrow().AsMemory( 0, this._length ), cancellationToken ).AsTask();
 
 		protected override Task<Stream> CreateContentReadStreamAsync( CancellationToken cancellationToken )
-			=> Task.FromResult<Stream>( new MemoryStream( BufferOrThrow(), 0, _length, writable: false ) );
+			=> Task.FromResult<Stream>( new MemoryStream( this.BufferOrThrow(), 0, this._length, writable: false ) );
 
 		protected override bool TryComputeLength( out long length )
 		{
-			length = _length;
+			length = this._length;
 			return true;
 		}
 
 		protected override void Dispose( bool disposing )
 		{
-			if( disposing && Interlocked.Exchange( ref _buffer, null ) is { } buf )
-				ArrayPool<byte>.Shared.Return( buf );
+			if( Interlocked.Exchange( ref this._buffer, null ) is { } buf )
+				ArrayPool<byte>.Shared.Return( buf, clearArray: true );
 			base.Dispose( disposing );
 		}
 	}
