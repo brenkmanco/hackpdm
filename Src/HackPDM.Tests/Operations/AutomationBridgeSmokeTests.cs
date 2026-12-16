@@ -221,10 +221,172 @@ public sealed class AutomationBridgeSmokeTests
 		Assert.True( listReply[ "result" ]![ "commands" ]!.AsArray().Count > 0 );
 	}
 
+	[Fact]
+	public void Policy_InnerTarget_ReadOnly_RefusesMutatingAndSavePath_AllowsReadOnly()
+	{
+		AutomationPolicy policy = new() { ReadOnly = true, AllowDestructive = true };
+
+		Assert.Null( policy.Refusal( "ui.screenshot", isReadOnly: true ) );
+		Assert.NotNull( policy.Refusal( "ui.screenshot.save_path", isReadOnly: false ) );
+		Assert.NotNull( policy.RefusalForVmMember( "vm.invoke", "HackFileManagerViewModel", "GetLatestSelected" ) );
+
+		AutomationException ex = Assert.Throws<AutomationException>( () =>
+			policy.ThrowIfRefused( "ui.screenshot.save_path", isReadOnly: false, isDestructive: false, "ui.screenshot" ) );
+		Assert.Equal( AutomationErrorCodes.Disabled, ex.Code );
+	}
+
+	[Theory]
+	[InlineData( "PermanentDeleteSelected", true )]
+	[InlineData( "LogicalDeleteSelected", true )]
+	[InlineData( "LogicalDeleteDirectory", true )]
+	[InlineData( "LocalDeleteSelected", true )]
+	[InlineData( "LocalDeleteDirectory", true )]
+	[InlineData( "UndoCheckoutSelected", true )]
+	[InlineData( "UndoCheckoutDirectory", true )]
+	[InlineData( "DownloadHistoryOverwrite", true )]
+	[InlineData( "OpenHistoryOverwrite", true )]
+	[InlineData( "ClearSavedDownload", true )]
+	[InlineData( "DeleteProperties", true )]
+	[InlineData( "RevertLocalChanges", true )]
+	[InlineData( "ResetAll", true )]
+	[InlineData( "Destroy", true )]
+	[InlineData( "InstallUpdate", true )]
+	[InlineData( "Logout", true )]
+	[InlineData( "Sign Out", true )]
+	[InlineData( "UploadPreviewImage", true )]
+	[InlineData( "MoveHistoryToWorking", true )]
+	[InlineData( "GetLatestSelected", false )]
+	[InlineData( "CheckoutSelected", false )]
+	[InlineData( "CommitSelected", false )]
+	[InlineData( "RestoreDirectory", false )]
+	[InlineData( "SortEntriesAsync", false )]
+	[InlineData( "Deleted on Server", false )]
+	[InlineData( "Show deleted/inactive files", false )]
+	public void Policy_InnerTarget_AllowDestructiveFalse_ClassifiesAndRefusesDestructiveTargets(
+		string member, bool expectedDestructive )
+	{
+		Assert.Equal( expectedDestructive, AutomationPolicy.IsDestructiveTarget( member ) );
+
+		AutomationPolicy policy = new() { ReadOnly = false, AllowDestructive = false };
+		string? refusal = policy.RefusalForVmMember( "file_manager.action", "HackFileManager", member );
+		if( expectedDestructive ) {
+			Assert.NotNull( refusal );
+			AutomationException ex = Assert.Throws<AutomationException>( () =>
+				policy.ThrowIfVmMemberRefused( "vm.invoke", "HackFileManagerViewModel#2", member ) );
+			Assert.Equal( AutomationErrorCodes.Disabled, ex.Code );
+		} else {
+			Assert.Null( refusal );
+		}
+	}
+
+	[Fact]
+	public void Policy_InnerTarget_AutoAcceptDialogs_RefusedWhenDisallowedOrDenied()
+	{
+		Assert.True( AutomationPolicy.IsAutoAcceptDialogs( AutomationArgs.From( new { dialogs = "auto_accept" } ) ) );
+		Assert.True( AutomationPolicy.IsAutoAcceptDialogs( AutomationArgs.From( new { dialogs = "AUTO_ACCEPT" } ) ) );
+		Assert.False( AutomationPolicy.IsAutoAcceptDialogs( AutomationArgs.From( new { dialogs = "auto_ok" } ) ) );
+		Assert.False( AutomationPolicy.IsAutoAcceptDialogs( AutomationArgs.Empty ) );
+
+		AutomationPolicy noDestructive = new() { ReadOnly = false, AllowDestructive = false };
+		Assert.NotNull( noDestructive.RefusalForVmMember(
+			"file_manager.action", "HackFileManagerViewModel", "GetLatestSelected", isAutoAccept: true ) );
+		Assert.NotNull( noDestructive.Refusal( "ui.act.invoke", isReadOnly: false, isDestructive: true, "dialogs.auto_accept" ) );
+
+		AutomationPolicy deniedDialogMode = new()
+		{
+			ReadOnly = false,
+			AllowDestructive = true,
+			Denied = new HashSet<string>( [ "dialogs.auto_accept" ], StringComparer.OrdinalIgnoreCase ),
+		};
+		Assert.NotNull( deniedDialogMode.RefusalForVmMember(
+			"vm.invoke", "HackFileManagerViewModel", "GetLatestSelected", isAutoAccept: true ) );
+		Assert.Null( deniedDialogMode.RefusalForVmMember(
+			"vm.invoke", "HackFileManagerViewModel", "GetLatestSelected", isAutoAccept: false ) );
+	}
+
+	[Fact]
+	public void Policy_InnerTarget_DeniedWildcards_MatchVmAndActionPatterns()
+	{
+		AutomationPolicy vmWildcard = new()
+		{
+			Denied = new HashSet<string>( [ "HackFileManagerViewModel.*", "ui.screenshot.*" ], StringComparer.OrdinalIgnoreCase ),
+		};
+		Assert.NotNull( vmWildcard.RefusalForVmMember( "vm.invoke", "HackFileManager", "GetLatestSelected" ) );
+		Assert.NotNull( vmWildcard.RefusalForVmMember( "vm.invoke", "HackFileManagerViewModel#2", "CheckoutSelected" ) );
+		Assert.NotNull( vmWildcard.RefusalForVmMember( "file_manager.action", "HackFileManagerViewModel", "GetLatestSelected" ) );
+		Assert.Null( vmWildcard.RefusalForVmMember( "vm.invoke", "SearchOdooViewModel", "SearchCommand" ) );
+		Assert.NotNull( vmWildcard.Refusal( "ui.screenshot.save_path", isReadOnly: false, isDestructive: false, "ui.screenshot" ) );
+
+		AutomationPolicy memberWildcard = new()
+		{
+			Denied = new HashSet<string>( [ "HackFileManagerViewModel.*Delete*", "file_manager.action.GetLatestSelected" ], StringComparer.OrdinalIgnoreCase ),
+		};
+		Assert.NotNull( memberWildcard.RefusalForVmMember( "vm.invoke", "HackFileManager", "PermanentDeleteSelectedCommand" ) );
+		Assert.NotNull( memberWildcard.RefusalForVmMember( "file_manager.action", "HackFileManagerViewModel", "GetLatestSelected" ) );
+		Assert.Null( memberWildcard.RefusalForVmMember( "vm.invoke", "HackFileManagerViewModel", "GetLatestSelected" ) );
+	}
+
+	[Fact]
+	public void Policy_InnerTarget_InvalidArguments_ThrowFailFast()
+	{
+		AutomationPolicy policy = AutomationPolicy.Default;
+		Assert.Throws<ArgumentNullException>( () => policy.Refusal( ( AutomationCommandInfo )null! ) );
+		Assert.Throws<ArgumentNullException>( () => AutomationPolicy.IsAutoAcceptDialogs( null! ) );
+		Assert.Throws<ArgumentException>( () => policy.Refusal( "" ) );
+		Assert.Throws<ArgumentException>( () => policy.RefusalForVmMember( "", "vm", "cmd" ) );
+		Assert.Throws<ArgumentException>( () => policy.RefusalForVmMember( "vm.invoke", "", "cmd" ) );
+		Assert.Throws<ArgumentException>( () => policy.RefusalForVmMember( "vm.invoke", "vm", " " ) );
+	}
+
+	[Fact]
+	public async Task Policy_InnerTarget_BridgeSession_BlocksDestructiveAndWildcardSubTargets()
+	{
+		AutomationPolicy policy = new()
+		{
+			ReadOnly = false,
+			AllowDestructive = false,
+			Denied = new HashSet<string>( [ "SearchOdooViewModel.*Reset*" ], StringComparer.OrdinalIgnoreCase ),
+		};
+		AutomationRegistry registry = new() { Policy = policy };
+		registry.Register(
+			"dispatch.vm", "Dispatch VM member", "Simulates vm.invoke inner-target policy enforcement.", null,
+			AutomationHints.None,
+			( a, ctx ) => {
+				string vm = a.RequiredString( "vm" );
+				string member = a.RequiredString( "member" );
+				ctx.Registry.Policy.ThrowIfVmMemberRefused(
+					"vm.invoke", vm, member, AutomationPolicy.IsAutoAcceptDialogs( a ) );
+				return new { status = $"{vm}.{member}" };
+			} );
+
+		await using BridgeSession session = await AutomationPipeClient.StartSessionAsync(
+			registry, "inner", useTempDiscoveryDir: true );
+
+		JsonObject allowed = await session.Client.InvokeAsync(
+			"dispatch.vm", new JsonObject { [ "vm" ] = "HackFileManager", [ "member" ] = "GetLatestSelected" } );
+		AssertInvokeOk( allowed, "HackFileManager.GetLatestSelected" );
+
+		JsonObject blockedDelete = await session.Client.InvokeAsync(
+			"dispatch.vm", new JsonObject { [ "vm" ] = "HackFileManager", [ "member" ] = "PermanentDeleteSelected" } );
+		AutomationTestKit.AssertInvokeError( blockedDelete, AutomationErrorCodes.Disabled );
+
+		JsonObject blockedOverwrite = await session.Client.InvokeAsync(
+			"dispatch.vm", new JsonObject { [ "vm" ] = "HackFileManager", [ "member" ] = "DownloadHistoryOverwrite" } );
+		AutomationTestKit.AssertInvokeError( blockedOverwrite, AutomationErrorCodes.Disabled );
+
+		JsonObject blockedAutoAccept = await session.Client.InvokeAsync(
+			"dispatch.vm",
+			new JsonObject { [ "vm" ] = "HackFileManager", [ "member" ] = "GetLatestSelected", [ "dialogs" ] = "auto_accept" } );
+		AutomationTestKit.AssertInvokeError( blockedAutoAccept, AutomationErrorCodes.Disabled );
+
+		JsonObject blockedWildcard = await session.Client.InvokeAsync(
+			"dispatch.vm", new JsonObject { [ "vm" ] = "SearchOdoo", [ "member" ] = "ResetProperties" } );
+		AutomationTestKit.AssertInvokeError( blockedWildcard, AutomationErrorCodes.Disabled );
+	}
+
 	private static AutomationRegistry CreateRegistry()
 	{
-		return new()
-		{
+		return new() {
 			IsLoggedIn = static () => false,
 		};
 	}

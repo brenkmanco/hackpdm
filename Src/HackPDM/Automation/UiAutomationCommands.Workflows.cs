@@ -20,11 +20,11 @@ namespace HackPDM.Automation;
 internal static partial class UiAutomationCommands
 {
 	private const string ProfileBusyMessage = "ProfileManagerViewModel is busy (login or connection test already in progress)";
-	private static readonly SemaphoreSlim SessionGate = new( 1, 1 );
+	private static readonly SemaphoreSlim s_sessionGate = new( 1, 1 );
 
-	private static readonly string[] FileManagerActions = ViewModelAutomation
+	private static readonly string[] s_fileManagerActions = ViewModelAutomation
 		.CommandProperties( typeof( HackFileManagerViewModel ) )
-		.Select( static p => p.Name.EndsWith( "Command", StringComparison.Ordinal ) ? p.Name[ ..^"Command".Length ] : p.Name )
+		.Select( static p => ViewModelAutomation.TrimCommandSuffix( p.Name ) )
 		.ToArray();
 
 	// ------------------------------------------------------------------ file manager
@@ -93,16 +93,19 @@ internal static partial class UiAutomationCommands
 
 		fm.Add( "action", "Run a file manager action",
 			"Runs one of the file manager's commands (toolbar, folder and file context menus) on the current folder/selection, through the same code path as the UI. Actions ending in 'Selected' act on the selected rows (see file_manager.select_entries); 'Directory' ones on the selected folder; 'History' ones on the selected history row. Returns the outcome with status log lines and dialogs.",
-			static s => s.String( "action", "Command name", required: true, @enum: FileManagerActions )
+			static s => s.String( "action", "Command name", required: true, @enum: s_fileManagerActions )
 				.Any( "parameter", "Command parameter, if it takes one" )
 				.UiDialogs(),
-			static ( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
-			{
-				RequireFileManager();
-				return ViewModelAutomation.InvokeCommandAsync(
-					ViewModelAutomation.Get( nameof( HackFileManagerViewModel ) ),
-					a.RequiredString( "action" ), a.OptionalJson( "parameter" ), wait: true );
-			} ), UiAct | AutomationHints.RequiresLogin | AutomationHints.OpenWorld );
+			static ( a, ctx, token ) => {
+				string action = a.RequiredString( "action" );
+				return RunVmMemberInScopeAsync( a, ctx, token, "file_manager.action", nameof( HackFileManagerViewModel ), action,
+					vm => {
+						RequireFileManager();
+						return ViewModelAutomation.InvokeCommandAsync(
+							vm, action, a.OptionalJson( "parameter" ), wait: true,
+							ctx.Registry.Policy, a, "file_manager.action" );
+					} );
+			}, UiAct | AutomationHints.RequiresLogin | AutomationHints.OpenWorld );
 
 		fm.AddUi( "refresh", "Refresh the file manager",
 			"Reloads the folder tree and the current folder's list from the server (the Refresh button).",
@@ -379,15 +382,12 @@ internal static partial class UiAutomationCommands
 		string operationName, CancellationToken token, Func<Task<object?>> action )
 	{
 		AppComposition.OperationLock.ThrowIfLockedByOther( operationName );
-		await SessionGate.WaitAsync( token );
-		try
-		{
+		await s_sessionGate.WaitAsync( token );
+		try {
 			AppComposition.OperationLock.ThrowIfLockedByOther( operationName );
 			return await action();
-		}
-		finally
-		{
-			SessionGate.Release();
+		} finally {
+			s_sessionGate.Release();
 		}
 	}
 
