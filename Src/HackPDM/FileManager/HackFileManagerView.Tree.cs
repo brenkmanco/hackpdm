@@ -556,12 +556,19 @@ public sealed partial class HackFileManagerView
 
 	private void HandleTreeRightTapped( RightTappedRoutedEventArgs e )
 	{
-		if( ( e.OriginalSource as FrameworkElement )?.DataContext is not TreeData { Node: { } node } )
+		TreeViewNode? node = null;
+		if( ( e.OriginalSource as DependencyObject ).FindAncestor<TreeViewItem>( this.OdooDirectoryTree ) is { } item ) {
+			node = this.OdooDirectoryTree.NodeFromContainer( item ) ?? ( item.DataContext as TreeData )?.Node;
+		}
+		node ??= ( ( e.OriginalSource as FrameworkElement )?.DataContext as TreeData )?.Node;
+		if( node is null ) {
 			return;
-		if( !ReferenceEquals( OdooDirectoryTree.SelectedNode, node ) )
-			OdooDirectoryTree.SelectedNode = node;
-		else if( !ReferenceEquals( LastSelectedNode, node ) )
-			SelectDirectory( node );
+		}
+		if( !ReferenceEquals( this.OdooDirectoryTree.SelectedNode, node ) ) {
+			this.OdooDirectoryTree.SelectedNode = node;
+		} else if( !ReferenceEquals( this.LastSelectedNode, node ) ) {
+			this.SelectDirectory( node );
+		}
 	}
 
 	private void HandleTreeLostFocus()

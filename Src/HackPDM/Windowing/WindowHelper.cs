@@ -56,6 +56,8 @@ public static partial class WindowHelper
 	private static readonly ConditionalWeakTable<Page, Window> PageWindows = new();
 	private static readonly string? AppIconPath = ResolveAppIconPath();
 
+	internal static IntPtr MainWindowHandle { get; private set; }
+
 	private static string? ResolveAppIconPath()
 	{
 		string path = Path.Combine( AppContext.BaseDirectory, "Assets", "hackpdm-icon.ico" );
@@ -66,7 +68,8 @@ public static partial class WindowHelper
 	{
 		WindowConfigData? saved = UIStorage.GlobalData.Win.PresetWindowConfig.GetValueOrDefault( name );
 		WindowConfigData? fallback = Defaults.PresetWindowConfig.GetValueOrDefault( name );
-		ResolvedPresetSpec s = WindowPresetRules.BuildPreset( name, saved, fallback, OperatingSystem.IsWindows() );
+		ResolvedPresetSpec s = WindowPresetRules.BuildPreset(
+			name, saved, fallback, WindowPresetRules.SupportsUnconstrainedPopups );
 		AppWindowPresenterKind kind = s.Kind switch
 		{
 			WindowKind.CompactOverlay => AppWindowPresenterKind.CompactOverlay,
@@ -98,11 +101,12 @@ public static partial class WindowHelper
 		string? presetName = null,
 		bool activated = true,
 		bool withFrame = true,
-		bool persistBounds = true ) where T : Window, new()
+		bool persistBounds = true,
+		string? title = null ) where T : Window, new()
 	{
 		T window = new();
 		WindowPreset preset = InitializeWindowCore(
-			window, presetName ?? DefaultWindowPreset, withFrame, page: null, persistBounds );
+			window, presetName ?? DefaultWindowPreset, withFrame, page: null, persistBounds, title );
 		FinalizeWindow( window, preset, activated, page: null );
 		return window;
 	}
@@ -206,6 +210,9 @@ public static partial class WindowHelper
 		if( window.AppWindow is not { } appWindow )
 			return null;
 
+#if WINDOWS
+		ApplyPreferredMinimumSize( window, appWindow, preset.MinWidth, preset.MinHeight );
+#endif
 		WindowStateTracker.BeginProgrammaticChange( window, ( preset.Width, preset.Height ) );
 		if( IsWindowMaximized( appWindow ) )
 		{
@@ -225,6 +232,11 @@ public static partial class WindowHelper
 
 	public static WindowPreset ApplyMainWindowStartupState( Window window, string initialPagePresetKey )
 	{
+#if WINDOWS
+		IntPtr hwnd = window.IntPtrHandle;
+		if( hwnd != IntPtr.Zero )
+			MainWindowHandle = hwnd;
+#endif
 		WindowPreset preset = Preset( initialPagePresetKey );
 		WindowStateTracker.TrackWindow( window, initialPagePresetKey );
 		ApplyPreset( window, preset );
@@ -235,8 +247,7 @@ public static partial class WindowHelper
 	{
 		if( window.AppWindow is not { } appWindow )
 			return;
-		if( preset.IsMaximized )
-		{
+		if( preset.IsMaximized ) {
 			WindowStateTracker.BeginProgrammaticChange( window, ( preset.Width, preset.Height ) );
 			TrySetMaximized( appWindow, maximize: true );
 			return;
@@ -245,8 +256,13 @@ public static partial class WindowHelper
 		ResolvedWindowBounds bounds = FitAndTrack(
 			window, appWindow, preset.Width, preset.Height, preset.X, preset.Y, preset.HasSavedPosition );
 		Windows.Graphics.SizeInt32 actual = X11WindowInterop.ClientSize( window, appWindow.Size );
-		if( actual.Width != bounds.Width || actual.Height != bounds.Height )
+		if( actual.Width != bounds.Width || actual.Height != bounds.Height ) {
+#if WINDOWS
+			appWindow.MoveAndResize( new Windows.Graphics.RectInt32( bounds.X, bounds.Y, bounds.Width, bounds.Height ) );
+#else
 			X11WindowInterop.TryResize( window, bounds.Width, bounds.Height );
+#endif
+		}
 	}
 
 	public static bool SwitchMainWindowPage(
@@ -300,13 +316,16 @@ public static partial class WindowHelper
 		string resolvedKey,
 		bool withFrame,
 		Page? page,
-		bool persistBounds )
+		bool persistBounds,
+		string? titleOverride = null )
 	{
 		ApplyAppIcon( window );
 		X11WindowInterop.KeepRenderChildInSync( window );
 		if( withFrame )
 			window.Content = page is not null ? new Frame { Content = page } : new Frame();
 		WindowPreset preset = Preset( resolvedKey );
+		if( !string.IsNullOrWhiteSpace( titleOverride ) )
+			preset = preset with { Title = titleOverride };
 		if( persistBounds )
 			WindowStateTracker.TrackWindow( window, resolvedKey );
 		ApplyPreset( window, preset );
@@ -348,7 +367,71 @@ public static partial class WindowHelper
 
 	[LibraryImport( "user32.dll" )]
 	private static partial uint GetDpiForSystem();
+
+	[LibraryImport( "user32.dll", EntryPoint = "GetActiveWindow" )]
+	private static partial IntPtr GetWin32ActiveWindow();
+
+	[LibraryImport( "user32.dll", EntryPoint = "GetForegroundWindow" )]
+	private static partial IntPtr GetWin32ForegroundWindow();
+
+	private static void ApplyPreferredMinimumSize( Window window, AppWindow appWindow, int minWidthDip, int minHeightDip )
+	{
+		if( appWindow.Presenter is not OverlappedPresenter overlapped )
+			return;
+		try {
+			double scale = GetDpiScale( window );
+			overlapped.PreferredMinimumWidth = minWidthDip > 0 ? WindowPresetRules.DipToPhysical( minWidthDip, scale ) : null;
+			overlapped.PreferredMinimumHeight = minHeightDip > 0 ? WindowPresetRules.DipToPhysical( minHeightDip, scale ) : null;
+		} catch { }
+	}
+
+	internal static Microsoft.UI.WindowId GetActiveWindowId()
+		=> ( GetActiveWindow() ?? HackApp.Window )?.AppWindow?.Id ?? default;
+
+	internal static void CenterOverWindow( Window window, Window? owner, int widthDip, int heightDip )
+	{
+		if( window.AppWindow is not { } appWindow )
+			return;
+		double scale = GetDpiScale( owner ?? window );
+		int physW = WindowPresetRules.DipToPhysical( Math.Max( 200, widthDip ), scale );
+		int physH = WindowPresetRules.DipToPhysical( Math.Max( 150, heightDip ), scale );
+		int desiredX = appWindow.Position.X;
+		int desiredY = appWindow.Position.Y;
+		bool hasPos = false;
+		if( owner?.AppWindow is { } ownerApp ) {
+			Windows.Graphics.PointInt32 ownerPos = ownerApp.Position;
+			Windows.Graphics.SizeInt32 ownerSize = ownerApp.Size;
+			if( ownerSize.Width > 0 && ownerSize.Height > 0 ) {
+				desiredX = ownerPos.X + ( ownerSize.Width - physW ) / 2;
+				desiredY = ownerPos.Y + ( ownerSize.Height - physH ) / 2;
+				hasPos = true;
+			}
+		}
+		(int workX, int workY, int workW, int workH) = GetWorkArea( appWindow, desiredX, desiredY, hasPos, physW, physH );
+		Windows.Graphics.PointInt32 current = appWindow.Position;
+		ResolvedWindowBounds bounds = WindowPresetRules.ClampToWorkArea(
+			current.X, current.Y, desiredX, desiredY, hasPos, physW, physH, workX, workY, workW, workH );
+		appWindow.MoveAndResize( new Windows.Graphics.RectInt32( bounds.X, bounds.Y, bounds.Width, bounds.Height ) );
+	}
 #endif
+
+	internal static Window? GetActiveWindow()
+	{
+#if WINDOWS
+		IntPtr hwnd = GetWin32ActiveWindow();
+		if( hwnd == IntPtr.Zero )
+			hwnd = GetWin32ForegroundWindow();
+		if( hwnd != IntPtr.Zero ) {
+			foreach( (int _, Window candidate) in Automation.AutomationWindows.All ) {
+				try {
+					if( candidate.IntPtrHandle == hwnd )
+						return candidate;
+				} catch { }
+			}
+		}
+#endif
+		return HackApp.Window;
+	}
 
 	internal static double GetCurrentDpiScale()
 		=> HackApp.Window is { } window ? GetDpiScale( window ) : 1.0;
@@ -461,10 +544,17 @@ public static partial class WindowHelper
 		ResolvedWindowBounds bounds,
 		Windows.Graphics.PointInt32 current )
 	{
+#if WINDOWS
+		if( bounds.X != current.X || bounds.Y != current.Y )
+			appWindow.MoveAndResize( new Windows.Graphics.RectInt32( bounds.X, bounds.Y, bounds.Width, bounds.Height ) );
+		else
+			appWindow.Resize( new Windows.Graphics.SizeInt32 { Width = bounds.Width, Height = bounds.Height } );
+#else
 		if( bounds.X != current.X || bounds.Y != current.Y )
 			appWindow.Move( new Windows.Graphics.PointInt32 { X = bounds.X, Y = bounds.Y } );
 		appWindow.Resize( new Windows.Graphics.SizeInt32 { Width = bounds.Width, Height = bounds.Height } );
 		X11WindowInterop.TryResize( window, bounds.Width, bounds.Height );
+#endif
 	}
 }
 

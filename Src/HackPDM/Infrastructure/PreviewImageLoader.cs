@@ -41,9 +41,14 @@ public sealed class PreviewImageLoader : IPreviewImageLoader
 		if( token.IsCancellationRequested )
 			return null;
 #if WINDOWS
-		BitmapImage image = new() { DecodePixelWidth = MaxPreviewDecodePixels };
-		await BitmapImageLoader.LoadFromBytesAsync( image, bytes );
-		return token.IsCancellationRequested ? null : image;
+		return await RunOnUiAsync( async () =>
+		{
+			if( token.IsCancellationRequested )
+				return null;
+			BitmapImage image = new() { DecodePixelWidth = MaxPreviewDecodePixels };
+			await BitmapImageLoader.LoadFromBytesAsync( image, bytes );
+			return token.IsCancellationRequested ? null : (ImageSource?)image;
+		}, token );
 #else
 		BitmapImageLoader.DecodedBgraBitmap? decoded = await Task.Run( () =>
 			token.IsCancellationRequested
@@ -72,14 +77,14 @@ public sealed class PreviewImageLoader : IPreviewImageLoader
 #if WINDOWS
 	private static async ValueTask<ImageSource?> LoadFileIconCoreAsync( string filePath, uint size, CancellationToken token )
 	{
-		try
-		{
+		try {
 			if( token.IsCancellationRequested )
 				return null;
-			if( !await Task.Run( () => !token.IsCancellationRequested && File.Exists( filePath ) ) )
+			string fullPath = Path.GetFullPath( filePath );
+			if( !await Task.Run( () => !token.IsCancellationRequested && File.Exists( fullPath ), token ) )
 				return null;
 
-			StorageFile file = await StorageFile.GetFileFromPathAsync( filePath );
+			StorageFile file = await StorageFile.GetFileFromPathAsync( fullPath );
 			if( token.IsCancellationRequested )
 				return null;
 			using StorageItemThumbnail? thumbnail = await file.GetThumbnailAsync(
@@ -87,19 +92,30 @@ public sealed class PreviewImageLoader : IPreviewImageLoader
 			if( thumbnail is null || token.IsCancellationRequested )
 				return null;
 
-			BitmapImage image = new() { DecodePixelWidth = (int)Math.Clamp( size, 1, MaxPreviewDecodePixels ) };
-			await image.SetSourceAsync( thumbnail );
-			return token.IsCancellationRequested ? null : image;
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
+			int decodeWidth = (int)Math.Clamp( size, 1, MaxPreviewDecodePixels );
+			return await RunOnUiAsync( async () =>
+			{
+				if( token.IsCancellationRequested )
+					return null;
+				BitmapImage image = new() { DecodePixelWidth = decodeWidth };
+				await image.SetSourceAsync( thumbnail );
+				return token.IsCancellationRequested ? null : (ImageSource?)image;
+			}, token );
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 			return null;
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Debug( nameof( PreviewImageLoader ), $"Failed to get file icon for '{filePath}': {ex.Message}", ex );
 			return null;
 		}
+	}
+
+	private static async Task<ImageSource?> RunOnUiAsync( Func<Task<ImageSource?>> work, CancellationToken token )
+	{
+		if( UiDispatcher.Current.HasThreadAccess )
+			return await work();
+		Task<ImageSource?>? inner = null;
+		await UiDispatcher.Current.RunAsync( () => inner = work(), token ).ConfigureAwait( false );
+		return inner is not null ? await inner.ConfigureAwait( false ) : null;
 	}
 #endif
 }

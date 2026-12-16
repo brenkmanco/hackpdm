@@ -11,8 +11,8 @@ Desktop client & `.NET 10` Core repository (`moonxbears/wyrmpdm`), paired with t
 | Location | Role | Key Contents & Boundary |
 |---|---|---|
 | `Src/HackPDM.Core/` | Pure `.NET 10` (C# 14) Core engine | Odoo JSON-RPC & typed models, PDM primitives, `Ops` (`OpRunner`/`IOp`), read-side `Queries`, `Services`, `SolidWorks` parsers, Sugiyama `Graph` engine, `Credentials`, `Configuration` (`HackLogger`, `AtomicFileStore`, `UiSettings`), `Theming` models, headless `Automation`. **Zero UI/Uno/WinUI/`CommunityToolkit.Mvvm` dependencies.** |
-| `Src/HackPDM/` | Desktop client (`Uno.Sdk 6.7.30`) | `net10.0-windows10.0.26100.0` (WinUI 3) & `net10.0-desktop` (Uno Skia Desktop). Composed via `AppComposition`; holds Views, Controls, Windowing, ViewModels, UI Automation commands, and pure-C# `*Rules.cs` / pure UI state models. |
-| `Src/HackPDM.Tests/` | xUnit v2 (`2.9.3`, `net10.0`) suite | `Characterization`, `Compatibility` (`CredentialStoreTests`), `Core`, `Operations` (`MockOdooServer`, `ClientUpdateTests`, `DependencyGraphLoaderTests`, `OdooEndpointTests`, `PauseAndDownloadResumeTests`, `PdmDeleteOperationsValidationTests`, `PdmOperationLockTests`, `RpcAndWorkflowProductionTests`, `RpcConnectionReuseTests`), `Mocks`, `TestHelpers`, and live `[OdooFact]`/`[BigFileFact]` `Integration` tests. Hand-rolled test doubles only. |
+| `Src/HackPDM/` | Desktop client (`Uno.Sdk 6.7.30`) | `net10.0-windows10.0.26100.0` (WinUI 3, primary Windows dev/test/shipping target) & `net10.0-desktop` (Uno Skia Desktop). Composed via `AppComposition`; holds Views, Controls, Windowing, ViewModels, UI Automation commands, and pure-C# `*Rules.cs` / pure UI state models. |
+| `Src/HackPDM.Tests/` | xUnit v2 (`2.9.3`, `net10.0`, `38` files) | `Characterization` (`7`), `Compatibility` (`1`: `CredentialStoreTests`), `Core` (`10`), `Operations` (`9`: `MockOdooServer`, `ClientUpdateTests`, `DependencyGraphLoaderTests`, `OdooEndpointTests`, `PauseAndDownloadResumeTests`, `PdmDeleteOperationsValidationTests`, `PdmOperationLockTests`, `RpcAndWorkflowProductionTests`, `RpcConnectionReuseTests`), `Mocks` (`1`), `TestHelpers` (`3`), and live `[OdooFact]`/`[BigFileFact]` `Integration` (`6`) tests, plus `HackPDM.Tests.csproj`. Hand-rolled test doubles only. |
 | `deps/odoo/` *(gitignored, optional)* | Companion Odoo 16.0 server repo (`moonxbears/wyrmpdm-odoo`) | **Not a git submodule** and **not checked into `wyrmpdm`** (`/deps/odoo/` is in `.gitignore`). Holds `addons/hackpdm/` (v`16.0.1.2.0`), test-only `addons/hackpdm_test/`, Docker/Caddy/nginx deploy stack, `deploy/publish_client_release.py`, `ci/Dockerfile`, and server addon tests. Checked out automatically in CI workflows (`odoo-integration.yml`, `windows-release.yml`, `rollout-update.yml`). |
 | `installer/`, `packaging/linux/` | Release packaging | Windows Inno Setup 6.3+ (`installer/HackPDM.iss`), Linux `.desktop` entry and installer script (`packaging/linux/`). |
 
@@ -21,7 +21,7 @@ Desktop client & `.NET 10` Core repository (`moonxbears/wyrmpdm`), paired with t
 - **Single solution:** `HackPDM.sln` (`Debug`/`Release` × `Any CPU`, `x64`, `x86`, `ARM64`) builds `HackPDM`, `HackPDM.Core`, and `HackPDM.Tests`.
 - **Pinned toolchain:** `global.json` pins `.NET SDK 10.0.103` and `Uno.Sdk 6.7.30`; `Directory.Build.props` sets `LangVersion=14` and single version source `HackPdmVersion` (overridden by `vX.Y.Z` tags in CI).
 - **Server boundary:** Never assume an in-repo `Odoo/` directory exists. Server-side addon code, migrations, deploy configs, and `publish_client_release.py` belong in `moonxbears/wyrmpdm-odoo` and must be committed/pushed in that repository separately.
-- **Reference docs:** Consult [README.md](README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [API.md](API.md), [CODEBASE_MAP.md](CODEBASE_MAP.md), and [docs/AUTOMATION.md](docs/AUTOMATION.md) before modifying unfamiliar subsystems (note that `ARCHITECTURE.md`/`API.md`/`CODEBASE_MAP.md`/`docs/` may lag behind the `wyrmpdm-odoo` split — treat source code, `.csproj` files, and `.github/workflows/` as authoritative, and update affected docs when changing public contracts or layouts).
+- **Reference docs:** Consult [README.md](README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [API.md](API.md), [CODEBASE_MAP.md](CODEBASE_MAP.md), and [docs/AUTOMATION.md](docs/AUTOMATION.md) before modifying unfamiliar subsystems. Treat source code, `.csproj` files, and `.github/workflows/` as authoritative, and update affected docs when changing public contracts or layouts.
 
 | Naming Surface | Prefix / Namespace | Examples |
 |---|---|---|
@@ -43,7 +43,7 @@ Desktop client & `.NET 10` Core repository (`moonxbears/wyrmpdm`), paired with t
 |---|---|---|---|
 | **0: External Odoo Server** | `moonxbears/wyrmpdm-odoo` (`addons/hackpdm/`, optional gitignored `deps/odoo/`) | 17 concrete `hp.*` models, 3-tier RBAC (`group_pdm_viewer` -> `group_pdm_user` -> `group_pdm_admin`), `hp.domain.guard`, `hp.admin.only`, `ResUsersDomainGuard`, `hp.upload`, `hp.pdm.commit`, `hp.entry.dependency_graph`, `deploy/publish_client_release.py` | Separate repository (Odoo 16.0 `base` + PostgreSQL 15). Never import or deploy `hackpdm_test`. |
 | **1: Core Engine** | `Src/HackPDM.Core/` (`net10.0`) | `Configuration`, `Credentials`, `SolidWorks`, `Odoo` (`OdooRpc`, `OdooTransport`, `Models/`), `Pdm`, `Ops`, `Queries`, `Services`, `Graph`, `Theming`, headless `Automation` | Pure `net10.0` only. **Zero** `Microsoft.UI.*`, `Uno.*`, or `CommunityToolkit.Mvvm` dependencies. |
-| **2: Pure UI Rules** | `Src/HackPDM/**/*Rules.cs` + pure UI state models (`AppSettingsBackend`, `TreeBranchGeometry`, `LogDrainBuffer`, `TransferProgressModel`, `SmoothScrollRules`, `UiLockRules`, `PathCopyRules`, etc.) | Pure, stateless UI decision logic, layout math, selection/filter rules, validation, and state models | `HackPDM.Core` and BCL only. **Zero** WinUI/Uno types, **zero** disk I/O, **zero** ambient static reads. |
+| **2: Pure UI Rules** | `22` `Src/HackPDM/**/*Rules.cs` modules + pure UI state models (`AppSettingsBackend`, `TreeBranchGeometry`, `LogDrainBuffer`, `TransferProgressModel`, `UiLockRules`, `PathCopyRules`, etc.) | Pure, stateless UI decision logic, layout math, selection/filter rules, validation, and state models | `HackPDM.Core` and BCL only. **Zero** WinUI/Uno types, **zero** disk I/O, **zero** ambient static reads. |
 | **3: Desktop UI** | `Src/HackPDM/` (`AppComposition`, ViewModels, Views, Controls, Windowing, `Automation/`) | `AppComposition` wiring, MVVM ViewModels (`ObservableObject` / `OperationLockedViewModelBase`, `[RelayCommand]`), XAML Views/Controls (`x:Load` lazy regions, time-sliced rendering), UI Automation commands | `HackPDM.Core` + Uno/WinUI 3 + `CommunityToolkit.Mvvm` + `WinUI.TableView`. |
 
 ### Leakage Closures & SRP Rules
@@ -112,7 +112,7 @@ CI does NOT run `dotnet format` or `EnforceCodeStyleInBuild` — apply manually 
 
 | Area | Mandatory Rule |
 |---|---|
-| Whitespace & EOL | `*.cs`: **tabs** (width `4`), **CRLF**, **no trailing newline** (`insert_final_newline = false`). Note: `.gitattributes` only sets `* text=auto` + binaries, so preserve **LF** manually on `*.sh` and `packaging/linux/hackpdm.desktop`. |
+| Whitespace & EOL | `*.cs`: **tabs** (width `4`), **CRLF**, **no trailing newline** (`insert_final_newline = false`). `.gitattributes` sets `* text=auto`, `*.sh text eol=lf`, `*.desktop text eol=lf`, and `*.dll binary` (plus other binary extensions); preserve **LF** on `*.sh` and `packaging/linux/hackpdm.desktop`. |
 | Types & `this.` | Explicit types everywhere (**no `var`**). Qualify all instance fields, properties, methods, and events with **`this.`**. |
 | Braces | **Allman** (newline before `{`) on `types,methods` ONLY; **K&R** (same-line `{`) on control blocks; `else`/`catch`/`finally` on same line as `}`; braces required when multiline. |
 | Spacing | **No space** after control-flow keywords (`if(`, `foreach(`, `while(`, `lock(`, `using(`, `catch(`); **spaces inside** non-empty parens/brackets (`Foo( a, b )`, `if( x )`, `arr[ i ]`); no spaces inside empty `()`/`[]`. |
@@ -296,10 +296,11 @@ public async Task<DependencyGraph> ReloadAsync( IReadOnlyList<int> rootIds, Canc
 ### Canonical Verification Commands
 
 ```powershell
-# 1. Build full solution or individual desktop heads
+# 1. Build & run solution or individual desktop heads (net10.0-windows10.0.26100.0 is primary on Windows; unpackaged WindowsPackageType=None by default)
 dotnet build HackPDM.sln -c Release
-dotnet build Src/HackPDM/HackPDM.csproj -f net10.0-desktop
 dotnet build Src/HackPDM/HackPDM.csproj -f net10.0-windows10.0.26100.0 -p:Platform=x64
+dotnet run --project Src/HackPDM/HackPDM.csproj -f net10.0-windows10.0.26100.0 -p:Platform=x64
+dotnet build Src/HackPDM/HackPDM.csproj -f net10.0-desktop
 
 # 2. Run unit, characterization, compatibility & operations tests
 #    ([OdooFact], [OdooTheory], [SecretServiceFact], [BigFileFact] auto-skip unless
@@ -314,11 +315,11 @@ dotnet format HackPDM.sln --verify-no-changes --include <changed-files>
 **Self-contained release publish audit** (required for `.csproj`, MSBuild, `Assets/`, or packaging edits):
 
 ```powershell
-# Desktop Skia (linux-x64 / osx-arm64 / osx-x64)
-dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop -p:Platform=x64 -r <RID> --self-contained true -o publish/HackPDM
-
-# Windows WinUI 3 unpackaged (win-x64)
+# Windows WinUI 3 unpackaged (win-x64, primary shipping target; WindowsPackageType=None is the project default)
 dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-windows10.0.26100.0 -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true -p:WindowsPackageType=None -o publish/HackPDM
+
+# Desktop Skia (linux-x64 / osx-arm64 / osx-x64; use -p:Platform=ARM64 for osx-arm64)
+dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop -p:Platform=x64 -r <RID> --self-contained true -o publish/HackPDM
 ```
 
 **Live Odoo integration tests (via external `moonxbears/wyrmpdm-odoo` checkout at gitignored `deps/odoo/` + Docker, matching `.github/workflows/odoo-integration.yml`):**

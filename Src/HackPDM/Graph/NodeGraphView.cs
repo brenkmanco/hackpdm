@@ -1,11 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices.WindowsRuntime;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -14,6 +12,7 @@ using HackPDM.Core.Graph;
 using HackPDM.Core.Pdm;
 using HackPDM.Infrastructure;
 
+using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -122,6 +121,7 @@ public sealed partial class NodeGraphView : Grid
 	private bool _rasterOverview;
 	private double _rasterZoom;
 	private double _rasterScale;
+	private double _rasterDpiScale;
 	private int? _selectedId;
 	private bool _ctrlAtPress;
 	private GraphLayoutResult _layout = GraphLayoutResult.Empty;
@@ -129,10 +129,12 @@ public sealed partial class NodeGraphView : Grid
 	private CancellationTokenSource? _rasterCts;
 	private CancellationTokenSource? _realizeCts;
 	private CancellationTokenSource? _litCts;
+	private XamlRoot? _subscribedXamlRoot;
 
 	private Point? _pressAt;
 	private Point _translateAtPress;
 	private bool _panning;
+	private bool _suppressNextTap;
 
 	public event Action<GraphNode?>? NodeSelected;
 	public event Action<GraphNode>? NodeInvoked;
@@ -147,24 +149,65 @@ public sealed partial class NodeGraphView : Grid
 		_canvas.RenderTransform = _transform;
 		Children.Add( _canvas );
 
-		SizeChanged += ( _, e ) =>
-		{
-			_clip.Rect = new Rect( 0, 0, e.NewSize.Width, e.NewSize.Height );
-			UpdateRealized();
-			UpdateLinkRaster();
+		this.Loaded += this.OnLoaded;
+		this.Unloaded += this.OnUnloaded;
+		this.SizeChanged += ( _, e ) => {
+			this._clip.Rect = new Rect( 0, 0, e.NewSize.Width, e.NewSize.Height );
+			this.UpdateRealized();
+			this.UpdateLinkRaster();
 		};
-		PointerPressed += OnPointerPressed;
-		PointerMoved += OnPointerMoved;
-		PointerReleased += OnPointerReleased;
-		PointerCaptureLost += ( _, _ ) => EndPress();
-		PointerWheelChanged += OnPointerWheelChanged;
-		RightTapped += OnRightTapped;
-		Tapped += ( _, e ) => Click( _overview ? NodeAt( e.GetPosition( this ) )?.Node : null );
-		DoubleTapped += ( _, e ) =>
-		{
-			if( _overview && NodeAt( e.GetPosition( this ) ) is { } box )
-				NodeInvoked?.Invoke( box.Node );
+		this.PointerPressed += this.OnPointerPressed;
+		this.PointerMoved += this.OnPointerMoved;
+		this.PointerReleased += this.OnPointerReleased;
+		this.PointerCaptureLost += ( _, _ ) => this.EndPress();
+		this.PointerCanceled += ( _, _ ) => this.EndPress();
+		this.PointerWheelChanged += this.OnPointerWheelChanged;
+		this.RightTapped += this.OnRightTapped;
+		this.Tapped += ( _, e ) => {
+			if( this._suppressNextTap ) {
+				this._suppressNextTap = false;
+				return;
+			}
+			this.Click( this._overview ? this.NodeAt( e.GetPosition( this ) )?.Node : null );
 		};
+		this.DoubleTapped += ( _, e ) => {
+			if( this._overview && this.NodeAt( e.GetPosition( this ) ) is { } box ) {
+				this.NodeInvoked?.Invoke( box.Node );
+			}
+		};
+	}
+
+	private void OnLoaded( object sender, RoutedEventArgs e )
+	{
+		if( this.XamlRoot is not { } root ) {
+			return;
+		}
+		if( !ReferenceEquals( this._subscribedXamlRoot, root ) ) {
+			if( this._subscribedXamlRoot is not null ) {
+				this._subscribedXamlRoot.Changed -= this.OnXamlRootChanged;
+			}
+			this._subscribedXamlRoot = root;
+			root.Changed += this.OnXamlRootChanged;
+		}
+		if( this._rasterZoom > 0 && Math.Abs( root.RasterizationScale - this._rasterDpiScale ) > 0.01 ) {
+			this.UpdateLinkRaster( force: true );
+		}
+	}
+
+	private void OnUnloaded( object sender, RoutedEventArgs e )
+	{
+		if( this._subscribedXamlRoot is not null ) {
+			this._subscribedXamlRoot.Changed -= this.OnXamlRootChanged;
+			this._subscribedXamlRoot = null;
+		}
+		this.EndPress();
+	}
+
+	private void OnXamlRootChanged( XamlRoot sender, XamlRootChangedEventArgs args )
+	{
+		if( this._rasterZoom > 0 && Math.Abs( sender.RasterizationScale - this._rasterDpiScale ) > 0.01 ) {
+			this.UpdateLinkRaster( force: true );
+		}
 	}
 
 	public IReadOnlyCollection<int> SelectedIds => _selectedIds;
@@ -267,6 +310,7 @@ public sealed partial class NodeGraphView : Grid
 		_drawExtent = Rect.Empty;
 		_rasterZoom = 0;
 		_rasterScale = 0;
+		_rasterDpiScale = 0;
 		_liveNodes.Clear();
 		_nodesById.Clear();
 		_incidentLinks.Clear();
@@ -491,56 +535,63 @@ public sealed partial class NodeGraphView : Grid
 
 	private void UpdateOverviewSelection()
 	{
-		StringBuilder sb = new();
-		foreach( int id in _selectedIds )
-		{
-			if( !_nodesById.TryGetValue( id, out NodeVisual? n ) )
-				continue;
-			NodeBox b = n.Box;
-			if( sb.Length > 0 )
-				sb.Append( ' ' );
-			sb.Append( CultureInfo.InvariantCulture,
-				$"M {b.X:0.##},{b.Y:0.##} L {b.X + b.Width:0.##},{b.Y:0.##} "
-				+ $"L {b.X + b.Width:0.##},{b.Y + b.Height:0.##} L {b.X:0.##},{b.Y + b.Height:0.##} Z" );
+		if( this._selectedIds.Count == 0 ) {
+			this._overviewSelection.Data = null;
+			return;
 		}
-		_overviewSelection.Data = sb.Length == 0 ? null : ParseGeometry( sb.ToString() );
-	}
 
-	private static Geometry ParseGeometry( string markup )
-#if WINDOWS
-		=> (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue( typeof( Geometry ), markup );
-#else
-		=> markup;
-#endif
+		GeometryGroup group = new();
+		foreach( int id in this._selectedIds ) {
+			if( !this._nodesById.TryGetValue( id, out NodeVisual? n ) ) {
+				continue;
+			}
+			NodeBox b = n.Box;
+			if( double.IsFinite( b.X ) && double.IsFinite( b.Y ) && double.IsFinite( b.Width ) && double.IsFinite( b.Height )
+				&& b.Width > 0 && b.Height > 0 ) {
+				group.Children.Add( new RectangleGeometry { Rect = new Rect( b.X, b.Y, b.Width, b.Height ) } );
+			}
+		}
+		this._overviewSelection.Data = group.Children.Count == 0 ? null : group;
+	}
 
 	// ------------------------------------------------------------------ input & selection
 
 	private void OnPointerPressed( object sender, PointerRoutedEventArgs e )
 	{
-		_ctrlAtPress = ( e.KeyModifiers & VirtualKeyModifiers.Control ) != 0 || KeyboardHelper.IsDown( VirtualKey.Control );
-		var point = e.GetCurrentPoint( this );
-		if( !point.Properties.IsLeftButtonPressed && !point.Properties.IsMiddleButtonPressed )
+		this._suppressNextTap = false;
+		this._ctrlAtPress = ( e.KeyModifiers & VirtualKeyModifiers.Control ) != 0 || KeyboardHelper.IsDown( VirtualKey.Control );
+		PointerPoint point = e.GetCurrentPoint( this );
+		if( !point.Properties.IsLeftButtonPressed && !point.Properties.IsMiddleButtonPressed ) {
 			return;
-		_pressAt = point.Position;
-		_translateAtPress = new Point( _transform.TranslateX, _transform.TranslateY );
-		_panning = false;
+		}
+		this._pressAt = point.Position;
+		this._translateAtPress = new Point( this._transform.TranslateX, this._transform.TranslateY );
+		this._panning = false;
 	}
 
 	private void OnPointerMoved( object sender, PointerRoutedEventArgs e )
 	{
-		if( _pressAt is not Point start )
+		if( this._pressAt is not Point start ) {
 			return;
-		Point now = e.GetCurrentPoint( this ).Position;
+		}
+		PointerPoint point = e.GetCurrentPoint( this );
+		if( !point.Properties.IsLeftButtonPressed && !point.Properties.IsMiddleButtonPressed ) {
+			this.ReleasePointerCapture( e.Pointer );
+			this.EndPress();
+			return;
+		}
+		Point now = point.Position;
 		double dx = now.X - start.X;
 		double dy = now.Y - start.Y;
-		if( !_panning && dx * dx + dy * dy < PanDragThresholdSq )
+		if( !this._panning && dx * dx + dy * dy < PanDragThresholdSq ) {
 			return;
-		if( !_panning )
-		{
-			_panning = true;
-			CapturePointer( e.Pointer );
 		}
-		SetView( Zoom, _translateAtPress.X + dx, _translateAtPress.Y + dy );
+		if( !this._panning ) {
+			this._panning = true;
+			this._suppressNextTap = true;
+			this.CapturePointer( e.Pointer );
+		}
+		this.SetView( this.Zoom, this._translateAtPress.X + dx, this._translateAtPress.Y + dy );
 		e.Handled = true;
 	}
 
@@ -672,10 +723,13 @@ public sealed partial class NodeGraphView : Grid
 		}, box.X, box.Y );
 		string tipSuffix = node.Category.Length > 0 ? "  ·  " + node.Category : "";
 		ToolTipService.SetToolTip( border, $"{node.Path}\n{size}{tipSuffix}" );
-		border.Tapped += ( _, e ) =>
-		{
+		border.Tapped += ( _, e ) => {
 			e.Handled = true;
-			Click( node );
+			if( this._suppressNextTap ) {
+				this._suppressNextTap = false;
+				return;
+			}
+			this.Click( node );
 		};
 		border.DoubleTapped += ( _, e ) =>
 		{
@@ -816,14 +870,16 @@ public sealed partial class NodeGraphView : Grid
 		bool grid = _theme.Form.ShowGrid;
 		if( _drawExtent.IsEmpty || ActualWidth <= 0 || ActualHeight <= 0 || ( _links.Length == 0 && !_overview && !grid ) )
 			return;
-		if( ComputeRasterTarget( force, grid ) is not var (area, scale) )
+		if( this.ComputeRasterTarget( force, grid ) is not (Rect area, double scale, double dpiScale) ) {
 			return;
+		}
 
-		CancellationToken token = CtsHelper.Replace( ref _rasterCts ).Token;
-		_rasterArea = area;
-		_rasterZoom = Zoom;
-		_rasterScale = scale;
-		_rasterOverview = _overview;
+		CancellationToken token = CtsHelper.Replace( ref this._rasterCts ).Token;
+		this._rasterArea = area;
+		this._rasterZoom = this.Zoom;
+		this._rasterScale = scale;
+		this._rasterDpiScale = dpiScale;
+		this._rasterOverview = this._overview;
 
 		GraphPalette p = _theme.Palette;
 		GraphForm form = _theme.Form;
@@ -834,32 +890,39 @@ public sealed partial class NodeGraphView : Grid
 		_ = RenderLinksAsync( _links, request, _overview ? _nodes : null, _overview ? p : null, area, token );
 	}
 
-	private (Rect Area, double Scale)? ComputeRasterTarget( bool force, bool grid )
+	private (Rect Area, double Scale, double DpiScale)? ComputeRasterTarget( bool force, bool grid )
 	{
-		Rect viewport = VisibleArea( 0 );
-		Rect padded = VisibleArea( 0.15 );
-		Rect extent = _drawExtent;
-		if( grid )
+		Rect viewport = this.VisibleArea( 0 );
+		Rect padded = this.VisibleArea( 0.15 );
+		Rect extent = this._drawExtent;
+		if( grid ) {
 			extent.Union( padded );
+		}
 
 		Rect needed = viewport;
 		needed.Intersect( extent );
-		if( needed.IsEmpty )
+		if( needed.IsEmpty ) {
 			return null;
+		}
 
-		double zoom = Zoom;
-		bool sharp = _rasterZoom > 0 && zoom / _rasterZoom is >= 0.67 and <= 1.5;
-		if( !force && sharp && _rasterOverview == _overview && Contains( _rasterArea, needed ) )
+		double zoom = this.Zoom;
+		double dpiScale = this.XamlRoot?.RasterizationScale ?? 1;
+		bool sharp = this._rasterZoom > 0 && zoom / this._rasterZoom is >= 0.67 and <= 1.5;
+		bool dpiMatches = Math.Abs( dpiScale - this._rasterDpiScale ) <= 0.01;
+		if( !force && sharp && dpiMatches && this._rasterOverview == this._overview && Contains( this._rasterArea, needed ) ) {
 			return null;
+		}
 
-		double scale = zoom * ( XamlRoot?.RasterizationScale ?? 1 );
+		double scale = zoom * dpiScale;
 		Rect area = padded;
 		area.Intersect( extent );
-		if( area.IsEmpty )
+		if( area.IsEmpty ) {
 			area = needed;
-		if( area.Width * scale > LinkRaster.MaxSide || area.Height * scale > LinkRaster.MaxSide )
+		}
+		if( area.Width * scale > LinkRaster.MaxSide || area.Height * scale > LinkRaster.MaxSide ) {
 			scale = Math.Min( scale, Math.Min( LinkRaster.MaxSide / area.Width, LinkRaster.MaxSide / area.Height ) );
-		return (area, scale);
+		}
+		return (area, scale, dpiScale);
 	}
 
 	private void UpdateLitLinks()

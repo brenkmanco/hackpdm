@@ -1,14 +1,22 @@
 using System;
+#if !WINDOWS
 using System.Collections.Generic;
+#endif
+using System.Collections.ObjectModel;
 
 using HackPDM.Infrastructure;
+#if !WINDOWS
 using HackPDM.Storage;
+#endif
 
+#if !WINDOWS
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
+#endif
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+#if !WINDOWS
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 
@@ -16,6 +24,7 @@ using Windows.System;
 
 using DispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue;
 using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
+#endif
 using TreeView = Microsoft.UI.Xaml.Controls.TreeView;
 
 namespace HackPDM.Controls;
@@ -33,28 +42,39 @@ public sealed partial class FolderTreeView : UserControl
 		nameof( LoadingStatus ), typeof( string ), typeof( FolderTreeView ),
 		new PropertyMetadata( string.Empty, static ( d, _ ) => ( (FolderTreeView)d ).UpdateLoadingStatusVisibility() ) );
 
+#if !WINDOWS
 	private const double WheelDetent = 120.0;
 	private const int WheelLinesPerDetent = 3;
 	private const double WheelBurstIntervalMs = 24.0;
+#endif
 
-	private TreeData? _selectedData;
+	// Keeps WinUI 3 TreeView in IsContentMode so DataTemplate<TreeData> receives TreeData instead of TreeViewNode.
+	private readonly ObservableCollection<TreeData> _treeItems = [];
+#if !WINDOWS
+	private readonly PointerEventHandler _treeWheelHandler;
 	private UIElement? _treeWheelTarget;
 	private DispatcherQueueTimer? _wheelBurstTimer;
 	private double _pendingHorizontalWheelDelta;
 	private double _pendingVerticalWheelDelta;
+#endif
+	private TreeData? _selectedData;
 	private bool _suppressExpansionEvents;
 	private bool _branchLinesSubscribed;
 
 	public FolderTreeView()
 	{
-		InitializeComponent();
+		this.InitializeComponent();
+		this.FolderTree.ItemsSource = this._treeItems;
 		this.FolderTree.Expanding += ( _, e ) => this.HandleNodeExpansionChanged( ResolveEventNode( e.Node, e.Item ), expanded: true );
 		this.FolderTree.Collapsed += ( _, e ) => this.HandleNodeExpansionChanged( ResolveEventNode( e.Node, e.Item ), expanded: false );
+#if !WINDOWS
+		this._treeWheelHandler = new PointerEventHandler( this.OnTreePointerWheelChanged );
 		this.FolderTree.Loaded += this.OnFolderTreeLoaded;
 		this.FolderTree.Unloaded += this.OnFolderTreeUnloaded;
-		Loaded += ( _, _ ) => SetBranchLinesSubscription( true );
-		Unloaded += ( _, _ ) => SetBranchLinesSubscription( false );
-		BranchLinesToggle.IsChecked = AppComposition.Theme.ShowTreeBranchLines;
+#endif
+		this.Loaded += ( _, _ ) => this.SetBranchLinesSubscription( true );
+		this.Unloaded += ( _, _ ) => this.SetBranchLinesSubscription( false );
+		this.BranchLinesToggle.IsChecked = AppComposition.Theme.ShowTreeBranchLines;
 	}
 
 	public event Action<TreeViewNode?, bool>? NodeExpansionChanged;
@@ -162,6 +182,7 @@ public sealed partial class FolderTreeView : UserControl
 
 	private void OnBranchLinesChanged() => SyncThemeBranchLines( refreshBrushes: false );
 
+#if !WINDOWS
 	private void OnFolderTreeLoaded( object sender, RoutedEventArgs e )
 	{
 		if( this._treeWheelTarget is not null )
@@ -173,13 +194,13 @@ public sealed partial class FolderTreeView : UserControl
 
 		this._treeWheelTarget = (UIElement?)FindDescendant<ScrollContentPresenter>( scrollViewer ) ?? scrollViewer;
 		this._treeWheelTarget.AddHandler(
-			UIElement.PointerWheelChangedEvent, this.OnTreePointerWheelChanged, handledEventsToo: false );
+			UIElement.PointerWheelChangedEvent, this._treeWheelHandler, handledEventsToo: false );
 	}
 
 	private void OnFolderTreeUnloaded( object sender, RoutedEventArgs e )
 	{
 		if( this._treeWheelTarget is not null ) {
-			this._treeWheelTarget.RemoveHandler( UIElement.PointerWheelChangedEvent, this.OnTreePointerWheelChanged );
+			this._treeWheelTarget.RemoveHandler( UIElement.PointerWheelChangedEvent, this._treeWheelHandler );
 			this._treeWheelTarget = null;
 		}
 
@@ -316,6 +337,7 @@ public sealed partial class FolderTreeView : UserControl
 		}
 		return default;
 	}
+#endif
 
 	private static void SetSlot( ContentPresenter host, object? content )
 	{
@@ -356,7 +378,10 @@ public sealed partial class FolderTreeView : UserControl
 
 	private void TreeViewItem_Loaded( object sender, RoutedEventArgs e )
 	{
-		if( sender is TreeViewItem item )
-			ItemLoaded?.Invoke( item );
+		if( sender is TreeViewItem item ) {
+			if( item.DataContext is TreeData data && item.HasUnrealizedChildren != data.HasUnrealizedChildren )
+				item.HasUnrealizedChildren = data.HasUnrealizedChildren;
+			this.ItemLoaded?.Invoke( item );
+		}
 	}
 }

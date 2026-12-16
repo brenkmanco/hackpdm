@@ -17,6 +17,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 
 using Windows.Foundation;
@@ -82,14 +83,17 @@ public sealed partial class DependencyGraphView : Page
 		Graph.NodeContextRequested += OnGraphContextRequested;
 
 		KeyboardAccelerator escape = new() { Key = VirtualKey.Escape };
-		escape.Invoked += ( _, e ) =>
-		{
-			if( !ViewModel.IsDetailsOpen )
+		escape.Invoked += ( _, e ) => {
+			if( !this.ViewModel.IsDetailsOpen ) {
 				return;
+			}
+			if( this.XamlRoot is { } root && VisualTreeHelper.GetOpenPopupsForXamlRoot( root ).Count > 0 ) {
+				return;
+			}
 			e.Handled = true;
-			ViewModel.CloseDetails();
+			this.ViewModel.CloseDetails();
 		};
-		KeyboardAccelerators.Add( escape );
+		this.KeyboardAccelerators.Add( escape );
 	}
 
 	// ------------------------------------------------------------------ smoke test / public surface

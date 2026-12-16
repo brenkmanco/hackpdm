@@ -286,18 +286,15 @@ public sealed class ThemeService
 		StartupIsDark = resolved.IsDark;
 		ApplySchemeResources( resources, active, light, dark, resolved.IsDark );
 		AppForm f = ThemePresets.Form( form );
-		resources[ "ControlCornerRadius" ] = new CornerRadius( f.ControlCornerRadius );
-		resources[ "OverlayCornerRadius" ] = new CornerRadius( f.OverlayCornerRadius );
+		ThemeResources.Set( resources, "ControlCornerRadius", new CornerRadius( f.ControlCornerRadius ) );
+		ThemeResources.Set( resources, "OverlayCornerRadius", new CornerRadius( f.OverlayCornerRadius ) );
 		CornerRadius panelCorner = new( f.PanelCornerRadius );
 		Thickness panelThickness = new( f.PanelBorderThickness );
-		resources[ PanelCornerKey ] = panelCorner;
-		resources[ PanelThicknessKey ] = panelThickness;
-		foreach( string key in (string[])[ "Default", "Light", "Dark" ] )
-		{
+		foreach( string key in (string[])[ "Default", "Light", "Dark" ] ) {
 			if( TryGetThemeDict( resources, key ) is not { } td )
 				continue;
-			td[ PanelCornerKey ] = panelCorner;
-			td[ PanelThicknessKey ] = panelThickness;
+			ThemeResources.Set( td, PanelCornerKey, panelCorner );
+			ThemeResources.Set( td, PanelThicknessKey, panelThickness );
 		}
 		RecolorIn( resources, PanelStrokeKey, ThemePresets.PanelStroke( resolved, f ) );
 		if( !deferCompactRemoval && !f.CompactDensity && FindCompactDictionary( resources ) is { } compact )
@@ -332,7 +329,7 @@ public sealed class ThemeService
 				continue;
 			foreach( string role in MaterialRoles.Names.Where( MaterialRoles.IsAppRole ) )
 			{
-				td[ MaterialRoles.ColorKey( role ) ] = UiColors.ToUiColor( scheme[ role ] );
+				ThemeResources.Set( td, MaterialRoles.ColorKey( role ), UiColors.ToUiColor( scheme[ role ] ) );
 				RecolorIn( td, MaterialRoles.BrushKey( role ), scheme[ role ] );
 			}
 			RecolorIn( td, TableViewRowAlternateKey, ThemePresets.AlternateRowTint( scheme, isDark ) );
@@ -749,6 +746,6 @@ public sealed class ThemeService
 	{
 		Color next = UiColors.ToUiColor( argb );
 		if( !dict.TryGetValue( key, out object? cur ) || cur is not Color c || c != next )
-			dict[ key ] = next;
+			ThemeResources.Set( dict, key, next );
 	}
 }

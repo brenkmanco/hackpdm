@@ -379,38 +379,60 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private void PresentHoverCard( Border anchorPill, XamlRoot xamlRoot )
 	{
-		if( StatusHoverPopup is not { } popup || _hoverCard is not { } hoverCard )
+		if( this.StatusHoverPopup is not { } popup || this._hoverCard is not { } hoverCard ) {
 			return;
+		}
 		popup.IsOpen = false;
-		hoverCard.Measure( new Size( HoverWidth, HoverMaxHeight ) );
-		double popupH = Math.Clamp( hoverCard.DesiredSize.Height, HoverMinHeight, HoverMaxHeight );
 
-		if( _isDocked && HackApp.HomePage is { } home )
-		{
+		if( this._isDocked && HackApp.HomePage is { } home ) {
+			double dockedH = MeasureHoverCardHeight( hoverCard );
 			popup.Child = null;
-			home.ShowOverlay( hoverCard, anchorPill, HoverWidth, popupH );
+			home.ShowOverlay( hoverCard, anchorPill, HoverWidth, dockedH );
 			return;
 		}
 
 		HackApp.HomePage?.HideOverlay( hoverCard );
-		if( !ReferenceEquals( popup.Child, hoverCard ) )
+		if( !ReferenceEquals( popup.Child, hoverCard ) ) {
 			popup.Child = hoverCard;
-		StatusHoverPopup.XamlRoot = xamlRoot;
+		}
 #if WINDOWS
-		StatusHoverPopup.ShouldConstrainToRootBounds = false;
+		popup.ShouldConstrainToRootBounds = false;
 #endif
-		Point pillInGrid = anchorPill.TransformToVisual( StatusRootGrid ).TransformPoint( default );
-		Point pillInWindow = xamlRoot.Content is UIElement rootContent
-			? anchorPill.TransformToVisual( rootContent ).TransformPoint( default )
-			: pillInGrid;
-		double rootW = xamlRoot.Size.Width > 0 ? xamlRoot.Size.Width : ActualWidth;
-		var (xOffset, yOffset) = PopupPositioner.ComputeAnchoredOffset(
+		double popupH = MeasureHoverCardHeight( hoverCard );
+
+		Point pillInGrid;
+		Point pillInWindow;
+		try {
+			pillInGrid = anchorPill.TransformToVisual( this.StatusRootGrid ).TransformPoint( default );
+			pillInWindow = xamlRoot.Content is UIElement rootContent
+				? anchorPill.TransformToVisual( rootContent ).TransformPoint( default )
+				: pillInGrid;
+		} catch( Exception ex ) {
+			HackLogger.Debug( "StatusDialog", $"Could not compute hover popup position: {ex.Message}", ex );
+			return;
+		}
+
+		double rootW = xamlRoot.Size.Width > 0 ? xamlRoot.Size.Width : this.ActualWidth;
+		(double xOffset, double yOffset) = PopupPositioner.ComputeAnchoredOffset(
 			pillInGrid, pillInWindow.Y, anchorPill.ActualHeight,
 			HoverWidth, popupH, rootW, rightMargin: 24, gapY: 6 );
 
 		popup.HorizontalOffset = xOffset;
 		popup.VerticalOffset = yOffset;
 		popup.IsOpen = true;
+	}
+
+	private static double MeasureHoverCardHeight( Border hoverCard )
+	{
+		try {
+			hoverCard.Measure( new Size( HoverWidth, HoverMaxHeight ) );
+			double desired = hoverCard.DesiredSize.Height;
+			return double.IsFinite( desired ) && desired > 0
+				? Math.Clamp( desired, HoverMinHeight, HoverMaxHeight )
+				: HoverMinHeight;
+		} catch {
+			return HoverMinHeight;
+		}
 	}
 
 	private void ScheduleHoverClose()

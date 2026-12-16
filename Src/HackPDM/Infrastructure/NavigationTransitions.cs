@@ -28,13 +28,47 @@ internal static class NavigationTransitions
 		if( content is not UIElement element || direction == NavigationSlideAxis.None )
 			return;
 
+		if( Automation.AutomationHost.Options.BridgeEnabled ) {
+			StopAndReset( element );
+			return;
+		}
+
 #if !WINDOWS
 		element.Opacity = 1.0;
 		element.RenderTransform = null;
 		return;
 #else
-		if( ActiveStories.TryGetValue( element, out Storyboard? previous ) )
+		StopAndReset( element );
+
+		if( element is FrameworkElement { IsLoaded: false } fe ) {
+			RoutedEventHandler? onLoaded = null;
+			onLoaded = ( sender, _ ) =>
+			{
+				fe.Loaded -= onLoaded;
+				StartStoryboard( fe, direction );
+			};
+			fe.Loaded += onLoaded;
+			return;
+		}
+
+		StartStoryboard( element, direction );
+#endif
+	}
+
+	private static void StopAndReset( UIElement element )
+	{
+		if( ActiveStories.TryGetValue( element, out Storyboard? previous ) ) {
+			ActiveStories.Remove( element );
 			previous.Stop();
+		}
+		element.Opacity = 1.0;
+		element.RenderTransform = null;
+	}
+
+#if WINDOWS
+	private static void StartStoryboard( UIElement element, NavigationSlideAxis direction )
+	{
+		StopAndReset( element );
 
 		TranslateTransform transform = new();
 		element.RenderTransform = transform;
@@ -55,8 +89,7 @@ internal static class NavigationTransitions
 			_ => ( nameof( TranslateTransform.Y ), 0.0 ),
 		};
 
-		if( offset != 0.0 )
-		{
+		if( offset != 0.0 ) {
 			if( axis == nameof( TranslateTransform.Y ) )
 				transform.Y = offset;
 			else
@@ -64,20 +97,31 @@ internal static class NavigationTransitions
 			AddAnimation( story, ease, transform, axis, offset, 0.0 );
 		}
 
-		story.Completed += ( _, _ ) =>
+		RoutedEventHandler? onUnloaded = null;
+		void Finish()
 		{
-			if( ActiveStories.TryGetValue( element, out Storyboard? active ) && ReferenceEquals( active, story ) )
-			{
+			if( element is FrameworkElement fe && onUnloaded is not null )
+				fe.Unloaded -= onUnloaded;
+			if( ActiveStories.TryGetValue( element, out Storyboard? active ) && ReferenceEquals( active, story ) ) {
 				ActiveStories.Remove( element );
 				element.Opacity = 1.0;
 				element.RenderTransform = null;
 			}
-		};
+		}
+
+		if( element is FrameworkElement frameworkElement ) {
+			onUnloaded = ( _, _ ) =>
+			{
+				story.Stop();
+				Finish();
+			};
+			frameworkElement.Unloaded += onUnloaded;
+		}
+
+		story.Completed += ( _, _ ) => Finish();
 		story.Begin();
-#endif
 	}
 
-#if WINDOWS
 	private static void AddAnimation(
 		Storyboard story, EasingFunctionBase ease, DependencyObject target, string property, double from, double to )
 	{

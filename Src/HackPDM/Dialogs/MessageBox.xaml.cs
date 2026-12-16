@@ -200,44 +200,58 @@ public sealed partial class MessageBox : Page
 		TaskCompletionSource<DialogResult> result )
 	{
 		MessageBox page = new();
+		string resolvedTitle = string.IsNullOrWhiteSpace( caption ) ? "Info" : caption;
+#if WINDOWS
+		Window? owner = WindowHelper.GetActiveWindow();
+#endif
 		Window window = WindowHelper.CreateWindow<Window>(
-			WindowHelper.Presets.MessageBox, activated: false, persistBounds: false );
-		try
-		{
-			window.Title = string.IsNullOrWhiteSpace( caption ) ? "Info" : caption;
-			if( window.AppWindow?.Presenter is OverlappedPresenter presenter )
-			{
-				try
-				{
+			WindowHelper.Presets.MessageBox, activated: false, persistBounds: false, title: resolvedTitle );
+		try {
+			(int width, int height) = DialogRules.ComputeDialogSize( message, icon != MessageBoxIcon.None );
+#if WINDOWS
+			if( ReferenceEquals( owner, window ) )
+				owner = HackApp.Window;
+			IntPtr ownerHwnd = ResolveOwnerHandle( owner );
+			ConfigureWindowsDialog( window, owner, ownerHwnd, width, height );
+#else
+			if( window.AppWindow?.Presenter is OverlappedPresenter presenter ) {
+				try {
 					presenter.IsMaximizable = false;
 					presenter.IsMinimizable = false;
-				}
-				catch { }
+				} catch { }
 			}
-			var (width, height) = DialogRules.ComputeDialogSize( message, icon != MessageBoxIcon.None );
 			WindowHelper.ResizeWindow( window, width, height );
+#endif
 			if( window.Content is Frame frame )
 				frame.Content = page;
 			else
 				window.Content = page;
-			page.Populate( message, buttons, icon, window, result, window.Title );
+			page.Populate( message, buttons, icon, window, result, resolvedTitle );
 			window.Activate();
+#if !WINDOWS
 			WindowHelper.FinishActivation( window, WindowHelper.Preset( WindowHelper.Presets.MessageBox ) with
 			{
-				Title = window.Title,
+				Title = resolvedTitle,
 				Width = width,
 				Height = height,
 				IsMaximized = false,
 			} );
-			window.Closed += ( _, _ ) => result.TrySetResult( DialogResult.Cancel );
-		}
-		catch
-		{
-			try
+#endif
+			window.Closed += ( _, _ ) =>
 			{
+				result.TrySetResult( DialogResult.Cancel );
+#if WINDOWS
+				if( owner is not null && !ReferenceEquals( owner, window ) ) {
+					try {
+						owner.Activate();
+					} catch { }
+				}
+#endif
+			};
+		} catch {
+			try {
 				window.Close();
-			}
-			catch { }
+			} catch { }
 			throw;
 		}
 	}
@@ -245,7 +259,7 @@ public sealed partial class MessageBox : Page
 	private static DialogResult ShowNative( string message, string title, uint type )
 	{
 #if WINDOWS
-		return (DialogResult)MsgBox( HackApp.Window?.IntPtrHandle ?? 0, message, title, type );
+		return (DialogResult)MsgBox( ResolveNativeOwnerHandle(), message, title, type );
 #else
 		HackLogger.Warn(
 			nameof( MessageBox ), $"[Native MessageBox Fallback] XAML dialog unavailable for '{title}': {message}" );
@@ -254,7 +268,86 @@ public sealed partial class MessageBox : Page
 	}
 
 #if WINDOWS
+	private const int GwlpHwndParent = -8;
+
+	private static void ConfigureWindowsDialog( Window window, Window? owner, IntPtr ownerHwnd, int width, int height )
+	{
+		IntPtr dialogHwnd = window.IntPtrHandle;
+		bool hasOwner = dialogHwnd != IntPtr.Zero && ownerHwnd != IntPtr.Zero && dialogHwnd != ownerHwnd;
+		if( hasOwner ) {
+			try {
+				SetWindowOwner( dialogHwnd, ownerHwnd );
+			} catch {
+				hasOwner = false;
+			}
+		}
+
+		if( window.AppWindow is { } appWindow ) {
+			try {
+				appWindow.IsShownInSwitchers = false;
+			} catch { }
+			try {
+				OverlappedPresenter dialogPresenter = OverlappedPresenter.CreateForDialog();
+				dialogPresenter.IsMaximizable = false;
+				dialogPresenter.IsMinimizable = false;
+				if( hasOwner ) {
+					try {
+						dialogPresenter.IsModal = true;
+					} catch { }
+				}
+				appWindow.SetPresenter( dialogPresenter );
+			} catch {
+				if( appWindow.Presenter is OverlappedPresenter fallbackPresenter ) {
+					try {
+						fallbackPresenter.IsMaximizable = false;
+						fallbackPresenter.IsMinimizable = false;
+					} catch { }
+				}
+			}
+		}
+
+		WindowHelper.CenterOverWindow( window, owner, width, height );
+	}
+
+	private static IntPtr ResolveOwnerHandle( Window? owner )
+	{
+		if( owner is not null ) {
+			try {
+				IntPtr hwnd = owner.IntPtrHandle;
+				if( hwnd != IntPtr.Zero )
+					return hwnd;
+			} catch { }
+		}
+		return WindowHelper.MainWindowHandle;
+	}
+
+	private static IntPtr ResolveNativeOwnerHandle()
+	{
+		if( WindowHelper.MainWindowHandle != IntPtr.Zero )
+			return WindowHelper.MainWindowHandle;
+		if( UiDispatcher.Current.HasThreadAccess && HackApp.Window is { } mainWindow ) {
+			try {
+				return mainWindow.IntPtrHandle;
+			} catch { }
+		}
+		return IntPtr.Zero;
+	}
+
+	private static void SetWindowOwner( IntPtr dialogHwnd, IntPtr ownerHwnd )
+	{
+		if( IntPtr.Size == 8 )
+			_ = SetWindowLongPtrW( dialogHwnd, GwlpHwndParent, ownerHwnd );
+		else
+			_ = SetWindowLongW( dialogHwnd, GwlpHwndParent, ownerHwnd.ToInt32() );
+	}
+
 	[LibraryImport( "User32.dll", EntryPoint = "MessageBoxW", StringMarshalling = StringMarshalling.Utf16 )]
 	private static partial int MsgBox( IntPtr hWnd, string lpText, string lpCaption, uint uType );
+
+	[LibraryImport( "User32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true )]
+	private static partial IntPtr SetWindowLongPtrW( IntPtr hWnd, int nIndex, IntPtr dwNewLong );
+
+	[LibraryImport( "User32.dll", EntryPoint = "SetWindowLongW", SetLastError = true )]
+	private static partial int SetWindowLongW( IntPtr hWnd, int nIndex, int dwNewLong );
 #endif
 }

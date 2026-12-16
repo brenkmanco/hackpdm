@@ -45,18 +45,18 @@ public sealed partial class HackFileManagerView : Page
 
 	private static readonly TableColumnSpec[] LocalChangesCols =
 	[
-		new( "File Name", "ChangesNameCellTemplate", 130 ),
-		new( "Status", "ChangesStatusCellTemplate" ),
-		new( "Size", "ChangesSizeCellTemplate", 78 ),
-		new( "Local Date", "EntryLocalDateCellTemplate", 152 ),
+		new( "File Name", "ChangesNameCellTemplate", 130, CanSort: false ),
+		new( "Status", "ChangesStatusCellTemplate", CanSort: false ),
+		new( "Size", "ChangesSizeCellTemplate", 78, CanSort: false ),
+		new( "Local Date", "EntryLocalDateCellTemplate", 152, CanSort: false ),
 	];
 
 	private static readonly TableColumnSpec[] RemoteChangesCols =
 	[
-		new( "File Name", "ChangesNameCellTemplate", 130 ),
-		new( "Status", "ChangesStatusCellTemplate" ),
-		new( "Size", "ChangesSizeCellTemplate", 78 ),
-		new( "Remote Date", "EntryRemoteDateCellTemplate", 152 ),
+		new( "File Name", "ChangesNameCellTemplate", 130, CanSort: false ),
+		new( "Status", "ChangesStatusCellTemplate", CanSort: false ),
+		new( "Size", "ChangesSizeCellTemplate", 78, CanSort: false ),
+		new( "Remote Date", "EntryRemoteDateCellTemplate", 152, CanSort: false ),
 	];
 
 	private readonly CancellationTokenSource _leaveCts = new();
@@ -120,10 +120,10 @@ public sealed partial class HackFileManagerView : Page
 		UIStorage.SaveSafe();
 		_left = true;
 
-		Loaded -= OnLoaded;
-		Unloaded -= OnUnloaded;
-		KeyDown -= HackFileManagerView_KeyDown;
-		ListTabs.SelectionChanged -= ListTabs_SelectionChanged;
+		this.Loaded -= this.OnLoaded;
+		this.Unloaded -= this.OnUnloaded;
+		this.KeyboardAccelerators.Clear();
+		this.ListTabs.SelectionChanged -= this.ListTabs_SelectionChanged;
 		if( VersionTabs is not null )
 		{
 			VersionTabs.TabSelectionChanged -= OnDetailTabSelectionChanged;
@@ -261,8 +261,8 @@ public sealed partial class HackFileManagerView : Page
 		OdooEntryList.ContainerContentChanging += EntryTable_ContainerContentChanging;
 		ListTabs.SelectionChanged += ListTabs_SelectionChanged;
 
-		WireRealizedDetailTables();
-		KeyDown += HackFileManagerView_KeyDown;
+		this.WireRealizedDetailTables();
+		this.RegisterKeyboardShortcuts();
 
 		// Keep fallback DoubleTapped on submenu headers while explicit MenuFlyoutItems handle single-click & keyboard.
 		EntryOpen.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.OpenSelectedCommand );
@@ -626,18 +626,31 @@ public sealed partial class HackFileManagerView : Page
 		SelectEntryRows( [ entry ], focus: true, scroll: true );
 	}
 
-	private void HackFileManagerView_KeyDown( object sender, KeyRoutedEventArgs e )
+	private void RegisterKeyboardShortcuts()
 	{
-		if( e.Key == VirtualKey.F5 )
-		{
-			e.Handled = true;
-			ViewModel.RefreshFromServer();
+		if( this.KeyboardAccelerators.Count > 0 ) {
+			return;
 		}
-		else if( e.Key == VirtualKey.Up && KeyboardHelper.IsDown( VirtualKey.Menu ) && LastSelectedNode?.Parent is { Depth: >= 0 } parent )
-		{
+
+		KeyboardAccelerator refresh = new() { Key = VirtualKey.F5 };
+		refresh.Invoked += ( _, e ) => {
+			if( this._left ) {
+				return;
+			}
 			e.Handled = true;
-			JumpToTreeNode( parent );
-		}
+			this.ViewModel.RefreshFromServer();
+		};
+		this.KeyboardAccelerators.Add( refresh );
+
+		KeyboardAccelerator navigateUp = new() { Key = VirtualKey.Up, Modifiers = VirtualKeyModifiers.Menu };
+		navigateUp.Invoked += ( _, e ) => {
+			if( this._left || this.LastSelectedNode?.Parent is not { Depth: >= 0 } parent ) {
+				return;
+			}
+			e.Handled = true;
+			this.JumpToTreeNode( parent );
+		};
+		this.KeyboardAccelerators.Add( navigateUp );
 	}
 
 	#region Accessors used by the smoke tests

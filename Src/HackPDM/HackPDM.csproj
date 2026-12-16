@@ -5,17 +5,18 @@
     <UnoDisableResizetizer>true</UnoDisableResizetizer>
     <UnoResizetizerEnabled>false</UnoResizetizerEnabled>
     <DisableDefaultUnoResizetizerItems>true</DisableDefaultUnoResizetizerItems>
+    <UnoDisableVSWarnWindowsIsFirst>true</UnoDisableVSWarnWindowsIsFirst>
     <NoWarn>$(NoWarn);NU1605;NU1903;NU1202;CA1416</NoWarn>
-    <PackageConflictResolution>false</PackageConflictResolution>
     <OutputType Condition="$(TargetFramework.Contains('windows'))">WinExe</OutputType>
     <OutputType Condition="!$(TargetFramework.Contains('windows'))">Exe</OutputType>
     <TargetFrameworks>net10.0-windows10.0.26100.0;net10.0-desktop</TargetFrameworks>
     <TargetPlatformMinVersion Condition="$(TargetFramework.Contains('windows'))">10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>HackPDM</RootNamespace>
     <ApplicationManifest Condition="$(TargetFramework.Contains('windows'))">app.manifest</ApplicationManifest>
-    <Platform>x64</Platform>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
     <Platforms>x86;x64;ARM64</Platforms>
     <PublishProfile Condition="$(TargetFramework.Contains('windows'))">win-$(Platform).pubxml</PublishProfile>
+    <WindowsPackageType Condition="$(TargetFramework.Contains('windows')) and '$(WindowsPackageType)' == ''">None</WindowsPackageType>
     <EnableMsixTooling Condition="$(TargetFramework.Contains('windows'))">true</EnableMsixTooling>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -27,10 +28,11 @@
     <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
     <PublishTrimmed>False</PublishTrimmed>
     <SupportedOSPlatformVersion Condition="$(TargetFramework.Contains('windows'))">10.0.17763.0</SupportedOSPlatformVersion>
+    <DefaultLanguage Condition="$(TargetFramework.Contains('windows'))">en-US</DefaultLanguage>
     <ApplicationIcon>Assets\hackpdm-icon.ico</ApplicationIcon>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(DisableHasPackageAndPublishMenuAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
+  <PropertyGroup Condition="'$(DisableHasPackageAndPublishMenuAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true' and '$(WindowsPackageType)'!='None'">
     <HasPackageAndPublishMenu>true</HasPackageAndPublishMenu>
   </PropertyGroup>
 
@@ -46,7 +48,7 @@
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(DisableMsixProjectCapabilityAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
+  <ItemGroup Condition="'$(DisableMsixProjectCapabilityAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true' and '$(WindowsPackageType)'!='None'">
     <ProjectCapability Include="Msix" />
   </ItemGroup>
 
@@ -64,15 +66,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="Assets\**\*.*">
+    <Content Include="Assets\**\*.*" Exclude="@(Content)">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-  </ItemGroup>
-
-  <ItemGroup Condition="!$(TargetFramework.Contains('windows'))">
-    <ApplicationDefinition Include="App.xaml">
-      <Generator>MSBuild:Compile</Generator>
-    </ApplicationDefinition>
   </ItemGroup>
 
   <Target Name="RemoveTransitiveWindowsDesktopDependenciesForExe"
@@ -87,7 +83,7 @@
     </ItemGroup>
   </Target>
 
-  <Target Name="GenerateAssetMap" BeforeTargets="CoreCompile;XamlPreCompile">
+  <Target Name="GenerateAssetMap" BeforeTargets="BeforeCompile;CoreCompile;XamlPreCompile">
     <PropertyGroup>
       <_AssetMapFile>$(IntermediateOutputPath)AssetMap.g.cs</_AssetMapFile>
     </PropertyGroup>

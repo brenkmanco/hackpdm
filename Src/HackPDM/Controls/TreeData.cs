@@ -68,8 +68,11 @@ public sealed partial class TreeData : ObservableObject
 		get => field ??= Depth < 0 ? null : PdmConstants.EmptyPlaceholder;
 		set
 		{
+			if( field == value )
+				return;
 			field = value;
-			InvalidateFullPathCache();
+			this.InvalidateFullPathCache();
+			this.OnPropertyChanged( nameof( this.Name ) );
 		}
 	}
 

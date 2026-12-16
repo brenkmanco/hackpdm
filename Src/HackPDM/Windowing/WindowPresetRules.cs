@@ -22,17 +22,24 @@ internal readonly record struct ResolvedPresetSpec(
 /// <summary>Pure WinUI-free window preset resolution, DPI scaling, work-area clamping, and bounds capture.</summary>
 internal static class WindowPresetRules
 {
-	public static (int MinWidth, int MinHeight) MinimumDimensionsFor( string name )
-		=> MinimumDimensionsFor( name, OperatingSystem.IsWindows() );
+	public static bool SupportsUnconstrainedPopups =>
+#if WINDOWS
+		true;
+#else
+		false;
+#endif
 
-	public static (int MinWidth, int MinHeight) MinimumDimensionsFor( string name, bool isWindows ) => name switch
+	public static (int MinWidth, int MinHeight) MinimumDimensionsFor( string name )
+		=> MinimumDimensionsFor( name, SupportsUnconstrainedPopups );
+
+	public static (int MinWidth, int MinHeight) MinimumDimensionsFor( string name, bool supportsUnconstrainedPopups ) => name switch
 	{
 		WindowPresetKeys.MainWindow or WindowPresetKeys.HackFileManager or WindowPresetKeys.DependencyGraph => ( 760, 520 ),
 		WindowPresetKeys.ProfileManager or WindowPresetKeys.ConfigSettings or WindowPresetKeys.NotLoggedIn
 			or WindowPresetKeys.AppSettings or WindowPresetKeys.ApplicationSettingsView
 			or WindowPresetKeys.OdooFileTypeManagerView => ( 640, 440 ),
 		WindowPresetKeys.StatusDialogView or WindowPresetKeys.SearchOdooView => ( 680, 440 ),
-		WindowPresetKeys.StatusDialogViewMinimal => isWindows ? ( 560, 140 ) : ( 560, 320 ),
+		WindowPresetKeys.StatusDialogViewMinimal => supportsUnconstrainedPopups ? ( 560, 140 ) : ( 560, 420 ),
 		WindowPresetKeys.SearchOdooViewMinimal => ( 560, 220 ),
 		WindowPresetKeys.MessageBox => ( 380, 200 ),
 		WindowPresetKeys.PipWindow => ( 260, 200 ),
@@ -40,9 +47,9 @@ internal static class WindowPresetRules
 	};
 
 	public static ResolvedPresetSpec BuildPreset(
-		string name, WindowConfigData? saved, WindowConfigData? fallback, bool isWindows )
+		string name, WindowConfigData? saved, WindowConfigData? fallback, bool supportsUnconstrainedPopups )
 	{
-		var (minW, minH) = MinimumDimensionsFor( name, isWindows );
+		(int minW, int minH) = MinimumDimensionsFor( name, supportsUnconstrainedPopups );
 		int defaultW = fallback?.PositionAndSize.z is > 0 ? fallback.PositionAndSize.z : 900;
 		int defaultH = fallback?.PositionAndSize.w is > 0 ? fallback.PositionAndSize.w : 620;
 
@@ -122,12 +129,11 @@ internal static class WindowPresetRules
 		bool isProgrammaticSize,
 		out bool updatedLastNormalBounds )
 	{
-		cfg.IsMaximized = false;
-		if( dipW < minW || dipH < minH )
-		{
+		if( dipW < minW || dipH < minH ) {
 			updatedLastNormalBounds = false;
 			return;
 		}
+		cfg.IsMaximized = false;
 
 		bool isMain = string.Equals( presetKey, WindowPresetKeys.MainWindow, StringComparison.Ordinal );
 		bool keepExistingSize = isMain ? !cfg.HasSavedSize : isProgrammaticSize;

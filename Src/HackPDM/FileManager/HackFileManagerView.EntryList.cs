@@ -166,7 +166,9 @@ public sealed partial class HackFileManagerView
 		RowSizing.SetBaseFontSize( table, Math.Clamp( info.FontSize, AccessibilitySettings.MinListFont, AccessibilitySettings.MaxListFont ) );
 		RowSizing.SetBaseHeight( table, Math.Clamp( info.RowHeight, AccessibilitySettings.MinRowHeight, AccessibilitySettings.MaxRowHeight ) );
 		table.RowDetailsVisibilityMode = TableViewRowDetailsVisibilityMode.Collapsed;
+		table.CanFilterColumns = false;
 #if WINDOWS
+		table.CanGroupColumns = false;
 		table.DefaultGroupState = info.GroupCollapsed ? TableViewGroupState.Collapsed : TableViewGroupState.Expanded;
 #endif
 
@@ -375,6 +377,7 @@ public sealed partial class HackFileManagerView
 	{
 #if WINDOWS
 		EntryListGrouping.Apply( this.OdooEntryList, this.ViewModel.Entries, this.ViewModel.ActiveGroupKey );
+		this.RestoreSortArrow();
 #else
 		bool showGrouped = this.ViewModel.ActiveGroupKey is not null;
 		if( showGrouped && !this.EnsureGroupedListLoaded() )
@@ -551,40 +554,26 @@ public sealed partial class HackFileManagerView
 
 	private void ApplyGroupedSelectionIndices( HashSet<EntryRow> targetSet, List<EntryRow> selectedOut )
 	{
-		if( GroupedEntryList is null )
+		if( this.GroupedEntryList is null ) {
 			return;
-		GroupedEntryList.SelectedItems.Clear();
-		if( targetSet.Count == 0 )
+		}
+		this.GroupedEntryList.SelectedItems.Clear();
+		if( targetSet.Count == 0 ) {
 			return;
+		}
 
-#if WINDOWS
-		List<int> matchedIndices = new( Math.Min( targetSet.Count, _groupedItems.Count ) );
-#endif
-		for( int i = 0; i < _groupedItems.Count; i++ )
-		{
-			if( _groupedItems[ i ] is EntryRow row && targetSet.Contains( row ) )
-			{
-#if WINDOWS
-				matchedIndices.Add( i );
-#endif
+		for( int i = 0; i < this._groupedItems.Count; i++ ) {
+			if( this._groupedItems[ i ] is EntryRow row && targetSet.Contains( row ) ) {
 				selectedOut.Add( row );
 			}
 		}
-		if( selectedOut.Count == 0 )
+		if( selectedOut.Count == 0 ) {
 			return;
-
-#if WINDOWS
-		foreach( IndexRange range in SelectionRules.ComputeContiguousRanges( matchedIndices ) )
-		{
-			if( range.Length > 1 )
-				GroupedEntryList.SelectRange( new ItemIndexRange( range.Start, (uint)range.Length ) );
-			else
-				GroupedEntryList.SelectedItems.Add( _groupedItems[ range.Start ] );
 		}
-#else
-		for( int i = 0; i < selectedOut.Count; i++ )
-			GroupedEntryList.SelectedItems.Add( selectedOut[ i ] );
-#endif
+
+		for( int i = 0; i < selectedOut.Count; i++ ) {
+			this.GroupedEntryList.SelectedItems.Add( selectedOut[ i ] );
+		}
 	}
 
 	private void SetGroupKeyState( EntryGroupHeader header, bool expanded )
@@ -623,6 +612,8 @@ public sealed partial class HackFileManagerView
 #if !WINDOWS
 			if( _flatSyncTask is { IsCompleted: false } pendingFlat )
 				await pendingFlat;
+#else
+			this.ExpandWinUiGroupsForRows( rows );
 #endif
 			OdooEntryList.SetSelectionBatch( rows );
 			if( ViewModel.SelectedEntries.Count != rows.Count )
@@ -668,9 +659,53 @@ public sealed partial class HackFileManagerView
 			return;
 		}
 
-		OdooEntryList.SetSelectionBatch( rows );
-		FocusAndScroll( OdooEntryList, rows[ 0 ], focus, scroll );
+#if WINDOWS
+		this.ExpandWinUiGroupsForRows( rows );
+#endif
+		this.OdooEntryList.SetSelectionBatch( rows );
+		FocusAndScroll( this.OdooEntryList, rows[ 0 ], focus, scroll );
 	}
+
+#if WINDOWS
+	private void ExpandWinUiGroupsForRows( IReadOnlyList<EntryRow> rows )
+	{
+		if( rows.Count == 0 || this.OdooEntryList is null || !this.OdooEntryList.IsGrouped
+			|| this.ViewModel.ActiveGroupKey is not { } groupKey ) {
+			return;
+		}
+
+		HashSet<string> pendingKeys = new( StringComparer.Ordinal );
+		for( int i = 0; i < rows.Count; i++ ) {
+			pendingKeys.Add( EntryListGrouping.FormatGroupKey( groupKey( rows[ i ] ) ) );
+		}
+
+		// Expanding a TableViewGroupInfo rebuilds CollectionGroups, so re-read after each expand.
+		int guard = pendingKeys.Count;
+		while( pendingKeys.Count > 0 && guard-- > 0 ) {
+			if( this.OdooEntryList.CollectionView?.CollectionGroups is not { Count: > 0 } groups ) {
+				break;
+			}
+			TableViewGroupInfo? toExpand = null;
+			string? matchedKey = null;
+			for( int i = 0; i < groups.Count; i++ ) {
+				if( groups[ i ] is ICollectionViewGroup { Group: TableViewGroupInfo info }
+					&& info.Key is string key
+					&& pendingKeys.Contains( key ) ) {
+					matchedKey = key;
+					if( !info.IsExpanded ) {
+						toExpand = info;
+						break;
+					}
+				}
+			}
+			if( toExpand is null ) {
+				break;
+			}
+			pendingKeys.Remove( matchedKey! );
+			toExpand.IsExpanded = true;
+		}
+	}
+#endif
 
 	private static void FocusAndScroll( ListViewBase list, object item, bool focus, bool scroll )
 	{

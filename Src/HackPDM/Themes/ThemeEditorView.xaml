@@ -38,7 +38,7 @@
 		<Grid
 			conv:RowSizing.ScalesColumns="True"
 			Margin="0,0,0,20"
-			ColumnDefinitions="300,300"
+			ColumnDefinitions="300,328"
 			ColumnSpacing="16"
 			RowDefinitions="Auto,*,Auto,Auto"
 			RowSpacing="12">

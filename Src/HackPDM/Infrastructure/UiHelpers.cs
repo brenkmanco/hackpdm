@@ -240,6 +240,16 @@ public static class ThemeResources
 		=> TryGetBrush<Brush>( primaryKey )
 			?? ( secondaryKey is not null ? TryGetBrush<Brush>( secondaryKey ) : null )
 			?? fallback;
+
+	/// <summary>Replaces a resource entry safely on WinUI 3, where overwriting an existing XBF key via indexer can throw E_FAIL.</summary>
+	public static void Set( ResourceDictionary dict, object key, object value )
+	{
+		ArgumentNullException.ThrowIfNull( dict );
+		ArgumentNullException.ThrowIfNull( key );
+		if( dict.ContainsKey( key ) )
+			dict.Remove( key );
+		dict[ key ] = value;
+	}
 }
 
 public static class ClipboardHelper

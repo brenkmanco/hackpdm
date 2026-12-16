@@ -49,11 +49,11 @@ public static class AccessibilityService
 #if WINDOWS
 		family switch
 		{
-			UiFontFamily.Barlow      => "ms-appx:///Assets/Fonts/#Barlow",
-			UiFontFamily.OpenSans    => "ms-appx:///Assets/Fonts/#Open Sans",
+			UiFontFamily.Barlow      => "ms-appx:///Assets/Fonts/Barlow-Regular.ttf#Barlow",
+			UiFontFamily.OpenSans    => "ms-appx:///Assets/Fonts/OpenSans-Regular.ttf#Open Sans",
 			UiFontFamily.SegoeUi     => "Segoe UI",
-			UiFontFamily.IbmPlexSans => "ms-appx:///Assets/Fonts/#IBM Plex Sans",
-			_                        => "ms-appx:///Assets/Fonts/#Inter",
+			UiFontFamily.IbmPlexSans => "ms-appx:///Assets/Fonts/IBMPlexSans-Regular.ttf#IBM Plex Sans",
+			_                        => "ms-appx:///Assets/Fonts/Inter-Regular.ttf#Inter",
 		};
 #else
 		family switch
@@ -187,12 +187,12 @@ public static class AccessibilityService
 	{
 		FontFamily font = GetFontFamily( settings.FontFamily );
 		foreach( string key in FontFamilyKeys )
-			resources[ key ] = font;
+			ThemeResources.Set( resources, key, font );
 
 		double chrome = settings.EffectiveChromeFontSize;
-		resources[ "TreeViewItemMinHeight" ] = settings.EffectiveTreeHeight();
-		resources[ "TabViewItemHeaderFontSize" ] = chrome;
-		resources[ "TabViewItemMinHeight" ] = Math.Clamp( Math.Round( chrome + 22 ), 32, 54 );
+		ThemeResources.Set( resources, "TreeViewItemMinHeight", settings.EffectiveTreeHeight() );
+		ThemeResources.Set( resources, "TabViewItemHeaderFontSize", chrome );
+		ThemeResources.Set( resources, "TabViewItemMinHeight", Math.Clamp( Math.Round( chrome + 22 ), 32, 54 ) );
 	}
 
 	private static void ApplyToSubtree( DependencyObject root, AccessibilitySettings settings )

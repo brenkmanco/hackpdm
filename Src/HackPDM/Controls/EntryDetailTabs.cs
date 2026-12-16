@@ -23,13 +23,20 @@ public sealed partial class EntryDetailTabs : TabView
 		double Width = 0,
 		double CompactWidth = -1,
 		double MinWidth = 0,
-		double CompactMinWidth = -1 )
+		double CompactMinWidth = -1,
+		string? SortMemberPath = null,
+		bool CanSort = true )
 	{
-		public TableColumnSpec ToSpec( bool compact ) => new(
+		public TableColumnSpec ToSpec( bool compact, bool tableCanSort ) => new(
 			Header,
 			TemplateKey,
-			compact && CompactWidth >= 0 ? CompactWidth : Width,
-			compact && CompactMinWidth >= 0 ? CompactMinWidth : MinWidth );
+			this.ResolveWidth( compact ),
+			this.ResolveMinWidth( compact ),
+			SortMemberPath,
+			tableCanSort && CanSort && SortMemberPath is not null );
+
+		public double ResolveWidth( bool compact ) => compact && CompactWidth >= 0 ? CompactWidth : Width;
+		public double ResolveMinWidth( bool compact ) => compact && CompactMinWidth >= 0 ? CompactMinWidth : MinWidth;
 	}
 
 	private sealed record TabSpec(
@@ -45,43 +52,43 @@ public sealed partial class EntryDetailTabs : TabView
 	[
 		new( PdmConstants.HistoryTab, "History", "OdooHistory", static s => s.History,
 		[
-			new( "Version", "HistoryVersionCellTemplate", 95, 80 ),
-			new( "Mod User", "HistoryModUserCellTemplate", 135, 96 ),
-			new( "Mod Date", "HistoryModDateCellTemplate", 180, 172 ),
-			new( "Size", "HistorySizeCellTemplate", 105, 80 ),
-			new( "Rel Date", "HistoryRelDateCellTemplate", 0, 0, 115, 88 ),
+			new( "Version", "HistoryVersionCellTemplate", 95, 80, SortMemberPath: "Version" ),
+			new( "Mod User", "HistoryModUserCellTemplate", 135, 96, SortMemberPath: "ModUser" ),
+			new( "Mod Date", "HistoryModDateCellTemplate", 180, 172, SortMemberPath: "ModDate" ),
+			new( "Size", "HistorySizeCellTemplate", 105, 80, SortMemberPath: "Size" ),
+			new( "Rel Date", "HistoryRelDateCellTemplate", 0, 0, 115, 88, SortMemberPath: "RelDate" ),
 		] ),
 		new( PdmConstants.ParentTab, "Where Used", "OdooParents", static s => s.Parents,
 		[
-			new( "Version", "ParentVersionCellTemplate", 95 ),
-			new( "Name", "ParentNameCellTemplate", 220, 200 ),
-			new( "Folder Path", "ParentPathCellTemplate" ),
+			new( "Version", "ParentVersionCellTemplate", 95, CanSort: false ),
+			new( "Name", "ParentNameCellTemplate", 220, 200, CanSort: false ),
+			new( "Folder Path", "ParentPathCellTemplate", CanSort: false ),
 		], CanSort: false ),
 		new( PdmConstants.ChildTab, "Dependents", "OdooChildren", static s => s.Children,
 		[
-			new( "Version", "ChildVersionCellTemplate", 95 ),
-			new( "Name", "ChildNameCellTemplate", 220, 200 ),
-			new( "Folder Path", "ChildPathCellTemplate" ),
+			new( "Version", "ChildVersionCellTemplate", 95, SortMemberPath: "Version" ),
+			new( "Name", "ChildNameCellTemplate", 220, 200, SortMemberPath: "Name" ),
+			new( "Folder Path", "ChildPathCellTemplate", SortMemberPath: "BasePath" ),
 		] ),
 		new( PdmConstants.PropertiesTab, "Properties", "OdooPropertiesTable", static s => s.Properties,
 		[
-			new( "Version", "PropertyVersionCellTemplate", 95 ),
-			new( "Property", "PropertyNameCellTemplate", 160, 150 ),
-			new( "Configuration", "PropertyConfigurationCellTemplate", 150, 140 ),
-			new( "Type", "PropertyTypeCellTemplate", 95 ),
-			new( "Value", "PropertyValueCellTemplate" ),
+			new( "Version", "PropertyVersionCellTemplate", 95, SortMemberPath: "Version" ),
+			new( "Property", "PropertyNameCellTemplate", 160, 150, SortMemberPath: "Name" ),
+			new( "Configuration", "PropertyConfigurationCellTemplate", 150, 140, SortMemberPath: "Configuration" ),
+			new( "Type", "PropertyTypeCellTemplate", 95, SortMemberPath: "Type" ),
+			new( "Value", "PropertyValueCellTemplate", CanSort: false ),
 		] ),
 		new( PdmConstants.InfoTab, "Info", "OdooInfoTable", static s => s.Versions,
 		[
-			new( "Version Id", "VersionIdCellTemplate", 105 ),
-			new( "File Size", "VersionFileSizeCellTemplate", 105 ),
-			new( "Directory Id", "VersionDirectoryIdCellTemplate", 115 ),
-			new( "Node Id", "VersionNodeIdCellTemplate", 95 ),
-			new( "Entry Id", "VersionEntryIdCellTemplate", 95 ),
-			new( "Attachment Id", "VersionAttachmentIdCellTemplate", 125 ),
-			new( "Modify Date", "VersionModifyDateCellTemplate", 180 ),
-			new( "Checksum", "VersionChecksumCellTemplate", 180 ),
-			new( "Odoo Complete Path", "VersionOdooPathCellTemplate", 260 ),
+			new( "Version Id", "VersionIdCellTemplate", 105, SortMemberPath: "Id" ),
+			new( "File Size", "VersionFileSizeCellTemplate", 105, SortMemberPath: "FileSize" ),
+			new( "Directory Id", "VersionDirectoryIdCellTemplate", 115, SortMemberPath: "DirectoryId" ),
+			new( "Node Id", "VersionNodeIdCellTemplate", 95, SortMemberPath: "NodeId" ),
+			new( "Entry Id", "VersionEntryIdCellTemplate", 95, SortMemberPath: "EntryId" ),
+			new( "Attachment Id", "VersionAttachmentIdCellTemplate", 125, SortMemberPath: "AttachmentId" ),
+			new( "Modify Date", "VersionModifyDateCellTemplate", 180, SortMemberPath: "ModifyDate" ),
+			new( "Checksum", "VersionChecksumCellTemplate", 180, SortMemberPath: "Checksum" ),
+			new( "Odoo Complete Path", "VersionOdooPathCellTemplate", 260, SortMemberPath: "OdooCompletePath" ),
 		], UseAlternatingRowColors: false ),
 	];
 
@@ -94,7 +101,7 @@ public sealed partial class EntryDetailTabs : TabView
 		IsAddTabButtonVisible = false;
 		TabWidthMode = TabViewWidthMode.SizeToContent;
 		if( Application.Current.Resources.TryGetValue( "HackSecondaryTabForegroundSelectedBrush", out object? brush ) )
-			Resources[ "TabViewItemHeaderForegroundSelected" ] = brush;
+			ThemeResources.Set( this.Resources, "TabViewItemHeaderForegroundSelected", brush );
 		foreach( TabSpec spec in Specs )
 		{
 			TabItems.Add( new TabViewItem
@@ -149,11 +156,12 @@ public sealed partial class EntryDetailTabs : TabView
 				return;
 			field = value;
 			if( value )
-				Resources[ "TabViewItemHeaderPadding" ] = new Thickness( 12, 0, 12, 0 );
+				ThemeResources.Set( this.Resources, "TabViewItemHeaderPadding", new Thickness( 12, 0, 12, 0 ) );
 			else
-				Resources.Remove( "TabViewItemHeaderPadding" );
-			foreach( var (name, table) in _tables )
-				PopulateColumns( Specs[ FindSpecIndex( name ) ], table );
+				this.Resources.Remove( "TabViewItemHeaderPadding" );
+			foreach( KeyValuePair<string, EntryTableView> pair in this._tables ) {
+				this.UpdateColumnWidths( Specs[ FindSpecIndex( pair.Key ) ], pair.Value );
+			}
 		}
 	}
 
@@ -246,11 +254,32 @@ public sealed partial class EntryDetailTabs : TabView
 
 	private void PopulateColumns( TabSpec spec, EntryTableView table )
 	{
-		bool compact = CompactLayout;
+		bool compact = this.CompactLayout;
 		TableColumnSpec[] resolved = new TableColumnSpec[ spec.Columns.Length ];
-		for( int i = 0; i < spec.Columns.Length; i++ )
-			resolved[ i ] = spec.Columns[ i ].ToSpec( compact );
+		for( int i = 0; i < spec.Columns.Length; i++ ) {
+			resolved[ i ] = spec.Columns[ i ].ToSpec( compact, spec.CanSort );
+		}
 		TableColumns.Populate( table, null, resolved );
+	}
+
+	private void UpdateColumnWidths( TabSpec spec, EntryTableView table )
+	{
+		if( table.Columns.Count != spec.Columns.Length ) {
+			this.PopulateColumns( spec, table );
+			return;
+		}
+		bool compact = this.CompactLayout;
+		for( int i = 0; i < spec.Columns.Length; i++ ) {
+			WinUI.TableView.TableViewColumn column = table.Columns[ i ];
+			double width = spec.Columns[ i ].ResolveWidth( compact );
+			double minWidth = spec.Columns[ i ].ResolveMinWidth( compact );
+			if( width > 0 ) {
+				RowSizing.SetColumnWidth( column, width );
+			} else {
+				column.Width = new GridLength( 1, GridUnitType.Star );
+			}
+			column.MinWidth = minWidth > 0 ? minWidth : 0;
+		}
 	}
 
 	private static int FindSpecIndex( string tabName )

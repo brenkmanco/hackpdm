@@ -80,7 +80,10 @@ internal static class EntryListGrouping
 		}
 
 		grid.GroupDescriptions.Clear();
-		grid.GroupDescriptions.Add( new SelectorGroupDescription( groupKey, item => item is EntryRow row ? groupKey( row ) : null ) );
+		grid.GroupDescriptions.Add(
+			new SelectorGroupDescription(
+				groupKey,
+				item => item is EntryRow row ? FormatGroupKey( groupKey( row ) ) : EmptyGroupLabel ) );
 #endif
 	}
 

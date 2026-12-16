@@ -66,12 +66,30 @@
 					</RadioButtons>
 
 					<Grid ColumnDefinitions="*,*" ColumnSpacing="24" RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
-						<Slider x:Name="ListFontSlider" Grid.Row="0" Grid.Column="0" AutomationProperties.Name="List font" Minimum="9" Maximum="18" SmallChange="0.5" StepFrequency="0.5" ValueChanged="Slider_ValueChanged" />
-						<Slider x:Name="ChromeSlider" Grid.Row="0" Grid.Column="1" AutomationProperties.Name="Chrome" Minimum="10" Maximum="18" SmallChange="0.5" StepFrequency="0.5" ValueChanged="Slider_ValueChanged" />
-						<Slider x:Name="RowHeightSlider" Grid.Row="1" Grid.Column="0" AutomationProperties.Name="Row height" Minimum="18" Maximum="50" SmallChange="1" StepFrequency="1" ValueChanged="Slider_ValueChanged" />
-						<Slider x:Name="TreeRowSlider" Grid.Row="1" Grid.Column="1" AutomationProperties.Name="Tree row" Minimum="18" Maximum="45" SmallChange="1" StepFrequency="1" ValueChanged="Slider_ValueChanged" />
-						<Slider x:Name="CellPadXSlider" Grid.Row="2" Grid.Column="0" AutomationProperties.Name="Cell pad X" Minimum="2" Maximum="12" SmallChange="1" StepFrequency="1" ValueChanged="Slider_ValueChanged" />
-						<Slider x:Name="TrackingSlider" Grid.Row="2" Grid.Column="1" AutomationProperties.Name="Tracking" Minimum="-0.02" Maximum="0.05" SmallChange="0.005" StepFrequency="0.005" ValueChanged="Slider_ValueChanged" />
+						<StackPanel Grid.Row="0" Grid.Column="0" Spacing="2">
+							<TextBlock x:Name="ListFontLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="ListFontSlider" AutomationProperties.Name="List font" Minimum="9" Maximum="18" SmallChange="0.5" StepFrequency="0.5" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+						<StackPanel Grid.Row="0" Grid.Column="1" Spacing="2">
+							<TextBlock x:Name="ChromeLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="ChromeSlider" AutomationProperties.Name="Chrome" Minimum="10" Maximum="18" SmallChange="0.5" StepFrequency="0.5" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+						<StackPanel Grid.Row="1" Grid.Column="0" Spacing="2">
+							<TextBlock x:Name="RowHeightLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="RowHeightSlider" AutomationProperties.Name="Row height" Minimum="18" Maximum="50" SmallChange="1" StepFrequency="1" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+						<StackPanel Grid.Row="1" Grid.Column="1" Spacing="2">
+							<TextBlock x:Name="TreeRowLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="TreeRowSlider" AutomationProperties.Name="Tree row" Minimum="18" Maximum="45" SmallChange="1" StepFrequency="1" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+						<StackPanel Grid.Row="2" Grid.Column="0" Spacing="2">
+							<TextBlock x:Name="CellPadXLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="CellPadXSlider" AutomationProperties.Name="Cell pad X" Minimum="2" Maximum="12" SmallChange="1" StepFrequency="1" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+						<StackPanel Grid.Row="2" Grid.Column="1" Spacing="2">
+							<TextBlock x:Name="TrackingLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="TrackingSlider" AutomationProperties.Name="Tracking" Minimum="-0.02" Maximum="0.05" SmallChange="0.005" StepFrequency="0.005" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
 					</Grid>
 				</StackPanel>
 			</Border>

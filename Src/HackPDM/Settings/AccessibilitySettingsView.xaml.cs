@@ -14,100 +14,133 @@ namespace HackPDM.Settings;
 /// <summary>Settings → Accessibility: typeface, size presets, fine-tune sliders, high-contrast, and row spacing.</summary>
 public sealed partial class AccessibilitySettingsView : Page
 {
-	private bool _syncing;
+	private bool _syncing = true;
+	private bool _initialLoadDone;
+	private bool _initialSyncCompleted;
 
 	public AccessibilitySettingsView()
 	{
-		InitializeComponent();
-		FontFamilyCombo.ItemsSource = AccessibilitySettings.FontChoices.Select( static f => f.DisplayName ).ToArray();
-		SyncFromSettings();
+		this.InitializeComponent();
+		this.FontFamilyCombo.ItemsSource = AccessibilitySettings.FontChoices.Select( static f => f.DisplayName ).ToArray();
+		this.Loaded += this.OnLoaded;
 	}
 
-	private void SyncFromSettings()
+	private void OnLoaded( object sender, RoutedEventArgs e )
 	{
-		_syncing = true;
-		AccessibilitySettings s = AccessibilityService.Settings;
-		FontFamilyCombo.SelectedIndex = Array.FindIndex( AccessibilitySettings.FontChoices, f => f.Value == s.FontFamily );
-		TextSizeChoices.SelectedIndex = s.HasCustomOverrides ? -1 : (int)s.TextSize;
-		HighContrastToggle.IsOn = s.HighContrastText;
-		RowSpacingToggle.IsOn = s.ComfortableRowSpacing;
+		if( this._initialLoadDone ) {
+			return;
+		}
+		this._initialLoadDone = true;
+		this.SyncFromSettings( keepSyncingUntilSettled: true );
+	}
 
-		ListFontSlider.Value = s.EffectiveListFontSize;
-		ChromeSlider.Value = s.EffectiveChromeFontSize;
-		RowHeightSlider.Value = s.EffectiveRowHeight;
-		TreeRowSlider.Value = s.EffectiveTreeRowHeight;
-		CellPadXSlider.Value = s.EffectiveCellPadX;
-		TrackingSlider.Value = s.EffectiveTracking;
-		UpdateHeaders( s );
-		_syncing = false;
+	private void SyncFromSettings( bool keepSyncingUntilSettled = false )
+	{
+		this._syncing = true;
+		AccessibilitySettings s = AccessibilityService.Settings;
+		this.FontFamilyCombo.SelectedIndex = Array.FindIndex( AccessibilitySettings.FontChoices, f => f.Value == s.FontFamily );
+		this.TextSizeChoices.SelectedIndex = s.HasCustomOverrides ? -1 : (int)s.TextSize;
+		this.HighContrastToggle.IsOn = s.HighContrastText;
+		this.RowSpacingToggle.IsOn = s.ComfortableRowSpacing;
+
+		this.ListFontSlider.Value = s.EffectiveListFontSize;
+		this.ChromeSlider.Value = s.EffectiveChromeFontSize;
+		this.RowHeightSlider.Value = s.EffectiveRowHeight;
+		this.TreeRowSlider.Value = s.EffectiveTreeRowHeight;
+		this.CellPadXSlider.Value = s.EffectiveCellPadX;
+		this.TrackingSlider.Value = s.EffectiveTracking;
+		this.UpdateHeaders( s );
+
+		if( keepSyncingUntilSettled ) {
+			if( this.DispatcherQueue is { } queue && queue.TryEnqueue( () =>
+			{
+				this._syncing = false;
+				this._initialSyncCompleted = true;
+			} ) ) {
+				return;
+			}
+			this._syncing = false;
+			this._initialSyncCompleted = true;
+			return;
+		}
+		this._syncing = false;
 	}
 
 	private void UpdateHeaders( AccessibilitySettings s )
 	{
-		ListFontSlider.Header = FormatPx( "List font", s.EffectiveListFontSize );
-		ChromeSlider.Header = FormatPx( "Chrome", s.EffectiveChromeFontSize );
-		RowHeightSlider.Header = FormatPx( "Row height", s.EffectiveRowHeight );
-		TreeRowSlider.Header = FormatPx( "Tree row", s.EffectiveTreeRowHeight );
-		CellPadXSlider.Header = FormatPx( "Cell pad X", s.EffectiveCellPadX );
+		this.ListFontLabel.Text = FormatPx( "List font", s.EffectiveListFontSize );
+		this.ChromeLabel.Text = FormatPx( "Chrome", s.EffectiveChromeFontSize );
+		this.RowHeightLabel.Text = FormatPx( "Row height", s.EffectiveRowHeight );
+		this.TreeRowLabel.Text = FormatPx( "Tree row", s.EffectiveTreeRowHeight );
+		this.CellPadXLabel.Text = FormatPx( "Cell pad X", s.EffectiveCellPadX );
 		double tr = Math.Round( s.EffectiveTracking, 3 );
-		TrackingSlider.Header = tr == 0 ? "Tracking · 0em" : string.Create( CultureInfo.InvariantCulture, $"Tracking · {( tr > 0 ? "+" : "" )}{tr:0.###}em" );
+		this.TrackingLabel.Text = tr == 0 ? "Tracking · 0em" : string.Create( CultureInfo.InvariantCulture, $"Tracking · {( tr > 0 ? "+" : "" )}{tr:0.###}em" );
 	}
 
 	private static string FormatPx( string label, double v )
-		=> string.Create( CultureInfo.InvariantCulture, $"{label} · {Math.Round( v, 1 ):0.#}px" );
+	{
+		return string.Create( CultureInfo.InvariantCulture, $"{label} · {Math.Round( v, 1 ):0.#}px" );
+	}
 
 	private void FontFamilyCombo_SelectionChanged( object sender, SelectionChangedEventArgs e )
 	{
-		int idx = FontFamilyCombo.SelectedIndex;
-		if( _syncing || idx < 0 || idx >= AccessibilitySettings.FontChoices.Length )
+		int idx = this.FontFamilyCombo.SelectedIndex;
+		if( this._syncing || !this._initialSyncCompleted || idx < 0 || idx >= AccessibilitySettings.FontChoices.Length ) {
 			return;
+		}
 		AccessibilityService.SetFontFamily( AccessibilitySettings.FontChoices[ idx ].Value );
 	}
 
 	private void TextSizeChoices_SelectionChanged( object sender, SelectionChangedEventArgs e )
 	{
-		if( _syncing || TextSizeChoices.SelectedItem is not RadioButton { Tag: string tag }
-			|| !Enum.TryParse( tag, out TextSize size ) )
+		if( this._syncing || !this._initialSyncCompleted
+			|| this.TextSizeChoices.SelectedItem is not RadioButton { Tag: string tag }
+			|| !Enum.TryParse( tag, out TextSize size ) ) {
 			return;
+		}
 		AccessibilityService.SetTextSize( size );
-		SyncFromSettings();
+		this.SyncFromSettings();
 	}
 
 	private void Slider_ValueChanged( object sender, RangeBaseValueChangedEventArgs e )
 	{
-		if( _syncing )
+		if( this._syncing || !this._initialSyncCompleted ) {
 			return;
+		}
 		double val = e.NewValue;
 		AccessibilityService.UpdateTuning( s =>
 		{
-			if( ReferenceEquals( sender, ListFontSlider ) )
+			if( ReferenceEquals( sender, this.ListFontSlider ) ) {
 				s.ListFontSize = Math.Round( val * 2 ) / 2;
-			else if( ReferenceEquals( sender, ChromeSlider ) )
+			} else if( ReferenceEquals( sender, this.ChromeSlider ) ) {
 				s.ChromeFontSize = Math.Round( val * 2 ) / 2;
-			else if( ReferenceEquals( sender, RowHeightSlider ) )
+			} else if( ReferenceEquals( sender, this.RowHeightSlider ) ) {
 				s.RowHeightOverride = Math.Round( val );
-			else if( ReferenceEquals( sender, TreeRowSlider ) )
+			} else if( ReferenceEquals( sender, this.TreeRowSlider ) ) {
 				s.TreeRowHeight = Math.Round( val );
-			else if( ReferenceEquals( sender, CellPadXSlider ) )
+			} else if( ReferenceEquals( sender, this.CellPadXSlider ) ) {
 				s.CellPadX = Math.Round( val );
-			else if( ReferenceEquals( sender, TrackingSlider ) )
+			} else if( ReferenceEquals( sender, this.TrackingSlider ) ) {
 				s.Tracking = Math.Round( val, 3 );
+			}
 		} );
-		_syncing = true;
-		TextSizeChoices.SelectedIndex = -1;
-		UpdateHeaders( AccessibilityService.Settings );
-		_syncing = false;
+		this._syncing = true;
+		this.TextSizeChoices.SelectedIndex = -1;
+		this.UpdateHeaders( AccessibilityService.Settings );
+		this._syncing = false;
 	}
 
 	private void HighContrastToggle_Toggled( object sender, RoutedEventArgs e )
 	{
-		if( !_syncing )
-			AccessibilityService.SetHighContrastText( HighContrastToggle.IsOn );
+		if( !this._syncing && this._initialSyncCompleted ) {
+			AccessibilityService.SetHighContrastText( this.HighContrastToggle.IsOn );
+		}
 	}
 
 	private void RowSpacingToggle_Toggled( object sender, RoutedEventArgs e )
 	{
-		if( !_syncing )
-			AccessibilityService.SetComfortableRowSpacing( RowSpacingToggle.IsOn );
+		if( !this._syncing && this._initialSyncCompleted ) {
+			AccessibilityService.SetComfortableRowSpacing( this.RowSpacingToggle.IsOn );
+		}
 	}
 }

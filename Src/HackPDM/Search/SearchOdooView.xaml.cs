@@ -12,6 +12,7 @@ using HackPDM.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 using Windows.System;
 
@@ -242,8 +243,27 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			MiniLocateBtn.IsEnabled = false;
 		} );
 
-		if( count > 0 && IsLoaded )
-			MiniResultsCombo.IsDropDownOpen = true;
+		if( count > 0 && this.IsLoaded ) {
+			void TryOpenDropDown()
+			{
+				if( !this._isMinimal || !this.IsLoaded
+					|| this.MiniResultsCombo is not { IsLoaded: true, XamlRoot: not null } combo
+					|| this.ViewModel.SearchResultsList.Count == 0 ) {
+					return;
+				}
+				try {
+					combo.IsDropDownOpen = true;
+				} catch( Exception ex ) {
+					HackLogger.Debug( "Search", $"Opening minimal results dropdown failed: {ex.Message}", ex );
+				}
+			}
+
+			if( this.DispatcherQueue is { } queue ) {
+				queue.TryEnqueue( Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, TryOpenDropDown );
+			} else {
+				TryOpenDropDown();
+			}
+		}
 	}
 
 	// ------------------------------------------------------------------ responsive layout
@@ -366,10 +386,17 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private void SearchOdooView_KeyDown( object sender, KeyRoutedEventArgs e )
 	{
-		if( e.Key != VirtualKey.Escape || ViewModel.IsOperationLocked )
+		if( e.Key != VirtualKey.Escape || this.ViewModel.IsOperationLocked ) {
 			return;
+		}
+		if( this.MiniResultsCombo?.IsDropDownOpen == true
+			|| this.PropertyCombo?.IsDropDownOpen == true
+			|| this.ComparerCombo?.IsDropDownOpen == true
+			|| ( this.XamlRoot is { } root && VisualTreeHelper.GetOpenPopupsForXamlRoot( root ).Count > 0 ) ) {
+			return;
+		}
 		e.Handled = true;
-		OdooCancel_Click( sender, e );
+		this.OdooCancel_Click( sender, e );
 	}
 
 	private async void FileNameTextbox_KeyDown( object sender, KeyRoutedEventArgs e )

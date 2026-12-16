@@ -7,10 +7,6 @@
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	Title="Preview"
 	mc:Ignorable="d">
-	<Window.SystemBackdrop>
-		<MicaBackdrop />
-	</Window.SystemBackdrop>
-
 	<Grid Background="{ThemeResource BackgroundBrush}" RowDefinitions="Auto,*">
 		<Grid
 			x:Name="PipTitleBar"

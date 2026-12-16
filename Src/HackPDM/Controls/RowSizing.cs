@@ -423,17 +423,34 @@ public static class RowSizing
 			switch( node )
 			{
 				case TableViewColumnHeader header when includeHeaders:
-					if( !ReferenceEquals( header.FontFamily, font ) )
+					if( !ReferenceEquals( header.FontFamily, font ) ) {
 						header.FontFamily = font;
-					if( Math.Abs( header.FontSize - headerFont ) > 0.05 )
+					}
+					if( Math.Abs( header.FontSize - headerFont ) > 0.05 ) {
 						header.FontSize = headerFont;
+					}
 #if WINDOWS
-					if( header.CharacterSpacing != spacing )
+					if( header.CharacterSpacing != spacing ) {
 						header.CharacterSpacing = spacing;
+					}
 #endif
-					if( header.Padding != cellPad )
+					if( header.Padding != cellPad ) {
 						header.Padding = cellPad;
+					}
 					return true;
+#if WINDOWS
+				case TableViewGroupHeaderRow groupHeader:
+					if( !ReferenceEquals( groupHeader.FontFamily, font ) ) {
+						groupHeader.FontFamily = font;
+					}
+					if( Math.Abs( groupHeader.FontSize - headerFont ) > 0.05 ) {
+						groupHeader.FontSize = headerFont;
+					}
+					if( groupHeader.CharacterSpacing != spacing ) {
+						groupHeader.CharacterSpacing = spacing;
+					}
+					return false;
+#endif
 				case TableViewRow row:
 					if( !ReferenceEquals( row.FontFamily, font ) )
 						row.FontFamily = font;

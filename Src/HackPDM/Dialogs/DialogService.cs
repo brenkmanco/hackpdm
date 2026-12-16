@@ -14,8 +14,9 @@ using HackPDM.Windowing;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+#if WINDOWS
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Media;
+#endif
 
 namespace HackPDM.Dialogs;
 
@@ -227,8 +228,9 @@ public sealed class DialogService : IDialogService
 			if( HackApp.HomePage is not { } home )
 				return;
 			CloseOpenPopups( page.XamlRoot );
+			ResetDetachedPopups( page );
 			page.SetHostMode( isDocked: true );
-			UnbindWindow( win, page, clearContent: true, closeWindow: true );
+			this.UnbindWindow( win, page, clearContent: true, closeWindow: true );
 			home.ShowDrawer( spec.Kind, page );
 			HackApp.Window?.Activate();
 		}
@@ -414,29 +416,25 @@ public sealed class DialogService : IDialogService
 		}
 
 		private static void CloseOpenPopups( XamlRoot? root )
-		{
-			if( root is null )
-				return;
-			try
-			{
-				foreach( Popup popup in VisualTreeHelper.GetOpenPopupsForXamlRoot( root ) )
-					popup.IsOpen = false;
-			}
-			catch { }
-		}
+			=> UiLockCoordinator.CloseOpenPopups( root );
 
 		private static void ConfigureDetachedPopups( Page page )
+			=> SetClosedPopupConstraint( page, constrainToRootBounds: false );
+
+		private static void ResetDetachedPopups( Page page )
+			=> SetClosedPopupConstraint( page, constrainToRootBounds: true );
+
+		private static void SetClosedPopupConstraint( Page page, bool constrainToRootBounds )
 		{
 #if WINDOWS
 			if( page.Content is not Panel root )
 				return;
-			foreach( UIElement child in root.Children )
-			{
+			foreach( UIElement child in root.Children ) {
 				if( child is Popup { IsOpen: false } popup )
-					popup.ShouldConstrainToRootBounds = false;
+					popup.ShouldConstrainToRootBounds = constrainToRootBounds;
 			}
 #else
-			_ = page;
+			_ = ( page, constrainToRootBounds );
 #endif
 		}
 	}

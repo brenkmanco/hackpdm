@@ -14,13 +14,14 @@ namespace HackPDM.Windowing;
 public sealed partial class PipWindow : Window, IUiLockableWindow
 {
 	private bool _isUiLocked;
+	private WindowPreset? _startupPreset;
 
 	public event EventHandler? ReturnRequested;
 
 	public PipWindow()
 	{
-		InitializeComponent();
-		ConfigureWindow();
+		this.InitializeComponent();
+		this.ConfigureWindow();
 	}
 
 	private void ConfigureWindow()
@@ -28,45 +29,51 @@ public sealed partial class PipWindow : Window, IUiLockableWindow
 		X11WindowInterop.KeepRenderChildInSync( this );
 		bool compactOverlay = false;
 #if WINDOWS
-		if( this.SetWindowType( AppWindowPresenterKind.CompactOverlay ) )
-		{
+		if( this.SetWindowType( AppWindowPresenterKind.CompactOverlay ) ) {
 			compactOverlay = true;
-			ExtendsContentIntoTitleBar = true;
-			PipTitleBar.Visibility = Visibility.Visible;
-			SetTitleBar( PipTitleBar );
+			this.ExtendsContentIntoTitleBar = true;
+			this.PipTitleBar.Visibility = Visibility.Visible;
+			this.SetTitleBar( this.PipTitleBar );
 		}
 #endif
-		try
-		{
+		try {
 			WindowStateTracker.TrackWindow( this, WindowHelper.Presets.PipWindow );
 			WindowPreset preset = WindowHelper.Preset( WindowHelper.Presets.PipWindow );
-			WindowHelper.ApplyPreset( this, preset with
+			WindowPreset effective = preset with
 			{
-				Title = string.IsNullOrWhiteSpace( Title ) ? preset.Title : Title,
+				Title = string.IsNullOrWhiteSpace( this.Title ) ? preset.Title : this.Title,
 				Kind = compactOverlay ? AppWindowPresenterKind.CompactOverlay : AppWindowPresenterKind.Overlapped,
 				IsMaximized = false,
-			} );
-		}
-		catch { }
+			};
+			this._startupPreset = effective;
+			WindowHelper.ApplyPreset( this, effective );
+		} catch { }
 
-		if( !compactOverlay )
-		{
-			try
-			{
-				if( AppWindow?.Presenter?.Kind != AppWindowPresenterKind.Overlapped )
+		if( !compactOverlay ) {
+			try {
+				if( this.AppWindow?.Presenter?.Kind != AppWindowPresenterKind.Overlapped )
 					this.SetWindowType( AppWindowPresenterKind.Overlapped );
-				if( AppWindow?.Presenter is OverlappedPresenter presenter )
-				{
+				if( this.AppWindow?.Presenter is OverlappedPresenter presenter ) {
 					presenter.IsAlwaysOnTop = true;
 					presenter.IsMaximizable = false;
 					presenter.IsMinimizable = false;
 				}
-			}
-			catch { }
+			} catch { }
 		}
 		WindowHelper.ApplyAppIcon( this );
 		AppComposition.Theme.Attach( this );
 		UiLockCoordinator.TrackWindow( this, WindowHelper.Presets.PipWindow );
+		Automation.AutomationWindows.Track( this );
+		this.Activated += this.OnFirstActivated;
+	}
+
+	private void OnFirstActivated( object sender, WindowActivatedEventArgs args )
+	{
+		this.Activated -= this.OnFirstActivated;
+		if( this._startupPreset is { } preset ) {
+			this._startupPreset = null;
+			WindowHelper.FinishActivation( this, preset );
+		}
 	}
 
 	public void SetUiLocked( bool isLocked, string? activeOperation )

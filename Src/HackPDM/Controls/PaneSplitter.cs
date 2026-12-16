@@ -60,13 +60,32 @@ public sealed partial class PaneSplitter : UserControl
 
 		ApplyOrientation();
 
-		PointerEntered += ( _, _ ) => SetHovered( true );
-		PointerExited += ( _, _ ) => SetHovered( false );
-		PointerPressed += OnPointerPressed;
-		PointerMoved += OnPointerMoved;
-		PointerReleased += OnPointerReleased;
-		PointerCaptureLost += OnPointerReleased;
-		IsEnabledChanged += OnIsEnabledChanged;
+		this.PointerEntered += ( _, _ ) => this.SetHovered( true );
+		this.PointerExited += ( _, _ ) => this.SetHovered( false );
+		this.PointerPressed += this.OnPointerPressed;
+		this.PointerMoved += this.OnPointerMoved;
+		this.PointerReleased += this.OnPointerReleased;
+		this.PointerCaptureLost += this.OnPointerReleased;
+		this.PointerCanceled += this.OnPointerReleased;
+		this.IsEnabledChanged += this.OnIsEnabledChanged;
+		this.Loaded += this.OnLoaded;
+		this.Unloaded += this.OnUnloaded;
+	}
+
+	private void OnLoaded( object sender, RoutedEventArgs e )
+	{
+		if( this.ProtectedCursor is null ) {
+			this.ApplyCursor();
+		}
+	}
+
+	private void OnUnloaded( object sender, RoutedEventArgs e )
+	{
+		if( this._dragging ) {
+			this._dragging = false;
+			this.ReleasePointerCaptures();
+		}
+		this.DisposeCursor();
 	}
 
 	private void OnIsEnabledChanged( object sender, DependencyPropertyChangedEventArgs e )
@@ -90,18 +109,33 @@ public sealed partial class PaneSplitter : UserControl
 
 	private void ApplyOrientation()
 	{
-		bool isVertical = Orientation == Orientation.Vertical;
-		Width = isVertical ? HitThickness : double.NaN;
-		Height = isVertical ? double.NaN : HitThickness;
-		_gripBar.Width = isVertical ? GripThickness : 32;
-		_gripBar.Height = isVertical ? 32 : GripThickness;
-		try
-		{
-			ProtectedCursor = InputSystemCursor.Create(
+		bool isVertical = this.Orientation == Orientation.Vertical;
+		this.Width = isVertical ? HitThickness : double.NaN;
+		this.Height = isVertical ? double.NaN : HitThickness;
+		this._gripBar.Width = isVertical ? GripThickness : 32;
+		this._gripBar.Height = isVertical ? 32 : GripThickness;
+		this.ApplyCursor();
+		this.UpdateVisualState();
+	}
+
+	private void ApplyCursor()
+	{
+		bool isVertical = this.Orientation == Orientation.Vertical;
+		try {
+			InputCursor? previous = this.ProtectedCursor;
+			this.ProtectedCursor = InputSystemCursor.Create(
 				isVertical ? InputSystemCursorShape.SizeWestEast : InputSystemCursorShape.SizeNorthSouth );
-		}
-		catch { }
-		UpdateVisualState();
+			previous?.Dispose();
+		} catch { }
+	}
+
+	private void DisposeCursor()
+	{
+		try {
+			InputCursor? previous = this.ProtectedCursor;
+			this.ProtectedCursor = null;
+			previous?.Dispose();
+		} catch { }
 	}
 
 	private void UpdateVisualState()

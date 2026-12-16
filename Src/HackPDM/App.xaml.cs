@@ -37,17 +37,15 @@ public sealed partial class HackApp : Application
 		Uno.UI.FeatureConfiguration.Font.DefaultTextFontFamily = AccessibilityService.FontUriFor( UiFontFamily.Inter );
 		CompositionProgressRingVisualSourceProvider.Install();
 #endif
-		InitializeComponent();
+		this.RegisterCrashHandlers();
+		this.InitializeComponent();
 #if !WINDOWS
 		SupplementalBindableMetadataProvider.Install();
 #endif
-		RegisterCrashHandlers();
-		ThemeService.SystemIsDark = RequestedTheme == ApplicationTheme.Dark;
-		var (palette, form) = ThemeService.StartupTheme( new ThemeSettings() );
-		RequestedTheme = ResolveAppTheme( palette );
-		ThemeService.ApplyStartupResources(
-			Resources, palette, form, overrides: null, highContrastText: false, deferCompactRemoval: true );
-		AccessibilityService.ApplyStartupResources( Resources, new AccessibilitySettings() );
+		ThemeService.SystemIsDark = this.RequestedTheme == ApplicationTheme.Dark;
+		ThemeSettings startupTheme = ThemeService.ReadSavedSettings();
+		(PaletteName palette, _) = ThemeService.StartupTheme( startupTheme );
+		this.RequestedTheme = ResolveAppTheme( palette );
 	}
 
 	private static ApplicationTheme ResolveAppTheme( PaletteName palette )
@@ -190,35 +188,35 @@ public sealed partial class HackApp : Application
 
 	private async void MainWindow_Closing( AppWindow sender, AppWindowClosingEventArgs args )
 	{
-		if( _closeSaveCompleted )
+		if( this._closeSaveCompleted )
 			return;
 
 		args.Cancel = true;
-		if( _closeSaveInProgress )
+		if( this._closeSaveInProgress )
 			return;
 
-		_closeSaveInProgress = true;
-		if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow ) && workflow is not null )
-		{
-			if( !await ConfirmCloseIfBusyAsync( workflow ) )
-			{
-				_closeSaveInProgress = false;
-				return;
+		this._closeSaveInProgress = true;
+		try {
+			if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow ) && workflow is not null ) {
+				if( !await ConfirmCloseIfBusyAsync( workflow ) ) {
+					this._closeSaveInProgress = false;
+					return;
+				}
+				await RunSafeAsync( "flush active workflow state on close", () => PrepareWorkflowShutdownAsync( workflow ) );
 			}
-			await RunSafeAsync( "flush active workflow state on close", () => PrepareWorkflowShutdownAsync( workflow ) );
-		}
 
-		CaptureAllStateSafe( logErrors: true );
-		try
-		{
-			await FlushAndStopServicesAsync( "on close", disposeLocalFiles: false );
+			CaptureAllStateSafe( logErrors: true );
+			try {
+				await FlushAndStopServicesAsync( "on close", disposeLocalFiles: false );
+			} finally {
+				this._closeSaveCompleted = true;
+				this._closeSaveInProgress = false;
+			}
+			Window?.Close();
+		} catch( Exception ex ) {
+			this._closeSaveInProgress = false;
+			HackLogger.Error( "App", $"Error while closing main window: {ex.Message}", ex );
 		}
-		finally
-		{
-			_closeSaveCompleted = true;
-			_closeSaveInProgress = false;
-		}
-		Window?.Close();
 	}
 
 	private static async Task<bool> ConfirmCloseIfBusyAsync( IPdmWorkflowService workflow )
@@ -235,34 +233,40 @@ public sealed partial class HackApp : Application
 
 	private void Window_Closed( object sender, WindowEventArgs args )
 	{
+		RunQuiet( CloseSecondaryWindows );
 		RunQuiet( AppComposition.DisposeLocalFilesIfCreated );
-		if( _closeSaveCompleted )
-		{
+		if( this._closeSaveCompleted ) {
 			RunQuiet( Automation.AutomationHost.Stop );
 			Environment.Exit( 0 );
 			return;
 		}
-		if( _closeSaveInProgress )
+		if( this._closeSaveInProgress )
 			return;
-		_closeSaveInProgress = true;
-		_closeSaveCompleted = true;
+		this._closeSaveInProgress = true;
+		this._closeSaveCompleted = true;
 
 		CaptureAllStateSafe( logErrors: false );
 		Task flushTask = RunQuiet( () => UIStorage.BeginFlushFromUiThread(), Task.CompletedTask );
 		Task stopAutomationTask = RunQuiet( () => Automation.AutomationHost.StopAsync(), Task.CompletedTask );
 		new Thread( () =>
 		{
-			try
-			{
+			try {
 				RunShutdownFlushAsync( flushTask, stopAutomationTask ).GetAwaiter().GetResult();
-			}
-			catch { }
+			} catch { }
 			Environment.Exit( 0 );
 		} )
 		{
 			IsBackground = false,
 			Name = "UIStorageShutdownSave",
 		}.Start();
+	}
+
+	private static void CloseSecondaryWindows()
+	{
+		foreach( (int _, Window win) in Automation.AutomationWindows.All ) {
+			if( !ReferenceEquals( win, Window ) )
+				RunQuiet( win.Close );
+		}
 	}
 
 	private static async Task RunShutdownFlushAsync( Task flushTask, Task stopAutomationTask )

@@ -16,7 +16,7 @@ namespace HackPDM.Windowing;
 /// <summary>X11 interop on Linux where window managers ignore post-map frame resizes or Uno's render child lags.</summary>
 internal static partial class X11WindowInterop
 {
-#if !HAS_UNO
+#if WINDOWS || !HAS_UNO
 	public static bool TryResize( Window window, int width, int height ) => false;
 	public static Windows.Graphics.SizeInt32 ClientSize( Window window, Windows.Graphics.SizeInt32 fallback ) => fallback;
 	public static bool SyncRenderChild( Window window ) => false;

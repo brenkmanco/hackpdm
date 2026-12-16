@@ -191,6 +191,8 @@ public sealed partial class TreeBranchGuides : Canvas
 		nameof( IndentWidth ), typeof( double ), typeof( TreeBranchGuides ),
 		new PropertyMetadata( 18.0, static ( d, _ ) => ( (TreeBranchGuides)d ).QueueRedraw() ) );
 
+	private const int MaxOriginRetries = 3;
+
 	private TreeData? _subscribed;
 	private bool _isSubscribed;
 	private TreeView? _registeredTree;
@@ -201,6 +203,7 @@ public sealed partial class TreeBranchGuides : Canvas
 	private CachedDrawKey? _lastDrawKey;
 	private double _lastMeasuredHeight = double.NaN;
 	private bool _redrawQueued;
+	private int _originRetryCount;
 
 	public TreeData? NodeData
 	{
@@ -237,6 +240,7 @@ public sealed partial class TreeBranchGuides : Canvas
 			this._cachedItem = null;
 			this._lastDrawKey = null;
 			this._lastMeasuredHeight = double.NaN;
+			this._originRetryCount = 0;
 			this.SetSubscribed( false );
 			this.UnregisterFromTreeState();
 		};
@@ -309,6 +313,7 @@ public sealed partial class TreeBranchGuides : Canvas
 	{
 		TreeBranchGuides guide = (TreeBranchGuides)d;
 		guide._lastDrawKey = null;
+		guide._originRetryCount = 0;
 		guide.SetSubscribed( false );
 		guide._subscribed = e.NewValue as TreeData;
 		if( guide.IsLoaded )
@@ -404,10 +409,20 @@ public sealed partial class TreeBranchGuides : Canvas
 		}
 		this._lastMeasuredHeight = rowHeight;
 		TreeRenderState state = TreeStates.GetOrCreateValue( tree );
-		if( !state.ShowLines || !this.TryMeasureOrigin( item, out Point originInItem ) ) {
+		if( !state.ShowLines ) {
+			this._originRetryCount = 0;
 			this.ClearGuides();
 			return;
 		}
+		if( !this.TryMeasureOrigin( item, out Point originInItem ) ) {
+			this.ClearGuides();
+			if( this.IsLoaded && rowHeight > 0 && this._originRetryCount < MaxOriginRetries ) {
+				this._originRetryCount++;
+				this.QueueRedraw();
+			}
+			return;
+		}
+		this._originRetryCount = 0;
 
 		double contentStartX = originInItem.X;
 		double topOffsetY = -originInItem.Y;

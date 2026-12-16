@@ -790,7 +790,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 				byte[]? bytes = node.VersionId > 0 ? await _details.GetPreviewImageAsync( node.VersionId, token ) : null;
 				if( !IsCurrentPreview( token, previewGen, node.Id ) )
 					return;
-				ImageSource? image = await _previews.FromBytesAsync( bytes );
+				ImageSource? image = await this._previews.FromBytesAsync( bytes, token );
 				if( !IsCurrentPreview( token, previewGen, node.Id ) )
 					return;
 				PreviewImage = image;

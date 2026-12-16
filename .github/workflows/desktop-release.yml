@@ -6,7 +6,21 @@ name: Desktop release (Linux & macOS)
 
 on:
   push:
+    branches: ["**"]
     tags: ["v*"]
+    paths:
+      - "Src/**"
+      - "packaging/linux/**"
+      - "global.json"
+      - "Directory.Build.props"
+      - ".github/workflows/desktop-release.yml"
+  pull_request:
+    paths:
+      - "Src/**"
+      - "packaging/linux/**"
+      - "global.json"
+      - "Directory.Build.props"
+      - ".github/workflows/desktop-release.yml"
   workflow_dispatch:
 
 concurrency:
@@ -17,17 +31,43 @@ permissions:
   contents: read
 
 jobs:
+  desktop-ci:
+    if: "!startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Build cross-platform desktop head (net10.0-desktop)
+        run: dotnet build Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
+
+      - name: Unit tests (Linux)
+        run: >-
+          dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          --logger "console;verbosity=minimal"
+
   build:
+    if: "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'"
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             rid: linux-x64
+            platform: x64
           - os: macos-14
             rid: osx-arm64
-          - os: macos-13
+            platform: ARM64
+          - os: macos-15-intel
             rid: osx-x64
+            platform: x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -61,7 +101,7 @@ jobs:
       - name: Publish (Release, self-contained ${{ matrix.rid }})
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
-          -p:Platform=x64 -r ${{ matrix.rid }} --self-contained true
+          -p:Platform=${{ matrix.platform }} -r ${{ matrix.rid }} --self-contained true
           -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}
           -o publish/HackPDM
 

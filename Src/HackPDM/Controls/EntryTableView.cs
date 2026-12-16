@@ -124,7 +124,7 @@ public sealed partial class EntryTableView : TableView
 	private const int MaxCellRepairRetries = 12;
 	private readonly Queue<TableViewRow> _pendingCellRepairs = new();
 	private readonly HashSet<TableViewRow> _pendingCellRepairSet = [];
-	private readonly HashSet<TableViewRow> _repairLoadedHooked = [];
+	private readonly Dictionary<TableViewRow, RoutedEventHandler> _repairLoadedHandlers = [];
 	private readonly Dictionary<TableViewRow, int> _repairRetryCounts = [];
 	private bool _cellRepairScheduled;
 	private long _visibilityCallbackToken;
@@ -148,15 +148,16 @@ public sealed partial class EntryTableView : TableView
 
 	public EntryTableView()
 	{
-		AddHandler( PointerPressedEvent, new PointerEventHandler( OnRowPointerPressed ), handledEventsToo: true );
-		AddHandler( PointerReleasedEvent, new PointerEventHandler( OnRowPointerReleased ), handledEventsToo: true );
-		AddHandler( PointerMovedEvent, new PointerEventHandler( OnRowPointerMoved ), handledEventsToo: true );
-		AddHandler( PointerExitedEvent, new PointerEventHandler( OnTablePointerExited ), handledEventsToo: true );
-		SelectionChanged += OnTableSelectionChanged;
-		ContainerContentChanging += OnRowContainerContentChanging;
-		Items.VectorChanged += OnItemsVectorChanged;
-		Loaded += OnEntryTableLoaded;
-		Unloaded += OnEntryTableUnloaded;
+		this.ForceRowOrCellSelectionOnContextRequested = false;
+		this.AddHandler( PointerPressedEvent, new PointerEventHandler( this.OnRowPointerPressed ), handledEventsToo: true );
+		this.AddHandler( PointerReleasedEvent, new PointerEventHandler( this.OnRowPointerReleased ), handledEventsToo: true );
+		this.AddHandler( PointerMovedEvent, new PointerEventHandler( this.OnRowPointerMoved ), handledEventsToo: true );
+		this.AddHandler( PointerExitedEvent, new PointerEventHandler( this.OnTablePointerExited ), handledEventsToo: true );
+		this.SelectionChanged += this.OnTableSelectionChanged;
+		this.ContainerContentChanging += this.OnRowContainerContentChanging;
+		this.Items.VectorChanged += this.OnItemsVectorChanged;
+		this.Loaded += this.OnEntryTableLoaded;
+		this.Unloaded += this.OnEntryTableUnloaded;
 		this.ApplyLeanTemplates();
 		this.Columns.CollectionChanged += ( _, _ ) => this.RepairAllRowCellsSoon();
 	}
@@ -213,14 +214,18 @@ public sealed partial class EntryTableView : TableView
 
 	private void ApplyLeanTemplates()
 	{
-		if( Application.Current?.Resources is not { } resources )
-			return;
 #if !WINDOWS
-		if( resources.TryGetValue( "LeanTableViewRowStyle", out object? row ) && row is Style rowStyle )
+		if( Application.Current?.Resources is not { } resources ) {
+			return;
+		}
+		if( resources.TryGetValue( "LeanTableViewRowStyle", out object? row ) && row is Style rowStyle ) {
 			this.ItemContainerStyle = rowStyle;
+		}
+		if( resources.TryGetValue( "LeanTableViewCellStyle", out object? cell ) && cell is Style cellStyle ) {
+			this.CellStyle = cellStyle;
+			ThemeResources.Set( this.Resources, typeof( TableViewCell ), cellStyle );
+		}
 #endif
-		if( resources.TryGetValue( "LeanTableViewCellStyle", out object? cell ) && cell is Style cellStyle )
-			this.Resources[ typeof( TableViewCell ) ] = this.CellStyle = cellStyle;
 	}
 
 	private void SetThemeSubscription( bool subscribe )
@@ -269,7 +274,10 @@ public sealed partial class EntryTableView : TableView
 #endif
 		this._pendingCellRepairs.Clear();
 		this._pendingCellRepairSet.Clear();
-		this._repairLoadedHooked.Clear();
+		foreach( KeyValuePair<TableViewRow, RoutedEventHandler> pair in this._repairLoadedHandlers ) {
+			pair.Key.Loaded -= pair.Value;
+		}
+		this._repairLoadedHandlers.Clear();
 		this._repairRetryCounts.Clear();
 		this._cellRepairScheduled = false;
 	}
@@ -282,10 +290,15 @@ public sealed partial class EntryTableView : TableView
 
 	private void OnItemsVectorChanged( IObservableVector<object> sender, IVectorChangedEventArgs e )
 	{
-		if( !UseAlternatingRowColors || _realizedRows.Count == 0 || e.CollectionChange == CollectionChange.ItemChanged
-			|| ( e.CollectionChange == CollectionChange.ItemInserted && e.Index >= (uint)Math.Max( 0, Items.Count - 1 ) ) )
+		if( e.CollectionChange is CollectionChange.Reset or CollectionChange.ItemRemoved
+			|| this._anchorIndex >= this.Items.Count ) {
+			this._anchorIndex = -1;
+		}
+		if( !this.UseAlternatingRowColors || this._realizedRows.Count == 0 || e.CollectionChange == CollectionChange.ItemChanged
+			|| ( e.CollectionChange == CollectionChange.ItemInserted && e.Index >= (uint)Math.Max( 0, this.Items.Count - 1 ) ) ) {
 			return;
-		ScheduleAlternateRowRefresh();
+		}
+		this.ScheduleAlternateRowRefresh();
 	}
 
 	private void ScheduleAlternateRowRefresh()
@@ -360,8 +373,12 @@ public sealed partial class EntryTableView : TableView
 		if( !props.IsLeftButtonPressed )
 			return;
 
-		// Cancel drag-selection & pointer capture that TableViewCell.OnPointerPressed may have started.
-		base.OnPointerReleased( e );
+		// Release any pointer capture that TableViewCell.OnPointerPressed may have started without
+		// feeding a PointerPressed event arg into base.OnPointerReleased.
+		this.ReleasePointerCaptures();
+		if( e.OriginalSource is UIElement sourceElement ) {
+			sourceElement.ReleasePointerCaptures();
+		}
 
 		bool ctrl = IsKeyDown( e, VirtualKeyModifiers.Control, VirtualKey.Control );
 		bool shift = IsKeyDown( e, VirtualKeyModifiers.Shift, VirtualKey.Shift );
@@ -437,9 +454,9 @@ public sealed partial class EntryTableView : TableView
 
 	private void ResetPointerInteraction( PointerRoutedEventArgs e )
 	{
-		_expectedSelectionAfterRelease = null;
-		SetHoveredRow( null );
-		base.OnPointerReleased( e );
+		this._expectedSelectionAfterRelease = null;
+		this.SetHoveredRow( null );
+		this.ReleasePointerCaptures();
 	}
 
 	protected override void PrepareContainerForItemOverride( DependencyObject element, object item )
@@ -499,6 +516,9 @@ public sealed partial class EntryTableView : TableView
 	{
 		this._realizedRows.Remove( row );
 		this._repairRetryCounts.Remove( row );
+		if( this._repairLoadedHandlers.Remove( row, out RoutedEventHandler? loadedHandler ) ) {
+			row.Loaded -= loadedHandler;
+		}
 		if( ReferenceEquals( this._hoveredRow, row ) ) {
 			this._hoveredRow = null;
 			this._lastHoverSource = null;
@@ -836,15 +856,22 @@ public sealed partial class EntryTableView : TableView
 				host.SizeChangedHandler = onSizeChanged;
 				row.SizeChanged += onSizeChanged;
 			}
-			if( host.LayoutHandler is null )
-			{
+			if( host.LayoutHandler is null ) {
 				EventHandler<object>? onLayout = null;
-				onLayout = ( _, _ ) =>
-				{
-					if( row.TableView is null || row.ActualHeight <= 0 )
-						return;
-					if( TryReapply() || ++host.DeferredRetries >= MaxDeferredAttachRetries )
+				onLayout = ( _, _ ) => {
+					if( this.Visibility != Visibility.Visible || !this._realizedRows.Contains( row ) ) {
 						ClearDeferredHooks( row, host );
+						return;
+					}
+					if( row.TableView is null || row.ActualHeight <= 0 ) {
+						if( ++host.DeferredRetries >= MaxDeferredAttachRetries ) {
+							ClearDeferredHooks( row, host );
+						}
+						return;
+					}
+					if( TryReapply() || ++host.DeferredRetries >= MaxDeferredAttachRetries ) {
+						ClearDeferredHooks( row, host );
+					}
 				};
 				host.LayoutHandler = onLayout;
 				row.LayoutUpdated += onLayout;
@@ -981,30 +1008,52 @@ public sealed partial class EntryTableView : TableView
 
 	private static TableViewRowPresenter? FindRowPresenterAndHideChrome( TableViewRow row )
 	{
+#if WINDOWS
+		if( row.RowPresenter is { } directPresenter ) {
+			MuteWinUiRowChromeAncestors( directPresenter, row );
+			return directPresenter;
+		}
+#endif
 		TableViewRowPresenter? rowPresenter = null;
-		WalkVisualTree( row, current =>
-		{
-			if( current is TableViewRowPresenter presenter )
-			{
+		WalkVisualTree( row, current => {
+			if( current is TableViewRowPresenter presenter ) {
 				rowPresenter ??= presenter;
 				return false;
 			}
 #if WINDOWS
-			if( current is ListViewItemPresenter chrome )
-			{
-				Brush transparent = s_transparentBrush ??= new SolidColorBrush( Color.FromArgb( 0, 0, 0, 0 ) );
-				chrome.PointerOverBackground = chrome.SelectedBackground = chrome.SelectedPointerOverBackground
-					= chrome.PressedBackground = chrome.SelectedPressedBackground = transparent;
-				chrome.SelectionIndicatorVisualEnabled = false;
+			if( current is ListViewItemPresenter chrome ) {
+				MuteWinUiRowChrome( chrome );
 			}
 #else
-			if( current is Border { Name: "SelectionBackground" or "SelectionIndicator" } border )
+			if( current is Border { Name: "SelectionBackground" or "SelectionIndicator" } border ) {
 				border.Visibility = Visibility.Collapsed;
+			}
 #endif
 			return true;
 		} );
 		return rowPresenter;
 	}
+
+#if WINDOWS
+	private static void MuteWinUiRowChromeAncestors( DependencyObject start, TableViewRow stopAt )
+	{
+		for( DependencyObject? current = VisualTreeHelper.GetParent( start );
+			current is not null && !ReferenceEquals( current, stopAt );
+			current = VisualTreeHelper.GetParent( current ) ) {
+			if( current is ListViewItemPresenter chrome ) {
+				MuteWinUiRowChrome( chrome );
+			}
+		}
+	}
+
+	private static void MuteWinUiRowChrome( ListViewItemPresenter chrome )
+	{
+		Brush transparent = s_transparentBrush ??= new SolidColorBrush( Color.FromArgb( 0, 0, 0, 0 ) );
+		chrome.PointerOverBackground = chrome.SelectedBackground = chrome.SelectedPointerOverBackground
+			= chrome.PressedBackground = chrome.SelectedPressedBackground = transparent;
+		chrome.SelectionIndicatorVisualEnabled = false;
+	}
+#endif
 
 	private bool IsRowSelected( TableViewRow row, object? item, HashSet<object>? selectedSet )
 	{
@@ -1081,12 +1130,18 @@ public sealed partial class EntryTableView : TableView
 	{
 		for( DependencyObject? current = source;
 			current is not null && !ReferenceEquals( current, this );
-			current = VisualTreeHelper.GetParent( current ) )
-		{
-			if( current is TableViewRow row )
+			current = VisualTreeHelper.GetParent( current ) ) {
+			if( current is TableViewRow row ) {
 				return row;
-			if( current is TableViewHeaderRow or TableViewColumnHeader or ScrollBar or ButtonBase )
+			}
+#if WINDOWS
+			if( current is TableViewGroupHeaderRow ) {
 				return null;
+			}
+#endif
+			if( current is TableViewHeaderRow or TableViewColumnHeader or ScrollBar or ButtonBase ) {
+				return null;
+			}
 		}
 		return null;
 	}
@@ -1141,7 +1196,15 @@ public sealed partial class EntryTableView : TableView
 	{
 		if( this.Visibility == Visibility.Visible ) {
 			this.RepairAllRowCellsSoon();
+			this.RefreshAllRowHighlights();
 			this.DropHeaderShadows();
+			return;
+		}
+		foreach( TableViewRow row in this._realizedRows ) {
+			if( this._rowHosts.TryGetValue( row, out RowHighlightHost? host ) && host.DeferredHooked ) {
+				host.DeferredGeneration++;
+				ClearDeferredHooks( row, host );
+			}
 		}
 	}
 
@@ -1307,16 +1370,19 @@ public sealed partial class EntryTableView : TableView
 
 	private void HookRowLoadedForRepair( TableViewRow row )
 	{
-		if( !this._repairLoadedHooked.Add( row ) )
+		if( this._repairLoadedHandlers.ContainsKey( row ) ) {
 			return;
-		void OnRowLoaded( object sender, RoutedEventArgs e )
-		{
-			row.Loaded -= OnRowLoaded;
-			this._repairLoadedHooked.Remove( row );
-			if( this._realizedRows.Contains( row ) )
-				this.EnsureRowCellsSoon( row );
 		}
-		row.Loaded += OnRowLoaded;
+		RoutedEventHandler? onRowLoaded = null;
+		onRowLoaded = ( sender, e ) => {
+			row.Loaded -= onRowLoaded;
+			this._repairLoadedHandlers.Remove( row );
+			if( this._realizedRows.Contains( row ) ) {
+				this.EnsureRowCellsSoon( row );
+			}
+		};
+		this._repairLoadedHandlers[ row ] = onRowLoaded;
+		row.Loaded += onRowLoaded;
 	}
 
 	private bool RepairRowCells( TableViewRow row, int visibleColumns, int visibleScrollable )

@@ -106,14 +106,17 @@ public static class WindowStateTracker
 		private bool _hasLastNormalBounds;
 		private Vector4<int> _lastNormalBounds;
 		private bool _lastMaximized;
+		private bool _capturedOnClosing;
 
 		public string PresetKey { get; set; } = presetKey;
 		public bool IsClosed { get; private set; }
 
 		public void Attach()
 		{
-			if( window.AppWindow is { } appWindow )
+			if( window.AppWindow is { } appWindow ) {
 				appWindow.Changed += this.OnAppWindowChanged;
+				appWindow.Closing += this.OnAppWindowClosing;
+			}
 			window.Closed += this.OnWindowClosed;
 		}
 
@@ -146,6 +149,7 @@ public static class WindowStateTracker
 
 		private void OnAppWindowChanged( AppWindow sender, AppWindowChangedEventArgs args )
 		{
+			this._capturedOnClosing = false;
 			if( this.IsClosed
 				|| ( !args.DidPositionChange && !args.DidSizeChange && !args.DidPresenterChange )
 				|| Environment.TickCount64 < this._suppressUntilTick ) {
@@ -278,14 +282,25 @@ public static class WindowStateTracker
 			_saveTimer = null;
 		}
 
+		private void OnAppWindowClosing( AppWindow sender, AppWindowClosingEventArgs args )
+		{
+			if( this.IsClosed )
+				return;
+			this.CaptureNow( save: !ReferenceEquals( window, HackApp.Window ) );
+			this._capturedOnClosing = true;
+		}
+
 		private void OnWindowClosed( object sender, WindowEventArgs args )
 		{
-			this.CaptureNow( save: !string.Equals( this.PresetKey, WindowPresetKeys.MainWindow, StringComparison.Ordinal ) );
+			if( !this._capturedOnClosing )
+				this.CaptureNow( save: !ReferenceEquals( window, HackApp.Window ) );
 			this.IsClosed = true;
 			this.StopSaveTimer();
 			try {
-				if( window.AppWindow is { } appWindow )
+				if( window.AppWindow is { } appWindow ) {
 					appWindow.Changed -= this.OnAppWindowChanged;
+					appWindow.Closing -= this.OnAppWindowClosing;
+				}
 			} catch { }
 			window.Closed -= this.OnWindowClosed;
 		}
