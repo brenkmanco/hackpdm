@@ -209,14 +209,8 @@ public static partial class WindowHelper
 #if WINDOWS
 		ApplyPreferredMinimumSize( window, appWindow, preset.MinWidth, preset.MinHeight );
 #endif
-<<<<<<< HEAD
-		WindowStateTracker.BeginProgrammaticChange( window, ( preset.Width, preset.Height ) );
-		if( IsWindowMaximized( appWindow ) )
-		{
-=======
 		WindowStateTracker.BeginProgrammaticChange( window, (preset.Width, preset.Height) );
 		if( IsWindowMaximized( appWindow ) ) {
->>>>>>> 6685d74 (Harden UI operation locking across shell, secondary windows, and login/settings)
 			if( !forceRestoreIfMaximized )
 				return null;
 			TrySetMaximized( appWindow, maximize: false );
@@ -249,7 +243,7 @@ public static partial class WindowHelper
 		if( window.AppWindow is not { } appWindow )
 			return;
 		if( preset.IsMaximized ) {
-			WindowStateTracker.BeginProgrammaticChange( window, ( preset.Width, preset.Height ) );
+			WindowStateTracker.BeginProgrammaticChange( window, (preset.Width, preset.Height) );
 			TrySetMaximized( appWindow, maximize: true );
 			return;
 		}
