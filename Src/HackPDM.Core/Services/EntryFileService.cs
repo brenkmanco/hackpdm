@@ -137,16 +137,44 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 	}
 
 	public List<FileInfo> FindLocalFiles( string directory, IEnumerable<EntryRow> entries )
-		=> [ .. entries.Select( e => new FileInfo( Path.Combine( directory, e.Name ?? "" ) ) ).Where( static f => f.Exists ) ];
+	{
+		ArgumentNullException.ThrowIfNull( entries );
+		if( string.IsNullOrWhiteSpace( directory )
+			|| PwaPaths.IsReparsePointOrSymlink( directory )
+			|| ( PwaPaths.IsLexicallyInsideVault( directory ) && !PwaPaths.IsInside( directory ) ) )
+			return [];
+
+		List<FileInfo> found = [];
+		foreach( EntryRow entry in entries ) {
+			if( !LocalFileWriter.IsSingleSafeFileName( entry.Name ) )
+				continue;
+			string candidate = Path.Combine( directory, entry.Name );
+			if( !PwaPaths.IsInsideDirectory( candidate, directory, allowRoot: false ) )
+				continue;
+			FileInfo info = new( candidate );
+			if( info.Exists && !PwaPaths.IsReparsePointOrSymlink( info.FullName ) )
+				found.Add( info );
+		}
+		return found;
+	}
 
 	public void DeleteFiles( IEnumerable<FileInfo> files )
 	{
+		ArgumentNullException.ThrowIfNull( files );
 		operationLock?.ThrowIfLockedByOther( "Delete Local Files" );
-		foreach( FileInfo file in files )
-		{
-			TryIo( $"delete '{file.FullName}'", () =>
-			{
-				FileOps.ClearReadOnlyIfPresent( file.FullName );
+		foreach( FileInfo file in files ) {
+			if( file is null )
+				continue;
+			string fullPath = file.FullName;
+			string? parentDir = file.DirectoryName;
+			if( PwaPaths.IsReparsePointOrSymlink( fullPath )
+				|| ( parentDir is { Length: > 0 } && PwaPaths.IsReparsePointOrSymlink( parentDir ) )
+				|| ( PwaPaths.IsLexicallyInsideVault( fullPath ) && !PwaPaths.IsInside( fullPath ) ) ) {
+				HackLogger.Warn( nameof( EntryFileService ), $"Refused deleting symlink or unsafe path '{fullPath}'." );
+				continue;
+			}
+			TryIo( $"delete '{fullPath}'", () => {
+				FileOps.ClearReadOnlyIfPresent( fullPath );
 				file.Delete();
 			} );
 		}

@@ -503,6 +503,7 @@ public static class VersionFileService
 				Result<bool> written = await OdooRpc.WriteAsync(
 					HpEntry.ModelName, ids, ClearCheckoutValues, OdooRpc.BulkTimeout, token ).ConfigureAwait( false );
 				bool ok = written.ValueOr( false );
+				OperationCanceledException? pendingCancel = null;
 				foreach( HpEntry entry in valid )
 				{
 					entry.LastError = written.Error;
@@ -517,9 +518,17 @@ public static class VersionFileService
 					entry.checkout_date = null;
 					entry.checkout_node = null;
 					entry.is_checked_out = false;
-					if( await HandlePostUnCheckoutLocalFileAsync(
-						entry, latestVersionsById, revertLocalChanges, log, token ).ConfigureAwait( false ) )
+					(bool keptModified, OperationCanceledException? cancelError) = await HandlePostUnCheckoutLocalFileAsync(
+						entry, latestVersionsById, revertLocalChanges && pendingCancel is null, log,
+						pendingCancel is null ? token : CancellationToken.None ).ConfigureAwait( false );
+					if( keptModified )
 						keptModifiedCount++;
+					pendingCancel ??= cancelError;
+				}
+				if( pendingCancel is not null ) {
+					processed += chunk.Length;
+					progress?.Invoke( processed, eligible.Count );
+					throw pendingCancel;
 				}
 			}
 
@@ -550,9 +559,10 @@ public static class VersionFileService
 		if( localPath is null
 			|| new FileInfo( localPath ) is not { Exists: true } info
 			|| entry.latest_version_id?.id is not int vid
-			|| !latestVersionsById.TryGetValue( vid, out latestVersion )
-			|| ExpectedChecksum( latestVersion ) is not { } expected )
+			|| !latestVersionsById.TryGetValue( vid, out latestVersion ) )
 			return false;
+		if( ExpectedChecksum( latestVersion ) is not { } expected )
+			return true;
 		if( latestVersion.file_size is > 0 and int remoteSize && info.Length != remoteSize )
 			return true;
 		string? actual = info.Length == 0 ? Checksums.EmptySha1 : Checksums.OfFile( localPath );
@@ -625,7 +635,10 @@ public static class VersionFileService
 	private static bool HasDownloadMetadata( HpVersion version )
 		=> version.name is { Length: > 0 }
 			&& version.file_modify_stamp is not null
-			&& ( version.windows_complete_name is { Length: > 0 } || version.WinPathway is { Length: > 0 } );
+			&& ( version.windows_complete_name is { Length: > 0 } || version.WinPathway is { Length: > 0 } )
+			&& !string.IsNullOrEmpty( version.checksum )
+			&& version.checksum != "False"
+			&& version.file_size is not null;
 
 	private static async Task DownloadLargeItemAsync( HpVersion large, BatchTransferContext ctx )
 	{
@@ -782,30 +795,38 @@ public static class VersionFileService
 		return "could not write the file locally";
 	}
 
-	private static async Task<bool> HandlePostUnCheckoutLocalFileAsync(
+	private static async Task<(bool KeptModified, OperationCanceledException? CancelError)> HandlePostUnCheckoutLocalFileAsync(
 		HpEntry entry, Dictionary<int, HpVersion> latestVersionsById, bool revertLocalChanges,
 		Action<StatusMessage, string>? log, CancellationToken token )
 	{
 		if( ResolveEntryLocalPath( entry ) is not { } localPath || !File.Exists( localPath ) )
-			return false;
-		if( !IsLocalFileModified( entry, latestVersionsById, out _, out HpVersion? latestVer ) )
-		{
+			return ( false, null );
+		if( !IsLocalFileModified( entry, latestVersionsById, out _, out HpVersion? latestVer ) ) {
 			FileOps.SetReadOnly( localPath, true );
-			return false;
+			return ( false, null );
 		}
-		if( revertLocalChanges && latestVer is not null )
-		{
-			latestVer.IsEntryCheckedOutToCurrentUser = false;
-			if( await latestVer.DownloadFileAsync( token ).ConfigureAwait( false ) )
-			{
-				FileOps.SetReadOnly( localPath, true );
-				return false;
+		OperationCanceledException? cancelError = null;
+		if( revertLocalChanges && latestVer is not null ) {
+			if( token.IsCancellationRequested ) {
+				cancelError = new OperationCanceledException( token );
+			} else {
+				latestVer.IsEntryCheckedOutToCurrentUser = false;
+				try {
+					if( await latestVer.DownloadFileAsync( token ).ConfigureAwait( false ) ) {
+						FileOps.SetReadOnly( localPath, true );
+						return ( false, null );
+					}
+				} catch( OperationCanceledException ex ) when( token.IsCancellationRequested ) {
+					cancelError = ex;
+				}
 			}
 		}
 		FileOps.SetReadOnly( localPath, false );
-		log?.Invoke( StatusMessage.WARNING, revertLocalChanges
-			? $"Kept uncommitted local changes to {entry.name} writable after failing to revert."
-			: $"Kept uncommitted local changes to {entry.name} writable after releasing checkout." );
-		return true;
+		log?.Invoke( StatusMessage.WARNING, cancelError is not null
+			? $"Kept uncommitted local changes to {entry.name} writable after cancellation."
+			: revertLocalChanges
+				? $"Kept uncommitted local changes to {entry.name} writable after failing to revert."
+				: $"Kept uncommitted local changes to {entry.name} writable after releasing checkout." );
+		return ( true, cancelError );
 	}
 }

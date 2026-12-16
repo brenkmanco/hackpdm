@@ -67,12 +67,13 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 		public readonly long Token = token;
 		public readonly OperationScope? Scope = scope;
 		public readonly OperationPauseController? Pause = pause;
+		public readonly Lock PauseSyncGate = new();
 		public readonly CancellationTokenSource Cts = new();
 		public Action<OperationPauseState>? PauseHandler;
 		public CancellationTokenRegistration CancelRegistration;
 		public bool HasCompleted;
 		public bool WasCancelled;
-		public bool IsActive => !HasCompleted && !WasCancelled;
+		public bool IsActive => !this.HasCompleted && !this.WasCancelled;
 	}
 
 	public event Action<StatusMessage, string>? Logged;
@@ -102,7 +103,7 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 			long token = ++_nextToken;
 			op = new OperationState( token, _currentScope.Value, pause );
 			if( pause is not null ) {
-				op.PauseHandler = state => status()?.SetPauseState( canPause: true, state, token );
+				op.PauseHandler = _ => this.SyncPauseState( status(), op );
 				pause.StateChanged += op.PauseHandler;
 			}
 			op.CancelRegistration = op.Cts.Token.Register( static s => {
@@ -114,7 +115,7 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 		_currentOp.Value = op;
 		StatusDialogViewModel? vm = status();
 		vm?.SetInProcess( true, op.Token );
-		SyncPauseState( vm, op );
+		this.SyncPauseState( vm, op );
 		this.ShowWindow();
 		return op.Cts;
 	}
@@ -163,16 +164,16 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 			nextActiveOp = FindLatestActiveOpLocked();
 		}
 
-		if( ReferenceEquals( _currentOp.Value, op ) )
-			_currentOp.Value = null;
-		CleanupPause( op );
+		if( ReferenceEquals( this._currentOp.Value, op ) )
+			this._currentOp.Value = null;
+		this.CleanupPause( op );
 		registration.Dispose();
 		op.Cts.Dispose();
 
 		StatusDialogViewModel? vm = status();
 		vm?.CompleteProgress( op.Token, wasCancelled, hasErrors );
 		if( nextActiveOp is not null )
-			SyncPauseState( vm, nextActiveOp );
+			this.SyncPauseState( vm, nextActiveOp );
 	}
 
 	public Task NotifyAsync( string message, string caption = "Status" )
@@ -199,8 +200,8 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 
 	private void CancelCore()
 	{
-		foreach( OperationState op in SnapshotOps( static o => !o.HasCompleted && !o.Cts.IsCancellationRequested ) ) {
-			CleanupPause( op );
+		foreach( OperationState op in this.SnapshotOps( static o => !o.HasCompleted && !o.Cts.IsCancellationRequested ) ) {
+			this.CleanupPause( op );
 			try {
 				op.Cts.Cancel();
 			} catch( ObjectDisposedException ) { }
@@ -236,7 +237,7 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 				return;
 			vm.TryClearInProcess( op.Token );
 			if( nextActiveOp is not null )
-				SyncPauseState( vm, nextActiveOp );
+				this.SyncPauseState( vm, nextActiveOp );
 		} );
 	}
 
@@ -255,17 +256,43 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 		return null;
 	}
 
-	private static void CleanupPause( OperationState op )
+	private void CleanupPause( OperationState op )
 	{
 		if( op.Pause is not { } pause )
 			return;
-		if( op.PauseHandler is { } handler ) {
-			pause.StateChanged -= handler;
+		Action<OperationPauseState>? handler;
+		lock( this._gate ) {
+			handler = op.PauseHandler;
 			op.PauseHandler = null;
 		}
+		if( handler is not null )
+			pause.StateChanged -= handler;
 		pause.ResetForCompletion();
 	}
 
-	private static void SyncPauseState( StatusDialogViewModel? vm, OperationState op )
-		=> vm?.SetPauseState( op.Pause is not null, op.Pause?.State ?? OperationPauseState.None, op.Token );
+	private void SyncPauseState( StatusDialogViewModel? vm, OperationState op )
+	{
+		if( vm is null )
+			return;
+		lock( op.PauseSyncGate ) {
+			bool isActive;
+			bool hasHandler;
+			lock( this._gate ) {
+				isActive = op.IsActive;
+				hasHandler = op.PauseHandler is not null;
+			}
+			if( !isActive )
+				return;
+			if( op.Pause is { } pause ) {
+				if( !hasHandler )
+					return;
+				OperationPauseState currentState = pause.State;
+				if( currentState == OperationPauseState.None )
+					return;
+				vm.SetPauseState( canPause: true, currentState, op.Token );
+			} else {
+				vm.SetPauseState( canPause: false, OperationPauseState.None, op.Token );
+			}
+		}
+	}
 }

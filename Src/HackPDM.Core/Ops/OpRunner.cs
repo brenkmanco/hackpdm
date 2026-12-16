@@ -107,7 +107,7 @@ public static class OpRunner
 			return completed
 				? new OpRunResult<TRes>( true, result )
 				: await CompleteCancelledAsync( cancelError: null ).ConfigureAwait( false );
-		} catch( OperationCanceledException ex ) {
+		} catch( OperationCanceledException ex ) when( cancellation.IsCancellationRequested || externalToken.IsCancellationRequested ) {
 			return await CompleteCancelledAsync( ex ).ConfigureAwait( false );
 		} catch( Exception ex ) {
 			if( hasPlan && !rollbackHandled ) {

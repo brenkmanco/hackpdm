@@ -13,8 +13,10 @@ public enum OperationPauseState
 public sealed class OperationPauseController
 {
 	private readonly Lock _gate = new();
+	private readonly Queue<OperationPauseState> _pendingNotifications = new();
 	private int _pauseFlag;
 	private int _activeWorkUnits;
+	private bool _isNotifying;
 	private OperationPauseState _state = OperationPauseState.Running;
 	private TaskCompletionSource? _resumeTcs;
 
@@ -72,18 +74,17 @@ public sealed class OperationPauseController
 
 	public void RequestPause()
 	{
-		Action<OperationPauseState>? handler;
-		OperationPauseState next;
-		lock( _gate )
-		{
-			if( _pauseFlag != 0 || _state == OperationPauseState.None )
+		bool shouldDrain;
+		lock( this._gate ) {
+			if( this._pauseFlag != 0 || this._state == OperationPauseState.None )
 				return;
-			Volatile.Write( ref _pauseFlag, 1 );
-			_resumeTcs ??= new TaskCompletionSource( TaskCreationOptions.RunContinuationsAsynchronously );
-			_state = next = _activeWorkUnits > 0 ? OperationPauseState.Pausing : OperationPauseState.Paused;
-			handler = StateChanged;
+			Volatile.Write( ref this._pauseFlag, 1 );
+			this._resumeTcs ??= new TaskCompletionSource( TaskCreationOptions.RunContinuationsAsynchronously );
+			OperationPauseState next = this._activeWorkUnits > 0 ? OperationPauseState.Pausing : OperationPauseState.Paused;
+			shouldDrain = this.SetStateAndEnqueueLocked( next );
 		}
-		handler?.Invoke( next );
+		if( shouldDrain )
+			this.DrainNotifications();
 	}
 
 	public void Resume() => ReleasePause( OperationPauseState.Running, requirePaused: true );
@@ -107,23 +108,20 @@ public sealed class OperationPauseController
 
 	private void ReleasePause( OperationPauseState targetState, bool requirePaused )
 	{
-		Action<OperationPauseState>? handler = null;
+		bool shouldDrain = false;
 		TaskCompletionSource? tcs;
-		lock( _gate )
-		{
-			if( requirePaused && ( _pauseFlag == 0 || _state == OperationPauseState.None ) )
+		lock( this._gate ) {
+			if( requirePaused && ( this._pauseFlag == 0 || this._state == OperationPauseState.None ) )
 				return;
-			Volatile.Write( ref _pauseFlag, 0 );
-			if( _state != targetState )
-			{
-				_state = targetState;
-				handler = StateChanged;
-			}
-			tcs = _resumeTcs;
-			_resumeTcs = null;
+			Volatile.Write( ref this._pauseFlag, 0 );
+			if( this._state != targetState )
+				shouldDrain = this.SetStateAndEnqueueLocked( targetState );
+			tcs = this._resumeTcs;
+			this._resumeTcs = null;
 		}
 		tcs?.TrySetResult();
-		handler?.Invoke( targetState );
+		if( shouldDrain )
+			this.DrainNotifications();
 	}
 
 	private async ValueTask WaitSlowAsync( CancellationToken token )
@@ -145,18 +143,55 @@ public sealed class OperationPauseController
 
 	private void DecrementWorkUnits()
 	{
-		Action<OperationPauseState>? handler = null;
-		lock( _gate )
-		{
-			if( _activeWorkUnits > 0 )
-				_activeWorkUnits--;
-			if( _activeWorkUnits == 0 && _pauseFlag != 0 && _state == OperationPauseState.Pausing )
-			{
-				_state = OperationPauseState.Paused;
-				handler = StateChanged;
+		bool shouldDrain = false;
+		lock( this._gate ) {
+			if( this._activeWorkUnits > 0 )
+				this._activeWorkUnits--;
+			if( this._activeWorkUnits == 0 && this._pauseFlag != 0 && this._state == OperationPauseState.Pausing )
+				shouldDrain = this.SetStateAndEnqueueLocked( OperationPauseState.Paused );
+		}
+		if( shouldDrain )
+			this.DrainNotifications();
+	}
+
+	private bool SetStateAndEnqueueLocked( OperationPauseState next )
+	{
+		this._state = next;
+		if( this.StateChanged is null && !this._isNotifying )
+			return false;
+		this._pendingNotifications.Enqueue( next );
+		if( this._isNotifying )
+			return false;
+		this._isNotifying = true;
+		return true;
+	}
+
+	private void DrainNotifications()
+	{
+		bool completed = false;
+		try {
+			while( true ) {
+				OperationPauseState next;
+				Action<OperationPauseState>? handler;
+				lock( this._gate ) {
+					if( this._pendingNotifications.Count == 0 ) {
+						this._isNotifying = false;
+						completed = true;
+						return;
+					}
+					next = this._pendingNotifications.Dequeue();
+					handler = this.StateChanged;
+				}
+				handler?.Invoke( next );
+			}
+		} finally {
+			if( !completed ) {
+				lock( this._gate ) {
+					this._pendingNotifications.Clear();
+					this._isNotifying = false;
+				}
 			}
 		}
-		handler?.Invoke( OperationPauseState.Paused );
 	}
 
 	public struct WorkScope : IDisposable
