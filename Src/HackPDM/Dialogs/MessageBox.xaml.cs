@@ -31,6 +31,8 @@ public sealed partial class MessageBox : Page
 	private TaskCompletionSource<DialogResult>? _result;
 	private Window? _window;
 	private Button? _defaultButton;
+	private OpenDialog? _entry;
+	private bool _closed;
 
 	internal static event Action<OpenDialog, bool, DialogResult?>? DialogChanged;
 	internal static IReadOnlyList<OpenDialog> OpenDialogs
@@ -43,9 +45,9 @@ public sealed partial class MessageBox : Page
 	}
 
 	internal static IReadOnlyList<DialogResult> ResultsFor( MessageBoxButtons buttons ) => LayoutFor( buttons ).Results;
-	internal void RespondForAutomation( DialogResult result ) => Close( result );
+	internal void RespondForAutomation( DialogResult result ) => this.Close( result );
 
-	public MessageBox() => InitializeComponent();
+	public MessageBox() => this.InitializeComponent();
 
 	private static (DialogResult[] Results, int DefaultIndex) LayoutFor( MessageBoxButtons buttons ) => buttons switch
 	{
@@ -62,12 +64,12 @@ public sealed partial class MessageBox : Page
 		string message, MessageBoxButtons buttons, MessageBoxIcon icon,
 		Window window, TaskCompletionSource<DialogResult> result, string caption )
 	{
-		_window = window;
-		_result = result;
-		TrackOpenDialog( caption, message, buttons, result );
-		ApplyBody( message, icon );
-		DialogResult defaultResult = BuildButtons( buttons );
-		WireFocusAndKeyboard( buttons, defaultResult );
+		this._window = window;
+		this._result = result;
+		this.TrackOpenDialog( caption, message, buttons, result );
+		this.ApplyBody( message, icon );
+		DialogResult defaultResult = this.BuildButtons( buttons );
+		this.WireFocusAndKeyboard( buttons, defaultResult );
 	}
 
 	private void TrackOpenDialog(
@@ -75,21 +77,57 @@ public sealed partial class MessageBox : Page
 	{
 		OpenDialog entry = new(
 			Interlocked.Increment( ref _nextDialogId ), caption, message, buttons, DateTimeOffset.Now, this );
-		lock( OpenGate )
+		this._entry = entry;
+		lock( OpenGate ) {
 			Open.Add( entry );
+		}
 		NotifyDialogChanged( entry, true, null );
 		_ = result.Task.ContinueWith( t =>
 		{
-			lock( OpenGate )
-				Open.Remove( entry );
+			RemoveOpenEntry( entry );
 			DialogResult? answer = t.IsCompletedSuccessfully ? t.Result : null;
 			UiDispatcher.RunOrPost( () => NotifyDialogChanged( entry, false, answer ) );
 		}, TaskScheduler.Default );
 	}
 
+	private void MarkClosed()
+	{
+		this._closed = true;
+		RemoveOpenEntry( this._entry );
+	}
+
+	private static void RemoveOpenEntry( OpenDialog? entry )
+	{
+		if( entry is null ) {
+			return;
+		}
+		lock( OpenGate ) {
+			_ = Open.Remove( entry );
+		}
+	}
+
+	private static bool HasOpenDialogs()
+	{
+		lock( OpenGate ) {
+			return Open.Count > 0;
+		}
+	}
+
+	private static Window? GetTopmostOpenDialogWindow()
+	{
+		lock( OpenGate ) {
+			for( int i = Open.Count - 1; i >= 0; i-- ) {
+				if( Open[ i ].Page._window is { } openWindow ) {
+					return openWindow;
+				}
+			}
+		}
+		return null;
+	}
+
 	private void ApplyBody( string message, MessageBoxIcon icon )
 	{
-		MessageText.Text = message;
+		this.MessageText.Text = message;
 		(string glyph, string brushKey)? spec = icon switch
 		{
 			MessageBoxIcon.Error => ( "\uEA39", "ErrorBrush" ),
@@ -98,95 +136,93 @@ public sealed partial class MessageBox : Page
 			MessageBoxIcon.Information => ( "\uE946", "PrimaryBrush" ),
 			_ => null,
 		};
-		if( spec is not var (glyph, brushKey) )
+		if( spec is not (string glyph, string brushKey) ) {
 			return;
-		IconGlyph.Glyph = glyph;
-		if( ThemeResources.TryGetBrush<Brush>( brushKey ) is { } fg )
-			IconGlyph.Foreground = fg;
-		IconGlyph.Visibility = Visibility.Visible;
+		}
+		this.IconGlyph.Glyph = glyph;
+		if( ThemeResources.TryGetBrush<Brush>( brushKey ) is { } fg ) {
+			this.IconGlyph.Foreground = fg;
+		}
+		this.IconGlyph.Visibility = Visibility.Visible;
 	}
 
 	private DialogResult BuildButtons( MessageBoxButtons buttons )
 	{
-		var (results, defaultIndex) = LayoutFor( buttons );
+		(DialogResult[] results, int defaultIndex) = LayoutFor( buttons );
 		ReadOnlySpan<int> cols = results.Length switch { 1 => [ 3 ], 2 => [ 2, 3 ], _ => [ 0, 2, 3 ] };
-		for( int i = 0; i < results.Length; i++ )
-		{
+		for( int i = 0; i < results.Length; i++ ) {
 			DialogResult res = results[ i ];
 			bool isDefault = i == defaultIndex;
 			Button btn = new()
 			{
 				Content = res == DialogResult.TryAgain ? "Try" : res.ToString(),
-				Style = (Style)Resources[ isDefault ? "ChoiceDefaultButtonStyle" : "ChoiceButtonStyle" ],
+				Style = (Style)this.Resources[ isDefault ? "ChoiceDefaultButtonStyle" : "ChoiceButtonStyle" ],
 				HorizontalAlignment = HorizontalAlignment.Stretch,
 				VerticalAlignment = VerticalAlignment.Center,
 				Height = 32,
 			};
-			btn.Click += ( _, _ ) => Close( res );
+			btn.Click += ( _, _ ) => this.Close( res );
 			btn.SetGrid( ButtonRow, cols[ i ] );
-			RootGrid.Children.Add( btn );
-			if( isDefault )
-				_defaultButton = btn;
+			this.RootGrid.Children.Add( btn );
+			if( isDefault ) {
+				this._defaultButton = btn;
+			}
 		}
 		return results[ defaultIndex ];
 	}
 
 	private void WireFocusAndKeyboard( MessageBoxButtons buttons, DialogResult defaultResult )
 	{
+		_ = buttons;
 		void FocusDefault()
 		{
-			_defaultButton?.Focus( FocusState.Programmatic );
+			this._defaultButton?.Focus( FocusState.Programmatic );
 		}
-		if( IsLoaded )
+		if( this.IsLoaded ) {
 			FocusDefault();
-		else
-			Loaded += ( _, _ ) => FocusDefault();
+		} else {
+			this.Loaded += ( _, _ ) => FocusDefault();
+		}
 
-		KeyDown += ( _, e ) =>
+		this.KeyDown += ( _, e ) =>
 		{
-			if( e.Handled )
+			if( e.Handled ) {
 				return;
-			if( e.Key == Windows.System.VirtualKey.Escape )
-			{
-				e.Handled = true;
-				Close( DialogResult.Cancel );
 			}
-			else if( e.Key == Windows.System.VirtualKey.Enter
-				&& ( XamlRoot is null
-					|| FocusManager.GetFocusedElement( XamlRoot ) is not Button focused
-					|| ReferenceEquals( focused, _defaultButton ) ) )
-			{
+			if( e.Key == Windows.System.VirtualKey.Escape ) {
 				e.Handled = true;
-				Close( defaultResult );
+				this.Close( DialogResult.Cancel );
+			} else if( e.Key == Windows.System.VirtualKey.Enter
+				&& ( this.XamlRoot is null
+					|| FocusManager.GetFocusedElement( this.XamlRoot ) is not Button focused
+					|| ReferenceEquals( focused, this._defaultButton ) ) ) {
+				e.Handled = true;
+				this.Close( defaultResult );
 			}
 		};
 	}
 
 	private void Close( DialogResult result )
 	{
-		_result?.TrySetResult( result );
-		_window?.Close();
+		this._result?.TrySetResult( result );
+		this._window?.Close();
 	}
 
 	private static void NotifyDialogChanged( OpenDialog entry, bool opened, DialogResult? answer )
 	{
-		try
-		{
+		try {
 			DialogChanged?.Invoke( entry, opened, answer );
+		} catch {
 		}
-		catch { }
 	}
 
 	internal static async Task<DialogResult> ShowAsync(
 		string message, string? caption, MessageBoxButtons buttons, MessageBoxIcon icon )
 	{
 		TaskCompletionSource<DialogResult> result = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		try
-		{
+		try {
 			await UiDispatcher.Current.RunAsync( () => OpenDialogWindow( message, caption, buttons, icon, result ) );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn(
 				nameof( MessageBox ), $"XAML MessageBox failed; falling back to native dialog: {ex.Message}", ex );
 			result.TrySetResult(
@@ -201,31 +237,26 @@ public sealed partial class MessageBox : Page
 	{
 		MessageBox page = new();
 		string resolvedTitle = string.IsNullOrWhiteSpace( caption ) ? "Info" : caption;
-#if WINDOWS
-		Window? owner = WindowHelper.GetActiveWindow();
-#endif
+		Window? owner = GetTopmostOpenDialogWindow() ?? WindowHelper.GetActiveWindow();
 		Window window = WindowHelper.CreateWindow<Window>(
 			WindowHelper.Presets.MessageBox, activated: false, persistBounds: false, title: resolvedTitle );
 		try {
+			if( ReferenceEquals( owner, window ) ) {
+				owner = HackApp.Window;
+			}
 			(int width, int height) = DialogRules.ComputeDialogSize( message, icon != MessageBoxIcon.None );
 #if WINDOWS
-			if( ReferenceEquals( owner, window ) )
-				owner = HackApp.Window;
 			IntPtr ownerHwnd = ResolveOwnerHandle( owner );
 			ConfigureWindowsDialog( window, owner, ownerHwnd, width, height );
 #else
-			if( window.AppWindow?.Presenter is OverlappedPresenter presenter ) {
-				try {
-					presenter.IsMaximizable = false;
-					presenter.IsMinimizable = false;
-				} catch { }
-			}
+			ConfigureNonDialogPresenter( window.AppWindow?.Presenter as OverlappedPresenter );
 			WindowHelper.ResizeWindow( window, width, height );
 #endif
-			if( window.Content is Frame frame )
+			if( window.Content is Frame frame ) {
 				frame.Content = page;
-			else
+			} else {
 				window.Content = page;
+			}
 			page.Populate( message, buttons, icon, window, result, resolvedTitle );
 			window.Activate();
 #if !WINDOWS
@@ -239,20 +270,76 @@ public sealed partial class MessageBox : Page
 #endif
 			window.Closed += ( _, _ ) =>
 			{
+				page.MarkClosed();
 				result.TrySetResult( DialogResult.Cancel );
-#if WINDOWS
-				if( owner is not null && !ReferenceEquals( owner, window ) ) {
-					try {
-						owner.Activate();
-					} catch { }
-				}
-#endif
+				RestoreOwnerAfterDialogClose( window, owner );
 			};
 		} catch {
+			page.MarkClosed();
 			try {
 				window.Close();
-			} catch { }
+			} catch {
+			}
 			throw;
+		}
+	}
+
+	private static void RestoreOwnerAfterDialogClose( Window closedWindow, Window? owner )
+	{
+		Window? nextDialog = GetTopmostOpenDialogWindow();
+		if( nextDialog is not null && !ReferenceEquals( nextDialog, closedWindow ) ) {
+			_ = TryActivateWindow( nextDialog, reenableOwner: true );
+			return;
+		}
+		if( HasOpenDialogs() ) {
+			return;
+		}
+		Window? target = owner is not null && !ReferenceEquals( owner, closedWindow ) && !IsClosedDialogWindow( owner )
+			? owner
+			: HackApp.Window;
+		if( target is not null && !ReferenceEquals( target, closedWindow ) ) {
+			if( !TryActivateWindow( target, reenableOwner: true )
+				&& !ReferenceEquals( target, HackApp.Window )
+				&& HackApp.Window is { } mainWindow
+				&& !ReferenceEquals( mainWindow, closedWindow ) ) {
+				_ = TryActivateWindow( mainWindow, reenableOwner: true );
+			}
+		}
+	}
+
+	private static bool IsClosedDialogWindow( Window window )
+	{
+		MessageBox? page = window.Content switch
+		{
+			MessageBox direct => direct,
+			Frame { Content: MessageBox framed } => framed,
+			_ => null,
+		};
+		return page?._closed == true;
+	}
+
+	private static bool TryActivateWindow( Window window, bool reenableOwner )
+	{
+		try {
+			if( reenableOwner ) {
+				WindowHelper.EnsureWindowEnabled( window );
+			}
+			window.Activate();
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	private static void ConfigureNonDialogPresenter( OverlappedPresenter? presenter )
+	{
+		if( presenter is null ) {
+			return;
+		}
+		try {
+			presenter.IsMaximizable = false;
+			presenter.IsMinimizable = false;
+		} catch {
 		}
 	}
 
@@ -268,41 +355,28 @@ public sealed partial class MessageBox : Page
 	}
 
 #if WINDOWS
-	private const int GwlpHwndParent = -8;
-
 	private static void ConfigureWindowsDialog( Window window, Window? owner, IntPtr ownerHwnd, int width, int height )
 	{
-		IntPtr dialogHwnd = window.IntPtrHandle;
-		bool hasOwner = dialogHwnd != IntPtr.Zero && ownerHwnd != IntPtr.Zero && dialogHwnd != ownerHwnd;
-		if( hasOwner ) {
-			try {
-				SetWindowOwner( dialogHwnd, ownerHwnd );
-			} catch {
-				hasOwner = false;
-			}
-		}
+		IntPtr dialogHwnd = WindowHelper.TryGetHandle( window );
+		bool hasOwner = WindowHelper.TrySetOwner( dialogHwnd, ownerHwnd );
 
 		if( window.AppWindow is { } appWindow ) {
 			try {
 				appWindow.IsShownInSwitchers = false;
-			} catch { }
+			} catch {
+			}
 			try {
 				OverlappedPresenter dialogPresenter = OverlappedPresenter.CreateForDialog();
-				dialogPresenter.IsMaximizable = false;
-				dialogPresenter.IsMinimizable = false;
+				ConfigureNonDialogPresenter( dialogPresenter );
 				if( hasOwner ) {
 					try {
 						dialogPresenter.IsModal = true;
-					} catch { }
+					} catch {
+					}
 				}
 				appWindow.SetPresenter( dialogPresenter );
 			} catch {
-				if( appWindow.Presenter is OverlappedPresenter fallbackPresenter ) {
-					try {
-						fallbackPresenter.IsMaximizable = false;
-						fallbackPresenter.IsMinimizable = false;
-					} catch { }
-				}
+				ConfigureNonDialogPresenter( appWindow.Presenter as OverlappedPresenter );
 			}
 		}
 
@@ -311,43 +385,21 @@ public sealed partial class MessageBox : Page
 
 	private static IntPtr ResolveOwnerHandle( Window? owner )
 	{
-		if( owner is not null ) {
-			try {
-				IntPtr hwnd = owner.IntPtrHandle;
-				if( hwnd != IntPtr.Zero )
-					return hwnd;
-			} catch { }
-		}
-		return WindowHelper.MainWindowHandle;
+		IntPtr hwnd = WindowHelper.TryGetHandle( owner );
+		return hwnd != IntPtr.Zero ? hwnd : WindowHelper.MainWindowHandle;
 	}
 
 	private static IntPtr ResolveNativeOwnerHandle()
 	{
-		if( WindowHelper.MainWindowHandle != IntPtr.Zero )
-			return WindowHelper.MainWindowHandle;
-		if( UiDispatcher.Current.HasThreadAccess && HackApp.Window is { } mainWindow ) {
-			try {
-				return mainWindow.IntPtrHandle;
-			} catch { }
+		if( !UiDispatcher.Current.HasThreadAccess ) {
+			return IntPtr.Zero;
 		}
-		return IntPtr.Zero;
-	}
-
-	private static void SetWindowOwner( IntPtr dialogHwnd, IntPtr ownerHwnd )
-	{
-		if( IntPtr.Size == 8 )
-			_ = SetWindowLongPtrW( dialogHwnd, GwlpHwndParent, ownerHwnd );
-		else
-			_ = SetWindowLongW( dialogHwnd, GwlpHwndParent, ownerHwnd.ToInt32() );
+		return WindowHelper.MainWindowHandle != IntPtr.Zero
+			? WindowHelper.MainWindowHandle
+			: WindowHelper.TryGetHandle( HackApp.Window );
 	}
 
 	[LibraryImport( "User32.dll", EntryPoint = "MessageBoxW", StringMarshalling = StringMarshalling.Utf16 )]
 	private static partial int MsgBox( IntPtr hWnd, string lpText, string lpCaption, uint uType );
-
-	[LibraryImport( "User32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true )]
-	private static partial IntPtr SetWindowLongPtrW( IntPtr hWnd, int nIndex, IntPtr dwNewLong );
-
-	[LibraryImport( "User32.dll", EntryPoint = "SetWindowLongW", SetLastError = true )]
-	private static partial int SetWindowLongW( IntPtr hWnd, int nIndex, int dwNewLong );
 #endif
 }

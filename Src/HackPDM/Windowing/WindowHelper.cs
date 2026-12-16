@@ -186,7 +186,7 @@ public static partial class WindowHelper
 			|| ( minWidthDip <= 0 && minHeightDip <= 0 ) )
 			return false;
 
-		var (curW, curH) = GetClientDipSize( window, appWindow );
+		(int curW, int curH) = GetClientDipSize( window, appWindow );
 		int targetW = minWidthDip > 0 ? Math.Max( curW, minWidthDip ) : curW;
 		int targetH = minHeightDip > 0 ? Math.Max( curH, minHeightDip ) : curH;
 		if( targetW <= curW && targetH <= curH )
@@ -228,9 +228,10 @@ public static partial class WindowHelper
 	public static WindowPreset ApplyMainWindowStartupState( Window window, string initialPagePresetKey )
 	{
 #if WINDOWS
-		IntPtr hwnd = window.IntPtrHandle;
-		if( hwnd != IntPtr.Zero )
+		IntPtr hwnd = TryGetHandle( window );
+		if( hwnd != IntPtr.Zero ) {
 			MainWindowHandle = hwnd;
+		}
 #endif
 		WindowPreset preset = Preset( initialPagePresetKey );
 		WindowStateTracker.TrackWindow( window, initialPagePresetKey );
@@ -279,9 +280,9 @@ public static partial class WindowHelper
 
 			bool maximizedNow = IsWindowMaximized( appWindow );
 			if( !( maximizedNow && pagePreset.IsMaximized ) ) {
-				var before = X11WindowInterop.ClientSize( window, appWindow.Size );
+				Windows.Graphics.SizeInt32 before = X11WindowInterop.ClientSize( window, appWindow.Size );
 				WindowPreset target = pagePreset with { HasSavedPosition = false };
-				var requested = ApplyPreset( window, target, forceRestoreIfMaximized: true );
+				Windows.Graphics.SizeInt32? requested = ApplyPreset( window, target, forceRestoreIfMaximized: true );
 				FinishActivation( window, target );
 				sizeChanging = maximizedNow || target.IsMaximized
 					|| requested is { } r && ( r.Width != before.Width || r.Height != before.Height );
@@ -353,6 +354,8 @@ public static partial class WindowHelper
 	};
 
 #if WINDOWS
+	private const int GwlpHwndParent = -8;
+
 	[LibraryImport( "user32.dll" )]
 	private static partial uint GetDpiForWindow( IntPtr hWnd );
 
@@ -365,15 +368,56 @@ public static partial class WindowHelper
 	[LibraryImport( "user32.dll", EntryPoint = "GetForegroundWindow" )]
 	private static partial IntPtr GetWin32ForegroundWindow();
 
+	[LibraryImport( "user32.dll" )]
+	[return: MarshalAs( UnmanagedType.Bool )]
+	private static partial bool EnableWindow( IntPtr hWnd, [MarshalAs( UnmanagedType.Bool )] bool bEnable );
+
+	[LibraryImport( "user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true )]
+	private static partial IntPtr SetWindowLongPtrW( IntPtr hWnd, int nIndex, IntPtr dwNewLong );
+
+	[LibraryImport( "user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true )]
+	private static partial int SetWindowLongW( IntPtr hWnd, int nIndex, int dwNewLong );
+
+	internal static bool TrySetOwner( IntPtr childHwnd, IntPtr ownerHwnd )
+	{
+		if( childHwnd == IntPtr.Zero || ownerHwnd == IntPtr.Zero || childHwnd == ownerHwnd ) {
+			return false;
+		}
+		try {
+			if( IntPtr.Size == 8 ) {
+				_ = SetWindowLongPtrW( childHwnd, GwlpHwndParent, ownerHwnd );
+			} else {
+				_ = SetWindowLongW( childHwnd, GwlpHwndParent, ownerHwnd.ToInt32() );
+			}
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	internal static void EnsureWindowEnabled( Window? window )
+	{
+		IntPtr hwnd = TryGetHandle( window );
+		if( hwnd == IntPtr.Zero ) {
+			return;
+		}
+		try {
+			_ = EnableWindow( hwnd, true );
+		} catch {
+		}
+	}
+
 	private static void ApplyPreferredMinimumSize( Window window, AppWindow appWindow, int minWidthDip, int minHeightDip )
 	{
-		if( appWindow.Presenter is not OverlappedPresenter overlapped )
+		if( appWindow.Presenter is not OverlappedPresenter overlapped ) {
 			return;
+		}
 		try {
 			double scale = GetDpiScale( window );
 			overlapped.PreferredMinimumWidth = minWidthDip > 0 ? WindowPresetRules.DipToPhysical( minWidthDip, scale ) : null;
 			overlapped.PreferredMinimumHeight = minHeightDip > 0 ? WindowPresetRules.DipToPhysical( minHeightDip, scale ) : null;
-		} catch { }
+		} catch {
+		}
 	}
 
 	internal static Microsoft.UI.WindowId GetActiveWindowId()
@@ -381,8 +425,9 @@ public static partial class WindowHelper
 
 	internal static void CenterOverWindow( Window window, Window? owner, int widthDip, int heightDip )
 	{
-		if( window.AppWindow is not { } appWindow )
+		if( window.AppWindow is not { } appWindow ) {
 			return;
+		}
 		double scale = GetDpiScale( owner ?? window );
 		int physW = WindowPresetRules.DipToPhysical( Math.Max( 200, widthDip ), scale );
 		int physH = WindowPresetRules.DipToPhysical( Math.Max( 150, heightDip ), scale );
@@ -398,26 +443,40 @@ public static partial class WindowHelper
 				hasPos = true;
 			}
 		}
-		(int workX, int workY, int workW, int workH) = GetWorkArea( appWindow, desiredX, desiredY, hasPos, physW, physH );
-		Windows.Graphics.PointInt32 current = appWindow.Position;
-		ResolvedWindowBounds bounds = WindowPresetRules.ClampToWorkArea(
-			current.X, current.Y, desiredX, desiredY, hasPos, physW, physH, workX, workY, workW, workH );
+		ResolvedWindowBounds bounds = ClampPhysicalBounds( appWindow, physW, physH, desiredX, desiredY, hasPos );
 		appWindow.MoveAndResize( new Windows.Graphics.RectInt32( bounds.X, bounds.Y, bounds.Width, bounds.Height ) );
 	}
+#else
+	internal static void EnsureWindowEnabled( Window? window ) => _ = window;
 #endif
+
+	internal static IntPtr TryGetHandle( Window? window )
+	{
+#if WINDOWS
+		if( window is not null ) {
+			try {
+				return window.IntPtrHandle;
+			} catch {
+			}
+		}
+#else
+		_ = window;
+#endif
+		return IntPtr.Zero;
+	}
 
 	internal static Window? GetActiveWindow()
 	{
 #if WINDOWS
 		IntPtr hwnd = GetWin32ActiveWindow();
-		if( hwnd == IntPtr.Zero )
+		if( hwnd == IntPtr.Zero ) {
 			hwnd = GetWin32ForegroundWindow();
+		}
 		if( hwnd != IntPtr.Zero ) {
 			foreach( (int _, Window candidate) in Automation.AutomationWindows.All ) {
-				try {
-					if( candidate.IntPtrHandle == hwnd )
-						return candidate;
-				} catch { }
+				if( TryGetHandle( candidate ) == hwnd ) {
+					return candidate;
+				}
 			}
 		}
 #endif
@@ -431,13 +490,16 @@ public static partial class WindowHelper
 	{
 #if WINDOWS
 		try {
-			IntPtr hwnd = window.IntPtrHandle;
+			IntPtr hwnd = TryGetHandle( window );
 			uint dpi = hwnd != IntPtr.Zero ? GetDpiForWindow( hwnd ) : 0;
-			if( dpi == 0 )
+			if( dpi == 0 ) {
 				dpi = GetDpiForSystem();
-			if( dpi > 0 )
+			}
+			if( dpi > 0 ) {
 				return Math.Clamp( dpi / 96.0, 1.0, 4.0 );
-		} catch { }
+			}
+		} catch {
+		}
 #else
 		_ = window;
 #endif
@@ -455,13 +517,15 @@ public static partial class WindowHelper
 
 	private static bool TrySetMaximized( AppWindow appWindow, bool maximize )
 	{
-		if( appWindow.Presenter is not OverlappedPresenter presenter || ( maximize && !presenter.IsMaximizable ) )
+		if( appWindow.Presenter is not OverlappedPresenter presenter || ( maximize && !presenter.IsMaximizable ) ) {
 			return false;
+		}
 		try {
-			if( maximize && presenter.State != OverlappedPresenterState.Maximized )
+			if( maximize && presenter.State != OverlappedPresenterState.Maximized ) {
 				presenter.Maximize();
-			else if( !maximize && presenter.State == OverlappedPresenterState.Maximized )
+			} else if( !maximize && presenter.State == OverlappedPresenterState.Maximized ) {
 				presenter.Restore();
+			}
 			return true;
 		} catch {
 			return false;
@@ -480,16 +544,26 @@ public static partial class WindowHelper
 		double scale = GetDpiScale( window );
 		int physW = WindowPresetRules.DipToPhysical( dipW, scale );
 		int physH = WindowPresetRules.DipToPhysical( dipH, scale );
-		var (workX, workY, workW, workH) = GetWorkArea( appWindow, desiredX, desiredY, hasSavedPos, physW, physH );
-
-		Windows.Graphics.PointInt32 current = appWindow.Position;
-		ResolvedWindowBounds bounds = WindowPresetRules.ClampToWorkArea(
-			current.X, current.Y, desiredX, desiredY, hasSavedPos,
-			physW, physH, workX, workY, workW, workH );
+		ResolvedWindowBounds bounds = ClampPhysicalBounds( appWindow, physW, physH, desiredX, desiredY, hasSavedPos );
 		WindowStateTracker.BeginProgrammaticChange( window, (
 			WindowPresetRules.PhysicalToDip( bounds.Width, scale ),
 			WindowPresetRules.PhysicalToDip( bounds.Height, scale )) );
 		return bounds;
+	}
+
+	private static ResolvedWindowBounds ClampPhysicalBounds(
+		AppWindow appWindow,
+		int physW,
+		int physH,
+		int desiredX,
+		int desiredY,
+		bool hasSavedPos )
+	{
+		(int workX, int workY, int workW, int workH) = GetWorkArea( appWindow, desiredX, desiredY, hasSavedPos, physW, physH );
+		Windows.Graphics.PointInt32 current = appWindow.Position;
+		return WindowPresetRules.ClampToWorkArea(
+			current.X, current.Y, desiredX, desiredY, hasSavedPos,
+			physW, physH, workX, workY, workW, workH );
 	}
 
 	private static (int X, int Y, int W, int H) GetWorkArea(

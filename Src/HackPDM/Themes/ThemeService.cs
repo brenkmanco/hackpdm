@@ -64,38 +64,38 @@ public sealed class ThemeService
 
 	public ThemeService()
 	{
-		_settings = ThemeRules.CloneSettings( UIStorage.GlobalData.Theme );
-		(PaletteName palette, FormName form) = StartupTheme( _settings );
-		if( !_settings.FollowsSystem )
-		{
-			_settings.Palette = palette;
-			_settings.Mode = ThemePresets.Palette( palette ).IsDark ? AppThemeMode.Dark : AppThemeMode.Light;
+		this._settings = ThemeRules.CloneSettings( UIStorage.GlobalData.Theme );
+		(PaletteName palette, FormName form) = StartupTheme( this._settings );
+		if( !this._settings.FollowsSystem ) {
+			this._settings.Palette = palette;
+			this._settings.Mode = ThemePresets.Palette( palette ).IsDark ? AppThemeMode.Dark : AppThemeMode.Light;
 		}
-		_settings.Form = form;
-		_savedSettings = ThemeRules.CloneSettings( _settings );
-		_startupForm = form;
-		_applied = ThemePresets.Palette( palette ).Scheme;
-		DropUnknownOverrides();
-		ApplyScheme( skipThemeDictionaryWalk: MatchesStartupApplied( palette ) );
-		UpdateDerivedBrushes( updatePanel: true );
+		this._settings.Form = form;
+		this._savedSettings = ThemeRules.CloneSettings( this._settings );
+		this._startupForm = form;
+		this._applied = ThemePresets.Palette( palette ).Scheme;
+		this.DropUnknownOverrides();
+		this.ApplyScheme( skipThemeDictionaryWalk: this.MatchesStartupApplied( palette ) );
+		this.UpdateDerivedBrushes( updatePanel: true );
 	}
 
 	public static bool SystemIsDark { get; set; }
 	internal static bool? StartupIsDark { get; private set; }
 
-	public PaletteName Palette => _settings.ResolvePalette( SystemIsDark );
-	public bool FollowsSystem => _settings.FollowsSystem;
-	public FormName Form => _settings.Form;
-	public bool StyleNeedsRestart => ThemeRules.StyleNeedsRestart( _settings.Form, _startupForm );
-	public GraphTheme GraphTheme => GraphThemes.From( Palette, Form, _applied );
-	public bool ShowTreeBranchLines => _settings.ShowTreeBranchLines;
+	public PaletteName Palette => this._settings.ResolvePalette( SystemIsDark );
+	public bool FollowsSystem => this._settings.FollowsSystem;
+	public FormName Form => this._settings.Form;
+	public bool StyleNeedsRestart => ThemeRules.StyleNeedsRestart( this._settings.Form, this._startupForm );
+	public GraphTheme GraphTheme => GraphThemes.From( this.Palette, this.Form, this._applied );
+	public bool ShowTreeBranchLines => this._settings.ShowTreeBranchLines;
 	public bool HighContrastText => UIStorage.GlobalData.Accessibility.HighContrastText;
-	public bool IsDarkActive => ThemePresets.Palette( Palette ).IsDark;
-	public ArgbColor AlternateRowColor => ArgbColor.FromPacked( ThemePresets.AlternateRowTint( _applied, IsDarkActive ) );
-	public bool NeedsRestart => ThemeRules.NeedsRestart( Palette, _startupDark );
-	public bool HasUnsavedChanges => !ThemeRules.SettingsEqual( _settings, _savedSettings );
+	public bool IsDarkActive => ThemePresets.Palette( this.Palette ).IsDark;
+	public ArgbColor AlternateRowColor => ArgbColor.FromPacked( ThemePresets.AlternateRowTint( this._applied, this.IsDarkActive ) );
+	public bool NeedsRestart => ThemeRules.NeedsRestart( this.Palette, this._startupDark );
+	public bool HasUnsavedChanges => !ThemeRules.SettingsEqual( this._settings, this._savedSettings );
 	public string SavePath => AppSettingsStore.FilePath;
-	private bool PresetApplies => ThemeRules.PresetApplies( Palette, _startupDark );
+	private bool PresetApplies => ThemeRules.PresetApplies( this.Palette, this._startupDark );
+	private ElementTheme TargetThemeMode => this.IsDarkActive ? ElementTheme.Dark : ElementTheme.Light;
 
 	public event Action? ThemeChanged;
 	public event Action? BranchLinesChanged;
@@ -110,7 +110,7 @@ public sealed class ThemeService
 
 	public static (PaletteName Palette, FormName Form) StartupTheme( ThemeSettings saved )
 	{
-		return (saved.ResolvePalette( SystemIsDark ), saved.Form);
+		return ( saved.ResolvePalette( SystemIsDark ), saved.Form );
 	}
 
 	public static IReadOnlyDictionary<string, uint> EffectiveScheme( AppPalette palette, IReadOnlyDictionary<string, string>? overrides )
@@ -145,118 +145,129 @@ public sealed class ThemeService
 
 	public void Attach( Window window )
 	{
-		if( window.Content is not FrameworkElement root )
+		if( window.Content is not FrameworkElement root ) {
 			return;
-		_roots.RemoveAll( r => !r.TryGetTarget( out FrameworkElement? existing ) || ReferenceEquals( existing, root ) );
-		_roots.Add( new( root ) );
-		EnsureOwnedBackground( root );
-		ApplyMode( root );
+		}
+		this._roots.RemoveAll( r => !r.TryGetTarget( out FrameworkElement? existing ) || ReferenceEquals( existing, root ) );
+		this._roots.Add( new( root ) );
+		this.EnsureOwnedBackground( root );
+		this.ApplyRootMode( root, this.TargetThemeMode, applyMode: true );
 		AccessibilityService.Attach( window );
-		if( !_bindingsPrewarmed && window.DispatcherQueue is { } dq )
-		{
-			_bindingsPrewarmed = true;
-			dq.TryEnqueue( DispatcherQueuePriority.Low, PrewarmThemeBindings );
+		if( !this._bindingsPrewarmed && window.DispatcherQueue is { } dq ) {
+			this._bindingsPrewarmed = true;
+			dq.TryEnqueue( DispatcherQueuePriority.Low, this.PrewarmThemeBindings );
 		}
 	}
 
 	public void SetPalette( PaletteName? palette )
 	{
-		if( palette is null ? _settings.FollowsSystem : _settings.Palette == palette )
+		if( palette is null ? this._settings.FollowsSystem : this._settings.Palette == palette ) {
 			return;
-		_settings.Palette = palette;
-		_settings.Mode = palette is { } p
+		}
+		this._settings.Palette = palette;
+		this._settings.Mode = palette is { } p
 			? ( ThemePresets.Palette( p ).IsDark ? AppThemeMode.Dark : AppThemeMode.Light )
 			: AppThemeMode.System;
-		PersistPresetChoice();
-		ApplyUpdate( recolorScheme: true, updatePanel: true, applyMode: true, deferNotify: true );
+		this.PersistPresetChoice();
+		this.ApplyUpdate( recolorScheme: true, updatePanel: true, applyMode: true, deferNotify: true );
 	}
 
 	public void SetForm( FormName form )
 	{
-		if( _settings.Form == form )
+		if( this._settings.Form == form ) {
 			return;
-		_settings.Form = form;
-		PersistPresetChoice();
-		ApplyUpdate( recolorScheme: false, updatePanel: true, applyMode: false, deferNotify: true );
+		}
+		this._settings.Form = form;
+		this.PersistPresetChoice();
+		this.ApplyUpdate( recolorScheme: false, updatePanel: true, applyMode: false, deferNotify: true );
 	}
 
 	public void SetHighContrastText( bool on )
 	{
 		AccessibilitySettings accessibility = UIStorage.GlobalData.Accessibility;
-		if( accessibility.HighContrastText == on )
+		if( accessibility.HighContrastText == on ) {
 			return;
+		}
 		accessibility.HighContrastText = on;
 		UIStorage.SaveSafe();
-		ApplyUpdate( recolorScheme: true, updatePanel: false, applyMode: false, deferNotify: false );
+		this.ApplyUpdate( recolorScheme: true, updatePanel: false, applyMode: false, deferNotify: false );
 	}
 
 	public void SetShowTreeBranchLines( bool show, bool persistImmediately = true )
 	{
-		bool changed = _settings.ShowTreeBranchLines != show;
-		if( changed )
-			_settings.ShowTreeBranchLines = show;
-		if( persistImmediately )
-		{
-			_savedSettings.ShowTreeBranchLines = show;
+		bool changed = this._settings.ShowTreeBranchLines != show;
+		if( changed ) {
+			this._settings.ShowTreeBranchLines = show;
+		}
+		if( persistImmediately ) {
+			this._savedSettings.ShowTreeBranchLines = show;
 			UIStorage.GlobalData.Theme.ShowTreeBranchLines = show;
 		}
-		if( changed )
-			BranchLinesChanged?.Invoke();
+		if( changed ) {
+			this.BranchLinesChanged?.Invoke();
+		}
 	}
 
 	public IReadOnlyDictionary<string, uint> GetEffectiveScheme()
-		=> ThemeRules.EffectiveScheme( ThemePresets.Palette( Palette ), _settings.OverridesFor( IsDarkActive ) );
+		=> ThemeRules.EffectiveScheme( ThemePresets.Palette( this.Palette ), this._settings.OverridesFor( this.IsDarkActive ) );
 
 	public ArgbColor? GetColor( string key )
-		=> MaterialRoles.IsRole( key ) ? ArgbColor.FromPacked( GetEffectiveScheme()[ key ] ) : null;
+		=> MaterialRoles.IsRole( key ) ? ArgbColor.FromPacked( this.GetEffectiveScheme()[ key ] ) : null;
 
-	public bool IsOverridden( string key ) => _settings.OverridesFor( IsDarkActive ).ContainsKey( key );
+	public bool IsOverridden( string key ) => this._settings.OverridesFor( this.IsDarkActive ).ContainsKey( key );
 
 	public void SetColor( string key, ArgbColor color )
 	{
-		if( NeedsRestart || !MaterialRoles.IsRole( key ) )
+		if( this.NeedsRestart || !MaterialRoles.IsRole( key ) ) {
 			return;
-		_settings.OverridesFor( _startupDark )[ key ] = color.ToString();
-		ScheduleCoalescedThemeChanged();
+		}
+		this._settings.OverridesFor( this._startupDark )[ key ] = color.ToString();
+		this.ScheduleCoalescedThemeChanged();
 	}
 
 	public void ResetColor( string key )
 	{
-		if( !NeedsRestart && _settings.OverridesFor( _startupDark ).Remove( key ) )
-			ApplyUpdate( recolorScheme: true, updatePanel: false, applyMode: false, deferNotify: false );
+		if( !this.NeedsRestart && this._settings.OverridesFor( this._startupDark ).Remove( key ) ) {
+			this.ApplyUpdate( recolorScheme: true, updatePanel: false, applyMode: false, deferNotify: false );
+		}
 	}
 
 	public void ResetAll()
 	{
-		if( NeedsRestart )
+		if( this.NeedsRestart ) {
 			return;
-		_settings.OverridesFor( _startupDark ).Clear();
-		ApplyUpdate( recolorScheme: true, updatePanel: false, applyMode: false, deferNotify: false );
+		}
+		this._settings.OverridesFor( this._startupDark ).Clear();
+		this.ApplyUpdate( recolorScheme: true, updatePanel: false, applyMode: false, deferNotify: false );
 	}
 
 	public void Revert()
 	{
-		_settings = ThemeRules.CloneSettings( _savedSettings );
-		ApplyUpdate( recolorScheme: true, updatePanel: true, applyMode: true, deferNotify: false );
+		this._settings = ThemeRules.CloneSettings( this._savedSettings );
+		this.ApplyUpdate( recolorScheme: true, updatePanel: true, applyMode: true, deferNotify: false );
 	}
 
 	public void Save()
 	{
-		_savedSettings = PrepareSaveSnapshot();
-		UIStorage.Save();
+		ThemeSettings previousGlobal = UIStorage.GlobalData.Theme;
+		ThemeSettings snapshot = this.PrepareSaveSnapshot();
+		try {
+			UIStorage.Save();
+			this._savedSettings = snapshot;
+		} catch {
+			UIStorage.GlobalData.Theme = previousGlobal;
+			throw;
+		}
 	}
 
 	public async Task SaveAsync()
 	{
 		ThemeSettings previousGlobal = UIStorage.GlobalData.Theme;
-		ThemeSettings snapshot = PrepareSaveSnapshot();
-		try
-		{
+		ThemeSettings snapshot = this.PrepareSaveSnapshot();
+		try {
 			await UIStorage.SaveAsync();
-			_savedSettings = snapshot;
-		}
-		catch
-		{
+			this._savedSettings = snapshot;
+		} catch {
 			UIStorage.GlobalData.Theme = previousGlobal;
 			throw;
 		}
@@ -314,8 +325,7 @@ public sealed class ThemeService
 		colorOverride.ThemeDictionaries[ "Dark" ] = BuildThemeColors( darkScheme );
 		int themes = 0;
 #pragma warning disable CS0618
-		foreach( BaseTheme theme in EnumerateDictionaries( resources ).OfType<BaseTheme>() )
-		{
+		foreach( BaseTheme theme in EnumerateDictionaries( resources ).OfType<BaseTheme>() ) {
 			theme.ColorOverrideDictionary = colorOverride;
 			themes++;
 		}
@@ -323,12 +333,11 @@ public sealed class ThemeService
 		if( themes == 0 )
 			HackLogger.Warn( nameof( ThemeService ), "No Material theme found in the app resources; the color preset only recolors brushes." );
 
-		foreach( var (key, scheme, isDark) in new[] { ("Default", activeScheme, activeIsDark), ("Light", lightScheme, false), ("Dark", darkScheme, true) } )
-		{
-			if( TryGetThemeDict( resources, key ) is not { } td )
+		foreach( (string key, IReadOnlyDictionary<string, uint> scheme, bool isDark) in new (string Key, IReadOnlyDictionary<string, uint> Scheme, bool IsDark)[] { ( "Default", activeScheme, activeIsDark ), ( "Light", lightScheme, false ), ( "Dark", darkScheme, true ) } ) {
+			if( TryGetThemeDict( resources, key ) is not { } td ) {
 				continue;
-			foreach( string role in MaterialRoles.Names.Where( MaterialRoles.IsAppRole ) )
-			{
+			}
+			foreach( string role in MaterialRoles.Names.Where( MaterialRoles.IsAppRole ) ) {
 				ThemeResources.Set( td, MaterialRoles.ColorKey( role ), UiColors.ToUiColor( scheme[ role ] ) );
 				RecolorIn( td, MaterialRoles.BrushKey( role ), scheme[ role ] );
 			}
@@ -338,48 +347,48 @@ public sealed class ThemeService
 		static ResourceDictionary BuildThemeColors( IReadOnlyDictionary<string, uint> scheme )
 		{
 			ResourceDictionary colors = new();
-			foreach( var (role, colorKey) in NonAppMaterialColorKeys )
+			foreach( (string role, string colorKey) in NonAppMaterialColorKeys ) {
 				colors[ colorKey ] = UiColors.ToUiColor( scheme[ role ] );
+			}
 			return colors;
 		}
 	}
 
 	private void ApplyScheme( bool skipThemeDictionaryWalk = false )
 	{
-		AppPalette targetPalette = ThemePresets.Palette( Palette );
+		AppPalette targetPalette = ThemePresets.Palette( this.Palette );
 		IReadOnlyDictionary<string, uint> scheme = ThemeRules.DisplayScheme(
-			targetPalette, _settings.OverridesFor( targetPalette.IsDark ), HighContrastText );
+			targetPalette, this._settings.OverridesFor( targetPalette.IsDark ), this.HighContrastText );
 		IReadOnlyDictionary<string, uint> fluentBrushes = MaterialRoles.FluentBrushes( scheme );
 		ResourceDictionary resources = Application.Current.Resources;
 
-		foreach( var (key, role) in MaterialRoles.AppBrushes )
+		foreach( (string key, string role) in MaterialRoles.AppBrushes ) {
 			RecolorIn( resources, key, scheme[ role ] );
-		if( ThemeResources.TryGetBrush<LinearGradientBrush>( MaterialRoles.TabUnderlineBrushKey ) is { GradientStops.Count: >= 4 } underline )
-		{
+		}
+		if( ThemeResources.TryGetBrush<LinearGradientBrush>( MaterialRoles.TabUnderlineBrushKey ) is { GradientStops.Count: >= 4 } underline ) {
 			Color primary = UiColors.ToUiColor( scheme[ MaterialRoles.Primary ] );
 			underline.GradientStops[ ^2 ].Color = primary;
 			underline.GradientStops[ ^1 ].Color = primary;
 		}
 
 		string targetDictKey = targetPalette.IsDark ? "Dark" : "Light";
-		if( PresetApplies )
-		{
-			foreach( string role in MaterialRoles.Names )
+		if( this.PresetApplies ) {
+			foreach( string role in MaterialRoles.Names ) {
 				RecolorIn( resources, MaterialRoles.BrushKey( role ), scheme[ role ] );
-			foreach( var (key, argb) in fluentBrushes )
+			}
+			foreach( (string key, uint argb) in fluentBrushes ) {
 				RecolorIn( resources, key, argb );
-		}
-		else if( fluentBrushes.TryGetValue( "AccentFillColorDefaultBrush", out uint accentArgb ) )
-		{
+			}
+		} else if( fluentBrushes.TryGetValue( "AccentFillColorDefaultBrush", out uint accentArgb ) ) {
 			RecolorIn( resources, "AccentFillColorDefaultBrush", accentArgb );
 		}
 
-		if( !skipThemeDictionaryWalk )
-		{
-			foreach( string dictKey in PresetApplies ? [ targetDictKey, "Default" ] : (string[])[ targetDictKey ] )
-				RecolorThemeDictionaries( resources, dictKey, scheme, fluentBrushes );
+		if( !skipThemeDictionaryWalk ) {
+			foreach( string dictKey in this.TargetDictKeys( targetDictKey ) ) {
+				this.RecolorThemeDictionaries( resources, dictKey, scheme, fluentBrushes );
+			}
 		}
-		_applied = scheme;
+		this._applied = scheme;
 	}
 
 	private void RecolorThemeDictionaries(
@@ -388,24 +397,24 @@ public sealed class ThemeService
 		IReadOnlyDictionary<string, uint> scheme,
 		IReadOnlyDictionary<string, uint> fluentBrushes )
 	{
-		foreach( ThemeDictionaryBinding binding in GetThemeBindings( resources, themeKey, fluentBrushes ) )
-		{
-			if( binding.ThemeDictionary is { } td )
-			{
-				foreach( var (role, colorKey) in binding.ColorEntries )
+		foreach( ThemeDictionaryBinding binding in this.GetThemeBindings( resources, themeKey, fluentBrushes ) ) {
+			if( binding.ThemeDictionary is { } td ) {
+				foreach( (string role, string colorKey) in binding.ColorEntries ) {
 					SetColorIfChanged( td, colorKey, scheme[ role ] );
-				foreach( var (role, brush) in binding.RoleBrushes )
+				}
+				foreach( (string role, SolidColorBrush brush) in binding.RoleBrushes ) {
 					SetBrushColor( brush, scheme[ role ] );
-				foreach( var (key, brush) in binding.FluentBrushes )
-				{
-					if( fluentBrushes.TryGetValue( key, out uint argb ) )
+				}
+				foreach( (string key, SolidColorBrush brush) in binding.FluentBrushes ) {
+					if( fluentBrushes.TryGetValue( key, out uint argb ) ) {
 						SetBrushColor( brush, argb );
+					}
 				}
 			}
-			if( binding.OverrideDictionary is { } od )
-			{
-				foreach( var (role, colorKey) in NonAppMaterialColorKeys )
+			if( binding.OverrideDictionary is { } od ) {
+				foreach( (string role, string colorKey) in NonAppMaterialColorKeys ) {
 					SetColorIfChanged( od, colorKey, scheme[ role ] );
+				}
 			}
 		}
 	}
@@ -415,32 +424,32 @@ public sealed class ThemeService
 		string themeKey,
 		IReadOnlyDictionary<string, uint> fluentBrushes )
 	{
-		(ResourceDictionary Dict, BaseTheme? Base)[] dictionaries = GetThemeableDictionaries( root );
-		if( _themeBindingsByKey.TryGetValue( themeKey, out ThemeDictionaryBinding[]? cached ) )
+		(ResourceDictionary Dict, BaseTheme? Base)[] dictionaries = this.GetThemeableDictionaries( root );
+		if( this._themeBindingsByKey.TryGetValue( themeKey, out ThemeDictionaryBinding[]? cached ) ) {
 			return cached;
+		}
 
 		List<ThemeDictionaryBinding> bindings = [];
-		foreach( var (dict, baseTheme) in dictionaries )
-		{
+		foreach( (ResourceDictionary dict, BaseTheme? baseTheme) in dictionaries ) {
 			ResourceDictionary? td = TryGetThemeDict( dict, themeKey );
 			List<(string Role, string ColorKey)> colorEntries = [];
 			List<(string Role, SolidColorBrush Brush)> roleBrushes = [];
 			List<(string Key, SolidColorBrush Brush)> fluentTargets = [];
 
-			if( td is not null )
-			{
-				foreach( string role in MaterialRoles.Names )
-				{
+			if( td is not null ) {
+				foreach( string role in MaterialRoles.Names ) {
 					string colorKey = MaterialRoles.ColorKey( role );
-					if( td.ContainsKey( colorKey ) )
-						colorEntries.Add( (role, colorKey) );
-					if( td.TryGetValue( MaterialRoles.BrushKey( role ), out object? b ) && b is SolidColorBrush sb )
-						roleBrushes.Add( (role, sb) );
+					if( td.ContainsKey( colorKey ) ) {
+						colorEntries.Add( ( role, colorKey ) );
+					}
+					if( td.TryGetValue( MaterialRoles.BrushKey( role ), out object? b ) && b is SolidColorBrush sb ) {
+						roleBrushes.Add( ( role, sb ) );
+					}
 				}
-				foreach( string key in fluentBrushes.Keys )
-				{
-					if( td.TryGetValue( key, out object? fb ) && fb is SolidColorBrush fsb )
-						fluentTargets.Add( (key, fsb) );
+				foreach( string key in fluentBrushes.Keys ) {
+					if( td.TryGetValue( key, out object? fb ) && fb is SolidColorBrush fsb ) {
+						fluentTargets.Add( ( key, fsb ) );
+					}
 				}
 			}
 
@@ -449,23 +458,25 @@ public sealed class ThemeService
 				? TryGetThemeDict( overrideDict, themeKey )
 				: null;
 #pragma warning restore CS0618
-			if( colorEntries.Count > 0 || roleBrushes.Count > 0 || fluentTargets.Count > 0 || od is not null )
+			if( colorEntries.Count > 0 || roleBrushes.Count > 0 || fluentTargets.Count > 0 || od is not null ) {
 				bindings.Add( new ThemeDictionaryBinding( td, [ .. colorEntries ], [ .. roleBrushes ], [ .. fluentTargets ], od ) );
+			}
 		}
-		return _themeBindingsByKey[ themeKey ] = [ .. bindings ];
+		return this._themeBindingsByKey[ themeKey ] = [ .. bindings ];
 	}
 
 	private (ResourceDictionary Dict, BaseTheme? Base)[] GetThemeableDictionaries( ResourceDictionary root )
 	{
-		if( ReferenceEquals( _cachedResourcesRoot, root ) && _themeableDictionaries is { } cached )
+		if( ReferenceEquals( this._cachedResourcesRoot, root ) && this._themeableDictionaries is { } cached ) {
 			return cached;
-		_themeBindingsByKey.Clear();
-		_cachedResourcesRoot = root;
+		}
+		this._themeBindingsByKey.Clear();
+		this._cachedResourcesRoot = root;
 #pragma warning disable CS0618
-		return _themeableDictionaries =
+		return this._themeableDictionaries =
 		[
 			.. EnumerateDictionaries( root )
-				.Select( static d => (Dict: d, Base: d as BaseTheme) )
+				.Select( static d => ( Dict: d, Base: d as BaseTheme ) )
 				.Where( static pair => pair.Dict.ThemeDictionaries.Count > 0 || pair.Base is not null )
 		];
 #pragma warning restore CS0618
@@ -473,70 +484,77 @@ public sealed class ThemeService
 
 	// ------------------------------------------------------------------ refresh, coalescing & helpers
 
+	private string[] TargetDictKeys( string targetDictKey )
+		=> this.PresetApplies ? [ targetDictKey, "Default" ] : [ targetDictKey ];
+
 	private void ApplyUpdate( bool recolorScheme, bool updatePanel, bool applyMode, bool deferNotify )
 	{
-		CancelDeferredThemeChanged();
-		if( recolorScheme )
-			ApplyScheme();
-		UpdateDerivedBrushes( updatePanel );
-		if( deferNotify )
-		{
-			if( !applyMode )
-				ApplyToRoots( applyMode: false );
-			ScheduleModeAndThemeChanged( applyMode );
+		this.CancelDeferredThemeChanged();
+		if( recolorScheme ) {
+			this.ApplyScheme();
+		}
+		this.UpdateDerivedBrushes( updatePanel );
+		if( deferNotify ) {
+			if( !applyMode ) {
+				this.ApplyToRoots( applyMode: false );
+			}
+			this.ScheduleModeAndThemeChanged( applyMode );
 			return;
 		}
-		ApplyToRoots( applyMode );
-		ThemeChanged?.Invoke();
+		this.ApplyToRoots( applyMode );
+		this.ThemeChanged?.Invoke();
 	}
 
 	private void ScheduleModeAndThemeChanged( bool applyMode )
 	{
-		_pendingApplyMode |= applyMode;
-		int version = ++_themeUpdateVersion;
-		if( DispatcherQueue.GetForCurrentThread() is not { } dq )
-		{
-			FlushPendingMode();
-			ThemeChanged?.Invoke();
+		this._pendingApplyMode |= applyMode;
+		int version = ++this._themeUpdateVersion;
+		if( DispatcherQueue.GetForCurrentThread() is not { } dq ) {
+			this.FlushPendingMode();
+			this.ThemeChanged?.Invoke();
 			return;
 		}
 		dq.TryEnqueue( DispatcherQueuePriority.Low, () =>
 		{
-			if( version != _themeUpdateVersion )
+			if( version != this._themeUpdateVersion ) {
 				return;
-			FlushPendingMode();
+			}
+			this.FlushPendingMode();
 			dq.TryEnqueue( DispatcherQueuePriority.Low, () =>
 			{
-				if( version == _themeUpdateVersion )
-					ThemeChanged?.Invoke();
+				if( version == this._themeUpdateVersion ) {
+					this.ThemeChanged?.Invoke();
+				}
 			} );
 		} );
 	}
 
 	private void FlushPendingMode()
 	{
-		if( !_pendingApplyMode )
+		if( !this._pendingApplyMode ) {
 			return;
-		_pendingApplyMode = false;
-		ApplyToRoots( applyMode: true );
+		}
+		this._pendingApplyMode = false;
+		this.ApplyToRoots( applyMode: true );
 	}
 
 	private void PrewarmThemeBindings()
 	{
-		if( Application.Current?.Resources is not { } resources )
+		if( Application.Current?.Resources is not { } resources ) {
 			return;
-		IReadOnlyDictionary<string, uint> fluentBrushes = MaterialRoles.FluentBrushes( _applied );
-		foreach( string key in (string[])[ "Light", "Dark", "Default" ] )
-			_ = GetThemeBindings( resources, key, fluentBrushes );
+		}
+		IReadOnlyDictionary<string, uint> fluentBrushes = MaterialRoles.FluentBrushes( this._applied );
+		foreach( string key in (string[])[ "Light", "Dark", "Default" ] ) {
+			_ = this.GetThemeBindings( resources, key, fluentBrushes );
+		}
 	}
 
 	private void PersistPresetChoice()
 	{
-		foreach( ThemeSettings target in new[] { _savedSettings, UIStorage.GlobalData.Theme } )
-		{
-			target.Palette = _settings.Palette;
-			target.Mode = _settings.Mode;
-			target.Form = _settings.Form;
+		foreach( ThemeSettings target in (ThemeSettings[])[ this._savedSettings, UIStorage.GlobalData.Theme ] ) {
+			target.Palette = this._settings.Palette;
+			target.Mode = this._settings.Mode;
+			target.Form = this._settings.Form;
 		}
 		UIStorage.SaveSafe();
 	}
@@ -544,19 +562,20 @@ public sealed class ThemeService
 	private void UpdateDerivedBrushes( bool updatePanel )
 	{
 		ResourceDictionary resources = Application.Current.Resources;
-		if( updatePanel )
-			RecolorIn( resources, PanelStrokeKey, ThemePresets.PanelStroke( ThemePresets.Palette( Palette ), ThemePresets.Form( Form ) ) );
+		if( updatePanel ) {
+			RecolorIn( resources, PanelStrokeKey, ThemePresets.PanelStroke( ThemePresets.Palette( this.Palette ), ThemePresets.Form( this.Form ) ) );
+		}
 
-		uint alternate = ThemePresets.AlternateRowTint( _applied, IsDarkActive );
-		uint selected = _applied[ MaterialRoles.SecondaryContainer ];
-		uint layer = _applied[ MaterialRoles.OnSecondaryContainer ] & 0x00FFFFFF;
+		uint alternate = ThemePresets.AlternateRowTint( this._applied, this.IsDarkActive );
+		uint selected = this._applied[ MaterialRoles.SecondaryContainer ];
+		uint layer = this._applied[ MaterialRoles.OnSecondaryContainer ] & 0x00FFFFFF;
 		uint selectedHover = ThemePresets.Blend( 0x14000000 | layer, selected );
 		uint selectedPressed = ThemePresets.Blend( 0x1F000000 | layer, selected );
-		string targetDictKey = IsDarkActive ? "Dark" : "Light";
-		foreach( string dictKey in PresetApplies ? [ targetDictKey, "Default" ] : (string[])[ targetDictKey ] )
-		{
-			if( TryGetThemeDict( resources, dictKey ) is not { } td )
+		string targetDictKey = this.IsDarkActive ? "Dark" : "Light";
+		foreach( string dictKey in this.TargetDictKeys( targetDictKey ) ) {
+			if( TryGetThemeDict( resources, dictKey ) is not { } td ) {
 				continue;
+			}
 			RecolorIn( td, TableViewRowAlternateKey, alternate );
 			RecolorIn( td, "TableViewRowBackgroundSelected", selected );
 			RecolorIn( td, "TableViewRowBackgroundSelectedPointerOver", selectedHover );
@@ -566,99 +585,97 @@ public sealed class ThemeService
 
 	private void ApplyToRoots( bool applyMode )
 	{
-		ElementTheme targetMode = IsDarkActive ? ElementTheme.Dark : ElementTheme.Light;
-		foreach( FrameworkElement root in LiveRoots() )
-		{
-			if( applyMode && root.RequestedTheme != targetMode )
-				root.RequestedTheme = targetMode;
-			UpdateOwnedBackground( root, targetMode );
+		ElementTheme targetMode = this.TargetThemeMode;
+		foreach( FrameworkElement root in this.LiveRoots() ) {
+			this.ApplyRootMode( root, targetMode, applyMode );
 		}
 	}
 
-	private void ApplyMode( FrameworkElement root )
+	private void ApplyRootMode( FrameworkElement root, ElementTheme targetMode, bool applyMode )
 	{
-		ElementTheme targetMode = IsDarkActive ? ElementTheme.Dark : ElementTheme.Light;
-		if( root.RequestedTheme != targetMode )
+		if( applyMode && root.RequestedTheme != targetMode ) {
 			root.RequestedTheme = targetMode;
-		UpdateOwnedBackground( root, targetMode );
+		}
+		this.UpdateOwnedBackground( root, targetMode );
 	}
 
 	private void UpdateOwnedBackground( FrameworkElement root, ElementTheme targetMode )
 	{
-		if( !_ownedBackgrounds.TryGetValue( root, out SolidColorBrush? owned ) )
+		if( !this._ownedBackgrounds.TryGetValue( root, out SolidColorBrush? owned ) ) {
 			return;
+		}
 		bool themeIsDark = targetMode == ElementTheme.Dark;
-		owned.Color = themeIsDark == IsDarkActive && _applied.TryGetValue( MaterialRoles.Background, out uint bg )
+		owned.Color = themeIsDark == this.IsDarkActive && this._applied.TryGetValue( MaterialRoles.Background, out uint bg )
 			? UiColors.ToUiColor( bg )
-			: themeIsDark == _startupDark && ThemeResources.TryGetBrush<SolidColorBrush>( PageBackgroundKey ) is { } brush
+			: themeIsDark == this._startupDark && ThemeResources.TryGetBrush<SolidColorBrush>( PageBackgroundKey ) is { } brush
 				? brush.Color
 				: themeIsDark ? Color.FromArgb( 0xFF, 0x20, 0x20, 0x20 ) : Color.FromArgb( 0xFF, 0xF3, 0xF3, 0xF3 );
 	}
 
 	private ThemeSettings PrepareSaveSnapshot()
 	{
-		FlushDeferredThemeChanged();
-		ThemeSettings snapshot = ThemeRules.CloneSettings( _settings );
+		this.FlushDeferredThemeChanged();
+		ThemeSettings snapshot = ThemeRules.CloneSettings( this._settings );
 		UIStorage.GlobalData.Theme = ThemeRules.CloneSettings( snapshot );
 		return snapshot;
 	}
 
 	private void ScheduleCoalescedThemeChanged()
 	{
-		_themeChangePending = true;
-		if( _coalesceTimer is null )
-		{
-			if( DispatcherQueue.GetForCurrentThread() is not { } queue )
-			{
-				FlushDeferredThemeChanged();
+		this._themeChangePending = true;
+		if( this._coalesceTimer is null ) {
+			if( DispatcherQueue.GetForCurrentThread() is not { } queue ) {
+				this.FlushDeferredThemeChanged();
 				return;
 			}
-			_coalesceTimer = queue.CreateTimer();
-			_coalesceTimer.Interval = TimeSpan.FromMilliseconds( ColorDragCoalesceMs );
-			_coalesceTimer.IsRepeating = false;
-			_coalesceTimer.Tick += ( _, _ ) => FlushDeferredThemeChanged();
+			this._coalesceTimer = queue.CreateTimer();
+			this._coalesceTimer.Interval = TimeSpan.FromMilliseconds( ColorDragCoalesceMs );
+			this._coalesceTimer.IsRepeating = false;
+			this._coalesceTimer.Tick += ( _, _ ) => this.FlushDeferredThemeChanged();
 		}
-		if( !_coalesceTimer.IsRunning )
-			_coalesceTimer.Start();
+		if( !this._coalesceTimer.IsRunning ) {
+			this._coalesceTimer.Start();
+		}
 	}
 
 	private void CancelDeferredThemeChanged()
 	{
-		_coalesceTimer?.Stop();
-		_themeChangePending = false;
+		this._coalesceTimer?.Stop();
+		this._themeChangePending = false;
 	}
 
 	private void FlushDeferredThemeChanged()
 	{
-		_coalesceTimer?.Stop();
-		if( !_themeChangePending )
+		this._coalesceTimer?.Stop();
+		if( !this._themeChangePending ) {
 			return;
-		_themeChangePending = false;
-		ApplyScheme();
-		UpdateDerivedBrushes( updatePanel: false );
-		ApplyToRoots( applyMode: false );
-		ThemeChanged?.Invoke();
+		}
+		this._themeChangePending = false;
+		this.ApplyScheme();
+		this.UpdateDerivedBrushes( updatePanel: false );
+		this.ApplyToRoots( applyMode: false );
+		this.ThemeChanged?.Invoke();
 	}
 
 	private bool MatchesStartupApplied( PaletteName palette )
 	{
-		if( _startupApplied is not var (appliedPalette, appliedHc, appliedScheme)
+		if( _startupApplied is not (PaletteName appliedPalette, bool appliedHc, IReadOnlyDictionary<string, uint> appliedScheme)
 			|| appliedPalette != palette
-			|| appliedHc != HighContrastText )
+			|| appliedHc != this.HighContrastText ) {
 			return false;
+		}
 		AppPalette target = ThemePresets.Palette( palette );
 		IReadOnlyDictionary<string, uint> scheme = ThemeRules.DisplayScheme(
-			target, _settings.OverridesFor( target.IsDark ), HighContrastText );
+			target, this._settings.OverridesFor( target.IsDark ), this.HighContrastText );
 		return scheme.Count == appliedScheme.Count && scheme.All( kv => appliedScheme.TryGetValue( kv.Key, out uint av ) && av == kv.Value );
 	}
 
 	private void DropUnknownOverrides()
 	{
-		int dropped = ThemeRules.DropUnknownOverrides( _settings );
-		_ = ThemeRules.DropUnknownOverrides( _savedSettings );
+		int dropped = ThemeRules.DropUnknownOverrides( this._settings );
+		_ = ThemeRules.DropUnknownOverrides( this._savedSettings );
 		_ = ThemeRules.DropUnknownOverrides( UIStorage.GlobalData.Theme );
-		if( dropped > 0 )
-		{
+		if( dropped > 0 ) {
 			HackLogger.Info(
 				nameof( ThemeService ),
 				$"Reset {dropped} saved theme color(s) from the old Windows-style color list; the Theme Editor now edits Material colors." );
@@ -667,16 +684,15 @@ public sealed class ThemeService
 
 	private void EnsureOwnedBackground( FrameworkElement root )
 	{
-		switch( root )
-		{
+		switch( root ) {
 			case Panel { Background: null } p:
-				p.Background = CreateOwnedBackground( root );
+				p.Background = this.CreateOwnedBackground( root );
 				break;
 			case Control { Background: null } c:
-				c.Background = CreateOwnedBackground( root );
+				c.Background = this.CreateOwnedBackground( root );
 				break;
 			case Border { Background: null } b:
-				b.Background = CreateOwnedBackground( root );
+				b.Background = this.CreateOwnedBackground( root );
 				break;
 		}
 	}
@@ -684,29 +700,26 @@ public sealed class ThemeService
 	private SolidColorBrush CreateOwnedBackground( FrameworkElement root )
 	{
 		SolidColorBrush owned = new();
-		_ownedBackgrounds.AddOrUpdate( root, owned );
+		this._ownedBackgrounds.AddOrUpdate( root, owned );
 		return owned;
 	}
 
 	private IEnumerable<FrameworkElement> LiveRoots()
 	{
-		_roots.RemoveAll( static r => !r.TryGetTarget( out _ ) );
-		for( int i = 0; i < _roots.Count; i++ )
-		{
-			if( _roots[ i ].TryGetTarget( out FrameworkElement? root ) )
+		this._roots.RemoveAll( static r => !r.TryGetTarget( out _ ) );
+		for( int i = 0; i < this._roots.Count; i++ ) {
+			if( this._roots[ i ].TryGetTarget( out FrameworkElement? root ) ) {
 				yield return root;
+			}
 		}
 	}
 
 	private static T ReadSavedSection<T>( Func<AppUiConfig, T?> selector, string label ) where T : new()
 	{
-		try
-		{
+		try {
 			AppUiConfig config = UIStorage.IsLoaded ? UIStorage.GlobalData : AppSettingsStore.LoadUiConfig();
 			return selector( config ) ?? new T();
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( nameof( ThemeService ), $"Could not read {label}: {ex.Message}", ex );
 			return new T();
 		}
@@ -715,8 +728,7 @@ public sealed class ThemeService
 	private static IEnumerable<ResourceDictionary> EnumerateDictionaries( ResourceDictionary root )
 	{
 		yield return root;
-		foreach( ResourceDictionary merged in root.MergedDictionaries )
-		{
+		foreach( ResourceDictionary merged in root.MergedDictionaries ) {
 			foreach( ResourceDictionary nested in EnumerateDictionaries( merged ) )
 				yield return nested;
 		}

@@ -21,6 +21,7 @@ internal static partial class X11WindowInterop
 	public static Windows.Graphics.SizeInt32 ClientSize( Window window, Windows.Graphics.SizeInt32 fallback ) => fallback;
 	public static bool SyncRenderChild( Window window ) => false;
 	public static void KeepRenderChildInSync( Window window ) { }
+	public static void CloseDisplay() { }
 	public static bool TryGetScreenSize( out int width, out int height )
 	{
 		width = 0;
@@ -40,13 +41,15 @@ internal static partial class X11WindowInterop
 	private static readonly ConditionalWeakTable<Window, RenderChildWatchState> RenderChildWatched = new();
 	private static IntPtr _display;
 	private static bool _unavailable;
+	private static bool s_processExiting;
+	private static bool s_processExitHooked;
+	private static int s_x11ErrorOccurred;
 
 	public static bool TryResize( Window window, int width, int height )
 		=> width > 0 && height > 0 && WithWindow( window, false, ( display, id ) =>
 		{
 			_ = XResizeWindow( display, id, (uint)width, (uint)height );
-			_ = XFlush( display );
-			return true;
+			return SyncAndSucceeded( display );
 		} );
 
 	public static Windows.Graphics.SizeInt32 ClientSize( Window window, Windows.Graphics.SizeInt32 fallback )
@@ -58,56 +61,61 @@ internal static partial class X11WindowInterop
 	public static bool SyncRenderChild( Window window )
 		=> WithWindow( window, false, static ( display, id ) =>
 		{
-			if( !TryGetGeometry( display, id, out _, out _, out uint w, out uint h ) || w == 0 || h == 0 )
+			if( !TryGetGeometry( display, id, out _, out _, out uint w, out uint h ) || w == 0 || h == 0 ) {
 				return false;
-			if( XQueryTree( display, id, out _, out _, out IntPtr children, out uint count ) == 0 )
+			}
+			if( XQueryTree( display, id, out _, out _, out IntPtr children, out uint count ) == 0 ) {
 				return false;
+			}
 
 			bool resized = false;
-			try
-			{
-				for( int i = 0; i < count; i++ )
-				{
+			try {
+				for( int i = 0; i < count; i++ ) {
 					IntPtr child = Marshal.ReadIntPtr( children, i * IntPtr.Size );
-					if( !TryGetGeometry( display, child, out int x, out int y, out uint cw, out uint ch ) )
+					if( !TryGetGeometry( display, child, out int x, out int y, out uint cw, out uint ch ) ) {
 						continue;
-					if( x != 0 || y != 0 || ( cw == w && ch == h ) )
+					}
+					if( x != 0 || y != 0 || ( cw == w && ch == h ) ) {
 						continue;
+					}
 					_ = XResizeWindow( display, child, w, h );
 					resized = true;
 				}
-			}
-			finally
-			{
-				if( children != IntPtr.Zero )
+			} finally {
+				if( children != IntPtr.Zero ) {
 					_ = XFree( children );
+				}
 			}
-			if( resized )
-				_ = XFlush( display );
 			return resized;
 		} );
 
 	public static void KeepRenderChildInSync( Window window )
 	{
-		if( !OperatingSystem.IsLinux() )
+		if( !OperatingSystem.IsLinux() ) {
 			return;
+		}
 		RenderChildWatchState state = new();
-		if( !RenderChildWatched.TryAdd( window, state ) )
+		if( !RenderChildWatched.TryAdd( window, state ) ) {
 			return;
+		}
 
 		state.SizeChangedHandler = ( _, _ ) =>
 		{
-			if( !state.Closed )
+			if( !state.Closed ) {
 				_ = SyncAfterResizeAsync( window, state, CtsHelper.Replace( ref state.Cts ).Token );
+			}
 		};
 		state.ClosedHandler = ( _, _ ) =>
 		{
 			state.Closed = true;
 			CtsHelper.CancelAndDispose( ref state.Cts );
-			if( state.SizeChangedHandler is { } onSize )
+			if( state.SizeChangedHandler is { } onSize ) {
 				window.SizeChanged -= onSize;
-			if( state.ClosedHandler is { } onClosed )
+			}
+			if( state.ClosedHandler is { } onClosed ) {
 				window.Closed -= onClosed;
+			}
+			_ = RenderChildWatched.Remove( window );
 		};
 		window.SizeChanged += state.SizeChangedHandler;
 		window.Closed += state.ClosedHandler;
@@ -119,8 +127,29 @@ internal static partial class X11WindowInterop
 		{
 			int screen = XDefaultScreen( display );
 			return ( XDisplayWidth( display, screen ), XDisplayHeight( display, screen ) );
-		} );
+		}, syncAfter: false );
 		return width > 0 && height > 0;
+	}
+
+	public static void CloseDisplay()
+	{
+		lock( Gate ) {
+			if( _display == IntPtr.Zero ) {
+				return;
+			}
+			IntPtr display = _display;
+			_display = IntPtr.Zero;
+			try {
+				_ = XCloseDisplay( display );
+			} catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException ) {
+			}
+		}
+	}
+
+	private static void OnProcessExit( object? sender, EventArgs e )
+	{
+		s_processExiting = true;
+		CloseDisplay();
 	}
 
 	private static bool TryGetGeometry(
@@ -132,54 +161,88 @@ internal static partial class X11WindowInterop
 		out uint h )
 		=> XGetGeometry( display, drawable, out _, out x, out y, out w, out h, out _, out _ ) != 0;
 
-	private static T WithWindow<T>( Window window, T fallback, Func<IntPtr, IntPtr, T> work )
+	private static bool SyncAndSucceeded( IntPtr display )
 	{
-		if( !OperatingSystem.IsLinux() )
-			return fallback;
-		object? native = Uno.UI.Xaml.WindowHelper.GetNativeWindow( window );
-		if( native is not Uno.UI.NativeElementHosting.X11NativeWindow { WindowId: var id } || id == IntPtr.Zero )
-			return fallback;
-		return WithDisplay( fallback, display => work( display, id ) );
+		_ = XSync( display, 0 );
+		return Volatile.Read( ref s_x11ErrorOccurred ) == 0;
 	}
 
-	private static T WithDisplay<T>( T fallback, Func<IntPtr, T> work )
+	private static T WithWindow<T>( Window window, T fallback, Func<IntPtr, IntPtr, T> work )
 	{
-		if( !OperatingSystem.IsLinux() )
+		if( !OperatingSystem.IsLinux() ) {
 			return fallback;
-		lock( Gate )
-		{
-			try
-			{
-				if( _unavailable )
+		}
+		object? native = Uno.UI.Xaml.WindowHelper.GetNativeWindow( window );
+		if( native is not Uno.UI.NativeElementHosting.X11NativeWindow { WindowId: IntPtr id } || id == IntPtr.Zero ) {
+			return fallback;
+		}
+		return WithDisplay( fallback, display => work( display, id ), syncAfter: true );
+	}
+
+	private static T WithDisplay<T>( T fallback, Func<IntPtr, T> work, bool syncAfter )
+	{
+		if( !OperatingSystem.IsLinux() ) {
+			return fallback;
+		}
+		lock( Gate ) {
+			try {
+				if( _unavailable || s_processExiting ) {
 					return fallback;
-				if( _display == IntPtr.Zero && ( _display = XOpenDisplay( null ) ) == IntPtr.Zero )
-				{
+				}
+				if( !s_processExitHooked ) {
+					s_processExitHooked = true;
+					AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+				}
+				if( _display == IntPtr.Zero && ( _display = XOpenDisplay( null ) ) == IntPtr.Zero ) {
 					_unavailable = true;
 					return fallback;
 				}
-				return work( _display );
-			}
-			catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException )
-			{
+				return InvokeWithNonFatalErrorHandler( _display, work, syncAfter );
+			} catch( Exception e ) when( e is DllNotFoundException or EntryPointNotFoundException ) {
 				_unavailable = true;
 				return fallback;
 			}
 		}
 	}
 
+	private static T InvokeWithNonFatalErrorHandler<T>( IntPtr display, Func<IntPtr, T> work, bool syncAfter )
+	{
+		Volatile.Write( ref s_x11ErrorOccurred, 0 );
+		IntPtr previousHandler = InstallNonFatalErrorHandler();
+		try {
+			T result = work( display );
+			if( syncAfter ) {
+				_ = XSync( display, 0 );
+			}
+			return result;
+		} finally {
+			_ = XSetErrorHandler( previousHandler );
+		}
+	}
+
+	private static unsafe IntPtr InstallNonFatalErrorHandler()
+	{
+		delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> handler = &OnX11Error;
+		return XSetErrorHandler( (IntPtr)handler );
+	}
+
+	[UnmanagedCallersOnly( CallConvs = [ typeof( CallConvCdecl ) ] )]
+	private static int OnX11Error( IntPtr display, IntPtr errorEvent )
+	{
+		Volatile.Write( ref s_x11ErrorOccurred, 1 );
+		return 0;
+	}
+
 	private static async Task SyncAfterResizeAsync( Window window, RenderChildWatchState state, CancellationToken token )
 	{
-		try
-		{
-			foreach( int delayMs in (int[])[ 120, 400 ] )
-			{
-				if( !await CtsHelper.DelayAsync( delayMs, token ) || state.Closed )
+		try {
+			foreach( int delayMs in (int[])[ 120, 400 ] ) {
+				if( !await CtsHelper.DelayAsync( delayMs, token ) || state.Closed ) {
 					return;
+				}
 				SyncRenderChild( window );
 			}
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( nameof( X11WindowInterop ), $"Failed to sync X11 render child: {ex.Message}", ex );
 		}
 	}
@@ -188,10 +251,16 @@ internal static partial class X11WindowInterop
 	private static partial IntPtr XOpenDisplay( string? name );
 
 	[LibraryImport( "libX11.so.6" )]
+	private static partial int XCloseDisplay( IntPtr display );
+
+	[LibraryImport( "libX11.so.6" )]
 	private static partial int XResizeWindow( IntPtr display, IntPtr window, uint width, uint height );
 
 	[LibraryImport( "libX11.so.6" )]
-	private static partial int XFlush( IntPtr display );
+	private static partial int XSync( IntPtr display, int discard );
+
+	[LibraryImport( "libX11.so.6" )]
+	private static partial IntPtr XSetErrorHandler( IntPtr handler );
 
 	[LibraryImport( "libX11.so.6" )]
 	private static partial int XGetGeometry(
