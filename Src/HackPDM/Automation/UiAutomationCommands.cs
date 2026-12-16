@@ -134,11 +134,14 @@ internal static partial class UiAutomationCommands
 		}
 	}
 
-	private static Task ExecutePanelActionAsync( bool isStatus, string action, CancellationToken token )
+	private static async Task ExecutePanelActionAsync( bool isStatus, string action, CancellationToken token )
 	{
 		IDialogService d = AppComposition.Dialogs;
 		if( action == "detach" )
-			return isStatus ? d.DetachStatusWindowAsync( token ) : d.DetachSearchWindowAsync( token );
+		{
+			await ( isStatus ? d.DetachStatusWindowAsync( token ) : d.DetachSearchWindowAsync( token ) );
+			return;
+		}
 		Action act = action switch
 		{
 			"show" => isStatus ? d.ShowStatusWindow : d.ShowSearchWindow,
@@ -150,7 +153,6 @@ internal static partial class UiAutomationCommands
 			_ => throw AutomationArgs.Invalid( "action", "show, close, toggle, detach, dock, minimal or full" ),
 		};
 		act();
-		return Task.CompletedTask;
 	}
 
 	private static object CurrentNav()

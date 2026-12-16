@@ -15,17 +15,34 @@ namespace HackPDM.Automation;
 internal static class UiThread
 {
 	public static Task<T> RunAsync<T>( Func<T> work, CancellationToken token = default )
-		=> RunAsync( () => Task.FromResult( work() ), token );
+	{
+		ArgumentNullException.ThrowIfNull( work );
+		return RunAsync( () => Task.FromResult( work() ), token );
+	}
 
 	public static Task RunAsync( Action work, CancellationToken token = default )
-		=> RunAsync( () =>
+	{
+		ArgumentNullException.ThrowIfNull( work );
+		return RunAsync( () =>
 		{
 			work();
 			return Task.FromResult( true );
 		}, token );
+	}
+
+	public static Task RunAsync( Func<Task> work, CancellationToken token = default )
+	{
+		ArgumentNullException.ThrowIfNull( work );
+		return RunAsync( async () =>
+		{
+			await work();
+			return true;
+		}, token );
+	}
 
 	public static Task<T> RunAsync<T>( Func<Task<T>> work, CancellationToken token = default )
 	{
+		ArgumentNullException.ThrowIfNull( work );
 		if( token.IsCancellationRequested )
 			return Task.FromCanceled<T>( token );
 		if( UiDispatcher.Current.HasThreadAccess )

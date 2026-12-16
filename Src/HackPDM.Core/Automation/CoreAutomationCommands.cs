@@ -356,7 +356,8 @@ public static partial class CoreAutomationCommands
 		void EntryOp(
 			string name, string title, string description, string verb, string lockName,
 			Func<IPdmWorkflowService, AutomationArgs, IReadOnlyList<int>, CancellationToken, Task> op,
-			Action<SchemaBuilder>? extraSchema = null, AutomationHints? hints = null )
+			Action<SchemaBuilder>? extraSchema = null, AutomationHints? hints = null,
+			Action<AutomationArgs, AutomationContext>? validate = null )
 			=> pdm.Add( name, title, description,
 				s =>
 				{
@@ -368,6 +369,7 @@ public static partial class CoreAutomationCommands
 				},
 				async ( a, ctx, token ) =>
 				{
+					validate?.Invoke( a, ctx );
 					IPdmWorkflowService wf = LockWorkflow( services, lockName );
 					IReadOnlyList<int> ids = await ResolveEntryIdsAsync( a, services, false, token ).ConfigureAwait( false );
 					return await RunOperationAsync(
@@ -397,7 +399,18 @@ public static partial class CoreAutomationCommands
 				ids, a.Bool( "include_dependencies", false ), a.Bool( "revert_local_changes", false ), token ),
 			static s => s.Booleans(
 				("include_dependencies", "Also release referenced dependency entries", false),
-				("revert_local_changes", "Overwrite uncommitted local changes with the server version", false) ) );
+				("revert_local_changes", "Overwrite uncommitted local changes with the server version", false) ),
+			validate: static ( a, ctx ) =>
+			{
+				if( a.Bool( "revert_local_changes", false ) )
+				{
+					ctx.Registry.Policy.ThrowIfRefused(
+						"pdm.undo_checkout.revert_local_changes",
+						isReadOnly: false,
+						isDestructive: true,
+						"pdm.undo_checkout" );
+				}
+			} );
 
 		pdm.Add( "commit", "Commit (check in)",
 			"Commits local files to the server as new versions. 'paths' are absolute local paths inside the vault; a folder commits every changed file in it. "

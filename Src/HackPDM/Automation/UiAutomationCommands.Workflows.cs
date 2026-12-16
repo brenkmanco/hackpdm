@@ -133,12 +133,12 @@ internal static partial class UiAutomationCommands
 			static v => v.ViewModel.IsTreeLoaded && !v.ViewModel.IsTreeLoading, Remaining(),
 			$"timed out waiting for file manager tree to load ({timeout.TotalMilliseconds:0} ms)", token );
 
-		Task located = await UiThread.RunAsync( () =>
+		await UiThread.RunAsync( async () =>
 		{
 			using IDisposable _ = AutomationDialogScope.Begin( AutomationDialogMode.AutoOk );
-			return AppComposition.LocateInFileManagerAsync( segments, fileName, notifyOnFailure: false );
+			await AppComposition.LocateInFileManagerAsync( segments, fileName, notifyOnFailure: false )
+				.WaitAsync( Remaining(), token );
 		}, token );
-		await located.WaitAsync( Remaining(), token );
 
 		await WaitFileManagerOrThrowAsync(
 			IsEntriesReady, Remaining(),
@@ -177,7 +177,7 @@ internal static partial class UiAutomationCommands
 	{
 		IReadOnlyList<int> ids = a.IntList( "ids" );
 		HashSet<string> names = new( a.StringList( "names" ), StringComparer.OrdinalIgnoreCase );
-		Task? pendingSelection = await UiThread.RunAsync( () => RequireFileManager().TreeSelectionTask, token );
+		Task? pendingSelection = await UiThread.RunAsync<Task?>( () => RequireFileManager().TreeSelectionTask, token );
 		if( pendingSelection is { IsCompleted: false } )
 			await pendingSelection.WaitAsync( TimeSpan.FromSeconds( 10 ), token );
 		await UiThread.WaitUntilAsync(

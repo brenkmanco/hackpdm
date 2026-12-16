@@ -1,12 +1,17 @@
+using System.IO.Pipes;
+
 using HackPDM.Core.Automation;
 
 namespace HackPDM.Tests.Operations;
 
 public sealed class AutomationBridgeSmokeTests
 {
+	private const int RpcParseError = -32700;
+	private const int RpcInvalidRequest = -32600;
 	private const int RpcMethodNotFound = -32601;
 	private const int RpcUnauthorized = -32001;
 	private const int RpcNotInitialized = -32002;
+	private const int RpcTooManyRequests = -32003;
 
 	[Fact]
 	public async Task UnauthenticatedCommand_BeforeInitialize_IsRejectedAndClosesConnection()
@@ -384,6 +389,358 @@ public sealed class AutomationBridgeSmokeTests
 		AutomationTestKit.AssertInvokeError( blockedWildcard, AutomationErrorCodes.Disabled );
 	}
 
+	[Fact]
+	public async Task CancelRequest_ViaSendCancelAsync_CancelsInFlightRequestAndReplies()
+	{
+		FakeWorkflowService workflow = new( waitOnGate: true );
+		AutomationRegistry registry = AutomationTestKit.CreateCoreRegistry(
+			new CoreAutomationServices { Workflow = () => workflow } );
+		await using BridgeSession session = await AutomationPipeClient.StartSessionAsync(
+			registry, "cancelreq", useTempDiscoveryDir: true );
+
+		await session.Client.SendInvokeAsync(
+			10,
+			"pdm.get_latest",
+			new JsonObject { [ "entry_ids" ] = new JsonArray( 1 ) } );
+		await workflow.Entered.Task.Wait5s();
+
+		await session.Client.SendCancelAsync( 10, cancelId: 11 );
+		Dictionary<int, JsonObject> replies = await session.Client.ReadRepliesAsync( 10, 11 );
+
+		Assert.True( replies[ 11 ][ "result" ]![ "cancelled" ]!.GetValue<bool>() );
+		AutomationTestKit.AssertInvokeError( replies[ 10 ], AutomationErrorCodes.Cancelled );
+
+		await session.Client.SendCancelAsync( 999, cancelId: 12 );
+		Dictionary<int, JsonObject> miss = await session.Client.ReadRepliesAsync( 12 );
+		Assert.False( miss[ 12 ][ "result" ]![ "cancelled" ]!.GetValue<bool>() );
+		await AutomationTestKit.AssertPongAsync( session.Client );
+	}
+
+	[Fact]
+	public async Task CancelRequest_ViaNotificationFrame_CancelsInFlightRequest()
+	{
+		FakeWorkflowService workflow = new( waitOnGate: true );
+		AutomationRegistry registry = AutomationTestKit.CreateCoreRegistry(
+			new CoreAutomationServices { Workflow = () => workflow } );
+		await using BridgeSession session = await AutomationPipeClient.StartSessionAsync(
+			registry, "cancelnotif", useTempDiscoveryDir: true );
+
+		await session.Client.SendInvokeAsync(
+			20,
+			"pdm.get_latest",
+			new JsonObject { [ "entry_ids" ] = new JsonArray( 1 ) } );
+		await workflow.Entered.Task.Wait5s();
+
+		await session.Client.SendCancelAsync( 20 );
+		Dictionary<int, JsonObject> replies = await session.Client.ReadRepliesAsync( 20 );
+		AutomationTestKit.AssertInvokeError( replies[ 20 ], AutomationErrorCodes.Cancelled );
+		await AutomationTestKit.AssertPongAsync( session.Client );
+	}
+
+	[Fact]
+	public async Task EventHub_PublishBoundedSinceSubscribeAndWait_BehaveCleanly()
+	{
+		AutomationEventHub hub = new( capacity: 3 );
+		List<long> seen = [];
+		using IDisposable throwingSub = hub.Subscribe( static _ => throw new InvalidOperationException( "boom" ) );
+		using IDisposable sub = hub.Subscribe( e => seen.Add( e.Sequence ) );
+
+		for( int i = 1; i <= 5; i++ ) {
+			hub.Publish( i % 2 == 0 ? "status.log" : "dialog.opened", new { index = i }, callId: $"c{i}" );
+		}
+
+		Assert.Equal( 5, hub.LastSequence );
+		Assert.Equal( [ 1, 2, 3, 4, 5 ], seen );
+
+		IReadOnlyList<AutomationEvent> recent = hub.Since( 0, max: 10 );
+		Assert.Equal( [ 3, 4, 5 ], recent.Select( static e => e.Sequence ).ToArray() );
+
+		IReadOnlyList<AutomationEvent> statusOnly = hub.Since( 2, max: 1, kindPrefix: "STATUS." );
+		Assert.Single( statusOnly );
+		Assert.Equal( 4, statusOnly[ 0 ].Sequence );
+
+		JsonObject eventJson = statusOnly[ 0 ].ToJson();
+		Assert.Equal( 4, eventJson[ "seq" ]!.GetValue<long>() );
+		Assert.Equal( "status.log", eventJson[ "kind" ]!.GetValue<string>() );
+		Assert.Equal( "c4", eventJson[ "callId" ]!.GetValue<string>() );
+
+		sub.Dispose();
+		throwingSub.Dispose();
+
+		AutomationEvent? existing = await hub.WaitForAsync(
+			2, static e => e.Kind == "dialog.opened", TimeSpan.FromSeconds( 1 ) );
+		Assert.NotNull( existing );
+		Assert.Equal( 3, existing.Sequence );
+
+		Task<AutomationEvent?> waiter = hub.WaitForAsync(
+			5, static e => e.Kind == "operation.completed", TimeSpan.FromSeconds( 2 ) );
+		AutomationEvent sixth = hub.Publish( "operation.completed", new { ok = true } );
+		AutomationEvent? awaited = await waiter.Wait5s();
+		Assert.NotNull( awaited );
+		Assert.Equal( sixth.Sequence, awaited.Sequence );
+		Assert.Equal( [ 1, 2, 3, 4, 5 ], seen );
+
+		AutomationEvent? timedOut = await hub.WaitForAsync(
+			hub.LastSequence, static _ => true, TimeSpan.FromMilliseconds( 30 ) );
+		Assert.Null( timedOut );
+
+		using CancellationTokenSource cts = new();
+		cts.Cancel();
+		await Assert.ThrowsAnyAsync<OperationCanceledException>( () =>
+			hub.WaitForAsync( hub.LastSequence, static _ => true, TimeSpan.FromSeconds( 5 ), cts.Token ) );
+	}
+
+	[Fact]
+	public async Task DialogScope_NestedAsyncFlowAndAutoAnswerModes_BehaveCorrectly()
+	{
+		Assert.Null( AutomationDialogScope.ActiveMode );
+		Assert.True( AutomationDialogScope.TryParseMode( "auto_accept", out AutomationDialogMode parsedAccept ) );
+		Assert.Equal( AutomationDialogMode.AutoAccept, parsedAccept );
+		Assert.False( AutomationDialogScope.TryParseMode( "unknown_mode", out _ ) );
+
+		List<CapturedDialog> outerCaptured = [];
+		using( AutomationDialogScope.Begin( AutomationDialogMode.AutoOk, outerCaptured ) ) {
+			Assert.Equal( AutomationDialogMode.AutoOk, AutomationDialogScope.ActiveMode );
+			await Task.Run( () => {
+				Assert.True( AutomationDialogScope.TryAutoAnswer( "Saved", "Notice", MessageBoxButtons.OK, out DialogResult okAnswer ) );
+				Assert.Equal( DialogResult.OK, okAnswer );
+				Assert.False( AutomationDialogScope.TryAutoAnswer( "Continue?", "Confirm", MessageBoxButtons.YesNo, out DialogResult noAuto ) );
+				Assert.Equal( DialogResult.None, noAuto );
+			} );
+
+			List<CapturedDialog> innerCaptured = [];
+			using( AutomationDialogScope.Begin( AutomationDialogMode.AutoAccept, innerCaptured ) ) {
+				Assert.Equal( AutomationDialogMode.AutoAccept, AutomationDialogScope.ActiveMode );
+				Assert.True( AutomationDialogScope.TryAutoAnswer( "Delete?", "Confirm", MessageBoxButtons.YesNoCancel, out DialogResult yes ) );
+				Assert.Equal( DialogResult.Yes, yes );
+				Assert.True( AutomationDialogScope.TryAutoAnswer( "Retry?", "Retry", MessageBoxButtons.AbortRetryIgnore, out DialogResult retry ) );
+				Assert.Equal( DialogResult.Retry, retry );
+				Assert.True( AutomationDialogScope.TryAutoAnswer( "Proceed?", "Warn", MessageBoxButtons.CancelTryContinue, out DialogResult cont ) );
+				Assert.Equal( DialogResult.Continue, cont );
+			}
+			Assert.Equal( 3, innerCaptured.Count );
+			Assert.Equal( AutomationDialogMode.AutoOk, AutomationDialogScope.ActiveMode );
+
+			List<CapturedDialog> declineCaptured = [];
+			using( AutomationDialogScope.Begin( AutomationDialogMode.AutoDecline, declineCaptured ) ) {
+				Assert.True( AutomationDialogScope.TryAutoAnswer( "Sure?", "Confirm", MessageBoxButtons.YesNo, out DialogResult no ) );
+				Assert.Equal( DialogResult.No, no );
+				Assert.True( AutomationDialogScope.TryAutoAnswer( "Abort?", "Error", MessageBoxButtons.AbortRetryIgnore, out DialogResult abort ) );
+				Assert.Equal( DialogResult.Abort, abort );
+				Assert.True( AutomationDialogScope.TryAutoAnswer( "Cancel?", "Retry", MessageBoxButtons.RetryCancel, out DialogResult cancel ) );
+				Assert.Equal( DialogResult.Cancel, cancel );
+			}
+			Assert.Equal( 3, declineCaptured.Count );
+
+			List<CapturedDialog> showCaptured = [];
+			using( AutomationDialogScope.Begin( AutomationDialogMode.Show, showCaptured ) ) {
+				Assert.False( AutomationDialogScope.TryAutoAnswer( "Info", "Notice", MessageBoxButtons.OK, out _ ) );
+			}
+			Assert.Single( showCaptured );
+			Assert.Null( showCaptured[ 0 ].AutoAnswer );
+		}
+
+		Assert.Null( AutomationDialogScope.ActiveMode );
+		Assert.Equal( 2, outerCaptured.Count );
+		Assert.Equal( DialogResult.OK, outerCaptured[ 0 ].AutoAnswer );
+		Assert.Null( outerCaptured[ 1 ].AutoAnswer );
+	}
+
+	[Fact]
+	public async Task Framing_ExceedingMaxLineBytesWithoutNewline_RejectsAndClosesConnection()
+	{
+		AutomationRegistry registry = CreateRegistry();
+		AutomationOptions options = AutomationPipeClient.CreateOptions( "maxline" );
+		using TempDir discoveryDir = new( "disc" );
+		await using AutomationBridgeServer server = new(
+			registry, options, discoveryDir.Path, maxLineBytes: 256 );
+		server.Start();
+
+		await using NamedPipeClientStream rawPipe = new(
+			".", options.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly );
+		await rawPipe.ConnectAsync( 5000 );
+
+		byte[] initBytes = Encoding.UTF8.GetBytes(
+			new JsonObject
+			{
+				[ "jsonrpc" ] = "2.0",
+				[ "id" ] = 1,
+				[ "method" ] = "initialize",
+				[ "params" ] = new JsonObject { [ "token" ] = options.Token },
+			}.ToJsonString() + "\n" );
+		await rawPipe.WriteAsync( initBytes );
+		await rawPipe.FlushAsync();
+
+		using StreamReader reader = new( rawPipe, Encoding.UTF8, false, 1024, leaveOpen: true );
+		string? initLine = await reader.ReadLineAsync().Wait5s();
+		Assert.NotNull( initLine );
+		Assert.NotNull( JsonNode.Parse( initLine )![ "result" ] );
+
+		byte[] oversizedWithoutNewline = new byte[ 400 ];
+		Array.Fill( oversizedWithoutNewline, (byte)'a' );
+		await rawPipe.WriteAsync( oversizedWithoutNewline );
+		await rawPipe.FlushAsync();
+
+		string? errorLine = await reader.ReadLineAsync().Wait5s();
+		Assert.NotNull( errorLine );
+		JsonObject errorReply = JsonNode.Parse( errorLine )!.AsObject();
+		AutomationTestKit.AssertRpcError( errorReply, RpcInvalidRequest );
+		Assert.Contains( "too large", errorReply[ "error" ]![ "message" ]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase );
+
+		string? eof = await reader.ReadLineAsync().Wait5s();
+		Assert.Null( eof );
+	}
+
+	[Fact]
+	public async Task Unauthenticated_InvalidFrames_ReturnErrorAndCloseConnection()
+	{
+		AutomationRegistry registry = CreateRegistry();
+		await using ServerHost host = StartServer( registry, "badframe" );
+
+		await using( AutomationPipeClient parseFail = await AutomationPipeClient.ConnectAsync( host.Options.PipeName ) ) {
+			JsonObject reply = await parseFail.SendRawAndReadAsync( "{not valid json" );
+			AutomationTestKit.AssertRpcError( reply, RpcParseError );
+			await Assert.ThrowsAnyAsync<IOException>( () => parseFail.ReadAsync( timeoutMs: 2000 ) );
+		}
+
+		await using( AutomationPipeClient nonObject = await AutomationPipeClient.ConnectAsync( host.Options.PipeName ) ) {
+			JsonObject reply = await nonObject.SendRawAndReadAsync( "[1, 2, 3]" );
+			AutomationTestKit.AssertRpcError( reply, RpcInvalidRequest );
+			await Assert.ThrowsAnyAsync<IOException>( () => nonObject.ReadAsync( timeoutMs: 2000 ) );
+		}
+
+		await using AutomationPipeClient healthy = await AutomationPipeClient.ConnectAsync( host.Options.PipeName );
+		await healthy.InitializeAsync( host.Options.Token, "healthy" );
+		await AutomationTestKit.AssertPongAsync( healthy );
+	}
+
+	[Fact]
+	public async Task Unauthenticated_HandshakeTimeout_ClosesIdleConnection()
+	{
+		AutomationRegistry registry = CreateRegistry();
+		AutomationOptions options = AutomationPipeClient.CreateOptions( "hstimeout" );
+		using TempDir discoveryDir = new( "disc" );
+		await using AutomationBridgeServer server = new(
+			registry, options, discoveryDir.Path, handshakeTimeout: TimeSpan.FromMilliseconds( 150 ) );
+		server.Start();
+
+		await using( AutomationPipeClient idle = await AutomationPipeClient.ConnectAsync( options.PipeName ) ) {
+			JsonObject timeoutError = await idle.ReadAsync( timeoutMs: 3000 );
+			AutomationTestKit.AssertRpcError( timeoutError, RpcUnauthorized );
+			Assert.Contains( "timed out", timeoutError[ "error" ]![ "message" ]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase );
+			await Assert.ThrowsAnyAsync<IOException>( () => idle.ReadAsync( timeoutMs: 2000 ) );
+		}
+
+		await TestKit.WaitUntilAsync( () => server.ActiveConnections == 0 );
+
+		await using AutomationPipeClient authClient = await AutomationPipeClient.ConnectAsync( options.PipeName );
+		await authClient.InitializeAsync( options.Token, "timely" );
+		await Task.Delay( 250 );
+		await AutomationTestKit.AssertPongAsync( authClient );
+	}
+
+	[Fact]
+	public async Task Concurrency_ActiveConnectionsAndRequestHandlers_AreCleanlyCapped()
+	{
+		TaskCompletionSource gate = TestKit.Tcs();
+		int entered = 0;
+		TaskCompletionSource twoEntered = TestKit.Tcs();
+
+		AutomationRegistry registry = CreateRegistry();
+		registry.Register(
+			"test.slow", "Slow command", "Waits on test gate.", null, AutomationHints.ReadOnly,
+			async ( _, _, ct ) => {
+				if( Interlocked.Increment( ref entered ) == 2 ) {
+					twoEntered.TrySetResult();
+				}
+				await gate.Task.WaitAsync( ct );
+				return new { status = "slow-ok" };
+			} );
+
+		AutomationOptions options = AutomationPipeClient.CreateOptions( "caps" );
+		using TempDir discoveryDir = new( "disc" );
+		await using AutomationBridgeServer server = new(
+			registry, options, discoveryDir.Path, maxConnections: 2, maxConcurrentRequests: 2 );
+		server.Start();
+
+		await using AutomationPipeClient client1 = await AutomationPipeClient.ConnectAsync( options.PipeName );
+		await client1.InitializeAsync( options.Token, "c1" );
+
+		AutomationPipeClient client2 = await AutomationPipeClient.ConnectAsync( options.PipeName );
+		await client2.InitializeAsync( options.Token, "c2" );
+		await TestKit.WaitUntilAsync( () => server.ActiveConnections == 2 );
+
+		await Assert.ThrowsAnyAsync<TimeoutException>( () =>
+			AutomationPipeClient.ConnectAsync( options.PipeName, timeoutMs: 150 ) );
+
+		await client1.SendInvokeAsync( 1, "test.slow" );
+		await client1.SendInvokeAsync( 2, "test.slow" );
+		await twoEntered.Task.Wait5s();
+
+		await client1.SendInvokeAsync( 3, "test.slow" );
+		Dictionary<int, JsonObject> rejected = await client1.ReadRepliesAsync( 3 );
+		AutomationTestKit.AssertRpcError( rejected[ 3 ], RpcTooManyRequests );
+
+		await client1.SendCancelAsync( 1, cancelId: 4 );
+		Dictionary<int, JsonObject> cancelReplies = await client1.ReadRepliesAsync( 1, 4 );
+		Assert.True( cancelReplies[ 4 ][ "result" ]![ "cancelled" ]!.GetValue<bool>() );
+		AutomationTestKit.AssertInvokeError( cancelReplies[ 1 ], AutomationErrorCodes.Cancelled );
+
+		await AutomationTestKit.AssertPongAsync( client1 );
+
+		gate.TrySetResult();
+		Dictionary<int, JsonObject> secondReply = await client1.ReadRepliesAsync( 2 );
+		AssertInvokeOk( secondReply[ 2 ], "slow-ok" );
+
+		await client2.DisposeAsync();
+		await TestKit.WaitUntilAsync( () => server.ActiveConnections == 1 );
+
+		await using AutomationPipeClient client3 = await AutomationPipeClient.ConnectAsync( options.PipeName );
+		await client3.InitializeAsync( options.Token, "c3" );
+		await AutomationTestKit.AssertPongAsync( client3 );
+	}
+
+	[Fact]
+	public async Task PdmUndoCheckout_RevertLocalChanges_EnforcesAllowDestructivePolicy()
+	{
+		AutomationRegistry restricted = AutomationTestKit.CreateCoreRegistry( allowDestructive: false );
+		JsonNode safeResult = await restricted.InvokeOkAsync(
+			"pdm.undo_checkout",
+			"""{"entry_ids":[1],"revert_local_changes":false}""" );
+		Assert.True( safeResult[ "completedWithoutErrors" ]!.GetValue<bool>() );
+
+		await restricted.InvokeErrorAsync(
+			"pdm.undo_checkout",
+			"""{"entry_ids":[1],"revert_local_changes":true}""",
+			AutomationErrorCodes.Disabled );
+
+		AutomationRegistry allowed = AutomationTestKit.CreateCoreRegistry( allowDestructive: true );
+		JsonNode allowedResult = await allowed.InvokeOkAsync(
+			"pdm.undo_checkout",
+			"""{"entry_ids":[1],"revert_local_changes":true}""" );
+		Assert.True( allowedResult[ "completedWithoutErrors" ]!.GetValue<bool>() );
+	}
+
+	[Fact]
+	public void DefaultPipeName_IncludesPidAndUnpredictableRandomSuffix()
+	{
+		string expectedPrefix = $"hackpdm-automation-{Environment.ProcessId}-";
+		string first = AutomationOptions.DefaultPipeName();
+		string second = AutomationOptions.DefaultPipeName();
+
+		Assert.StartsWith( expectedPrefix, first, StringComparison.Ordinal );
+		Assert.StartsWith( expectedPrefix, second, StringComparison.Ordinal );
+		Assert.NotEqual( first, second );
+
+		string suffix = first[ expectedPrefix.Length.. ];
+		Assert.True( suffix.Length >= 12 );
+		Assert.All( suffix, static c => Assert.True( Uri.IsHexDigit( c ) ) );
+
+		AutomationOptions optA = new();
+		AutomationOptions optB = new();
+		Assert.NotEqual( optA.PipeName, optB.PipeName );
+	}
+
 	private static AutomationRegistry CreateRegistry()
 	{
 		return new() {
@@ -474,5 +831,108 @@ public sealed class AutomationBridgeSmokeTests
 		{
 			return Interlocked.Increment( ref this._secret );
 		}
+	}
+}
+
+[Collection( SharedStateCollection.Name )]
+public sealed class AutomationVaultBoundaryTests
+{
+	[Fact]
+	public async Task FilesOpenAndOpenFolder_RejectPathsOutsideVault_AndAllowVaultPaths()
+	{
+		using SymlinkVaultScope scope = new( "auto-vault" );
+		string insideFolder = Path.Combine( scope.Vault, "sub" );
+		Directory.CreateDirectory( insideFolder );
+		string insideFile = scope.WriteVault( "sub/part.sldprt", "solid" );
+		string outsideFile = scope.WriteOutside( "secret.txt", "secret" );
+		string traversalToOutside = Path.Combine( scope.Vault, "sub", "..", "..", "outside", "secret.txt" );
+		bool symlinkCreated = scope.LinkFile( "link_secret.txt", outsideFile );
+
+		RecordingEntryFileService entryFiles = new();
+		AutomationRegistry registry = AutomationTestKit.CreateCoreRegistry(
+			new CoreAutomationServices
+			{
+				Workflow = static () => new FakeWorkflowService(),
+				EntryFiles = entryFiles,
+			} );
+
+		await registry.InvokeErrorAsync(
+			"files.open",
+			JsonSerializer.Serialize( new { path = outsideFile } ),
+			AutomationErrorCodes.InvalidArguments );
+		await registry.InvokeErrorAsync(
+			"files.open",
+			JsonSerializer.Serialize( new { path = traversalToOutside } ),
+			AutomationErrorCodes.InvalidArguments );
+		await registry.InvokeErrorAsync(
+			"files.open",
+			"""{"path":"relative.txt"}""",
+			AutomationErrorCodes.InvalidArguments );
+		if( symlinkCreated ) {
+			await registry.InvokeErrorAsync(
+				"files.open",
+				JsonSerializer.Serialize( new { path = Path.Combine( scope.Vault, "link_secret.txt" ) } ),
+				AutomationErrorCodes.InvalidArguments );
+		}
+
+		await registry.InvokeErrorAsync(
+			"files.open_folder",
+			JsonSerializer.Serialize( new { path = scope.Outside } ),
+			AutomationErrorCodes.InvalidArguments );
+		await registry.InvokeErrorAsync(
+			"files.open_folder",
+			JsonSerializer.Serialize( new { path = Path.Combine( scope.Vault, "..", "outside" ) } ),
+			AutomationErrorCodes.InvalidArguments );
+		await registry.InvokeErrorAsync(
+			"files.open_folder",
+			"""{"path":"relative_dir"}""",
+			AutomationErrorCodes.InvalidArguments );
+
+		Assert.Empty( entryFiles.OpenedFiles );
+		Assert.Empty( entryFiles.OpenedFolders );
+
+		JsonNode fileResult = await registry.InvokeOkAsync(
+			"files.open",
+			JsonSerializer.Serialize( new { path = insideFile } ) );
+		Assert.True( fileResult[ "opened" ]!.GetValue<bool>() );
+		Assert.Equal( [ Path.GetFullPath( insideFile ) ], entryFiles.OpenedFiles );
+
+		JsonNode folderResult = await registry.InvokeOkAsync(
+			"files.open_folder",
+			JsonSerializer.Serialize( new { path = insideFolder } ) );
+		Assert.True( folderResult[ "opened" ]!.GetValue<bool>() );
+		Assert.Equal( [ Path.GetFullPath( insideFolder ) ], entryFiles.OpenedFolders );
+	}
+
+	private sealed class RecordingEntryFileService : IEntryFileService
+	{
+		public List<string> OpenedFiles { get; } = [];
+		public List<string> OpenedFolders { get; } = [];
+
+		public string? ResolveLocalDirectory( string? nodePath ) => PwaPaths.ToAbsolute( nodePath );
+		public Task<IReadOnlyList<string>> OpenEntriesAsync(
+			IEnumerable<EntryRow> entries, EntryOpenMode mode, CancellationToken token = default )
+			=> Task.FromResult<IReadOnlyList<string>>( [] );
+		public void OpenContainingFolders( IEnumerable<EntryRow> entries ) { }
+		public bool OpenFolder( string path )
+		{
+			this.OpenedFolders.Add( path );
+			return true;
+		}
+		public bool OpenFile( string path )
+		{
+			this.OpenedFiles.Add( path );
+			return true;
+		}
+		public Task OpenLatestRemoteAsync( int entryId, CancellationToken token = default ) => Task.CompletedTask;
+		public List<FileInfo> FindLocalFiles( string directory, IEnumerable<EntryRow> entries ) => [];
+		public void DeleteFiles( IEnumerable<FileInfo> files ) { }
+		public int? CountFiles( string directory ) => 0;
+		public void DeleteDirectory( string directory ) { }
+		public Task<HpVersion?> GetVersionAsync( int versionId ) => Task.FromResult<HpVersion?>( null );
+		public bool HasConflictingLocalCopy( HpVersion version ) => false;
+		public Task<string> DownloadVersionAsync( HpVersion version, bool toTemp ) => Task.FromResult( string.Empty );
+		public VersionMovePlan PlanMove( HpVersion version, bool toTemp ) => throw new NotSupportedException();
+		public Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan ) => Task.CompletedTask;
 	}
 }

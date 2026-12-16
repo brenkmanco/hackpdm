@@ -14,7 +14,7 @@ namespace HackPDM.Core.Automation;
 /// Environment variables (take precedence) / app settings keys:
 /// <list type="table">
 /// <item><term>HACKPDM_AUTOMATION / AutomationBridgeEnabled</term><description>1/true starts the local bridge.</description></item>
-/// <item><term>HACKPDM_AUTOMATION_PIPE</term><description>Pipe name (default <c>hackpdm-automation-&lt;pid&gt;</c>).</description></item>
+/// <item><term>HACKPDM_AUTOMATION_PIPE</term><description>Pipe name (default <c>hackpdm-automation-&lt;pid&gt;-&lt;random&gt;</c>).</description></item>
 /// <item><term>HACKPDM_AUTOMATION_TOKEN</term><description>Fixed auth token (default: random per run, written to the discovery file).</description></item>
 /// <item><term>HACKPDM_AUTOMATION_READONLY / AutomationReadOnly</term><description>1/true allows only read-only commands.</description></item>
 /// <item><term>HACKPDM_AUTOMATION_NO_DESTRUCTIVE / AutomationNoDestructive</term><description>1/true refuses destructive commands.</description></item>
@@ -41,7 +41,11 @@ public sealed record AutomationOptions
 
 	/// <summary>Folder holding one <c>bridge-&lt;pid&gt;.json</c> discovery file per running client.</summary>
 	public static string DiscoveryDirectory => Path.Combine( AppDataPaths.Data, "automation" );
-	public static string DefaultPipeName() => $"hackpdm-automation-{Environment.ProcessId}";
+	public static string DefaultPipeName()
+	{
+		string suffix = Convert.ToHexString( RandomNumberGenerator.GetBytes( 6 ) ).ToLowerInvariant();
+		return $"hackpdm-automation-{Environment.ProcessId}-{suffix}";
+	}
 	public static string NewToken() => Convert.ToHexString( RandomNumberGenerator.GetBytes( 32 ) ).ToLowerInvariant();
 
 	public static AutomationOptions FromEnvironment( ISettingsProvider? settings = null )

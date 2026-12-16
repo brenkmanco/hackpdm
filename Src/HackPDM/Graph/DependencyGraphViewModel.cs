@@ -227,10 +227,13 @@ public sealed partial class DependencyGraphViewModel : OperationLockedViewModelB
 
 	partial void OnDirectionChanged( GraphDirection value )
 	{
-		if( _suppressDirectionReload || IsDisposed )
+		if( this._suppressDirectionReload || this.IsDisposed ) {
 			return;
-		PersistSavedGraph();
-		PendingLoad = LoadGraphAsync();
+		}
+		this.CancelOp( OpSlot.FilterLayout );
+		this.ClearGraphModelState();
+		this.PersistSavedGraph();
+		this.PendingLoad = this.LoadGraphAsync();
 	}
 
 	[RelayCommand( CanExecute = nameof( CanClearLimits ) )]
@@ -345,12 +348,15 @@ public sealed partial class DependencyGraphViewModel : OperationLockedViewModelB
 
 	public void SetRoots( IReadOnlyList<int> ids, bool debounce = false )
 	{
-		_roots = ids;
-		_pathTargets = [];
-		FocusDetailNodeCommand.NotifyCanExecuteChanged();
-		UpdatePathFocusText();
-		PersistSavedGraph();
-		PendingLoad = LoadGraphAsync( debounce );
+		ArgumentNullException.ThrowIfNull( ids );
+		this.CancelOp( OpSlot.FilterLayout );
+		this.ClearGraphModelState();
+		this._roots = ids;
+		this._pathTargets = [];
+		this.FocusDetailNodeCommand.NotifyCanExecuteChanged();
+		this.UpdatePathFocusText();
+		this.PersistSavedGraph();
+		this.PendingLoad = this.LoadGraphAsync( debounce );
 	}
 
 	public Task ShowPathsTo( IReadOnlyCollection<int> targets )
@@ -580,56 +586,83 @@ public sealed partial class DependencyGraphViewModel : OperationLockedViewModelB
 
 	public Task LoadGraphAsync( bool debounce = false )
 	{
-		if( IsDisposed )
+		if( this.IsDisposed ) {
 			return Task.CompletedTask;
-		IReadOnlyList<int> roots = _roots;
+		}
+		IReadOnlyList<int> roots = this._roots;
 		if( roots.Count == 0 ) {
-			CancelOp( OpSlot.Graph );
-			GraphErrorText = null;
-			IsGraphLoading = false;
-			IsGraphBusyOverlayVisible = false;
-			ClearDisplayedGraph( showHint: true );
-			PersistSavedGraph();
-			UpdateStatus( null );
+			this.CancelOp( OpSlot.Graph );
+			this.CancelOp( OpSlot.FilterLayout );
+			this.GraphErrorText = null;
+			this.IsGraphLoading = false;
+			this.IsGraphBusyOverlayVisible = false;
+			this.ClearDisplayedGraph( showHint: true );
+			this.PersistSavedGraph();
+			this.UpdateStatus( null );
 			return Task.CompletedTask;
 		}
 
-		GraphDirection direction = Direction;
-		return RunOpAsync(
+		GraphDirection direction = this.Direction;
+		return this.RunOpAsync(
 			OpSlot.Graph,
 			async ( token, _ ) => {
-				if( debounce && !await CtsHelper.DelayAsync( GraphDebounceMs, token ) )
+				if( debounce && !await CtsHelper.DelayAsync( GraphDebounceMs, token ) ) {
 					return;
-				if( !IsActive( token ) )
+				}
+				if( !this.IsActive( token ) ) {
 					return;
+				}
 
-				GraphErrorText = null;
-				IsGraphLoading = true;
-				IsGraphBusyOverlayVisible = true;
+				this.CancelOp( OpSlot.FilterLayout );
+				this.GraphErrorText = null;
+				this.IsGraphLoading = true;
+				this.IsGraphBusyOverlayVisible = true;
 
 				Result<DependencyGraph> graphResult = await DependencyGraphLoader.LoadAsync( roots, direction, token );
-				if( !IsActive( token ) )
+				if( !this.IsActive( token ) ) {
 					return;
+				}
 				if( !graphResult.Ok ) {
-					ShowGraphError( $"The dependencies could not be read: {graphResult.Error}" );
+					this.ShowGraphError( $"The dependencies could not be read: {graphResult.Error}" );
 					return;
 				}
 
 				DependencyGraph loaded = graphResult.Value!;
-				var arranged = await FilterAndArrangeAsync(
-					loaded, direction, Limits, _pathTargets, reindex: true, () => IsActive( token ), token );
-				if( arranged is not { } result || !IsActive( token ) )
+				this.CancelOp( OpSlot.FilterLayout );
+				GraphLimits activeLimits = this.Limits;
+				IReadOnlyList<int> activeTargets = this._pathTargets;
+				GraphIndex? indexed = null;
+				(FilteredGraph Filtered, GraphLayoutResult Arranged, GraphTheme Theme, GraphIndex? Indexed)? committed = null;
+				while( this.IsActive( token ) ) {
+					(FilteredGraph Filtered, GraphLayoutResult Arranged, GraphTheme Theme, GraphIndex? Indexed)? arranged =
+						await this.FilterAndArrangeAsync(
+							loaded, direction, activeLimits, activeTargets, indexed is null, () => this.IsActive( token ), token );
+					if( arranged is not { } result || !this.IsActive( token ) ) {
+						return;
+					}
+					indexed ??= result.Indexed;
+					committed = result;
+					GraphLimits currentLimits = this.Limits;
+					IReadOnlyList<int> currentTargets = this._pathTargets;
+					if( currentLimits == activeLimits && ReferenceEquals( currentTargets, activeTargets ) ) {
+						break;
+					}
+					activeLimits = currentLimits;
+					activeTargets = currentTargets;
+				}
+				if( committed is not { } finalResult || !this.IsActive( token ) || !this._roots.SequenceEqual( roots ) || this.Direction != direction ) {
 					return;
+				}
 
-				GraphErrorText = null;
-				_graph = loaded;
-				CommitFilteredGraph( result.Filtered, result.Indexed, result.Arranged, result.Theme, persistAndUpdateHint: true );
+				this.GraphErrorText = null;
+				this._graph = loaded;
+				this.CommitFilteredGraph( finalResult.Filtered, indexed, finalResult.Arranged, finalResult.Theme, persistAndUpdateHint: true );
 			},
 			"Loading dependency graph failed",
-			onError: msg => ShowGraphError( $"The dependencies could not be read: {msg}" ),
+			onError: msg => this.ShowGraphError( $"The dependencies could not be read: {msg}" ),
 			onFinally: () => {
-				IsGraphBusyOverlayVisible = false;
-				IsGraphLoading = false;
+				this.IsGraphBusyOverlayVisible = false;
+				this.IsGraphLoading = false;
 			} );
 	}
 
@@ -722,6 +755,9 @@ public sealed partial class DependencyGraphViewModel : OperationLockedViewModelB
 				return null;
 			arranged = rearranged;
 			finalTheme = _currentTheme;
+		}
+		if( !canContinue() || token.IsCancellationRequested ) {
+			return null;
 		}
 		return (filtered, arranged, GraphViewRules.ResolveFinalRenderTheme( arrangeTheme, _currentTheme ), indexed);
 	}
@@ -903,11 +939,11 @@ public sealed partial class DependencyGraphViewModel : OperationLockedViewModelB
 		_roots = [ .. saved.Roots ];
 		_pathTargets = [ .. saved.PathTargets ];
 		SavedFolderPath = saved.SelectedFolderPath;
-		if( saved.Graph is { Nodes.Count: > 0 } cached ) {
-			_graph = cached;
-			_shown = DependencyGraph.Empty;
-			_hiddenNodes = 0;
-			ShowHint = _graph.Nodes.Count == 0;
+		if( saved.Graph is { Nodes.Count: > 0 } cached && cached.Roots.SequenceEqual( saved.Roots ) ) {
+			this._graph = cached;
+			this._shown = DependencyGraph.Empty;
+			this._hiddenNodes = 0;
+			this.ShowHint = this._graph.Nodes.Count == 0;
 		}
 		UpdatePathFocusText();
 	}
@@ -933,17 +969,22 @@ public sealed partial class DependencyGraphViewModel : OperationLockedViewModelB
 		GraphErrorText = err;
 	}
 
+	private void ClearGraphModelState()
+	{
+		this._graph = DependencyGraph.Empty;
+		this._shown = DependencyGraph.Empty;
+		this._hiddenNodes = 0;
+		this._nodesById.Clear();
+		this._childrenByParent.Clear();
+		this._parentsByChild.Clear();
+	}
+
 	private void ClearDisplayedGraph( bool showHint )
 	{
-		_graph = DependencyGraph.Empty;
-		_shown = DependencyGraph.Empty;
-		_hiddenNodes = 0;
-		_nodesById.Clear();
-		_childrenByParent.Clear();
-		_parentsByChild.Clear();
-		ShowHint = showHint;
-		CloseDetails();
-		GraphArranged?.Invoke( GraphLayoutResult.Empty, _currentTheme );
+		this.ClearGraphModelState();
+		this.ShowHint = showHint;
+		this.CloseDetails();
+		this.GraphArranged?.Invoke( GraphLayoutResult.Empty, this._currentTheme );
 	}
 
 	private async Task<T?> RunOpAsync<T>(

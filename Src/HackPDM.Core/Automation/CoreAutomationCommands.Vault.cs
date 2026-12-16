@@ -194,30 +194,32 @@ public static partial class CoreAutomationCommands
 		CommandGroup files = r.Group( "files", AutomationHints.OpenWorld );
 
 		files.Add( "open", "Open a file",
-			"Opens a local file with the desktop's default application (e.g. SolidWorks for .sldprt), or the latest remote version of an entry.",
-			static s => s.Path( "Absolute local file path" ).Integer( "entry_id", "Instead: hp.entry id to open the latest remote version of" ),
+			"Opens a local file inside the vault with the desktop's default application (e.g. SolidWorks for .sldprt), or the latest remote version of an entry.",
+			static s => s.Path( "Absolute local file path inside the vault" ).Integer( "entry_id", "Instead: hp.entry id to open the latest remote version of" ),
 			async ( a, _, token ) =>
 			{
 				token.ThrowIfCancellationRequested();
 				int? entryId = a.Int( "entry_id" );
-				LockWorkflow( services, entryId is not null ? "Preview Latest Remote" : "Open File" );
 				if( entryId is int id )
 				{
+					LockWorkflow( services, "Preview Latest Remote" );
 					await services.EntryFiles.OpenLatestRemoteAsync( id, token ).ConfigureAwait( false );
 					return new { opened = true };
 				}
-				string path = a.RequiredString( "path" );
+				string path = ValidateVaultPath( a.RequiredString( "path" ) );
+				LockWorkflow( services, "Open File" );
 				token.ThrowIfCancellationRequested();
 				return new { opened = services.EntryFiles.OpenFile( path ) };
 			} );
 
 		files.Add( "open_folder", "Open a folder",
-			"Opens a local folder in the desktop's file manager.",
-			static s => s.Path( "Absolute local folder path", required: true ),
+			"Opens a local folder inside the vault in the desktop's file manager.",
+			static s => s.Path( "Absolute local folder path inside the vault", required: true ),
 			( a, _ ) =>
 			{
+				string path = ValidateVaultPath( a.RequiredString( "path" ) );
 				LockWorkflow( services, "Open Folder" );
-				return new { opened = services.EntryFiles.OpenFolder( a.RequiredString( "path" ) ) };
+				return new { opened = services.EntryFiles.OpenFolder( path ) };
 			} );
 
 		files.Add( "list_local", "List local folder",
@@ -387,6 +389,26 @@ public static partial class CoreAutomationCommands
 	}
 
 	// ------------------------------------------------------------------ helpers
+
+	private static string ValidateVaultPath( string raw )
+	{
+		if( string.IsNullOrWhiteSpace( raw ) || !Path.IsPathFullyQualified( raw ) )
+			throw AutomationException.Invalid( $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
+
+		string fullPath;
+		try
+		{
+			fullPath = Path.GetFullPath( raw );
+		}
+		catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException )
+		{
+			throw AutomationException.Invalid( $"'{raw}' is not a valid vault path: {ex.Message}" );
+		}
+
+		if( !PwaPaths.IsInside( raw ) || !PwaPaths.IsInside( fullPath ) )
+			throw AutomationException.Invalid( $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
+		return fullPath;
+	}
 
 	private static async Task<byte[]> ReadPreviewBytesAsync( AutomationArgs a, CancellationToken token )
 	{
