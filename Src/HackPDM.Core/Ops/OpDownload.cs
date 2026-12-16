@@ -35,14 +35,26 @@ public static class OpDownload
 		private int _downloaded;
 		private int _skipped;
 
-		public int Downloaded => _downloaded;
-		public int Skipped => _skipped;
+		public int Downloaded => this._downloaded;
+		public int Skipped => this._skipped;
 		public ConcurrentQueue<string> Failed { get; } = new();
 		public ConcurrentQueue<string> KeptLocalChanges { get; } = new();
 		internal ConcurrentBag<int> FailedIds { get; } = [];
 
-		internal void AddDownloaded() => Interlocked.Increment( ref _downloaded );
-		internal void AddSkipped() => Interlocked.Increment( ref _skipped );
+		internal void AddDownloaded() => Interlocked.Increment( ref this._downloaded );
+		internal void AddSkipped() => Interlocked.Increment( ref this._skipped );
+	}
+
+	private static void RestoreResumeProgress( DownloadResumeState? resumeState, OpContext context )
+	{
+		if( resumeState is not { } resume )
+			return;
+		int initialProcessed = Math.Max( 0, resume.CompletedCount - resume.SkippedCount );
+		context.Reporter.RestoreProgress(
+			Math.Max( resume.TotalCount, resume.RemainingVersionIds.Length ),
+			initialProcessed, resume.SkippedCount, resume.DownloadedBytes );
+		context.Log( StatusMessage.INFO,
+			$"Resuming saved download ({resume.RemainingVersionIds.Length} remaining version(s))..." );
 	}
 
 	internal static async Task<(bool Succeeded, IReadOnlyList<int>? ExpandedIds)> RunLatestAsync(
@@ -50,15 +62,7 @@ public static class OpDownload
 		Func<DownloadCheckpointTracker?> getCheckpoint, OpContext context )
 	{
 		bool isResume = resumeState is not null;
-		if( resumeState is { } resume )
-		{
-			int initialProcessed = Math.Max( 0, resume.CompletedCount - resume.SkippedCount );
-			context.Reporter.RestoreProgress(
-				Math.Max( resume.TotalCount, resume.RemainingVersionIds.Length ),
-				initialProcessed, resume.SkippedCount, resume.DownloadedBytes );
-			context.Log( StatusMessage.INFO,
-				$"Resuming saved download ({resume.RemainingVersionIds.Length} remaining version(s))..." );
-		}
+		RestoreResumeProgress( resumeState, context );
 
 		await context.WaitIfPausedAsync().ConfigureAwait( false );
 		DownloadSummary summary = new();
@@ -66,19 +70,13 @@ public static class OpDownload
 		HpVersion[]? versions;
 		int totalCount;
 
-		if( resumeState is { } saved )
-		{
+		if( resumeState is { } saved ) {
 			versions = await QueryDependencies.FetchVersionsChunkedAsync(
-				saved.RemainingVersionIds, LatestVersionIncludedFields, pause: context.Pause, token: context.Token )
+				saved.RemainingVersionIds, LatestVersionIncludedFields, pause: context.Pause,
+				throwErrorPrefix: "Could not load saved download versions", token: context.Token, timeoutMs: 90_000 )
 				.ConfigureAwait( false );
-			if( versions.Length > 0
-				&& string.Equals( saved.OperationKind, DownloadResumeKind.DownloadVersions, StringComparison.Ordinal ) )
-				await QueryDependencies.PopulateEntryCheckoutOwnershipAsync( versions, context.Token )
-					.ConfigureAwait( false );
 			totalCount = Math.Max( saved.TotalCount, versions.Length );
-		}
-		else
-		{
+		} else {
 			IReadOnlyList<int> requested = entryIds ?? [];
 			context.Log( StatusMessage.INFO, $"Finding Entry Dependencies for {requested.Count} entries..." );
 			expandedIds = await QueryDependencies.ExpandWithDependenciesAsync(
@@ -95,8 +93,7 @@ public static class OpDownload
 		}
 
 		DownloadCheckpointTracker? checkpoint = getCheckpoint();
-		if( versions is not { Length: > 0 } )
-		{
+		if( versions is not { Length: > 0 } ) {
 			checkpoint?.Clear();
 			context.Reporter.Complete();
 			await context.Reporter.NotifyAsync( isResume
@@ -112,15 +109,11 @@ public static class OpDownload
 			versions, context.Token, summary, context.Log,
 			( processed, skipped ) => context.Reporter.Advance( processed, skipped ) ).ConfigureAwait( false );
 
-		if( toDownload.Count > 0 )
-		{
-			try
-			{
-				await TransferResolvedAsync( toDownload, totalCount, summary, !isResume, context, checkpoint )
+		if( toDownload.Count > 0 ) {
+			try {
+				await TransferResolvedAsync( toDownload, totalCount, summary, !isResume, expandedIds, context, checkpoint )
 					.ConfigureAwait( false );
-			}
-			catch( Exception ex ) when( ex is not OperationCanceledException && !isResume )
-			{
+			} catch( Exception ex ) when( ex is not OperationCanceledException and not OdooException && !isResume ) {
 				context.Log( StatusMessage.ERROR, $"download failed: {ex}" );
 				await context.Reporter.NotifyAsync( $"Download failed: {ex.Message}", caption ).ConfigureAwait( false );
 				return ( false, expandedIds );
@@ -133,17 +126,20 @@ public static class OpDownload
 	}
 
 	internal static async Task<IReadOnlyList<int>> RunVersionsAsync(
-		int[] requestedIds, Func<DownloadCheckpointTracker?> getCheckpoint, OpContext context )
+		int[] requestedIds, Func<DownloadCheckpointTracker?> getCheckpoint, OpContext context,
+		DownloadResumeState? resumeState = null )
 	{
+		RestoreResumeProgress( resumeState, context );
 		await context.WaitIfPausedAsync().ConfigureAwait( false );
 		HpVersion[] versions = await QueryDependencies.FetchVersionsChunkedAsync(
-			requestedIds, LatestVersionIncludedFields, pause: context.Pause, token: context.Token )
+			requestedIds, LatestVersionIncludedFields, pause: context.Pause,
+			throwErrorPrefix: "Could not load versions", token: context.Token, timeoutMs: 90_000 )
 			.ConfigureAwait( false );
-		context.Reporter.SetTotal( versions.Length );
+		if( resumeState is null )
+			context.Reporter.SetTotal( versions.Length );
 
 		DownloadCheckpointTracker? checkpoint = getCheckpoint();
-		if( versions.Length == 0 )
-		{
+		if( versions.Length == 0 ) {
 			checkpoint?.Clear();
 			return [];
 		}
@@ -192,16 +188,18 @@ public static class OpDownload
 		int fetchedEntries = 0;
 		HpVersion[] all = await OdooRpc.FetchFlatChunksAsync(
 			entryIDs, MetadataChunkSize, pause,
-			async ( chunk, ct ) =>
-			{
-				HpVersion[]? page = await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
+			async ( chunk, ct ) => {
+				Result<HpVersion[]> res = await Repository<HpEntry>.RelatedAsync<HpVersion>(
 					chunk, nameof( HpEntry.latest_version_id ),
-					includedFields is null ? excludedFields : null,
-					includedFields: includedFields, token: ct ).ConfigureAwait( false );
-				if( entryIDs.Count > MetadataChunkSize )
+					new( includedFields is null ? excludedFields : null, includedFields ),
+					token: ct ).ConfigureAwait( false );
+				if( !res.Ok )
+					throw new OdooException( $"Could not retrieve latest versions: {res.Error}" );
+				if( entryIDs.Count > MetadataChunkSize ) {
 					log?.Invoke( StatusMessage.PROCESSING,
 						$"Retrieved version metadata for {Interlocked.Add( ref fetchedEntries, chunk.Count )}/{entryIDs.Count} entries..." );
-				return page;
+				}
+				return res.Value;
 			}, token ).ConfigureAwait( false );
 		return all.Length == 0 ? null : all;
 	}
@@ -236,12 +234,10 @@ public static class OpDownload
 			return [];
 
 		DeltaProgressCoalescer progress = new( onProgress );
-		var (result, _) = await VersionFileService.FilterVersionsForDownloadAsync(
+		(List<HpVersion> result, List<HpVersion> _) = await VersionFileService.FilterVersionsForDownloadAsync(
 			versions, strictLatest: true,
-			onSkip: ( reason, v, _ ) =>
-			{
-				switch( reason )
-				{
+			onSkip: ( reason, v, _ ) => {
+				switch( reason ) {
 					case VersionSkipReason.MissingChecksum:
 						log?.Invoke( StatusMessage.ERROR, $"Checksum not found for version: {v.name}" );
 						break;
@@ -271,15 +267,14 @@ public static class OpDownload
 
 	private static async Task TransferResolvedAsync(
 		List<HpVersion> toDownload, int totalCount, DownloadSummary summary,
-		bool logStart, OpContext context, DownloadCheckpointTracker? checkpoint )
+		bool logStart, IReadOnlyList<int>? expandedEntryIds, OpContext context, DownloadCheckpointTracker? checkpoint )
 	{
-		checkpoint?.SetResolvedVersions( toDownload, totalCount, summary.Skipped );
+		checkpoint?.SetResolvedVersions( toDownload, totalCount, summary.Skipped, expandedEntryIds );
 		await context.WaitIfPausedAsync().ConfigureAwait( false );
 
 		int maxBatchCount = VersionFileService.ClampedBatchSize();
 		TransferThrottle controller = new( maxBatchCount );
-		if( logStart )
-		{
+		if( logStart ) {
 			long totalBytes = toDownload.Sum( static v => Math.Max( 0, (long)( v.file_size ?? 0 ) ) );
 			context.Log( StatusMessage.INFO,
 				$"Downloading {toDownload.Count} file(s) ({ByteSize.Format( totalBytes )}, {summary.Skipped} skipped; adaptive ≤{maxBatchCount} files / {ByteSize.Format( controller.CurrentBatchBytes )} targeting {TransferThrottle.TargetRpcSeconds:F0}s/RPC)..." );
@@ -298,13 +293,10 @@ public static class OpDownload
 		DownloadSummary summary, DownloadCheckpointTracker? checkpoint, OpContext context, string caption,
 		bool listKeptOnFailure )
 	{
-		if( summary.FailedIds.Count > 0 && checkpoint is not null )
-		{
+		if( summary.FailedIds.Count > 0 && checkpoint is not null ) {
 			checkpoint.SaveFailedOnly( summary.FailedIds );
 			context.Log( StatusMessage.INFO, $"{summary.FailedIds.Count} unfinished file(s) saved for resume." );
-		}
-		else
-		{
+		} else {
 			checkpoint?.Clear();
 		}
 

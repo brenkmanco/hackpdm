@@ -146,8 +146,8 @@ public sealed class PauseAndDownloadResumeTests
 		await adaptiveTask.Wait5s();
 		Assert.Equal( 4, summary.Downloaded );
 		Assert.Empty( summary.Failed );
-		foreach( var (vid, expected) in payloads )
-			Assert.Equal( expected, File.ReadAllBytes( Path.Combine( host.Vault, $"f{vid}.txt" ) ) );
+		foreach( KeyValuePair<int, byte[]> kvp in payloads )
+			Assert.Equal( kvp.Value, File.ReadAllBytes( Path.Combine( host.Vault, $"f{kvp.Key}.txt" ) ) );
 
 		HashSet<string> existingParts = Directory.GetFiles( Path.GetTempPath(), "hackpdm-*.part" )
 			.ToHashSet( StringComparer.OrdinalIgnoreCase );
@@ -213,8 +213,8 @@ public sealed class PauseAndDownloadResumeTests
 		int[] resumedReadIds = [ .. host.Calls.Where( c => c.Is( HpVersion.ModelName, "read" ) ).SelectMany( c => c.IntArrayArg( 5 ) ) ];
 		Assert.All( completedPhase1, doneId => Assert.DoesNotContain( doneId, resumedReadIds ) );
 		Assert.All( expectedRemaining, remId => Assert.Contains( remId, resumedReadIds ) );
-		foreach( var (vid, expected) in payloads )
-			Assert.Equal( expected, File.ReadAllBytes( Path.Combine( host.Vault, $"f{vid}.txt" ) ) );
+		foreach( KeyValuePair<int, byte[]> kvp in payloads )
+			Assert.Equal( kvp.Value, File.ReadAllBytes( Path.Combine( host.Vault, $"f{kvp.Key}.txt" ) ) );
 
 		AssertNoResumeCheckpoint( host, secondWorkflow );
 	}
@@ -260,7 +260,7 @@ public sealed class PauseAndDownloadResumeTests
 			return ( svc, rep, task );
 		}
 
-		var (svcA, repA, commitA) = await StartPausedCommitAsync();
+		(PdmWorkflowService svcA, RecordingReporter repA, Task commitA) = await StartPausedCommitAsync();
 		Assert.Null( host.ResumeStore.Load() );
 		repA.PauseController!.Resume();
 		await commitA.Wait5s();
@@ -270,7 +270,7 @@ public sealed class PauseAndDownloadResumeTests
 		Assert.Null( host.ResumeStore.Load() );
 
 		host.ClearCalls();
-		var (svcB, repB, commitB) = await StartPausedCommitAsync();
+		(PdmWorkflowService svcB, RecordingReporter repB, Task commitB) = await StartPausedCommitAsync();
 		repB.Cancel();
 		await commitB.Wait5s();
 		Assert.False( svcB.HasActiveCommit );
@@ -319,5 +319,188 @@ public sealed class PauseAndDownloadResumeTests
 		Assert.Empty( failed );
 		Assert.True( File.Exists( Path.Combine( host.Vault, "hist.txt" ) ) );
 		AssertNoResumeCheckpoint( host, workflow );
+	}
+
+	[Fact]
+	public async Task PdmWorkflowService_ResumeDownloadAsync_RpcFailure_PreservesCheckpointAndSkipsCheckout()
+	{
+		await using OdooTestHost host = OdooMock.Create()
+			.OnError( HpVersion.ModelName, "read", "IOError", "network error" )
+			.OnError( HpEntry.ModelName, "related_browse", "IOError", "related browse error" )
+			.On( HpVersion.ModelName, "checkout_entry", true )
+			.Host().WithNode();
+
+		string accountKey = OpDownloadResume.CurrentAccountKey();
+		host.ResumeStore.Save( new DownloadResumeState
+		{
+			AccountKey = accountKey,
+			VaultPath = host.Vault,
+			OperationKind = DownloadResumeKind.CheckoutLatest,
+			Label = "Checkout & Get Latest",
+			TotalCount = 2,
+			CompletedCount = 1,
+			RemainingVersionIds = [ 102 ],
+			CheckoutEntryIds = [ 10 ],
+			IncludeDependencies = true,
+			ExpandedCheckoutEntryIds = [ 10, 20 ],
+		} );
+
+		RecordingReporter reporter = new();
+		PdmWorkflowService workflow = host.Workflow( reporter );
+		bool resumed = await workflow.ResumeDownloadAsync().Wait5s();
+
+		Assert.False( resumed );
+		Assert.DoesNotContain( host.Calls, c => c.ModelMethod == "checkout_entry" );
+		DownloadResumeState? preserved = host.ResumeStore.Load();
+		Assert.NotNull( preserved );
+		Assert.Equal( [ 102 ], preserved!.RemainingVersionIds );
+		Assert.True( preserved.IncludeDependencies );
+		Assert.Contains( reporter.Logs, l => l.Status == StatusMessage.ERROR && l.Message.Contains( "network error" ) );
+
+		// Direct OpDownload entry points also propagate RPC failures without clearing checkpoints.
+		await Assert.ThrowsAsync<OdooException>( () => OpDownload.GetLatestVersionsAsync( [ 10 ] ) );
+		OpContext ctx = new( reporter, reporter.Log, null, host.Workflow( reporter ).OperationLock );
+		DownloadCheckpointTracker tracker = new(
+			host.ResumeStore, accountKey, host.Vault, DownloadResumeKind.CheckoutLatest,
+			"Resume", existingState: preserved );
+		await Assert.ThrowsAsync<OdooException>( () => OpDownload.RunLatestAsync( null, preserved, "Resume", () => tracker, ctx ) );
+		await Assert.ThrowsAsync<OdooException>( () => OpDownload.RunVersionsAsync( [ 102 ], () => tracker, ctx, preserved ) );
+		Assert.NotNull( host.ResumeStore.Load() );
+	}
+
+	[Fact]
+	public async Task PdmWorkflowService_CheckoutLatestResume_PreservesIncludeDependencies_AndChecksOutDependencies()
+	{
+		byte[] mainPayload = "main-entry"u8.ToArray();
+		byte[] depPayload = "dep-entry"u8.ToArray();
+		Dictionary<int, byte[]> payloads = new() { [ 101 ] = mainPayload, [ 102 ] = depPayload };
+		RecordingReporter firstReporter = new( pausable: true );
+		bool pauseOnFirst = true;
+		int readCount = 0;
+		List<int> checkedOutVersionIds = [];
+
+		await using OdooTestHost host = OdooMock.Create()
+			.On( HpVersion.ModelName, "get_recursive_dependency_entries_by_entries", new[] { 10, 20 } )
+			.On( HpEntry.ModelName, "related_browse", new object[]
+			{
+				OdooRows.Version( 101, "main.txt", mainPayload, entryId: 10 ),
+				OdooRows.Version( 102, "dep.txt", depPayload, entryId: 20 ),
+			} )
+			.On( HpVersion.ModelName, "read", call =>
+			{
+				bool wantsContents = call.FieldsJson.Contains( nameof( HpVersion.file_contents ), StringComparison.Ordinal );
+				int[] requested = call.IntArrayArg( 5 );
+				if( wantsContents && pauseOnFirst && Interlocked.Increment( ref readCount ) == 1 )
+					firstReporter.PauseController?.RequestPause();
+				return requested
+					.Select( vid => OdooRows.Version( vid, vid == 101 ? "main.txt" : "dep.txt", payloads[ vid ], includeContents: wantsContents ) )
+					.ToArray();
+			} )
+			.OnRows( HpEntry.ModelName, "search_read",
+				OdooRows.Entry( 10, "main.txt", 101, @"root\main.txt", checkoutUser: false ),
+				OdooRows.Entry( 20, "dep.txt", 102, @"root\dep.txt", checkoutUser: false ) )
+			.On( HpVersion.ModelName, "checkout_entry", call =>
+			{
+				lock( checkedOutVersionIds )
+					checkedOutVersionIds.AddRange( call.IntArrayArg( 5 ) );
+				return true;
+			} )
+			.Host().WithNode().WithLookups( new OdooLookupCache
+			{
+				MyNode = new HpNode { id = 5, name = "pc" },
+				MaxBatchSize = 1,
+				MaxConcurrency = 1,
+			} );
+
+		PdmWorkflowService firstWorkflow = host.Workflow( firstReporter );
+		Task checkoutTask = firstWorkflow.CheckoutLatestAsync( [ 10 ], includeDependencies: true );
+		await TestKit.WaitUntilAsync( () => firstReporter.PauseController?.State == OperationPauseState.Paused );
+		firstWorkflow.PrepareForShutdown();
+		firstReporter.Cancel();
+		await checkoutTask.Wait5s();
+
+		Assert.Empty( checkedOutVersionIds );
+		DownloadResumeState? saved = host.ResumeStore.Load();
+		Assert.NotNull( saved );
+		Assert.Equal( DownloadResumeKind.CheckoutLatest, saved!.OperationKind );
+		Assert.True( saved.IncludeDependencies );
+		Assert.Equal( [ 10 ], saved.CheckoutEntryIds );
+		Assert.Equal<int[]>( [ 10, 20 ], [ .. saved.ExpandedCheckoutEntryIds.Order() ] );
+
+		pauseOnFirst = false;
+		host.ClearCalls();
+		PdmWorkflowService secondWorkflow = host.Workflow( new RecordingReporter( pausable: true ) );
+		Assert.True( await secondWorkflow.ResumeDownloadAsync().Wait5s() );
+
+		Assert.Equal( mainPayload, File.ReadAllBytes( Path.Combine( host.Vault, "main.txt" ) ) );
+		Assert.Equal( depPayload, File.ReadAllBytes( Path.Combine( host.Vault, "dep.txt" ) ) );
+		Assert.Equal<int[]>( [ 101, 102 ], [ .. checkedOutVersionIds.Order() ] );
+		AssertNoResumeCheckpoint( host, secondWorkflow );
+
+		// Legacy JSON checkpoint without IncludeDependencies / ExpandedCheckoutEntryIds remains valid.
+		string legacyJson = JsonSerializer.Serialize( new
+		{
+			AccountKey = OpDownloadResume.CurrentAccountKey(),
+			VaultPath = host.Vault,
+			OperationKind = DownloadResumeKind.CheckoutLatest,
+			RemainingVersionIds = new[] { 101 },
+			CheckoutEntryIds = new[] { 10 },
+		} );
+		File.WriteAllText( host.ResumeStore.FilePath, legacyJson );
+		DownloadResumeState? legacyLoaded = host.ResumeStore.LoadForAccount( OpDownloadResume.CurrentAccountKey() );
+		Assert.NotNull( legacyLoaded );
+		Assert.False( legacyLoaded!.IncludeDependencies );
+		Assert.Empty( legacyLoaded.ExpandedCheckoutEntryIds );
+	}
+
+	[Fact]
+	public async Task PdmWorkflowService_DownloadVersionsResume_DispatchesToRunVersionsAsync_WithStrictLatestFalse()
+	{
+		byte[] payload601 = "hist-v601-larger-first-batch"u8.ToArray();
+		byte[] payload602 = "v602"u8.ToArray();
+		RecordingReporter firstReporter = new( pausable: true );
+		bool pauseOnFirst = true;
+		int contentReads = 0;
+
+		await using OdooTestHost host = OdooMock.Create()
+			.On( HpVersion.ModelName, "read", call =>
+			{
+				bool wantsContents = call.FieldsJson.Contains( nameof( HpVersion.file_contents ), StringComparison.Ordinal );
+				int[] requested = call.IntArrayArg( 5 );
+				if( wantsContents && pauseOnFirst && Interlocked.Increment( ref contentReads ) == 1 )
+					firstReporter.PauseController?.RequestPause();
+				return requested.Select( vid => vid == 601
+					? OdooRows.Version( 601, "v601.txt", payload601, includeContents: wantsContents, entryId: 61 )
+					: OdooRows.Version( 602, "v602.txt", payload602, checksum: "", includeContents: wantsContents, entryId: 62 ) ).ToArray();
+			} )
+			.OnRows( HpEntry.ModelName, "search_read",
+				OdooRows.Entry( 61, "v601.txt", checkoutUser: false ),
+				OdooRows.Entry( 62, "v602.txt", checkoutUser: false ) )
+			.Host().WithLookups( new OdooLookupCache { MaxBatchSize = 1, MaxConcurrency = 1 } );
+
+		PdmWorkflowService firstWorkflow = host.Workflow( firstReporter );
+		Task dlTask = firstWorkflow.DownloadVersionsAsync( [ 601, 602 ] );
+		await TestKit.WaitUntilAsync( () => firstReporter.PauseController?.State == OperationPauseState.Paused );
+		firstWorkflow.PrepareForShutdown();
+		firstReporter.Cancel();
+		await dlTask.Wait5s();
+
+		DownloadResumeState? saved = host.ResumeStore.Load();
+		Assert.NotNull( saved );
+		Assert.Equal( DownloadResumeKind.DownloadVersions, saved!.OperationKind );
+		Assert.Equal( [ 602 ], saved.RemainingVersionIds );
+
+		pauseOnFirst = false;
+		host.ClearCalls();
+		PdmWorkflowService secondWorkflow = host.Workflow( new RecordingReporter( pausable: true ) );
+		Assert.True( await secondWorkflow.ResumeDownloadAsync().Wait5s() );
+
+		// Version 602 has an empty checksum, which strictLatest: true skips as MissingChecksum,
+		// proving resume ran through OpDownload.RunVersionsAsync (strictLatest: false).
+		Assert.Equal( payload601, File.ReadAllBytes( Path.Combine( host.Vault, "v601.txt" ) ) );
+		Assert.Equal( payload602, File.ReadAllBytes( Path.Combine( host.Vault, "v602.txt" ) ) );
+		Assert.DoesNotContain( host.Calls, c => c.ModelMethod is "related_browse" or "get_recursive_dependency_entries_by_entries" );
+		Assert.Contains( host.Calls, c => c.Is( HpEntry.ModelName, "search_read" ) );
+		AssertNoResumeCheckpoint( host, secondWorkflow );
 	}
 }

@@ -33,12 +33,11 @@ internal static class QueryDependencies
 	public static Task<HpVersion[]> FetchVersionsChunkedAsync(
 		IReadOnlyList<int> versionIds, string[] includedFields, int chunkSize = VersionReadChunkSize,
 		OperationPauseController? pause = null, int? maxParallelism = null, string? throwErrorPrefix = null,
-		CancellationToken token = default )
+		CancellationToken token = default, int? timeoutMs = null )
 		=> OdooRpc.FetchFlatChunksAsync(
 			versionIds, chunkSize, pause,
-			async ( chunk, ct ) =>
-			{
-				int timeout = throwErrorPrefix is null ? 90_000 : OdooRpc.LongTimeout;
+			async ( chunk, ct ) => {
+				int timeout = timeoutMs ?? ( throwErrorPrefix is null ? 90_000 : OdooRpc.LongTimeout );
 				Result<HpVersion[]> res = await Repository<HpVersion>.ReadAsync(
 					chunk, FieldSelection.Only( includedFields ), timeout, ct ).ConfigureAwait( false );
 				if( !res.Ok && throwErrorPrefix is not null )
