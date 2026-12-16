@@ -352,26 +352,29 @@ public sealed class PdmWorkflowService(
 		IEnumerable<EntryRow> entries, CancellationToken token = default )
 	{
 		reporter.Log( StatusMessage.PROCESSING, "checking entries and dependencies" );
-		var (hackFiles, brokenDeps) = await DependencyScanner.CollectEntryFilesAsync(
+		(HashSet<HackFile> hackFiles, List<BrokenDependency>? brokenDeps) = await DependencyScanner.CollectEntryFilesAsync(
 			entries as EntryRow[] ?? [ .. entries ], OdooDefaults.Instance.Lookups.RestrictTypes is true, token )
 			.ConfigureAwait( false );
-		if( brokenDeps is { Count: > 0 } )
-		{
-			LogBrokenDependencies( brokenDeps, StatusMessage.ERROR, "Commit Terminated" );
+		if( brokenDeps is { Count: > 0 } ) {
+			this.LogBrokenDependencies( brokenDeps, StatusMessage.ERROR, "Commit Terminated" );
 			return [];
 		}
-		if( hackFiles.Count == 0 )
+		if( hackFiles.Count == 0 ) {
 			reporter.Log( StatusMessage.INFO, "no valid entries to process" );
+		}
 		return hackFiles;
 	}
 
 	public async Task<List<HackFile>> CollectFolderCommitFilesAsync( string folderPath, CancellationToken token = default )
 	{
-		var (files, broken) = await DependencyScanner.GetFolderWithDependenciesAsync( folderPath, token )
+		(List<HackFile> files, List<BrokenDependency> broken) = await DependencyScanner.GetFolderWithDependenciesAsync( folderPath, token )
 			.ConfigureAwait( false );
-		if( broken.Count > 0 )
-			LogBrokenDependencies(
-				broken, StatusMessage.WARNING, "SolidWorks files with missing references were left out of the commit" );
+		if( broken.Count > 0 ) {
+			string summary = broken.Any( static b => b.Reason.HasFlag( HackResult.SandboxedDependency ) )
+				? "SolidWorks files with missing or sandbox-blocked references were left out of the commit"
+				: "SolidWorks files with missing references were left out of the commit";
+			this.LogBrokenDependencies( broken, StatusMessage.WARNING, summary );
+		}
 		return files;
 	}
 
@@ -490,11 +493,23 @@ public sealed class PdmWorkflowService(
 			}
 		};
 
+	internal static string FormatBrokenDependencyMessage( BrokenDependency broken )
+	{
+		ArgumentNullException.ThrowIfNull( broken );
+		if( broken.Reason.HasFlag( HackResult.SandboxedDependency ) ) {
+			return broken.Reason.HasFlag( HackResult.MissingFile )
+				? $"({broken.Reason}) file: {broken.FullPath} — external CAD reference outside the local vault is missing and blocked by enforce_sandbox_isolation; restore the file inside the local vault."
+				: $"({broken.Reason}) file: {broken.FullPath} — external CAD reference outside the local vault is blocked by enforce_sandbox_isolation; move the file into the vault or have an administrator disable enforce_sandbox_isolation.";
+		}
+		return $"({broken.Reason}) file: {broken.FullPath}";
+	}
+
 	private void LogBrokenDependencies(
 		IReadOnlyList<BrokenDependency> broken, StatusMessage summaryLevel, string summaryMessage )
 	{
-		foreach( BrokenDependency b in broken )
-			reporter.Log( StatusMessage.ERROR, $"({b.Reason}) file: {b.FullPath}" );
+		foreach( BrokenDependency item in broken ) {
+			reporter.Log( StatusMessage.ERROR, FormatBrokenDependencyMessage( item ) );
+		}
 		reporter.Log( summaryLevel, summaryMessage );
 	}
 
