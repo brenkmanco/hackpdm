@@ -169,8 +169,8 @@ public sealed partial class HackFileManagerView : Page
 			Anchor.IsChecked = presenter.IsAlwaysOnTop;
 
 		ViewModel.IsTreeLoading = true;
-		var pendingLocate = ViewModel.Activate();
-		await LoadTreeAfterLayoutAsync( pendingLocate );
+		(IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate = this.ViewModel.Activate();
+		await this.LoadTreeAfterLayoutAsync( pendingLocate );
 	}
 
 	private void InitializeHistoryAndDetailTabs()
@@ -267,17 +267,33 @@ public sealed partial class HackFileManagerView : Page
 		HistoryMove.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.MoveHistoryToTempCommand );
 	}
 
-	private async Task LoadTreeAfterLayoutAsync( (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate )
+	private async Task RunLeaveGuardedAsync( string context, Func<CancellationToken, Task> work )
 	{
-		try {
-			if( !await CtsHelper.DelayAsync( ViewModel.HasKeptTree ? 16 : 30, _leaveCts.Token ) || _left )
-				return;
-			await ViewModel.LoadDirectoryTreeAsync();
-			if( pendingLocate is { } loc && !_left )
-				await OnLocateRequestedAsync( loc.Segments, loc.FileName, loc.NotifyOnFailure );
-		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) { } catch( Exception ex ) {
-			HackLogger.Error( "FileManager", $"Initial tree load failed: {ex.Message}", ex );
+		if( this._left ) {
+			return;
 		}
+		try {
+			CancellationToken token = this._leaveCts.Token;
+			if( this._left ) {
+				return;
+			}
+			await work( token );
+		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) when( this._left ) { } catch( Exception ex ) {
+			HackLogger.Error( "FileManager", $"{context} failed: {ex.Message}", ex );
+		}
+	}
+
+	private Task LoadTreeAfterLayoutAsync( (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate )
+	{
+		return this.RunLeaveGuardedAsync( "Initial tree load", async token => {
+			if( !await CtsHelper.DelayAsync( this.ViewModel.HasKeptTree ? 16 : 30, token ) || this._left ) {
+				return;
+			}
+			await this.ViewModel.LoadDirectoryTreeAsync();
+			if( pendingLocate is { } loc && !this._left ) {
+				await this.OnLocateRequestedAsync( loc.Segments, loc.FileName, loc.NotifyOnFailure );
+			}
+		} );
 	}
 
 	internal void CaptureLayoutState() => SaveColumnSettings();
@@ -427,7 +443,7 @@ public sealed partial class HackFileManagerView : Page
 				_ = ViewModel.PreviewVersionAsync( null );
 				return;
 			}
-			var (version, basePath, rowName) = extract( row );
+			(int version, string? basePath, string? rowName) = extract( row );
 			string? localPath = !string.IsNullOrEmpty( rowName ) && !string.IsNullOrWhiteSpace( PwaPaths.Vault )
 				? Path.Combine( PwaPaths.Vault, string.IsNullOrEmpty( basePath ) ? rowName : Path.Combine( basePath, rowName ) )
 				: null;
@@ -436,7 +452,7 @@ public sealed partial class HackFileManagerView : Page
 		EntryTableView.OnRowDoubleTapped( table, async () => {
 			try {
 				if( table.SelectedItems is [ TRow row ] ) {
-					var (_, basePath, rowName) = extract( row );
+					(int _, string? basePath, string? rowName) = extract( row );
 					await OnLocateRequestedAsync( PwaPaths.Segments( basePath ?? string.Empty ), rowName ?? string.Empty );
 				}
 			} catch( Exception ex ) {
@@ -580,23 +596,23 @@ public sealed partial class HackFileManagerView : Page
 			: PathCopyRules.ResolveFolderRelativePath( treePath, breadcrumbNames );
 	}
 
-	private async Task CopyBreadcrumbPathAsync( bool absolute )
+	private Task CopyBreadcrumbPathAsync( bool absolute )
 	{
-		try {
-			string? path = ResolveCurrentFolderPath( absolute );
-			if( string.IsNullOrWhiteSpace( path ) || !ClipboardHelper.TrySetText( path, "FileManager" ) )
+		return this.RunLeaveGuardedAsync( "Copy path", async token => {
+			string? path = this.ResolveCurrentFolderPath( absolute );
+			if( string.IsNullOrWhiteSpace( path ) || !ClipboardHelper.TrySetText( path, "FileManager" ) ) {
 				return;
+			}
 
-			int version = ++_copyFeedbackVersion;
-			CopyPathIcon.Glyph = "\uE8FB";
-			CopyPathLabel.Text = "Copied";
-			if( !await CtsHelper.DelayAsync( 1400, _leaveCts.Token ) || _left || version != _copyFeedbackVersion )
+			int version = ++this._copyFeedbackVersion;
+			this.CopyPathIcon.Glyph = "\uE8FB";
+			this.CopyPathLabel.Text = "Copied";
+			if( !await CtsHelper.DelayAsync( 1400, token ) || this._left || version != this._copyFeedbackVersion ) {
 				return;
-			CopyPathIcon.Glyph = "\uE8C8";
-			CopyPathLabel.Text = "Copy path";
-		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) { } catch( Exception ex ) {
-			HackLogger.Warn( "FileManager", $"Copy path failed: {ex.Message}", ex );
-		}
+			}
+			this.CopyPathIcon.Glyph = "\uE8C8";
+			this.CopyPathLabel.Text = "Copy path";
+		} );
 	}
 
 	private void Anchor_Checked( object sender, RoutedEventArgs e )
@@ -611,14 +627,15 @@ public sealed partial class HackFileManagerView : Page
 
 	private async void ManageTypes_Click( object sender, RoutedEventArgs e )
 	{
-		try {
-			var created = await WindowHelper.TryCreateWindowAndPageAsync<OdooFileTypeManagerView>(
-				presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: _leaveCts.Token );
-			if( created is not var (page, window) )
+		await this.RunLeaveGuardedAsync( "Opening file type manager", async token => {
+			(OdooFileTypeManagerView Page, Window Window)? created = await WindowHelper.TryCreateWindowAndPageAsync<OdooFileTypeManagerView>(
+				presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: token );
+			if( created is not (OdooFileTypeManagerView page, Window window) ) {
 				return;
+			}
 			window.Title = "File Types & Filters";
 			page.StoreWindowInstance( window );
-		} catch( OperationCanceledException ) { }
+		} );
 	}
 
 	private void FocusEntryFromChanges( EntryRow? entry )
