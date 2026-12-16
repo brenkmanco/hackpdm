@@ -1,5 +1,11 @@
 using System;
+#if WINDOWS
+using System.Diagnostics;
+#endif
 using System.IO;
+#if WINDOWS
+using System.Runtime.InteropServices;
+#endif
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -25,6 +31,8 @@ public sealed partial class HackApp : Application
 	public static Window? Window;
 
 	private static readonly TimeSpan AutomationStopTimeout = TimeSpan.FromSeconds( 3 );
+	private static readonly Lock s_instanceGuardLock = new();
+	private static SingleInstanceGuard? s_instanceGuard;
 	private static int _terminating;
 
 	private bool _closeSaveCompleted;
@@ -90,12 +98,34 @@ public sealed partial class HackApp : Application
 		TerminateProcess();
 	}
 
+	internal static bool TryEnsureSingleInstance()
+	{
+		lock( s_instanceGuardLock ) {
+			if( s_instanceGuard is not null ) {
+				return true;
+			}
+			s_instanceGuard = SingleInstanceGuard.TryAcquire();
+			return s_instanceGuard is not null;
+		}
+	}
+
+	internal static void ReleaseInstanceGuard()
+	{
+		SingleInstanceGuard? guard;
+		lock( s_instanceGuardLock ) {
+			guard = s_instanceGuard;
+			s_instanceGuard = null;
+		}
+		guard?.Dispose();
+	}
+
 	private static void TerminateProcess()
 	{
 		if( Interlocked.Exchange( ref _terminating, 1 ) != 0 )
 			return;
 		RunQuiet( Automation.AutomationHost.Stop );
 		RunQuiet( AppComposition.DisposeLocalFilesIfCreated );
+		RunQuiet( ReleaseInstanceGuard );
 		Environment.Exit( 1 );
 	}
 
@@ -109,12 +139,18 @@ public sealed partial class HackApp : Application
 				await UiDispatcher.Current.RunAsync( WindowStateTracker.CaptureAllTrackedLayouts, ct ).ConfigureAwait( false );
 		} );
 		await FlushAndStopServicesAsync( "before update exit", disposeLocalFiles: true, ct ).ConfigureAwait( false );
+		RunQuiet( ReleaseInstanceGuard );
 	}
 
 	protected override async void OnLaunched( LaunchActivatedEventArgs args )
 	{
 		try
 		{
+			if( !TryEnsureSingleInstance() ) {
+				await HandleDuplicateInstanceAsync();
+				return;
+			}
+
 			MainWindow mainWindow = new();
 			Window = mainWindow;
 			AppComposition.Initialize( Window.DispatcherQueue );
@@ -237,6 +273,7 @@ public sealed partial class HackApp : Application
 		RunQuiet( AppComposition.DisposeLocalFilesIfCreated );
 		if( this._closeSaveCompleted ) {
 			RunQuiet( Automation.AutomationHost.Stop );
+			RunQuiet( ReleaseInstanceGuard );
 			Environment.Exit( 0 );
 			return;
 		}
@@ -253,6 +290,7 @@ public sealed partial class HackApp : Application
 			try {
 				RunShutdownFlushAsync( flushTask, stopAutomationTask ).GetAwaiter().GetResult();
 			} catch { }
+			RunQuiet( ReleaseInstanceGuard );
 			Environment.Exit( 0 );
 		} )
 		{
@@ -349,6 +387,70 @@ public sealed partial class HackApp : Application
 		}
 		catch { }
 	}
+
+	private static async Task HandleDuplicateInstanceAsync()
+	{
+		string message = $"Another HackPDM instance is already running for data directory '{AppDataPaths.Data}'. Exiting.";
+		HackLogger.Warn( "App", message );
+#if WINDOWS
+		TryActivateExistingWindow();
+#endif
+		await RunSafeAsync(
+			"flush logs before duplicate-instance exit",
+			static () => HackLogger.FlushAsync().WaitAsync( TimeSpan.FromSeconds( 2 ) ) );
+		Environment.Exit( 0 );
+	}
+
+#if WINDOWS
+	private const int SwRestore = 9;
+
+	[LibraryImport( "user32.dll" )]
+	[return: MarshalAs( UnmanagedType.Bool )]
+	private static partial bool IsIconic( IntPtr hWnd );
+
+	[LibraryImport( "user32.dll" )]
+	[return: MarshalAs( UnmanagedType.Bool )]
+	private static partial bool ShowWindow( IntPtr hWnd, int nCmdShow );
+
+	[LibraryImport( "user32.dll" )]
+	[return: MarshalAs( UnmanagedType.Bool )]
+	private static partial bool SetForegroundWindow( IntPtr hWnd );
+
+	private static void TryActivateExistingWindow()
+	{
+		try {
+			using Process current = Process.GetCurrentProcess();
+			Process[] candidates = Process.GetProcessesByName( current.ProcessName );
+			try {
+				foreach( Process candidate in candidates ) {
+					if( candidate.Id == current.Id ) {
+						continue;
+					}
+					IntPtr hwnd = IntPtr.Zero;
+					try {
+						hwnd = candidate.MainWindowHandle;
+					} catch { }
+					if( hwnd == IntPtr.Zero ) {
+						continue;
+					}
+					if( IsIconic( hwnd ) ) {
+						_ = ShowWindow( hwnd, SwRestore );
+					}
+					if( SetForegroundWindow( hwnd ) ) {
+						HackLogger.Info( "App", $"Activated existing HackPDM window (PID {candidate.Id})." );
+					}
+					return;
+				}
+			} finally {
+				foreach( Process candidate in candidates ) {
+					candidate.Dispose();
+				}
+			}
+		} catch( Exception ex ) {
+			HackLogger.Debug( "App", $"Could not activate existing HackPDM window: {ex.Message}" );
+		}
+	}
+#endif
 
 	private static T RunQuiet<T>( Func<T> action, T fallback )
 	{

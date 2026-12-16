@@ -13,8 +13,14 @@ public sealed class Program
 	[STAThread]
 	public static void Main( string[] args )
 	{
-		try
-		{
+		if( !HackApp.TryEnsureSingleInstance() ) {
+			string message = $"Another HackPDM instance is already running for data directory '{AppDataPaths.Data}'. Exiting.";
+			HackLogger.Warn( "App", message );
+			Console.Error.WriteLine( message );
+			return;
+		}
+
+		try {
 			ConfigureX11Renderer();
 			UnoPlatformHostBuilder.Create()
 				.App( () => new HackApp() )
@@ -24,21 +30,22 @@ public sealed class Program
 				.UseWin32()
 				.Build()
 				.Run();
-		}
-		catch( Exception ex )
-		{
-			try
-			{
+		} catch( Exception ex ) {
+			try {
 				HackLogger.WriteCrashDump( "Program.Main", ex, ClientUpdate.CurrentText );
 				HackLogger.Critical( "App", $"Unhandled exception in desktop host: {ex.Message}", ex );
-			}
-			catch { }
-			try
-			{
+			} catch { }
+			try {
 				AppComposition.DisposeLocalFilesIfCreated();
-			}
-			catch { }
+			} catch { }
+			try {
+				HackApp.ReleaseInstanceGuard();
+			} catch { }
 			Environment.Exit( 1 );
+		} finally {
+			try {
+				HackApp.ReleaseInstanceGuard();
+			} catch { }
 		}
 	}
 
