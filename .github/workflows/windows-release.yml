@@ -69,9 +69,11 @@ jobs:
 
       # vX.Y.Z (or vX.Y.Z-rc1) tag -> X.Y.Z; otherwise the version in Directory.Build.props
       - name: Version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         shell: pwsh
         run: |
-          $explicitTag = "${{ inputs.tag }}".Trim() -replace '^refs/tags/', ''
+          $explicitTag = "$env:INPUT_TAG".Trim() -replace '^refs/tags/', ''
           if (-not [string]::IsNullOrWhiteSpace($explicitTag)) {
             if ($explicitTag -notmatch '^v(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$') {
               throw "Invalid release tag input '$explicitTag' (expected vX.Y.Z)"
@@ -97,14 +99,14 @@ jobs:
       - name: Unit tests (Windows)
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
-          -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}
+          "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
 
       - name: Publish (Release, self-contained win-x64)
         run: >-
-          dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f ${{ env.WINDOWS_TFM }}
+          dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
           -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true
-          -p:WindowsPackageType=None -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}
+          -p:WindowsPackageType=None "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           -o publish/HackPDM
 
       - name: Check the built version

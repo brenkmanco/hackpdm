@@ -92,6 +92,8 @@ jobs:
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
+      MATRIX_RID: ${{ matrix.rid }}
+      MATRIX_PLATFORM: ${{ matrix.platform }}
       HAS_MACOS_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
       HAS_MACOS_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
 
@@ -103,10 +105,11 @@ jobs:
           global-json-file: global.json
 
       - name: Version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
-          EXPLICIT_TAG="${{ inputs.tag }}"
-          EXPLICIT_TAG="${EXPLICIT_TAG#refs/tags/}"
+          EXPLICIT_TAG="${INPUT_TAG#refs/tags/}"
           if [ -n "$EXPLICIT_TAG" ]; then
             if [[ ! "$EXPLICIT_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
               echo "::error::Invalid release tag input '${EXPLICIT_TAG}' (expected vX.Y.Z)."
@@ -122,19 +125,19 @@ jobs:
             VERSION="$(sed -n 's/.*<HackPdmVersion[^>]*>\([^<]*\)<\/HackPdmVersion>.*/\1/p' Directory.Build.props | head -n1 | tr -d '[:space:]')"
           fi
           echo "HACKPDM_VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Building HackPDM $VERSION for ${{ matrix.rid }}"
+          echo "Building HackPDM $VERSION for $MATRIX_RID"
 
       - name: Unit tests
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
-          -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}
+          -p:HackPdmVersion="$HACKPDM_VERSION"
           --logger "console;verbosity=minimal"
 
       - name: Publish (Release, self-contained ${{ matrix.rid }})
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
-          -p:Platform=${{ matrix.platform }} -r ${{ matrix.rid }} --self-contained true
-          -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}
+          -p:Platform="$MATRIX_PLATFORM" -r "$MATRIX_RID" --self-contained true
+          -p:HackPdmVersion="$HACKPDM_VERSION"
           -o publish/HackPDM
 
       - name: Add Linux desktop entry
@@ -145,11 +148,50 @@ jobs:
           cp packaging/linux/install-desktop-entry.sh publish/HackPDM/
           chmod +x publish/HackPDM/install-desktop-entry.sh
 
+      - name: Package macOS .app bundle
+        if: startsWith(matrix.rid, 'osx-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s dotglob nullglob
+          APP_BUNDLE="publish/HackPDM.app"
+          mkdir -p "${APP_BUNDLE}/Contents/MacOS"
+          mv publish/HackPDM/* "${APP_BUNDLE}/Contents/MacOS/"
+          rmdir publish/HackPDM
+          chmod +x "${APP_BUNDLE}/Contents/MacOS/HackPDM"
+          cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>HackPDM</string>
+            <key>CFBundleDisplayName</key>
+            <string>HackPDM</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.hackpdm.client</string>
+            <key>CFBundleVersion</key>
+            <string>${HACKPDM_VERSION}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${HACKPDM_VERSION}</string>
+            <key>CFBundleExecutable</key>
+            <string>HackPDM</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>12.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
       - name: Warn on unsigned macOS build
         if: startsWith(matrix.rid, 'osx-') && env.HAS_MACOS_CERT != 'true'
         shell: bash
-        run: |
-          echo "::warning::MACOS_CERT_P12_BASE64 or MACOS_CERT_PASSWORD is not configured; macOS (${{ matrix.rid }}) binaries will be built unsigned."
+        run: echo "::warning::MACOS_CERT_P12_BASE64 or MACOS_CERT_PASSWORD is not configured; macOS (${MATRIX_RID}) binaries will be built unsigned."
 
       - name: Sign macOS binaries (Developer ID)
         if: startsWith(matrix.rid, 'osx-') && env.HAS_MACOS_CERT == 'true'
@@ -159,6 +201,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          APP_BUNDLE="publish/HackPDM.app"
+          MAIN_BIN="${APP_BUNDLE}/Contents/MacOS/HackPDM"
           KEYCHAIN_PATH="${RUNNER_TEMP}/hackpdm-signing.keychain-db"
           P12_PATH="${RUNNER_TEMP}/macos-cert.p12"
           ENTITLEMENTS_PATH="${RUNNER_TEMP}/entitlements.plist"
@@ -192,7 +236,16 @@ jobs:
           security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           security import "$P12_PATH" -P "$MACOS_CERT_PASSWORD" -k "$KEYCHAIN_PATH" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r kc; do
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            kc="${kc%"${kc##*[![:space:]]}"}"
+            kc="${kc#\"}"
+            kc="${kc%\"}"
+            [ -n "$kc" ] && EXISTING_KEYCHAINS+=("$kc")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" ${EXISTING_KEYCHAINS[@]+"${EXISTING_KEYCHAINS[@]}"}
 
           SIGNING_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
           if [ -z "$SIGNING_IDENTITY" ]; then
@@ -201,22 +254,43 @@ jobs:
           fi
           echo "Signing macOS binaries with identity: ${SIGNING_IDENTITY}"
 
+          MACHO_FILES=()
           while IFS= read -r -d '' bin; do
             if file -b "$bin" | grep -q "Mach-O"; then
-              codesign --force --options runtime --timestamp \
-                --entitlements "$ENTITLEMENTS_PATH" \
-                --sign "$SIGNING_IDENTITY" \
-                "$bin"
+              MACHO_FILES+=("$bin")
             fi
-          done < <(find publish/HackPDM -type f -print0)
+          done < <(find "$APP_BUNDLE" -type f -print0)
 
-          codesign --verify --strict --verbose=2 publish/HackPDM/HackPDM
+          for bin in "${MACHO_FILES[@]}"; do
+            [ "$bin" = "$MAIN_BIN" ] && continue
+            if [[ "$bin" == *.dylib || "$bin" == *.so ]]; then
+              codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$bin"
+            elif file -b "$bin" | grep -q "executable"; then
+              codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$bin"
+            else
+              codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$bin"
+            fi
+          done
+
+          codesign --force --options runtime --timestamp \
+            --entitlements "$ENTITLEMENTS_PATH" \
+            --sign "$SIGNING_IDENTITY" \
+            "$MAIN_BIN"
+
+          codesign --force --options runtime --timestamp \
+            --entitlements "$ENTITLEMENTS_PATH" \
+            --sign "$SIGNING_IDENTITY" \
+            "$APP_BUNDLE"
+
+          for bin in "${MACHO_FILES[@]}"; do
+            codesign --verify --strict --verbose=2 "$bin"
+          done
+          codesign --verify --strict --deep --verbose=2 "$APP_BUNDLE"
 
       - name: Warn on unnotarized macOS build
         if: startsWith(matrix.rid, 'osx-') && env.HAS_MACOS_CERT == 'true' && env.HAS_MACOS_NOTARY != 'true'
         shell: bash
-        run: |
-          echo "::warning::APPLE_ID, APPLE_TEAM_ID, or APPLE_APP_PASSWORD is not configured; macOS (${{ matrix.rid }}) binaries are signed but not notarized."
+        run: echo "::warning::APPLE_ID, APPLE_TEAM_ID, or APPLE_APP_PASSWORD is not configured; macOS (${MATRIX_RID}) binaries are signed but not notarized."
 
       - name: Notarize macOS binaries
         if: startsWith(matrix.rid, 'osx-') && env.HAS_MACOS_CERT == 'true' && env.HAS_MACOS_NOTARY == 'true'
@@ -227,21 +301,50 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          NOTARY_ZIP="${RUNNER_TEMP}/HackPDM-${HACKPDM_VERSION}-${{ matrix.rid }}-notary.zip"
-          trap 'rm -f "$NOTARY_ZIP"' EXIT
-          ditto -c -k --keepParent publish/HackPDM "$NOTARY_ZIP"
+          APP_BUNDLE="publish/HackPDM.app"
+          NOTARY_ZIP="${RUNNER_TEMP}/HackPDM-${HACKPDM_VERSION}-${MATRIX_RID}-notary.zip"
+          NOTARY_JSON="${RUNNER_TEMP}/notary-result.json"
+          trap 'rm -f "$NOTARY_ZIP" "$NOTARY_JSON"' EXIT
+
+          ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARY_ZIP"
+          set +e
           xcrun notarytool submit "$NOTARY_ZIP" \
             --apple-id "$APPLE_ID" \
             --team-id "$APPLE_TEAM_ID" \
             --password "$APPLE_APP_PASSWORD" \
-            --wait
+            --wait \
+            --output-format json > "$NOTARY_JSON"
+          SUBMIT_RC=$?
+          set -e
+          cat "$NOTARY_JSON"
+
+          STATUS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$NOTARY_JSON" 2>/dev/null || true)"
+          SUBMISSION_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$NOTARY_JSON" 2>/dev/null || true)"
+          if [ "$SUBMIT_RC" -ne 0 ] || [ "$STATUS" != "Accepted" ]; then
+            echo "::error::macOS notarization failed (exit=${SUBMIT_RC}, status='${STATUS}')."
+            if [ -n "$SUBMISSION_ID" ]; then
+              xcrun notarytool log "$SUBMISSION_ID" \
+                --apple-id "$APPLE_ID" \
+                --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_PASSWORD" || true
+            fi
+            exit 1
+          fi
+
+          xcrun stapler staple "$APP_BUNDLE"
+          xcrun stapler validate "$APP_BUNDLE"
 
       - name: Archive and SHA-256
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p artifacts
-          ARCHIVE="HackPDM-${HACKPDM_VERSION}-${{ matrix.rid }}.tar.gz"
-          tar -C publish -czf "artifacts/${ARCHIVE}" HackPDM
+          ARCHIVE="HackPDM-${HACKPDM_VERSION}-${MATRIX_RID}.tar.gz"
+          BUNDLE_DIR="HackPDM"
+          if [ -d "publish/HackPDM.app" ]; then
+            BUNDLE_DIR="HackPDM.app"
+          fi
+          tar -C publish -czf "artifacts/${ARCHIVE}" "$BUNDLE_DIR"
           (
             cd artifacts
             if command -v sha256sum >/dev/null 2>&1; then

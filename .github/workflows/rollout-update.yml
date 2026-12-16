@@ -51,6 +51,10 @@ jobs:
           sparse-checkout: deploy/publish_client_release.py
 
       - name: Validate secrets and download release checksums
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_ROLLOUT_MODE: ${{ inputs.rollout_mode }}
+          INPUT_CUSTOM_VERSION_RULE: ${{ inputs.custom_version_rule }}
         shell: bash
         run: |
           set -euo pipefail
@@ -59,7 +63,7 @@ jobs:
             exit 1
           fi
 
-          TAG="${{ inputs.tag }}"
+          TAG="$INPUT_TAG"
           if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
             echo "::error::Tag must match vX.Y.Z (got '$TAG')."
             exit 1
@@ -67,22 +71,9 @@ jobs:
           VERSION="${BASH_REMATCH[1]}"
           MAJOR="${VERSION%%.*}"
           NEXT_MAJOR=$((MAJOR + 1))
-
-          SETUP_NAME="HackPDM-${VERSION}-win-x64-setup.exe"
-          SHA_NAME="${SETUP_NAME}.sha256"
-
-          rm -rf /tmp/rollout
-          mkdir -p /tmp/rollout
-          gh release download "$TAG" --pattern "*.sha256" --dir /tmp/rollout || true
-          if [ ! -f "/tmp/rollout/${SHA_NAME}" ]; then
-            echo "::error::Required Windows checksum '${SHA_NAME}' not found in release ${TAG}."
-            exit 1
-          fi
-          SHA256="$(awk '{print $1}' "/tmp/rollout/${SHA_NAME}" | tr -d '[:space:]')"
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${SETUP_NAME}"
           RELEASE_NOTES_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
 
-          case "${{ inputs.rollout_mode }}" in
+          case "$INPUT_ROLLOUT_MODE" in
             soft)
               VERSION_RULE=">=${MAJOR}.0.0, <${NEXT_MAJOR}.0.0"
               ;;
@@ -93,41 +84,49 @@ jobs:
               VERSION_RULE="${VERSION}"
               ;;
             custom)
-              VERSION_RULE="${{ inputs.custom_version_rule }}"
+              VERSION_RULE="$INPUT_CUSTOM_VERSION_RULE"
               if [ -z "$VERSION_RULE" ]; then
                 echo "::error::custom_version_rule is required when rollout_mode is 'custom'."
                 exit 1
               fi
               ;;
+            *)
+              echo "::error::Unsupported rollout_mode '${INPUT_ROLLOUT_MODE}'."
+              exit 1
+              ;;
           esac
 
-          echo "Rolling out HackPDM ${VERSION} (rule: '${VERSION_RULE}')"
-          python3 deps/odoo/deploy/publish_client_release.py \
-            "${VERSION_RULE}" \
-            "${DOWNLOAD_URL}" \
-            "${SHA256}" \
-            --edition lite \
-            --rid win-x64 \
-            --latest-version "${VERSION}" \
-            --release-notes-url "${RELEASE_NOTES_URL}" \
-            --update-legacy-scalars
+          ROLLOUT_DIR="$(mktemp -d)"
+          trap 'rm -rf "$ROLLOUT_DIR"' EXIT
+          gh release download "$TAG" --pattern "*.sha256" --dir "$ROLLOUT_DIR" || true
 
-          for RID in linux-x64 osx-arm64 osx-x64; do
-            PKG_NAME="HackPDM-${VERSION}-${RID}.tar.gz"
-            PKG_SHA_PATH="/tmp/rollout/${PKG_NAME}.sha256"
-            if [ ! -f "${PKG_SHA_PATH}" ]; then
-              echo "Skipping ${RID} (${PKG_NAME}.sha256 not present in release ${TAG})."
-              continue
+          publish_rid() {
+            local rid="$1" pkg_name="$2" extra_flag="${3:-}"
+            local sha_path="${ROLLOUT_DIR}/${pkg_name}.sha256"
+            if [ ! -f "$sha_path" ]; then
+              if [ -n "$extra_flag" ]; then
+                echo "::error::Required Windows checksum '${pkg_name}.sha256' not found in release ${TAG}."
+                exit 1
+              fi
+              echo "Skipping ${rid} (${pkg_name}.sha256 not present in release ${TAG})."
+              return 0
             fi
-            PKG_SHA256="$(awk '{print $1}' "${PKG_SHA_PATH}" | tr -d '[:space:]')"
-            PKG_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${PKG_NAME}"
-            echo "Publishing ${RID} release metadata to client_releases_json..."
+            local pkg_sha pkg_url
+            pkg_sha="$(awk '{print $1}' "$sha_path" | tr -d '[:space:]')"
+            pkg_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${pkg_name}"
+            echo "Publishing ${rid} (HackPDM ${VERSION}, rule: '${VERSION_RULE}')..."
             python3 deps/odoo/deploy/publish_client_release.py \
               "${VERSION_RULE}" \
-              "${PKG_URL}" \
-              "${PKG_SHA256}" \
+              "${pkg_url}" \
+              "${pkg_sha}" \
               --edition lite \
-              --rid "${RID}" \
+              --rid "${rid}" \
               --latest-version "${VERSION}" \
-              --release-notes-url "${RELEASE_NOTES_URL}"
+              --release-notes-url "${RELEASE_NOTES_URL}" \
+              ${extra_flag:+"$extra_flag"}
+          }
+
+          publish_rid win-x64 "HackPDM-${VERSION}-win-x64-setup.exe" --update-legacy-scalars
+          for RID in linux-x64 osx-arm64 osx-x64; do
+            publish_rid "${RID}" "HackPDM-${VERSION}-${RID}.tar.gz"
           done

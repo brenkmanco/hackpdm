@@ -104,11 +104,20 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Run tests against Odoo
+      - name: Run offline unit tests
         run: >-
-          dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj
+          dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          --filter "FullyQualifiedName!~Integration"
           --logger "console;verbosity=normal"
-          --logger "trx;LogFileName=test-results.trx"
+          --logger "trx;LogFileName=unit-tests.trx"
+          --results-directory TestResults
+
+      - name: Run live Odoo integration tests
+        run: >-
+          dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release --no-build
+          --filter "FullyQualifiedName~Integration"
+          --logger "console;verbosity=normal"
+          --logger "trx;LogFileName=integration-tests.trx"
           --results-directory TestResults
 
       - name: Odoo server log
