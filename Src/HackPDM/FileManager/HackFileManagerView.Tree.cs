@@ -71,12 +71,10 @@ public sealed partial class HackFileManagerView
 	}
 
 	private Task OnTreeLoadedAsync( DirectoryNode root )
-		=> RunTreeRebuildAsync( async token =>
-		{
+		=> RunTreeRebuildAsync( async token => {
 			long elapsed = Environment.TickCount64 - _lastTreeRebuildTick;
-			if( _fullTreeRoot is not null && elapsed < TreeRebuildCooldownMs && DispatcherQueue is not null )
-			{
-				if( !await CtsHelper.DelayAsync( (int)Math.Max( 10, TreeRebuildCooldownMs - elapsed ), token ) || _left )
+			if( _fullTreeRoot is not null && elapsed < TreeRebuildCooldownMs && DispatcherQueue is not null ) {
+				if( !await CtsHelper.DelayAsync( ( int )Math.Max( 10, TreeRebuildCooldownMs - elapsed ), token ) || _left )
 					return;
 			}
 			_fullTreeRoot = root;
@@ -84,8 +82,7 @@ public sealed partial class HackFileManagerView
 		}, "Rebuilding directory tree" );
 
 	private Task RebuildDisplayedTreeAsync( string? filterText, int debounceMs )
-		=> RunTreeRebuildAsync( async token =>
-		{
+		=> RunTreeRebuildAsync( async token => {
 			if( debounceMs > 0 && !await CtsHelper.DelayAsync( debounceMs, token ) )
 				return;
 			if( !_left && !token.IsCancellationRequested )
@@ -100,14 +97,9 @@ public sealed partial class HackFileManagerView
 		using CancellationTokenSource? linkedGuard = linked;
 		if( token.IsCancellationRequested )
 			return;
-		try
-		{
+		try {
 			await work( token );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) { } catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"{actionName} failed: {ex.Message}", ex );
 		}
 	}
@@ -186,14 +178,12 @@ public sealed partial class HackFileManagerView
 
 	private void RestoreSelectionAfterTreeRebuild( TreePlanNode plan )
 	{
-		if( OdooDirectoryTree.FindTreeNode( ViewModel.LastSelectedNodePath ?? string.Empty ) is { Node: { } node } data )
-		{
+		if( OdooDirectoryTree.FindTreeNode( ViewModel.LastSelectedNodePath ?? string.Empty ) is { Node: { } node } data ) {
 			data.EnsureVisible( OdooDirectoryTree );
 			if( !ReferenceEquals( LastSelectedNode, node ) )
 				SelectDirectory( node );
 			if( _locateDepth == 0
-				&& ( !IsSameLoadingTarget( data ) || ( ViewModel.IsEntriesStale && TreeSelectionTask is not { IsCompleted: false } ) ) )
-			{
+				&& ( !IsSameLoadingTarget( data ) || ( ViewModel.IsEntriesStale && TreeSelectionTask is not { IsCompleted: false } ) ) ) {
 				_loadingNode = node;
 				_ = LoadSelectedEntriesAsync();
 			}
@@ -210,8 +200,7 @@ public sealed partial class HackFileManagerView
 		_loadingTreePath = null;
 		_loadingDirectoryId = null;
 
-		if( fallback is { Node: { } fallbackNode } )
-		{
+		if( fallback is { Node: { } fallbackNode } ) {
 			SelectDirectory( fallbackNode );
 			_ = LoadSelectedEntriesAsync();
 			fallback.EnsureVisible( OdooDirectoryTree );
@@ -220,8 +209,7 @@ public sealed partial class HackFileManagerView
 
 		bool hadSelection = LastSelectedNode is not null || ViewModel.SelectedDirectory is not null;
 		SelectDirectory( null );
-		if( hadSelection )
-		{
+		if( hadSelection ) {
 			CtsHelper.CancelAndDispose( ref _treeSelectionCancellation );
 			ViewModel.Entries.ClearIfNonEmpty();
 			ViewModel.SelectedEntries = [];
@@ -262,8 +250,7 @@ public sealed partial class HackFileManagerView
 
 		if( data is not null ) {
 			this.CurrentFolderOriginText.Text = data.OriginLabel;
-			this.CurrentFolderOriginDot.Fill = data.Origin switch
-			{
+			this.CurrentFolderOriginDot.Fill = data.Origin switch {
 				FolderOriginKind.LocalOnly => LocalDotBrush,
 				FolderOriginKind.RemoteOnly => RemoteDotBrush,
 				_ => SyncedDotBrush,
@@ -522,8 +509,7 @@ public sealed partial class HackFileManagerView
 
 	private void FolderFilterBox_KeyDown( object sender, KeyRoutedEventArgs e )
 	{
-		if( e.Key == Windows.System.VirtualKey.Escape && !string.IsNullOrEmpty( FolderFilterBox.Text ) )
-		{
+		if( e.Key == Windows.System.VirtualKey.Escape && !string.IsNullOrEmpty( FolderFilterBox.Text ) ) {
 			e.Handled = true;
 			ClearFilterButton_Click( sender, e );
 		}
@@ -531,14 +517,12 @@ public sealed partial class HackFileManagerView
 
 	private void HandleTreeSelectionChanged( TreeView sender, TreeViewSelectionChangedEventArgs args )
 	{
-		try
-		{
+		try {
 			if( args.AddedItems.FirstOrDefault() is not TreeData { Node: { } node } data )
 				return;
 			if( ( _locateDepth > 0 && !ReferenceEquals( node, _locateTargetNode ) ) || node == _loadingNode )
 				return;
-			if( IsSameLoadingTarget( data ) && ( TreeSelectionTask is { IsCompleted: false } || !ViewModel.IsEntriesStale ) )
-			{
+			if( IsSameLoadingTarget( data ) && ( TreeSelectionTask is { IsCompleted: false } || !ViewModel.IsEntriesStale ) ) {
 				_loadingNode = node;
 				if( !ReferenceEquals( LastSelectedNode, node ) )
 					SelectDirectory( node );
@@ -547,9 +531,7 @@ public sealed partial class HackFileManagerView
 
 			SelectDirectory( node );
 			_ = LoadSelectedEntriesAsync( debounceMs: TreeSelectionDebounceMs );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"Tree selection failed: {ex.Message}", ex );
 		}
 	}
@@ -566,9 +548,19 @@ public sealed partial class HackFileManagerView
 		}
 		if( !ReferenceEquals( this.OdooDirectoryTree.SelectedNode, node ) ) {
 			this.OdooDirectoryTree.SelectedNode = node;
-		} else if( !ReferenceEquals( this.LastSelectedNode, node ) ) {
+		}
+		if( !ReferenceEquals( this.LastSelectedNode, node ) ) {
 			this.SelectDirectory( node );
 		}
+	}
+
+	private void TreeContextFlyout_Opening( object? sender, object e )
+	{
+		if( this.LastSelectedNode is null && this.OdooDirectoryTree.SelectedNode is { } selectedNode ) {
+			this.SelectDirectory( selectedNode );
+		}
+		this.ViewModel.RefreshDirectoryContextMenuState();
+		SyncMenuFlyoutEnabledStates( sender as MenuFlyout ?? this.TreeContextFlyout );
 	}
 
 	private void HandleTreeLostFocus()
@@ -622,18 +614,13 @@ public sealed partial class HackFileManagerView
 
 	private async Task ReloadEntriesAsync()
 	{
-		try
-		{
+		try {
 			if( ViewModel.SelectedDirectory is null && OdooDirectoryTree.SelectedNode is null )
 				return;
 			if( LastSelectedNode is null && OdooDirectoryTree.SelectedNode is { } treeSelected )
 				SelectDirectory( treeSelected );
 			await LoadSelectedEntriesAsync();
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) { } catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"Reloading entries failed: {ex.Message}", ex );
 		}
 
@@ -686,8 +673,7 @@ public sealed partial class HackFileManagerView
 
 	private async Task LoadAndRestoreAsync( CancellationToken token, int debounceMs )
 	{
-		try
-		{
+		try {
 			if( debounceMs > 0 && !await CtsHelper.DelayAsync( debounceMs, token ) )
 				return;
 			if( _left || token.IsCancellationRequested )
@@ -708,11 +694,7 @@ public sealed partial class HackFileManagerView
 			IReadOnlyList<EntryRow> rows = ViewModel.TakeSelectionToRestore();
 			if( rows.Count > 0 )
 				SelectEntryRows( rows );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) { } catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"Loading folder entries failed: {ex.Message}", ex );
 		}
 	}
@@ -728,12 +710,10 @@ public sealed partial class HackFileManagerView
 	{
 		_locateDepth++;
 		_locateTargetNode = null;
-		try
-		{
+		try {
 			await WaitWithTimeoutAsync( ViewModel.WaitForTreeLoadedAsync, seconds: 30 );
 
-			if( !string.IsNullOrEmpty( FolderFilterBox.Text ) || _isFilteringTree )
-			{
+			if( !string.IsNullOrEmpty( FolderFilterBox.Text ) || _isFilteringTree ) {
 				UiGuards.RunSuppressed(
 					ref _suppressFilterTextChanged,
 					() => ClearFilterButton_Click( ClearFilterButton, new RoutedEventArgs() ) );
@@ -779,15 +759,12 @@ public sealed partial class HackFileManagerView
 			this._locateTargetNode = node;
 
 			bool changedFolder = !ReferenceEquals( LastSelectedNode, node );
-			if( changedFolder )
-			{
+			if( changedFolder ) {
 				SelectDirectory( node );
 				Task loadTask = LoadSelectedEntriesAsync();
 				node.LinkedData.EnsureVisible( OdooDirectoryTree );
 				await loadTask;
-			}
-			else
-			{
+			} else {
 				node.LinkedData.EnsureVisible( OdooDirectoryTree );
 				if( TreeSelectionTask is { } inFlight )
 					await inFlight;
@@ -804,17 +781,11 @@ public sealed partial class HackFileManagerView
 			EntryRow entry = ViewModel.Entries.FirstOrDefault( e => string.Equals( e.Name, fileName, StringComparison.OrdinalIgnoreCase ) )
 				?? throw new ArgumentException( $"Entry '{fileName}' was not found in '{node.LinkedData.FullPath}'.", nameof( fileName ) );
 			SelectEntryRows( [ entry ], focus: true, scroll: true );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) { } catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"Unable to find search selection '{fileName}': {ex.Message}", ex );
 			if( notifyOnFailure && AutomationDialogScope.ActiveMode is null )
 				await ViewModel.NotifyLocateFailedAsync( ex.Message );
-		}
-		finally
-		{
+		} finally {
 			_locateTargetNode = null;
 			_locateDepth--;
 		}
@@ -837,8 +808,7 @@ public sealed partial class HackFileManagerView
 		_recentBadges[ node ] = (now, kind);
 
 		RemoveFolderBadges( panel );
-		(string text, SolidColorBrush brush) = kind switch
-		{
+		(string text, SolidColorBrush brush) = kind switch {
 			LocalChangeKind.Created => ("( + ) created", CreatedBadgeBrush),
 			LocalChangeKind.Deleted => ("( - ) deleted", DeletedBadgeBrush),
 			_ => ("( . ) updated", UpdatedBadgeBrush),
@@ -865,8 +835,7 @@ public sealed partial class HackFileManagerView
 		Storyboard story = new();
 		story.Children.Add( fade );
 		EventHandler<object>? onCompleted = null;
-		onCompleted = ( _, _ ) =>
-		{
+		onCompleted = ( _, _ ) => {
 			story.Completed -= onCompleted;
 			_activeBadgeStories.RemoveAll( e => ReferenceEquals( e.Story, story ) );
 			panel.Children.Remove( badge );
@@ -879,13 +848,11 @@ public sealed partial class HackFileManagerView
 
 	private void RemoveFolderBadges( Panel panel )
 	{
-		for( int i = _activeBadgeStories.Count - 1; i >= 0; i-- )
-		{
+		for( int i = _activeBadgeStories.Count - 1; i >= 0; i-- ) {
 			if( ReferenceEquals( _activeBadgeStories[ i ].Panel, panel ) )
 				StopBadgeAt( i, removeFromList: true );
 		}
-		for( int i = panel.Children.Count - 1; i >= 0; i-- )
-		{
+		for( int i = panel.Children.Count - 1; i >= 0; i-- ) {
 			if( panel.Children[ i ] is TextBlock tb && ChangeBadgeTag.Equals( tb.Tag ) )
 				panel.Children.RemoveAt( i );
 		}

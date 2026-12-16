@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 
 using HackPDM.Core.Odoo;
+using HackPDM.Core.Pdm;
 using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
 
@@ -25,8 +26,7 @@ internal static class SearchRules
 
 		string propName = !string.IsNullOrWhiteSpace( property.Name ) ? property.Name : $"#{property.ID}";
 		string trimmed = rawValue?.Trim() ?? string.Empty;
-		return propType switch
-		{
+		return propType switch {
 			"number" when !double.TryParse( trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double num ) || !double.IsFinite( num )
 				=> (false, $"Property '{propName}' requires a valid number."),
 			"yesno" when !TryParseYesNo( trimmed )
@@ -58,8 +58,7 @@ internal static class SearchRules
 	{
 		if( !result.Ok )
 			return $"Search failed: {result.Error ?? "unknown error"}";
-		return ( result.Value?.Count ?? 0 ) switch
-		{
+		return ( result.Value?.Count ?? 0 ) switch {
 			0 => "No matching files found.",
 			1 => "1 file found",
 			int count => $"{count} files found",
@@ -73,6 +72,41 @@ internal static class SearchRules
 		object currentLookups )
 		=> !ReferenceEquals( previousLookups, currentLookups )
 			|| ( previousAccountKey is not null && !string.Equals( previousAccountKey, currentAccountKey, StringComparison.OrdinalIgnoreCase ) );
+
+	public static bool CanLocateSelected( IReadOnlyList<SearchRow> selected, bool isOperationLocked )
+		=> EntryActionRules.CanLocateSearchResult( selected, isOperationLocked );
+
+	public static bool CanCheckout(
+		IReadOnlyList<SearchRow> selected,
+		bool resultsAreLocalOnly,
+		bool resultsAreDeletedRemotely,
+		bool resultsAreCheckedOutMe,
+		bool isOperationLocked )
+		=> EntryActionRules.CanSearchCheckout(
+			selected, resultsAreLocalOnly, resultsAreDeletedRemotely, resultsAreCheckedOutMe, isOperationLocked );
+
+	public static bool CanUndoCheckout(
+		IReadOnlyList<SearchRow> selected,
+		bool resultsAreLocalOnly,
+		bool resultsAreDeletedRemotely,
+		bool isOperationLocked )
+		=> EntryActionRules.CanSearchUndoCheckout(
+			selected, resultsAreLocalOnly, resultsAreDeletedRemotely, isOperationLocked );
+
+	public static bool CanOpen(
+		IReadOnlyList<SearchRow> selected,
+		bool resultsAreDeletedRemotely,
+		bool isOperationLocked )
+		=> EntryActionRules.CanSearchOpen( selected, resultsAreDeletedRemotely, isOperationLocked );
+
+	public static bool CanCheckoutSubmenu(
+		IReadOnlyList<SearchRow> selected,
+		bool resultsAreLocalOnly,
+		bool resultsAreDeletedRemotely,
+		bool resultsAreCheckedOutMe,
+		bool isOperationLocked )
+		=> EntryActionRules.CanSearchCheckoutSubmenu(
+			selected, resultsAreLocalOnly, resultsAreDeletedRemotely, resultsAreCheckedOutMe, isOperationLocked );
 
 	private static bool TryParseYesNo( string trimmed )
 		=> trimmed.ToLowerInvariant() is "true" or "yes" or "1" or "false" or "no" or "0";

@@ -39,7 +39,7 @@ public sealed partial class DependencyGraphView : Page
 	private static readonly string[] DetailTabHeaders = [ "History", "Where Used", "Dependents", "Properties", "Info" ];
 
 	public DependencyGraphViewModel ViewModel { get; } =
-		new( AppComposition.EntryDetails, new PreviewImageLoader(), AppComposition.FileManagerState );
+		new( AppComposition.EntryDetails, new PreviewImageLoader(), AppComposition.FileManagerState, AppComposition.OperationLock );
 
 	private readonly CancellationTokenSource _leaveCts = new();
 	private readonly Dictionary<TreeViewNode, Task> _expandingFolders = [];
@@ -117,8 +117,7 @@ public sealed partial class DependencyGraphView : Page
 	internal void SelectEntries( params string[] names )
 	{
 		EntryList.SelectedItems.Clear();
-		foreach( object item in EntryList.Items )
-		{
+		foreach( object item in EntryList.Items ) {
 			if( item is GraphEntryItem e && names.Contains( e.Name, StringComparer.OrdinalIgnoreCase ) )
 				EntryList.SelectedItems.Add( item );
 		}
@@ -197,23 +196,16 @@ public sealed partial class DependencyGraphView : Page
 	private async Task LoadTreeAfterLayoutAsync( bool restoreGraphAfterTree )
 	{
 		Task graphTask = Task.CompletedTask;
-		try
-		{
+		try {
 			ViewModel.IsTreeLoading = true;
 			if( !await CtsHelper.DelayAsync( AppComposition.FileManagerState.Tree is null ? 30 : 16, _leaveCts.Token ) || _left )
 				return;
 			graphTask = StartInitialGraphTask( restoreGraphAfterTree );
 			await LoadTreeAsync();
-		}
-		catch( Exception ex ) when( ex is OperationCanceledException or ObjectDisposedException )
-		{
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) when( ex is OperationCanceledException or ObjectDisposedException ) {
+		} catch( Exception ex ) {
 			HackLogger.Warn( LogCategory, $"Loading dependency graph tree failed: {ex.Message}", ex );
-		}
-		finally
-		{
+		} finally {
 			if( !_left )
 				ViewModel.IsTreeLoading = false;
 		}
@@ -222,8 +214,7 @@ public sealed partial class DependencyGraphView : Page
 
 	private Task StartInitialGraphTask( bool restoreGraph )
 	{
-		if( AppComposition.FileManagerState.TakePendingGraphRoots() is { Count: > 0 } pendingRoots )
-		{
+		if( AppComposition.FileManagerState.TakePendingGraphRoots() is { Count: > 0 } pendingRoots ) {
 			ViewModel.SetRoots( pendingRoots );
 			return ViewModel.PendingLoad ?? Task.CompletedTask;
 		}
@@ -249,8 +240,7 @@ public sealed partial class DependencyGraphView : Page
 		if( !await YieldIfTreeReadyAsync( token ) )
 			return;
 
-		if( _selectedFolderNode is not null || FolderTree.SelectedNode is not null )
-		{
+		if( _selectedFolderNode is not null || FolderTree.SelectedNode is not null ) {
 			ApplyPendingGraphRootsIfAny();
 			return;
 		}
@@ -313,8 +303,7 @@ public sealed partial class DependencyGraphView : Page
 		=> SelectAll.IsChecked = ViewModel.Entries.Count > 0 && EntryList.SelectedItems.Count == ViewModel.Entries.Count;
 
 	private void SetEntrySelectionQuietly( IEnumerable<object> items, object? scrollTo = null )
-		=> UiGuards.RunSuppressed( ref _quietSelection, () =>
-		{
+		=> UiGuards.RunSuppressed( ref _quietSelection, () => {
 			EntryList.SelectedItems.Clear();
 			foreach( object item in items )
 				EntryList.SelectedItems.Add( item );
@@ -379,35 +368,28 @@ public sealed partial class DependencyGraphView : Page
 
 	private async Task ShowDetailsSafeAsync( GraphNode? node )
 	{
-		try
-		{
+		try {
 			if( _left )
 				return;
-			if( node is null )
-			{
+			if( node is null ) {
 				ViewModel.CloseDetails();
 				return;
 			}
-			if( DetailTabs is { SelectedTabItem: null } tabs )
-			{
-				tabs.SelectTabByIndex( (int)_selectedDetailTab );
+			if( DetailTabs is { SelectedTabItem: null } tabs ) {
+				tabs.SelectTabByIndex( ( int )_selectedDetailTab );
 				ViewModel.SetSelectedDetailTab( ResolveDetailTab( name: tabs.SelectedTabName ), reloadIfOpen: false );
 			}
 			Task detailsTask = ViewModel.ShowDetailsAsync( node, Graph.HeaderColor( node ) );
 			Graph.EnsureVisible( node.Id, DetailPanelSpace );
 			await detailsTask;
-		}
-		catch( OperationCanceledException )
-		{
-		}
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) {
+		} catch( Exception ex ) {
 			HackLogger.Warn( LogCategory, $"Showing node details failed: {ex.Message}", ex );
 		}
 	}
 
 	private void DetailTabs_Loaded( object sender, RoutedEventArgs e )
-		=> DetailTabs?.SelectTabByIndex( (int)_selectedDetailTab );
+		=> DetailTabs?.SelectTabByIndex( ( int )_selectedDetailTab );
 
 	private void DetailTabs_SelectionChanged( string? tabName, bool _ )
 	{
@@ -422,8 +404,7 @@ public sealed partial class DependencyGraphView : Page
 
 	private async void OnThemeChanged()
 	{
-		try
-		{
+		try {
 			if( _left )
 				return;
 			GraphFoldersCard.SyncThemeBranchLines();
@@ -434,31 +415,26 @@ public sealed partial class DependencyGraphView : Page
 			GraphThemeTransition transition = GraphViewRules.EvaluateThemeTransition(
 				prev, theme, ViewModel.ShownGraph.Nodes.Count, Graph.Layout.Nodes.Count );
 
-			switch( transition.Kind )
-			{
+			switch( transition.Kind ) {
 				case GraphThemeTransitionKind.ApplyThemeOnly:
-					Graph.Theme = theme;
-					if( ViewModel.DetailNode is { } shown )
-						ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( shown );
-					break;
+				Graph.Theme = theme;
+				if( ViewModel.DetailNode is { } shown )
+					ViewModel.InfoHeaderBrush.Color = Graph.HeaderColor( shown );
+				break;
 				case GraphThemeTransitionKind.RecolorSync:
-					ApplyThemeLayout( Graph.Layout, theme );
-					break;
-				case GraphThemeTransitionKind.ArrangeAsync:
-				{
+				ApplyThemeLayout( Graph.Layout, theme );
+				break;
+				case GraphThemeTransitionKind.ArrangeAsync: {
 					GraphLayoutResult? arranged = await ViewModel.ArrangeForThemeAsync( prev, theme, Graph.Layout );
 					if( GraphViewRules.CanCommitThemeArrangement(
 						_left, isCancelled: false, arranged, theme,
-						AppComposition.Theme.GraphTheme, expectedGen, ViewModel.CurrentThemeGeneration ) )
-					{
+						AppComposition.Theme.GraphTheme, expectedGen, ViewModel.CurrentThemeGeneration ) ) {
 						ApplyThemeLayout( arranged!, theme );
 					}
 					break;
 				}
 			}
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( LogCategory, $"Refreshing graph theme failed: {ex.Message}", ex );
 		}
 
@@ -471,40 +447,82 @@ public sealed partial class DependencyGraphView : Page
 
 	private void OnGraphContextRequested( GraphNode? node, Point at )
 	{
-		if( _left || ViewModel.ShownGraph.Nodes.Count == 0 )
+		if( _left || ViewModel.ShownGraph.Nodes.Count == 0 || ViewModel.IsOperationLocked )
 			return;
 		List<int> selected = [ .. Graph.SelectedIds ];
 		MenuFlyout menu = new();
+		List<(MenuFlyoutItem Item, Func<bool> CanExecute)> trackedItems = [];
 
-		if( node is not null )
-			AddItem( $"Show only paths to {node.Name}", "\uE8AD", () => _ = ViewModel.ShowPathsTo( [ node.Id ] ) );
+		if( node is not null ) {
+			AddItem(
+				$"Show only paths to {node.Name}",
+				"\uE8AD",
+				() => _ = ViewModel.ShowPathsTo( [ node.Id ] ),
+				() => GraphViewRules.CanShowPathsToNode( node, ViewModel.PathTargets, ViewModel.IsOperationLocked ) );
+		}
 
-		if( selected.Count > 1 || ( selected.Count == 1 && selected[ 0 ] != node?.Id ) )
-		{
+		if( selected.Count > 1 || ( selected.Count == 1 && selected[ 0 ] != node?.Id ) ) {
 			string label = selected.Count == 1
 				? "Show only paths to the selected file"
 				: $"Show only paths to the {selected.Count} selected files";
-			AddItem( label, "\uE8AD", () => _ = ViewModel.ShowPathsTo( selected ) );
+			AddItem(
+				label,
+				"\uE8AD",
+				() => _ = ViewModel.ShowPathsTo( selected ),
+				() => GraphViewRules.CanShowPathsToSelection( selected, ViewModel.PathTargets, ViewModel.IsOperationLocked ) );
 		}
 
-		if( ViewModel.IsPathFocused )
-			AddItem( "Show the whole graph", "\uE9A6", () => ViewModel.ShowFullGraphCommand.Execute( null ) );
+		if( ViewModel.IsPathFocused ) {
+			AddItem(
+				"Show the whole graph",
+				"\uE9A6",
+				() => ViewModel.ShowFullGraphCommand.Execute( null ),
+				() => GraphViewRules.CanShowFullGraph( ViewModel.IsPathFocused, ViewModel.IsOperationLocked ) );
+		}
 
-		if( node is not null )
-		{
+		if( node is not null ) {
 			if( menu.Items.Count > 0 )
 				menu.Items.Add( new MenuFlyoutSeparator() );
-			AddItem( "Show the graph around this file", "\uE8A7", () => ViewModel.FocusNode( node ) );
+			AddItem(
+				"Show the graph around this file",
+				"\uE8A7",
+				() => ViewModel.FocusNode( node ),
+				() => GraphViewRules.CanFocusNode( node, ViewModel.Roots, ViewModel.IsOperationLocked ) );
+			AddItem(
+				"Show in file manager",
+				"\uE8B7",
+				() => _ = ViewModel.LocateNodeAsync( node ),
+				() => GraphViewRules.CanLocateNode( node, ViewModel.IsOperationLocked ) );
 		}
 
-		if( menu.Items.Count > 0 )
-			menu.ShowAt( Graph, new FlyoutShowOptions { Position = at } );
+		if( menu.Items.Count == 0 )
+			return;
 
-		void AddItem( string text, string glyph, Action onClick )
+		menu.Opening += ( _, _ ) => RefreshMenuItems();
+		RefreshMenuItems();
+		menu.ShowAt( Graph, new FlyoutShowOptions { Position = at } );
+
+		void AddItem( string text, string glyph, Action onClick, Func<bool> canExecute )
 		{
-			MenuFlyoutItem item = new() { Text = text, Icon = new FontIcon { Glyph = glyph } };
+			MenuFlyoutItem item = new()
+			{
+				Text = text,
+				Icon = new FontIcon { Glyph = glyph },
+				IsEnabled = canExecute(),
+			};
 			item.Click += ( _, _ ) => onClick();
 			menu.Items.Add( item );
+			trackedItems.Add( (item, canExecute) );
+		}
+
+		void RefreshMenuItems()
+		{
+			for( int i = 0; i < trackedItems.Count; i++ ) {
+				(MenuFlyoutItem item, Func<bool> canExecute) = trackedItems[ i ];
+				bool enabled = canExecute();
+				if( item.IsEnabled != enabled )
+					item.IsEnabled = enabled;
+			}
 		}
 	}
 
@@ -706,6 +724,6 @@ public sealed partial class DependencyGraphView : Page
 		int index = header is not null
 			? Array.IndexOf( DetailTabHeaders, header )
 			: name is not null ? Array.IndexOf( EntryDetailStore.TabNames, name ) : -1;
-		return index >= 0 ? (GraphDetailTab)index : GraphDetailTab.History;
+		return index >= 0 ? ( GraphDetailTab )index : GraphDetailTab.History;
 	}
 }

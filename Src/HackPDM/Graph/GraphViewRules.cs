@@ -64,10 +64,8 @@ internal static class GraphViewRules
 		int targetNodeId )
 	{
 		int? entryIndex = null;
-		for( int i = 0; i < entryIds.Count; i++ )
-		{
-			if( entryIds[ i ] == targetNodeId )
-			{
+		for( int i = 0; i < entryIds.Count; i++ ) {
+			if( entryIds[ i ] == targetNodeId ) {
 				entryIndex = i;
 				break;
 			}
@@ -78,7 +76,7 @@ internal static class GraphViewRules
 	}
 
 	public static int ToLimit( double value )
-		=> double.IsFinite( value ) ? Math.Max( 0, (int)Math.Round( value ) ) : 0;
+		=> double.IsFinite( value ) ? Math.Max( 0, ( int )Math.Round( value ) ) : 0;
 
 	public static string FormatLimitsSummary( GraphLimits limits )
 	{
@@ -159,8 +157,7 @@ internal static class GraphViewRules
 			nodesById[ node.Id ] = node;
 		Dictionary<int, List<int>> childrenByParent = [];
 		Dictionary<int, List<int>> parentsByChild = [];
-		foreach( GraphEdge edge in graph.Edges )
-		{
+		foreach( GraphEdge edge in graph.Edges ) {
 			AddEdge( childrenByParent, edge.Parent, edge.Child );
 			AddEdge( parentsByChild, edge.Child, edge.Parent );
 		}
@@ -173,4 +170,28 @@ internal static class GraphViewRules
 			list.Add( value );
 		}
 	}
+
+	public static bool CanLocateNode( GraphNode? node, bool isOperationBusy = false )
+		=> EntryActionRules.CanLocateGraphNode( node, isOperationBusy );
+
+	public static bool CanFocusNode(
+		GraphNode? node,
+		IReadOnlyList<int>? currentRoots = null,
+		bool isOperationBusy = false )
+		=> EntryActionRules.CanFocusGraphNode( node, currentRoots, isOperationBusy );
+
+	public static bool CanShowPathsToNode(
+		GraphNode? node,
+		IReadOnlyList<int>? currentPathTargets = null,
+		bool isOperationBusy = false )
+		=> EntryActionRules.CanShowPathsToGraphNode( node, currentPathTargets, isOperationBusy );
+
+	public static bool CanShowPathsToSelection(
+		IReadOnlyList<int> selectedIds,
+		IReadOnlyList<int>? currentPathTargets = null,
+		bool isOperationBusy = false )
+		=> EntryActionRules.CanShowPathsToGraphSelection( selectedIds, currentPathTargets, isOperationBusy );
+
+	public static bool CanShowFullGraph( bool isPathFocused, bool isOperationBusy = false )
+		=> EntryActionRules.CanShowFullGraph( isPathFocused, isOperationBusy );
 }

@@ -4,6 +4,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Ops;
@@ -13,9 +16,6 @@ using HackPDM.Core.Services;
 using HackPDM.Dialogs;
 using HackPDM.Infrastructure;
 using HackPDM.Storage;
-
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -90,15 +90,14 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		DetailStore = new EntryDetailStore( details );
 
 		_settingsSaveTimer = new Timer(
-			static s => UiDispatcher.Post( ( (HackFileManagerViewModel)s! ).FlushPendingSettingsSave ),
+			static s => UiDispatcher.Post( ( ( HackFileManagerViewModel )s! ).FlushPendingSettingsSave ),
 			this,
 			Timeout.Infinite,
 			Timeout.Infinite );
 		InitializeWatcher();
 
 		_restoring = true;
-		if( state.GroupField is null )
-		{
+		if( state.GroupField is null ) {
 			state.IsGroupingEnabled = UIStorage.ColumnsInfo.GroupingEnabled;
 			string? configuredGroup = UIStorage.ColumnsInfo.GroupBy?.FieldName;
 			state.GroupField = !string.IsNullOrWhiteSpace( configuredGroup ) && EntryRowKeys.TryGetGroupKey( configuredGroup, out _ )
@@ -139,10 +138,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	public bool IsEntriesStale => ( this._state.Stale & FileManagerRefresh.Entries ) != 0;
 	internal bool IsFullTreeLoaded => Volatile.Read( ref this._isFullTreeLoaded );
 
-	internal DirectoryNode? CurrentTreeRoot
-	{
-		get
-		{
+	internal DirectoryNode? CurrentTreeRoot {
+		get {
 			lock( this._treeLock )
 				return this._state.Tree;
 		}
@@ -224,8 +221,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	partial void OnPreviewChanged( EntryPreview? value )
 	{
-		if( value is null )
-		{
+		if( value is null ) {
 			HasPreviewImage = false;
 			IsPreviewDecoding = false;
 		}
@@ -283,8 +279,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		if( _restoring )
 			return;
 		_state.GroupField = value;
-		if( !string.IsNullOrWhiteSpace( value ) )
-		{
+		if( !string.IsNullOrWhiteSpace( value ) ) {
 			UIStorage.ColumnsInfo.GroupBy.FieldName = value;
 			ScheduleSettingsSave();
 		}
@@ -307,21 +302,20 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	public IReadOnlySet<string> ExpandedPaths => _state.ExpandedPaths;
 	public (string Field, bool Descending)? EntrySort => _state.Sort;
 
-	public HistoryRow? SelectedHistory
-	{
+	public HistoryRow? SelectedHistory {
 		get;
-		set
-		{
+		set {
+			if( ReferenceEquals( field, value ) )
+				return;
 			field = value;
+			NotifyHistoryCommandsChanged();
 			UploadPreviewImageCommand.NotifyCanExecuteChanged();
 		}
 	}
 
-	public DirectoryRef? SelectedDirectory
-	{
+	public DirectoryRef? SelectedDirectory {
 		get => _state.SelectedDirectory;
-		set
-		{
+		set {
 			_state.SelectedDirectory = value;
 			LastSelectedNodePath = value?.TreePath;
 			NotifyDirectoryCommandsChanged();
@@ -329,14 +323,12 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		}
 	}
 
-	public string? LastSelectedNodePath
-	{
+	public string? LastSelectedNodePath {
 		get => _state.SelectedPath;
 		set => _state.SelectedPath = value;
 	}
 
-	public string? SelectedDetailTab
-	{
+	public string? SelectedDetailTab {
 		get => _state.SelectedDetailTab;
 		set => _state.SelectedDetailTab = value;
 	}
@@ -523,8 +515,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? Activate()
 	{
-		if( !_active && !IsDisposed )
-		{
+		if( !_active && !IsDisposed ) {
 			SetActiveSubscriptions( true );
 			StartWatchingVault( PwaPaths.Vault );
 		}
@@ -536,8 +527,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	{
 		if( IsDisposed )
 			return;
-		_ = RunGuardedAsync( async ct =>
-		{
+		_ = RunGuardedAsync( async ct => {
 			DownloadResumeState? state = await Task.Run( () => _workflow.GetResumableDownload(), ct );
 			if( IsDisposed || ct.IsCancellationRequested )
 				return;
@@ -551,14 +541,12 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		if( IsDisposed )
 			return;
 		Interlocked.Exchange( ref _settingsSaveDirty, 1 );
-		try { _settingsSaveTimer.Change( SettingsSaveDebounceMs, Timeout.Infinite ); }
-		catch( ObjectDisposedException ) { }
+		try { _settingsSaveTimer.Change( SettingsSaveDebounceMs, Timeout.Infinite ); } catch( ObjectDisposedException ) { }
 	}
 
 	internal void FlushPendingSettingsSave()
 	{
-		try { _settingsSaveTimer.Change( Timeout.Infinite, Timeout.Infinite ); }
-		catch( ObjectDisposedException ) { }
+		try { _settingsSaveTimer.Change( Timeout.Infinite, Timeout.Infinite ); } catch( ObjectDisposedException ) { }
 		if( Interlocked.Exchange( ref _settingsSaveDirty, 0 ) != 0 )
 			UIStorage.SaveSafe();
 	}
@@ -608,8 +596,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	{
 		if( string.IsNullOrEmpty( treePath ) || IsDisposed )
 			return;
-		lock( _treeLock )
-		{
+		lock( _treeLock ) {
 			if( expanded )
 				_state.ExpandedPaths.Add( treePath );
 			else
@@ -1002,7 +989,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 			shouldContinue: () => !this.IsDisposed && !this.IsGroupingEnabled, token: token ) );
 	}
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( IsNotOperationBusy ) )]
 	private void GroupBy( string? propertyName )
 	{
 		if( !EntryRowKeys.TryGetGroupKey( propertyName, out Func<EntryRow, IComparable?>? key ) )
@@ -1026,16 +1013,14 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		int generation = Volatile.Read( ref _entriesLoadGeneration );
 		List<EntryRow> snapshot = [ .. Entries ];
 
-		return RunSlotLoadAsync( ref _sortCancellation, async token =>
-		{
+		return RunSlotLoadAsync( ref _sortCancellation, async token => {
 			List<EntryRow>? sorted = await Task.Run( () =>
 				token.IsCancellationRequested ? null : EntryListRules.SortRows( snapshot, key!, descending ) );
 			if( sorted is null || IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
 				return;
 
 			LiveBatchApplying?.Invoke( true );
-			try
-			{
+			try {
 				await ApplyEntriesSlicedAsync( sorted, generation, token );
 				if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
 					return;
@@ -1043,9 +1028,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 					RowsReplaced?.Invoke( new Dictionary<EntryRow, EntryRow?>() );
 				if( IsGroupingEnabled )
 					GroupingChanged?.Invoke();
-			}
-			finally
-			{
+			} finally {
 				LiveBatchApplying?.Invoke( false );
 			}
 		}, $"Sorting entries by '{fieldName}'" );
@@ -1055,14 +1038,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	{
 		_active = attach;
 		_state.LivePages += attach ? 1 : -1;
-		if( attach )
-		{
+		if( attach ) {
 			_state.LocateWithOptionsRequested += ForwardLocateAsync;
 			_workflow.ResumableDownloadChanged += OnWorkflowResumableDownloadChanged;
 			AppComposition.StatusLog.OperationCompleted += OnStatusOperationCompleted;
-		}
-		else
-		{
+		} else {
 			_state.LocateWithOptionsRequested -= ForwardLocateAsync;
 			_workflow.ResumableDownloadChanged -= OnWorkflowResumableDownloadChanged;
 			AppComposition.StatusLog.OperationCompleted -= OnStatusOperationCompleted;
@@ -1107,8 +1087,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	private void DispatchPendingStaleRefresh()
 	{
-		if( !IsDisposed && _active && _state.Stale != FileManagerRefresh.None && _state.StaleVersion != _dispatchedStaleVersion )
-		{
+		if( !IsDisposed && _active && _state.Stale != FileManagerRefresh.None && _state.StaleVersion != _dispatchedStaleVersion ) {
 			_dispatchedStaleVersion = _state.StaleVersion;
 			RefreshRequested?.Invoke( _state.Stale );
 		}
@@ -1133,8 +1112,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private void SetLoadError( string logPrefix, Exception ex, string userPrefix )
 	{
 		HackLogger.Error( "FileManager", $"{logPrefix} failed: {ex.Message}", ex );
-		if( !IsDisposed )
-		{
+		if( !IsDisposed ) {
 			HasLoadError = true;
 			LoadErrorMessage = $"{userPrefix}: {ex.Message}";
 		}
@@ -1163,14 +1141,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		string? warnContext = null,
 		Action<Exception>? onError = null )
 	{
-		try
-		{
+		try {
 			await work( token );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex ) when( onError is not null || warnContext is not null )
-		{
+		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) { } catch( Exception ex ) when( onError is not null || warnContext is not null ) {
 			if( onError is not null )
 				onError( ex );
 			else
@@ -1267,14 +1240,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		_pendingLocalChanges = localPending;
 		_pendingRemoteChanges = remotePending;
 		_pendingChangesGeneration = generation;
-		if( !IsChangesTabSelected )
-		{
+		if( !IsChangesTabSelected ) {
 			_changesListsPopulated = false;
 			LocalChanges.ClearIfNonEmpty();
 			RemoteChanges.ClearIfNonEmpty();
-		}
-		else if( immediate )
-		{
+		} else if( immediate ) {
 			LocalChanges.ReplaceAll( localPending );
 			RemoteChanges.ReplaceAll( remotePending );
 			_changesListsPopulated = true;

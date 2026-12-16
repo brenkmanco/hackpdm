@@ -5,6 +5,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
@@ -13,9 +16,6 @@ using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
 using HackPDM.Dialogs;
 using HackPDM.Infrastructure;
-
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -39,6 +39,9 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	private readonly Func<Func<Task>, Task<bool>>? _runTracked;
 
 	private bool _disposed;
+	private bool _resultsAreLocalOnly;
+	private bool _resultsAreDeletedRemotely;
+	private bool _resultsAreCheckedOutMe;
 	private OdooLookupCache? _loadedLookups;
 	private string? _loadedAccountKey;
 	private CancellationTokenSource? _searchCts;
@@ -68,7 +71,13 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	public RangeObservableCollection<SearchPropertiesRow> PropertiesSearchable { get; } = [];
 	public IReadOnlyList<OperatorsRow> OperatorList => SharedOperators;
 
-	public IReadOnlyList<SearchRow> SelectedResults { get; set; } = [];
+	public IReadOnlyList<SearchRow> SelectedResults {
+		get;
+		set {
+			field = value;
+			NotifySelectionCommandsChanged();
+		}
+	} = [];
 	public IReadOnlyList<SearchPropertiesRow> SelectedActiveProperties { get; set; } = [];
 
 	[ObservableProperty] public partial string FileName { get; set; } = string.Empty;
@@ -110,10 +119,19 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	{
 		if( _disposed )
 			return;
+		NotifySelectionCommandsChanged();
+	}
+
+	internal void RefreshContextMenuState() => NotifySelectionCommandsChanged();
+
+	private void NotifySelectionCommandsChanged()
+	{
 		CheckoutCommand.NotifyCanExecuteChanged();
 		UndoCheckoutCommand.NotifyCanExecuteChanged();
 		CheckoutAndOpenCommand.NotifyCanExecuteChanged();
 		OpenCommand.NotifyCanExecuteChanged();
+		OnPropertyChanged( nameof( CanLocateSelected ) );
+		OnPropertyChanged( nameof( CanCheckoutSubmenu ) );
 	}
 
 	public void LoadLookups()
@@ -123,12 +141,10 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 		bool accountChanged = _loadedAccountKey is not null
 			&& !string.Equals( _loadedAccountKey, accountKey, StringComparison.OrdinalIgnoreCase );
 
-		if( SearchRules.HasSessionOrLookupsChanged( _loadedAccountKey, accountKey, _loadedLookups, currentLookups ) )
-		{
+		if( SearchRules.HasSessionOrLookupsChanged( _loadedAccountKey, accountKey, _loadedLookups, currentLookups ) ) {
 			_loadedLookups = currentLookups;
 			_loadedAccountKey = accountKey;
-			UiDispatcher.RunOrPost( () =>
-			{
+			UiDispatcher.RunOrPost( () => {
 				PropertiesSearchable.ReplaceAll( _search.GetSearchableProperties() );
 				ClearActivePropertyFilters();
 				if( accountChanged || ReferenceEquals( currentLookups, OdooLookupCache.Empty ) )
@@ -143,8 +159,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 		CancelPendingOperations();
 		_loadedLookups = null;
 		_loadedAccountKey = null;
-		UiDispatcher.RunOrPost( () =>
-		{
+		UiDispatcher.RunOrPost( () => {
 			ClearSearchResults();
 			ClearActivePropertyFilters();
 			PropertiesSearchable.ClearIfNonEmpty();
@@ -171,8 +186,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	[RelayCommand( AllowConcurrentExecutions = true )]
 	private async Task SearchAsync()
 	{
-		if( !SearchRules.TryParseMaxResults( MaxResults, out int maxResults ) )
-		{
+		if( !SearchRules.TryParseMaxResults( MaxResults, out int maxResults ) ) {
 			await Dialogs.ShowMessageAsync(
 				"Max Results must be a positive whole number.", "Invalid Limit", MessageBoxButtons.OK, MessageBoxIcon.Warning );
 			return;
@@ -182,8 +196,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 		CancellationToken token = localCts.Token;
 		IsSearching = true;
 		SearchStatusText = "Searching…";
-		try
-		{
+		try {
 			EntrySearchQuery query = SearchRules.BuildQuery(
 				FileName, SelectedComparer?.OpRepr, CheckedOutMe, DeletedRemotely, LocalOnly, maxResults, PropertiesActive );
 			Result<List<SearchRow>> result = await _search.SearchWithStatusAsync( query, token );
@@ -191,30 +204,30 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 				return;
 
 			bool hasRows = result.Ok && result.Value is not null;
-			if( hasRows )
+			if( hasRows ) {
+				_resultsAreLocalOnly = query.LocalOnly;
+				_resultsAreDeletedRemotely = query.DeletedRemotely;
+				_resultsAreCheckedOutMe = query.CheckedOutToMe;
 				SearchResultsList.ReplaceAll( result.Value! );
-			else
-			{
+				SelectedResults = [];
+			} else {
+				_resultsAreLocalOnly = false;
+				_resultsAreDeletedRemotely = false;
+				_resultsAreCheckedOutMe = false;
 				SearchResultsList.ClearIfNonEmpty();
 				SelectedResults = [];
 			}
 			SearchStatusText = SearchRules.FormatSearchStatusText( result );
 			OnPropertyChanged( nameof( QuickResultsPlaceholder ) );
 			SearchCompleted?.Invoke( hasRows ? result.Value!.Count : 0 );
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 			if( ReferenceEquals( Volatile.Read( ref _searchCts ), localCts ) && SearchStatusText == "Searching…" )
 				SearchStatusText = string.Empty;
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Error( LogCategory, $"Search failed: {ex.Message}", ex );
 			if( ReferenceEquals( Volatile.Read( ref _searchCts ), localCts ) )
 				SearchStatusText = $"Search failed: {ex.Message}";
-		}
-		finally
-		{
+		} finally {
 			CancellationTokenSource? current = Volatile.Read( ref _searchCts );
 			if( ReferenceEquals( current, localCts ) || current is null )
 				IsSearching = false;
@@ -232,25 +245,22 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 		DeletedRemotely = false;
 		LocalOnly = false;
 		MaxResults = DefaultMaxResults;
-		SearchResultsList.ClearIfNonEmpty();
-		OnPropertyChanged( nameof( QuickResultsPlaceholder ) );
+		ClearSearchResults();
 		PropertiesActive.ClearIfNonEmpty();
-		SearchStatusText = string.Empty;
+		SelectedActiveProperties = [];
 		EnsureDefaultOperators( overwrite: true );
 	}
 
 	[RelayCommand]
 	private async Task AddPropertyAsync()
 	{
-		try
-		{
+		try {
 			string? propType = SelectedProperty is { } sel && OdooDefaults.Instance.IdToProp.TryGetValue( sel.ID, out HpProperty? hpProp )
 				? hpProp.prop_type
 				: null;
 			(bool isValid, string? errorMessage) = SearchRules.ValidatePropertyFilter(
 				SelectedProperty, SelectedPropertyOperator, PropertyValue, propType );
-			if( !isValid )
-			{
+			if( !isValid ) {
 				bool missingField = SelectedProperty is null || SelectedPropertyOperator is null;
 				await Dialogs.ShowMessageAsync(
 					errorMessage ?? "Select both a Property and a Comparer before adding a filter.",
@@ -261,8 +271,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 			}
 
 			SearchPropertiesRow prop = SelectedProperty!;
-			PropertiesActive.Add( new SearchPropertiesRow
-			{
+			PropertiesActive.Add( new SearchPropertiesRow {
 				ID = prop.ID,
 				Comparer = SelectedPropertyOperator!.Operator,
 				Value = PropertyValue,
@@ -271,9 +280,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 				IsTextOrDate = prop.IsTextOrDate,
 			} );
 			PropertyValue = string.Empty;
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( LogCategory, $"Adding property filter failed: {ex.Message}", ex );
 		}
 	}
@@ -290,37 +297,51 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 
 	// ------------------------------------------------------------------ PDM actions & locate
 
-	private bool CanRunPdmAction() => !IsOperationLocked;
+	public bool CanLocateSelected => SearchRules.CanLocateSelected( SelectedResults, IsOperationLocked );
+	public bool CanCheckoutSubmenu
+		=> SearchRules.CanCheckoutSubmenu(
+			SelectedResults, _resultsAreLocalOnly, _resultsAreDeletedRemotely, _resultsAreCheckedOutMe, IsOperationLocked );
 
-	[RelayCommand( CanExecute = nameof( CanRunPdmAction ) )]
+	private bool CanCheckoutSelected()
+		=> SearchRules.CanCheckout(
+			SelectedResults, _resultsAreLocalOnly, _resultsAreDeletedRemotely, _resultsAreCheckedOutMe, IsOperationLocked );
+
+	private bool CanUndoCheckoutSelected()
+		=> SearchRules.CanUndoCheckout(
+			SelectedResults, _resultsAreLocalOnly, _resultsAreDeletedRemotely, IsOperationLocked );
+
+	private bool CanOpenSelected()
+		=> SearchRules.CanOpen( SelectedResults, _resultsAreDeletedRemotely, IsOperationLocked );
+
+	[RelayCommand( CanExecute = nameof( CanCheckoutSelected ) )]
 	private Task CheckoutAsync() => RunCheckoutActionAsync( checkout: true, openAfter: false );
 
-	[RelayCommand( CanExecute = nameof( CanRunPdmAction ) )]
+	[RelayCommand( CanExecute = nameof( CanUndoCheckoutSelected ) )]
 	private Task UndoCheckoutAsync() => RunCheckoutActionAsync( checkout: false, openAfter: false );
 
-	[RelayCommand( CanExecute = nameof( CanRunPdmAction ) )]
+	[RelayCommand( CanExecute = nameof( CanCheckoutSelected ) )]
 	private Task CheckoutAndOpenAsync() => RunCheckoutActionAsync( checkout: true, openAfter: true );
 
-	[RelayCommand( CanExecute = nameof( CanRunPdmAction ) )]
+	[RelayCommand( CanExecute = nameof( CanOpenSelected ) )]
 	private Task OpenAsync() => RunSelectedActionAsync(
 		"Open",
 		warnIfEmpty: false,
-		selected => ExecuteOpenCoreAsync( selected, CtsHelper.Replace( ref _actionCts ).Token ) );
+		( selected, token ) => {
+			SearchRow[] eligible = [ .. selected.Where( r => EntryActionRules.IsSearchOpenEligible( r, _resultsAreDeletedRemotely ) ) ];
+			return eligible.Length == 0
+				? Task.FromResult<ActionAlert>( default )
+				: ExecuteOpenCoreAsync( eligible, token );
+		} );
 
 	[RelayCommand]
 	private async Task LocateAsync( SearchRow? row )
 	{
-		if( row is null )
+		if( row is null || IsOperationLocked )
 			return;
-		try
-		{
+		try {
 			await _locate( _search.TreeSegmentsBelowRoot( row ), row.Name );
-		}
-		catch( OperationCanceledException )
-		{
-		}
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) {
+		} catch( Exception ex ) {
 			HackLogger.Error( LogCategory, $"Locating '{row.Name}' failed: {ex.Message}", ex );
 		}
 	}
@@ -328,57 +349,48 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	private Task RunCheckoutActionAsync( bool checkout, bool openAfter )
 	{
 		string opName = checkout ? "Checkout" : "Undo Checkout";
-		return RunSelectedActionAsync( opName, warnIfEmpty: true, async selected =>
-		{
-			int[] ids = RemoteIds( selected.Select( static r => r.Id ) );
-			if( ids.Length == 0 )
-			{
+		return RunSelectedActionAsync( opName, warnIfEmpty: true, async ( selected, token ) => {
+			SearchRow[] eligible =
+			[
+				.. selected.Where( r => checkout
+					? EntryActionRules.IsSearchCheckoutEligible( r, _resultsAreLocalOnly, _resultsAreDeletedRemotely, _resultsAreCheckedOutMe )
+					: EntryActionRules.IsSearchUndoCheckoutEligible( r, _resultsAreLocalOnly, _resultsAreDeletedRemotely ) )
+			];
+			int[] ids = RemoteIds( eligible.Select( static r => r.Id ) );
+			if( ids.Length == 0 ) {
 				return new ActionAlert(
 					checkout ? "Can't checkout local only entries" : "Can't uncheckout local only entries",
 					Title: null,
 					Icon: MessageBoxIcon.Information );
 			}
 
-			using IDisposable? lease = _workflow.OperationLock.TryAcquire( opName );
-			if( lease is null )
-			{
-				return new ActionAlert(
-					_workflow.OperationLock.FormatBusyMessage( opName ),
-					"Operation In Progress",
-					MessageBoxIcon.Information );
-			}
-
-			CancellationToken token = CtsHelper.Replace( ref _actionCts ).Token;
 			(bool ok, ActionAlert checkoutAlert) = await ExecuteCheckoutCoreAsync( ids, checkout, token );
-			return ok && openAfter ? await ExecuteOpenCoreAsync( selected, token ) : checkoutAlert;
+			return ok && openAfter ? await ExecuteOpenCoreAsync( eligible, token ) : checkoutAlert;
 		} );
 	}
 
-	private async Task RunSelectedActionAsync(
+	private Task RunSelectedActionAsync(
 		string opName,
 		bool warnIfEmpty,
-		Func<SearchRow[], Task<ActionAlert>> work )
-	{
-		if( !await EnsureNotLockedAsync( opName ) )
-			return;
-		SearchRow[] selected = [ .. SelectedResults ];
-		if( selected.Length == 0 )
-		{
-			if( warnIfEmpty )
-				await ShowSafelyAsync( "Select at least one search result first." );
-			return;
-		}
+		Func<SearchRow[], CancellationToken, Task<ActionAlert>> work )
+		=> GuardAsync( opName, () => RunWithLockAsync( opName, async () => {
+			SearchRow[] selected = [ .. SelectedResults ];
+			if( selected.Length == 0 ) {
+				if( warnIfEmpty )
+					await ShowSafelyAsync( "Select at least one search result first." );
+				return;
+			}
 
-		ActionAlert alert = await work( selected );
-		if( alert.Message is not null )
-			await ShowSafelyAsync( alert.Message, alert.Title, alert.Icon );
-	}
+			CancellationToken token = CtsHelper.Replace( ref _actionCts ).Token;
+			ActionAlert alert = await work( selected, token );
+			if( alert.Message is not null )
+				await ShowSafelyAsync( alert.Message, alert.Title, alert.Icon );
+		} ) );
 
 	private async Task<(bool Ok, ActionAlert Alert)> ExecuteCheckoutCoreAsync( int[] ids, bool checkout, CancellationToken token )
 	{
 		string opName = checkout ? "Checkout" : "Undo Checkout";
-		try
-		{
+		try {
 			token.ThrowIfCancellationRequested();
 			async Task RunCoreAsync()
 			{
@@ -393,24 +405,17 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 				? await _runTracked( RunCoreAsync ).WaitAsync( token )
 				: await RunUntrackedAsync( RunCoreAsync, token );
 			return (ok, default);
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			HackLogger.Info( LogCategory, ex.Message );
 			Reporter.Log( StatusMessage.INFO, ex.Message );
 			return (false, new ActionAlert( ex.Message, "Operation In Progress", MessageBoxIcon.Information ));
-		}
-		catch( OperationCanceledException )
-		{
-			if( !token.IsCancellationRequested )
-			{
+		} catch( OperationCanceledException ) {
+			if( !token.IsCancellationRequested ) {
 				HackLogger.Info( LogCategory, $"{opName} operation cancelled." );
 				Reporter.Log( StatusMessage.INFO, $"{opName}: cancelled." );
 			}
 			return (false, default);
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Error( LogCategory, $"{opName} operation failed: {ex.Message}", ex );
 			Reporter.Log( StatusMessage.ERROR, $"{opName} operation failed: {ex.Message}" );
 			return (false, new ActionAlert( $"Operation failed: {ex.Message}" ));
@@ -425,17 +430,13 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 
 	private async Task<ActionAlert> ExecuteOpenCoreAsync( IReadOnlyList<SearchRow> selected, CancellationToken token )
 	{
-		try
-		{
-			await Task.Run( async () =>
-			{
-				foreach( SearchRow row in selected )
-				{
+		try {
+			await Task.Run( async () => {
+				foreach( SearchRow row in selected ) {
 					token.ThrowIfCancellationRequested();
 					if( row.Id is int id and not 0 )
 						await _files.OpenLatestRemoteAsync( id, token );
-					else if( row.Directory is { Length: > 0 } directory )
-					{
+					else if( row.Directory is { Length: > 0 } directory ) {
 						if( row.Name is { Length: > 0 } name )
 							_files.OpenFile( Path.Combine( directory, name ) );
 						else
@@ -444,17 +445,11 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 				}
 			}, token );
 			return default;
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return new ActionAlert( ex.Message, "Operation In Progress", MessageBoxIcon.Information );
-		}
-		catch( OperationCanceledException )
-		{
+		} catch( OperationCanceledException ) {
 			return default;
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Error( LogCategory, $"Opening selected files failed: {ex.Message}", ex );
 			return new ActionAlert( $"Could not open file(s): {ex.Message}", "Open Failed" );
 		}
@@ -464,6 +459,9 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 
 	private void ClearSearchResults()
 	{
+		_resultsAreLocalOnly = false;
+		_resultsAreDeletedRemotely = false;
+		_resultsAreCheckedOutMe = false;
 		SearchResultsList.ClearIfNonEmpty();
 		SelectedResults = [];
 		SearchStatusText = string.Empty;
