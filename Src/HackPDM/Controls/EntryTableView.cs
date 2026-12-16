@@ -253,6 +253,7 @@ public sealed partial class EntryTableView : TableView
 	private void OnEntryTableUnloaded( object sender, RoutedEventArgs e )
 	{
 		this._isTableLoaded = false;
+		this._expectedSelectionAfterRelease = null;
 		this._lastHoverSource = null;
 		this.SetThemeSubscription( false );
 		this.SetHoveredRow( null );
@@ -290,6 +291,7 @@ public sealed partial class EntryTableView : TableView
 
 	private void OnItemsVectorChanged( IObservableVector<object> sender, IVectorChangedEventArgs e )
 	{
+		this._expectedSelectionAfterRelease = null;
 		if( e.CollectionChange is CollectionChange.Reset or CollectionChange.ItemRemoved
 			|| this._anchorIndex >= this.Items.Count ) {
 			this._anchorIndex = -1;
@@ -348,10 +350,11 @@ public sealed partial class EntryTableView : TableView
 
 	private void OnRowPointerPressed( object sender, PointerRoutedEventArgs e )
 	{
-		if( SelectionMode == ListViewSelectionMode.None || FindAncestorRow( e.OriginalSource as DependencyObject ) is not { } row )
+		this._expectedSelectionAfterRelease = null;
+		if( this.SelectionMode == ListViewSelectionMode.None || this.FindAncestorRow( e.OriginalSource as DependencyObject ) is not { } row )
 			return;
-		int index = IndexFromContainer( row );
-		object? item = ItemFromContainer( row );
+		int index = this.IndexFromContainer( row );
+		object? item = this.ItemFromContainer( row );
 		if( index < 0 || item is null )
 			return;
 

@@ -55,6 +55,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private Func<EntryRow, IComparable?> _groupKey = GroupByStatus;
 	private int _entriesLoadGeneration;
 	private int _entriesMutationEpoch;
+	private long _resumableDownloadGeneration;
 	private int _dispatchedStaleVersion = -1;
 	private int _settingsSaveDirty;
 	private List<EntryRow>? _pendingLocalChanges;
@@ -514,15 +515,19 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public void RefreshResumableDownload()
 	{
-		if( IsDisposed )
+		if( this.IsDisposed )
 			return;
+		long generation = Interlocked.Increment( ref this._resumableDownloadGeneration );
 		_ = RunGuardedAsync( async ct => {
-			DownloadResumeState? state = await Task.Run( () => _workflow.GetResumableDownload(), ct );
-			if( IsDisposed || ct.IsCancellationRequested )
+			DownloadResumeState? state = await Task.Run( () => this._workflow.GetResumableDownload(), ct );
+			if( this.IsDisposed
+				|| ct.IsCancellationRequested
+				|| generation != Interlocked.Read( ref this._resumableDownloadGeneration ) ) {
 				return;
-			HasResumableDownload = state is { HasRemainingWork: true };
-			ResumableDownloadSummary = HasResumableDownload ? state!.FormatSummary() : string.Empty;
-		}, _pageCancellation.Token, "Checking resumable download state" );
+			}
+			this.HasResumableDownload = state is { HasRemainingWork: true };
+			this.ResumableDownloadSummary = this.HasResumableDownload ? state!.FormatSummary() : string.Empty;
+		}, this._pageCancellation.Token, "Checking resumable download state" );
 	}
 
 	internal void ScheduleSettingsSave()
@@ -1099,8 +1104,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	private void OnWorkflowResumableDownloadChanged()
 	{
-		if( !IsDisposed )
-			UiDispatcher.RunOrPost( RefreshResumableDownload );
+		if( !this.IsDisposed ) {
+			Interlocked.Increment( ref this._resumableDownloadGeneration );
+			UiDispatcher.RunOrPost( this.RefreshResumableDownload );
+		}
 	}
 
 	private void OnStatusOperationCompleted()
