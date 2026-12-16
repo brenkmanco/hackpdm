@@ -39,7 +39,10 @@
 		</Style>
 	</Page.Resources>
 
-	<Grid ColumnDefinitions="80,*" KeyDown="HomeView_KeyDown">
+	<Grid
+		ColumnDefinitions="80,*"
+		KeyDown="HomeView_KeyDown"
+		PreviewKeyDown="HomeView_PreviewKeyDown">
 		<!--  Navigation rail (items populated from declarative descriptor table in code-behind)  -->
 		<Grid x:Name="NavRail" Padding="0,8,0,12" RowDefinitions="Auto,*,Auto">
 			<Button
@@ -66,8 +69,11 @@
 			<Grid Grid.Row="0">
 				<ContentControl
 					x:Name="MainUiLockHost"
+					ContextRequested="MainUiLockHost_ContextRequested"
+					GettingFocus="MainUiLockHost_GettingFocus"
 					IsTabStop="False"
 					PreviewKeyDown="MainUiLockHost_PreviewKeyDown"
+					PreviewKeyUp="MainUiLockHost_PreviewKeyUp"
 					Style="{StaticResource ShellDrawerHostStyle}">
 					<Grid x:Name="MainAndSearchGrid">
 						<Frame x:Name="NavFrame" />
@@ -119,11 +125,24 @@
 				</ContentControl>
 				<Border
 					x:Name="MainUiLockOverlay"
+					AllowDrop="True"
 					Background="{ThemeResource HackUiLockScrimBrush}"
+					ContextRequested="MainUiLockOverlay_SwallowContextRequested"
+					DoubleTapped="MainUiLockOverlay_SwallowDoubleTapped"
+					DragEnter="MainUiLockOverlay_SwallowDrag"
+					DragLeave="MainUiLockOverlay_SwallowDrag"
+					DragOver="MainUiLockOverlay_SwallowDrag"
+					Drop="MainUiLockOverlay_SwallowDrag"
+					Holding="MainUiLockOverlay_SwallowHolding"
 					IsHitTestVisible="True"
+					PointerEntered="MainUiLockOverlay_SwallowPointer"
+					PointerExited="MainUiLockOverlay_SwallowPointer"
+					PointerMoved="MainUiLockOverlay_SwallowPointer"
 					PointerPressed="MainUiLockOverlay_SwallowPointer"
+					PointerReleased="MainUiLockOverlay_SwallowPointer"
 					PointerWheelChanged="MainUiLockOverlay_SwallowPointer"
 					RightTapped="MainUiLockOverlay_SwallowRightTapped"
+					Tapped="MainUiLockOverlay_SwallowTapped"
 					Visibility="Collapsed" />
 			</Grid>
 

@@ -8,6 +8,8 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 
+using Windows.ApplicationModel.DataTransfer;
+
 namespace HackPDM.Windowing;
 
 /// <summary>Compact always-on-top Picture-in-Picture window for the file manager's image preview.</summary>
@@ -105,5 +107,33 @@ public sealed partial class PipWindow : Window, IUiLockableWindow
 	}
 
 	private void OnLockOverlayPointer( object sender, PointerRoutedEventArgs e ) => e.Handled = true;
+	private void OnLockOverlayTapped( object sender, TappedRoutedEventArgs e ) => e.Handled = true;
+	private void OnLockOverlayDoubleTapped( object sender, DoubleTappedRoutedEventArgs e ) => e.Handled = true;
 	private void OnLockOverlayRightTapped( object sender, RightTappedRoutedEventArgs e ) => e.Handled = true;
+	private void OnLockOverlayHolding( object sender, HoldingRoutedEventArgs e ) => e.Handled = true;
+	private void OnLockOverlayContextRequested( UIElement sender, ContextRequestedEventArgs e ) => e.Handled = true;
+
+	private void OnLockOverlayDrag( object sender, DragEventArgs e )
+	{
+		e.AcceptedOperation = DataPackageOperation.None;
+		e.Handled = true;
+	}
+
+	private void OnPipPreviewKey( object sender, KeyRoutedEventArgs e )
+	{
+		if( this._isUiLocked )
+			e.Handled = true;
+	}
+
+	private void OnPipContextRequested( UIElement sender, ContextRequestedEventArgs e )
+	{
+		if( this._isUiLocked )
+			e.Handled = true;
+	}
+
+	private void OnPipGettingFocus( UIElement sender, GettingFocusEventArgs e )
+	{
+		if( this._isUiLocked )
+			e.TryCancel();
+	}
 }

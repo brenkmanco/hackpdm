@@ -66,14 +66,12 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	public StatusDialogViewModel ViewModel => AppComposition.StatusLog;
 
-	public bool IsFullMode
-	{
-		get => (bool)GetValue( IsFullModeProperty );
+	public bool IsFullMode {
+		get => ( bool )GetValue( IsFullModeProperty );
 		private set => SetValue( IsFullModeProperty, value );
 	}
 
-	public Window? HostWindow
-	{
+	public Window? HostWindow {
 		get => ParentWindow;
 		set => ParentWindow = value;
 	}
@@ -82,24 +80,18 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		? _hoverCard is { } hoverCard && hoverCard.Parent is not null
 		: StatusHoverPopup?.IsOpen == true;
 
-	public Window? ParentWindow
-	{
+	public Window? ParentWindow {
 		get;
-		set
-		{
+		set {
 			if( ReferenceEquals( field, value ) )
 				return;
-			if( field is not null )
-			{
-				try
-				{
+			if( field is not null ) {
+				try {
 					field.AppWindow.Closing -= AppWindow_Closing;
-				}
-				catch { }
+				} catch { }
 			}
 			field = value;
-			if( field is not null )
-			{
+			if( field is not null ) {
 				_allowClose = false;
 				field.AppWindow.Closing += AppWindow_Closing;
 			}
@@ -136,8 +128,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		IsFullMode = !minimal;
 		if( !minimal )
 			HideHoverPopup();
-		if( FullStatusRoot is not null )
-		{
+		if( FullStatusRoot is not null ) {
 			FullStatusRoot.Visibility = ( !minimal ).ToVisibility();
 			if( !minimal )
 				WireFullStatusIfLoaded();
@@ -168,8 +159,23 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	internal Task RequestCloseAsync() => CloseWindowAsync();
 
-	private static CategoryMeta MetaFor( StatusMessage kind ) => kind switch
+	internal bool FocusPrimaryControl()
 	{
+		Control? target = this.IsFullMode
+			? ( this.ViewModel.CanTogglePause && this.FullTogglePauseBtn is { Visibility: Visibility.Visible }
+				? this.FullTogglePauseBtn
+				: this.ViewModel.IsInProcess && this.FullCancelBtn is not null
+					? this.FullCancelBtn
+					: this.FullCloseBtn )
+			: ( this.ViewModel.CanTogglePause && this.MiniTogglePauseBtn.Visibility == Visibility.Visible
+				? this.MiniTogglePauseBtn
+				: this.ViewModel.IsInProcess && this.MiniCancelBtn.Visibility == Visibility.Visible
+					? this.MiniCancelBtn
+					: this.MiniFullLogBtn );
+		return target is not null && target.Focus( FocusState.Programmatic );
+	}
+
+	private static CategoryMeta MetaFor( StatusMessage kind ) => kind switch {
 		StatusMessage.ERROR => new(
 			"\uEA39", "Errors", "No errors recorded.",
 			"ErrorBrush", "ErrorContainerBrush", "OnErrorContainerBrush",
@@ -186,8 +192,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private static Brush ThemeBrush( string key ) => ThemeResources.TryGetBrush<Brush>( key ) ?? NoBrush;
 
-	private Border PillFor( StatusMessage kind ) => kind switch
-	{
+	private Border PillFor( StatusMessage kind ) => kind switch {
 		StatusMessage.ERROR => ErrorsPill,
 		StatusMessage.INFO => InfoPill,
 		_ => WarningsPill,
@@ -232,8 +237,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		if( _isMinimal || FullStatusRoot is null )
 			return;
 		bool compact = ActualHeight > 0 && ActualHeight < 340;
-		if( _lastCompactDensity != compact )
-		{
+		if( _lastCompactDensity != compact ) {
 			_lastCompactDensity = compact;
 			FullStatusRoot.Margin = compact ? new Thickness( 10, 6, 10, 8 ) : new Thickness( 12 );
 			FullStatusRoot.RowSpacing = compact ? 4 : 8;
@@ -270,8 +274,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private void OnUnloaded( object sender, RoutedEventArgs e )
 	{
 		SetSubscriptions( false );
-		if( _settingsWindow is { } win )
-		{
+		if( _settingsWindow is { } win ) {
 			win.Closed -= OnSettingsWindowClosed;
 			_settingsWindow = null;
 		}
@@ -283,8 +286,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		_lastWarningsActive = null;
 		_lastErrorsActive = null;
 		UpdateCategoryPillAccents();
-		if( _activeHoverKind is { } kind )
-		{
+		if( _activeHoverKind is { } kind ) {
 			Brush accent = ThemeBrush( MetaFor( kind ).AccentRole );
 			HoverIcon.Foreground = accent;
 			if( _hoverCard is { } hoverCard )
@@ -349,16 +351,14 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		};
 
 		int take = Math.Min( source.Count, HoverMaxMessages );
-		if( HasHoverMessagesChanged( source, take ) )
-		{
+		if( HasHoverMessagesChanged( source, take ) ) {
 			_hoverScratch.Clear();
 			for( int i = 0; i < take; i++ )
 				_hoverScratch.Add( source[ i ] );
 			_hoverMessages.ReplaceAll( _hoverScratch );
 		}
 
-		if( !sameOpen )
-		{
+		if( !sameOpen ) {
 			HoverIcon.Glyph = meta.Glyph;
 			Brush accent = ThemeBrush( meta.AccentRole );
 			HoverIcon.Foreground = accent;
@@ -446,8 +446,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	{
 		_hoverCloseTimer?.Stop();
 		_activeHoverKind = null;
-		if( StatusHoverPopup is { } popup )
-		{
+		if( StatusHoverPopup is { } popup ) {
 			popup.IsOpen = false;
 			popup.Child = null;
 		}
@@ -459,8 +458,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	{
 		if( _hoverMessages.Count != take )
 			return true;
-		for( int i = 0; i < take; i++ )
-		{
+		for( int i = 0; i < take; i++ ) {
 			if( !ReferenceEquals( _hoverMessages[ i ], source[ i ] ) )
 				return true;
 		}
@@ -516,17 +514,12 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		if( _isClosing )
 			return;
 		_isClosing = true;
-		try
-		{
+		try {
 			if( await ViewModel.ConfirmCloseAsync() )
 				CloseImmediately();
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "StatusDialog", $"Closing status window failed: {ex.Message}", ex );
-		}
-		finally
-		{
+		} finally {
 			_isClosing = false;
 		}
 	}
@@ -537,8 +530,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	{
 		if( ViewModel.IsOperationLocked )
 			return;
-		if( _settingsWindow is { } open )
-		{
+		if( _settingsWindow is { } open ) {
 			open.Activate();
 			return;
 		}
@@ -558,8 +550,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private async void AppWindow_Closing( AppWindow sender, AppWindowClosingEventArgs args )
 	{
-		try
-		{
+		try {
 			if( _allowClose || _isDocked || ParentWindow is not { } parent || !ReferenceEquals( parent.AppWindow, sender ) )
 				return;
 			object? hosted = ( parent.Content as Frame )?.Content ?? parent.Content;
@@ -567,24 +558,20 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 				return;
 			args.Cancel = true;
 			await CloseWindowAsync();
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "StatusDialog", $"AppWindow closing handler failed: {ex.Message}", ex );
 		}
 	}
 
 	private void StatusHorizontalSplitter_DragDelta( double delta )
-		=> ApplySplit( OperationsRow.ActualHeight, LowerLogsRow.ActualHeight, delta, 180, 100, ( a, b, ratio ) =>
-		{
+		=> ApplySplit( OperationsRow.ActualHeight, LowerLogsRow.ActualHeight, delta, 180, 100, ( a, b, ratio ) => {
 			OperationsRow.Height = a;
 			LowerLogsRow.Height = b;
 			UIStorage.WorkspaceLayout.StatusTopSplitRatio = ratio;
 		} );
 
 	private void StatusVerticalSplitter_DragDelta( double delta )
-		=> ApplySplit( InfoLogCol.ActualWidth, ErrorLogCol.ActualWidth, delta, 260, 160, ( a, b, ratio ) =>
-		{
+		=> ApplySplit( InfoLogCol.ActualWidth, ErrorLogCol.ActualWidth, delta, 260, 160, ( a, b, ratio ) => {
 			InfoLogCol.Width = a;
 			ErrorLogCol.Width = b;
 			UIStorage.WorkspaceLayout.StatusLeftSplitRatio = ratio;
@@ -613,10 +600,8 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private void CopyDiagnosticsBtn_Click( object sender, RoutedEventArgs e )
 	{
 		string summary = ViewModel.BuildDiagnosticSummary();
-		if( ClipboardHelper.TrySetText( summary, "StatusDialog" ) )
-		{
-			ViewModel.AddLog( new BasicStatusMessage
-			{
+		if( ClipboardHelper.TrySetText( summary, "StatusDialog" ) ) {
+			ViewModel.AddLog( new BasicStatusMessage {
 				Status = StatusMessage.INFO,
 				Message = "Copied diagnostic summary to clipboard.",
 			} );

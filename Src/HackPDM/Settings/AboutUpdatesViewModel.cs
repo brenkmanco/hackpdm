@@ -4,15 +4,15 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Login;
-
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -66,9 +66,13 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 	}
 
 	protected override void OnDetached() => SharedStateChanged -= OnSharedStateChanged;
-	protected override void OnOperationLockChanged() => InstallUpdateCommand.NotifyCanExecuteChanged();
+	protected override void OnOperationLockChanged()
+	{
+		CheckUpdatesCommand.NotifyCanExecuteChanged();
+		InstallUpdateCommand.NotifyCanExecuteChanged();
+	}
 
-	private bool CanCheckUpdates() => !IsUpdating;
+	private bool CanCheckUpdates() => !IsUpdating && !IsOperationLocked;
 	private bool CanInstallUpdate() => !IsUpdating && !IsOperationLocked && AvailableUpdate is not null;
 
 	private void OnSharedStateChanged()
@@ -84,8 +88,7 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 		string status;
 		string releaseNotesUrl;
 		string? policyOverride;
-		lock( StateGate )
-		{
+		lock( StateGate ) {
 			updating = _sharedUpdating;
 			available = _sharedUpdate;
 			status = _sharedStatus;
@@ -104,33 +107,29 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 	{
 		string? required = HackUpdater.RequiredVersionRequirement;
 		string? latest = HackUpdater.LatestServerVersion;
-		return ( string.IsNullOrWhiteSpace( required ), string.IsNullOrWhiteSpace( latest ) ) switch
-		{
-			( true, true ) => "Server update policy: not connected or no policy configured (GitHub Releases fallback enabled).",
-			( false, true ) => $"Server required version: {required}",
-			( true, false ) => $"Server latest published version: {latest}",
-			( false, false ) => $"Server required version: {required}  •  Latest published: {latest}",
+		return (string.IsNullOrWhiteSpace( required ), string.IsNullOrWhiteSpace( latest )) switch {
+			(true, true ) => "Server update policy: not connected or no policy configured (GitHub Releases fallback enabled).",
+			(false, true ) => $"Server required version: {required}",
+			(true, false ) => $"Server latest published version: {latest}",
+			(false, false ) => $"Server required version: {required}  •  Latest published: {latest}",
 		};
 	}
 
 	[RelayCommand( CanExecute = nameof( CanCheckUpdates ) )]
-	private Task CheckUpdatesAsync() => RunSharedUpdateAsync(
+	private Task CheckUpdatesAsync() => RunWithLockAsync( AppComposition.Dialogs, "Check for Updates", () => RunSharedUpdateAsync(
 		static () => "Checking for updates…",
 		clearAvailable: true,
-		async token =>
-		{
+		async token => {
 			Result<UpdateInfo?> result = await HackUpdater.CheckForUpdateAsync( allowGitHubFallback: true, token: token );
 			if( token.IsCancellationRequested )
 				return;
-			lock( StateGate )
-			{
+			lock( StateGate ) {
 				_sharedPolicyOverride = FormatServerPolicy();
 				if( !result.Ok )
 					_sharedStatus = $"Update check failed: {result.Error}";
 				else if( result.Value is not { } update )
 					_sharedStatus = $"You are up to date (HackPDM {ClientUpdate.CurrentText}).";
-				else
-				{
+				else {
 					_sharedUpdate = update;
 					if( !string.IsNullOrWhiteSpace( update.ReleaseNotesUrl ) )
 						_sharedReleaseNotesUrl = update.ReleaseNotesUrl;
@@ -141,20 +140,17 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 		},
 		"Manual update check failed",
 		"Update check failed",
-		onFinallyLocked: static () => _sharedPolicyOverride = FormatServerPolicy() );
+		onFinallyLocked: static () => _sharedPolicyOverride = FormatServerPolicy() ) );
 
 	[RelayCommand( CanExecute = nameof( CanInstallUpdate ) )]
-	private Task InstallUpdateAsync() => RunWithLockAsync( AppComposition.Dialogs, "Install Update", () =>
-	{
+	private Task InstallUpdateAsync() => RunWithLockAsync( AppComposition.Dialogs, "Install Update", () => {
 		UpdateInfo? target = null;
 		return RunSharedUpdateAsync(
 			() => ( target = _sharedUpdate ) is null ? null : $"Downloading and verifying HackPDM {target.Version}…",
 			clearAvailable: false,
-			async token =>
-			{
+			async token => {
 				bool ok = await HackUpdater.InstallUpdateAsync( target!, token );
-				if( !token.IsCancellationRequested )
-				{
+				if( !token.IsCancellationRequested ) {
 					lock( StateGate )
 						_sharedStatus = ok ? "Update package downloaded." : "Update was not installed.";
 				}
@@ -172,8 +168,7 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 		Action? onFinallyLocked = null )
 	{
 		CancellationToken token;
-		lock( StateGate )
-		{
+		lock( StateGate ) {
 			if( _sharedUpdating || resolveStatus() is not { } statusText )
 				return;
 			_sharedUpdating = true;
@@ -184,23 +179,15 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 		}
 		UiDispatcher.RunOrPost( static () => SharedStateChanged?.Invoke() );
 
-		try
-		{
+		try {
 			await work( token );
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
-		}
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+		} catch( Exception ex ) {
 			HackLogger.Error( "Updater", $"{logPrefix}: {ex.Message}", ex );
 			lock( StateGate )
 				_sharedStatus = $"{statusPrefix}: {ex.Message}";
-		}
-		finally
-		{
-			lock( StateGate )
-			{
+		} finally {
+			lock( StateGate ) {
 				onFinallyLocked?.Invoke();
 				_sharedUpdating = false;
 			}
@@ -215,14 +202,10 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 	private void OpenRepo() => ShellLauncher.OpenUrl( "https://github.com/moonxbears/wyrmpdm" );
 
 	[RelayCommand]
-	private Task OpenLogsAsync() => Task.Run( static () =>
-	{
-		try
-		{
+	private Task OpenLogsAsync() => Task.Run( static () => {
+		try {
 			Directory.CreateDirectory( HackLogger.LogDirectory );
-		}
-		catch
-		{
+		} catch {
 		}
 		ShellLauncher.OpenFolder( HackLogger.LogDirectory );
 	} );

@@ -84,8 +84,7 @@ public sealed class DialogService : IDialogService
 		MessageBoxButtons buttons = MessageBoxButtons.OK,
 		MessageBoxIcon icon = MessageBoxIcon.Information )
 	{
-		if( AutomationDialogScope.TryAutoAnswer( message, caption, buttons, out DialogResult automated ) )
-		{
+		if( AutomationDialogScope.TryAutoAnswer( message, caption, buttons, out DialogResult automated ) ) {
 			HackLogger.Info( "Automation", $"Auto-answered dialog '{caption}' with {automated}: {message}" );
 			return Task.FromResult( automated );
 		}
@@ -138,10 +137,10 @@ public sealed class DialogService : IDialogService
 		{
 			if( !EnsureCanOpenOrActivate( cancelInFlightDetach: true ) )
 				return;
-			if( HackApp.HomePage is { } home )
-			{
+			if( HackApp.HomePage is { } home ) {
 				home.ShowDrawer( spec.Kind, CurrentPage ??= spec.CreatePage() );
-				HackApp.Window?.Activate();
+				if( UiLockPolicy.ShouldActivateWindowOnStatusShow( MessageBox.OpenDialogs.Count > 0 ) )
+					HackApp.Window?.Activate();
 				return;
 			}
 			DetachSync();
@@ -170,13 +169,10 @@ public sealed class DialogService : IDialogService
 
 		public async Task DetachAsync( CancellationToken token = default )
 		{
-			while( _detachTask is { IsCompleted: false } inFlight )
-			{
-				try
-				{
+			while( _detachTask is { IsCompleted: false } inFlight ) {
+				try {
 					await inFlight.WaitAsync( token );
-				}
-				catch when( !token.IsCancellationRequested ) { }
+				} catch when( !token.IsCancellationRequested ) { }
 			}
 			token.ThrowIfCancellationRequested();
 			if( !EnsureCanOpenOrActivate() )
@@ -186,14 +182,10 @@ public sealed class DialogService : IDialogService
 			_suppressDockRestore = false;
 			_detachCts = linkedCts;
 			_detachTask = DetachCoreAsync( linkedCts.Token );
-			try
-			{
+			try {
 				await _detachTask;
-			}
-			finally
-			{
-				if( ReferenceEquals( _detachCts, linkedCts ) )
-				{
+			} finally {
+				if( ReferenceEquals( _detachCts, linkedCts ) ) {
 					_detachCts = null;
 					_detachTask = null;
 				}
@@ -206,13 +198,10 @@ public sealed class DialogService : IDialogService
 			spec.SetMinimal( minimal );
 			UIStorage.SaveSafe();
 			CurrentPage?.SetMinimalMode( minimal );
-			if( _window is { } win )
-			{
+			if( _window is { } win ) {
 				WindowStateTracker.RetargetTrackedWindow( win, ActivePresetKey( minimal ) );
 				WindowHelper.ApplyPreset( win, PresetFor( minimal ), forceRestoreIfMaximized: minimal );
-			}
-			else if( HackApp.HomePage is { } home && home.IsDrawerOpen( spec.Kind ) )
-			{
+			} else if( HackApp.HomePage is { } home && home.IsDrawerOpen( spec.Kind ) ) {
 				home.RefreshDrawer( spec.Kind );
 			}
 		}
@@ -220,8 +209,7 @@ public sealed class DialogService : IDialogService
 		public void Dock()
 		{
 			CancelInFlightDetach( suppressDockRestore: false );
-			if( _window is not { } win || CurrentPage is not { } page )
-			{
+			if( _window is not { } win || CurrentPage is not { } page ) {
 				Show();
 				return;
 			}
@@ -232,7 +220,8 @@ public sealed class DialogService : IDialogService
 			page.SetHostMode( isDocked: true );
 			this.UnbindWindow( win, page, clearContent: true, closeWindow: true );
 			home.ShowDrawer( spec.Kind, page );
-			HackApp.Window?.Activate();
+			if( UiLockPolicy.ShouldActivateWindowOnStatusShow( MessageBox.OpenDialogs.Count > 0 ) )
+				HackApp.Window?.Activate();
 		}
 
 		private bool CanOpen() => spec.CanOpen?.Invoke() != false;
@@ -243,8 +232,7 @@ public sealed class DialogService : IDialogService
 			WindowPreset preset = WindowHelper.Preset( ActivePresetKey( minimal ) );
 			if( !minimal || preset.HasSavedSize )
 				return preset;
-			return preset with
-			{
+			return preset with {
 				Width = Math.Max( preset.Width, spec.MinimalSize.Width ),
 				Height = Math.Max( preset.Height, spec.MinimalSize.Height ),
 			};
@@ -252,16 +240,15 @@ public sealed class DialogService : IDialogService
 
 		private bool EnsureCanOpenOrActivate( bool cancelInFlightDetach = false )
 		{
-			if( !CanOpen() )
-			{
+			if( !CanOpen() ) {
 				Close();
 				return false;
 			}
 			if( cancelInFlightDetach )
 				CancelInFlightDetach( suppressDockRestore: false );
-			if( _window is { } open )
-			{
-				open.Activate();
+			if( _window is { } open ) {
+				if( UiLockPolicy.ShouldActivateWindowOnStatusShow( MessageBox.OpenDialogs.Count > 0 ) )
+					open.Activate();
 				return false;
 			}
 			return true;
@@ -288,30 +275,25 @@ public sealed class DialogService : IDialogService
 			Window? createdWindow = null;
 			bool completed = false;
 
-			try
-			{
+			try {
 				CloseOpenPopups( page?.XamlRoot );
 				bool minimal = spec.GetMinimal();
 				string activeKey = ActivePresetKey( minimal );
 
 				if( !await UiDispatcher.TryYieldSliceAsync( token ) || !CanOpen() )
 					return;
-				if( _window is { } alreadyOpen )
-				{
+				if( _window is { } alreadyOpen ) {
 					alreadyOpen.Activate();
 					completed = true;
 					return;
 				}
-				if( page is null )
-				{
+				if( page is null ) {
 					page = spec.CreatePage();
 					CurrentPage = page;
 					CloseOpenPopups( page.XamlRoot );
 					if( !await UiDispatcher.TryYieldSliceAsync( token ) || !CanOpen() )
 						return;
-				}
-				else
-				{
+				} else {
 					CurrentPage = page;
 				}
 
@@ -334,9 +316,7 @@ public sealed class DialogService : IDialogService
 
 				WindowHelper.FinishActivation( window, PresetFor( minimal ) );
 				completed = true;
-			}
-			finally
-			{
+			} finally {
 				if( !completed )
 					RollbackFailedDetach( createdWindow, page, detachedFromHome, wasDockedOpen );
 			}
@@ -362,8 +342,7 @@ public sealed class DialogService : IDialogService
 				&& wasDockedOpen
 				&& !_suppressDockRestore
 				&& CanOpen()
-				&& HackApp.HomePage is { } home )
-			{
+				&& HackApp.HomePage is { } home ) {
 				detachedFromHome.HostWindow = null;
 				home.ShowDrawer( spec.Kind, detachedFromHome );
 			}
@@ -372,26 +351,21 @@ public sealed class DialogService : IDialogService
 		private void UnbindWindow( Window window, TPage? page, bool clearContent, bool closeWindow )
 		{
 			window.Closed -= OnClosed;
-			if( clearContent )
-			{
+			if( clearContent ) {
 				if( window.Content is Frame frame )
 					frame.Content = null;
 				window.Content = null;
 			}
-			if( page is not null )
-			{
+			if( page is not null ) {
 				page.HostWindow = null;
 				WindowHelper.UnregisterPageWindow( page );
 			}
 			if( ReferenceEquals( _window, window ) )
 				_window = null;
-			if( closeWindow )
-			{
-				try
-				{
+			if( closeWindow ) {
+				try {
 					window.Close();
-				}
-				catch { }
+				} catch { }
 			}
 		}
 

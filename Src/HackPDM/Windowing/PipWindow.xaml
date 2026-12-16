@@ -7,7 +7,14 @@
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	Title="Preview"
 	mc:Ignorable="d">
-	<Grid Background="{ThemeResource BackgroundBrush}" RowDefinitions="Auto,*">
+	<Grid
+		x:Name="PipRootGrid"
+		Background="{ThemeResource BackgroundBrush}"
+		ContextRequested="OnPipContextRequested"
+		GettingFocus="OnPipGettingFocus"
+		PreviewKeyDown="OnPipPreviewKey"
+		PreviewKeyUp="OnPipPreviewKey"
+		RowDefinitions="Auto,*">
 		<Grid
 			x:Name="PipTitleBar"
 			Grid.Row="0"
@@ -52,11 +59,24 @@
 		<Border
 			x:Name="PipLockOverlay"
 			Grid.Row="1"
+			AllowDrop="True"
 			Background="{ThemeResource HackUiLockScrimBrush}"
+			ContextRequested="OnLockOverlayContextRequested"
+			DoubleTapped="OnLockOverlayDoubleTapped"
+			DragEnter="OnLockOverlayDrag"
+			DragLeave="OnLockOverlayDrag"
+			DragOver="OnLockOverlayDrag"
+			Drop="OnLockOverlayDrag"
+			Holding="OnLockOverlayHolding"
 			IsHitTestVisible="True"
+			PointerEntered="OnLockOverlayPointer"
+			PointerExited="OnLockOverlayPointer"
+			PointerMoved="OnLockOverlayPointer"
 			PointerPressed="OnLockOverlayPointer"
+			PointerReleased="OnLockOverlayPointer"
 			PointerWheelChanged="OnLockOverlayPointer"
 			RightTapped="OnLockOverlayRightTapped"
+			Tapped="OnLockOverlayTapped"
 			Visibility="Collapsed" />
 	</Grid>
 </Window>

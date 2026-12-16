@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
+using HackPDM.Dialogs;
 using HackPDM.FileManager;
 using HackPDM.Graph;
 using HackPDM.Infrastructure;
@@ -20,6 +21,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.System;
 
@@ -118,8 +120,7 @@ public sealed partial class HomeView : Page
 		_layoutCaptureRegistration = WindowStateTracker.RegisterLayoutCapture( CaptureLayoutState );
 		_uiLockGate = new OperationLockGate( AppComposition.OperationLock, ApplyUiLockState );
 		_uiLockGate.Attach();
-		NavFrame.Navigated += ( _, _ ) =>
-		{
+		NavFrame.Navigated += ( _, _ ) => {
 			UpdateRailBackButtonEnabled();
 			AccessibilityService.ApplyToElement( NavFrame.Content as FrameworkElement );
 		};
@@ -152,11 +153,9 @@ public sealed partial class HomeView : Page
 
 	internal async Task GoBackAsync()
 	{
-		try
-		{
+		try {
 			PruneStaleBackStack( IsSessionActive );
-			if( !NavFrame.CanGoBack )
-			{
+			if( !NavFrame.CanGoBack ) {
 				UpdateRailBackButtonEnabled();
 				return;
 			}
@@ -173,9 +172,7 @@ public sealed partial class HomeView : Page
 				return;
 			if( current != typeof( NotLoggedInView ) )
 				NavigationTransitions.Play( NavFrame.Content, NavigationSlideAxis.Right );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Error( "Shell", $"Navigating back failed: {ex.Message}", ex );
 		}
 	}
@@ -200,23 +197,38 @@ public sealed partial class HomeView : Page
 		drawer.Visibility = Visibility.Visible;
 		SetDrawerRailSelected( kind, true );
 		RefreshDrawer( kind );
+		if( kind == DockPanelKind.Status
+			&& this._isUiLocked
+			&& UiLockPolicy.ShouldActivateWindowOnStatusShow( MessageBox.OpenDialogs.Count > 0 )
+			&& this.XamlRoot is { } root
+			&& page is StatusDialogView statusView ) {
+			DependencyObject? focused = FocusManager.GetFocusedElement( root ) as DependencyObject;
+			if( !UiLockCoordinator.IsDescendantOf( focused, this.DockedStatusDrawer ) )
+				statusView.FocusPrimaryControl();
+		}
 	}
 
 	internal void HideDrawerImmediate( DockPanelKind kind )
 	{
 		SetDrawerRailSelected( kind, false );
-		if( kind == DockPanelKind.Search )
-		{
+		if( kind == DockPanelKind.Search ) {
 			DockedSearchDrawer.Visibility = Visibility.Collapsed;
 			SearchSplitter.Visibility = Visibility.Collapsed;
 			ArrangeSearchDrawer();
 			return;
 		}
+		bool refocusStatusRail = this._isUiLocked
+			&& this.XamlRoot is { } root
+			&& FocusManager.GetFocusedElement( root ) is DependencyObject focused
+			&& ( UiLockCoordinator.IsDescendantOf( focused, this.DockedStatusDrawer )
+				|| UiLockCoordinator.IsDescendantOf( focused, this.ShellOverlayCanvas ) );
 		HideOverlay( _overlayElement );
 		ShellOverlayCanvas.Children.Clear();
 		DockedStatusDrawer.Visibility = Visibility.Collapsed;
 		StatusSplitter.Visibility = Visibility.Collapsed;
 		StatusDrawerRow.Height = new GridLength( 0 );
+		if( refocusStatusRail )
+			this._statusRailItem?.Focus( FocusState.Programmatic );
 	}
 
 	internal TPage? TakeDrawerPageForDetach<TPage>( DockPanelKind kind ) where TPage : class
@@ -238,8 +250,7 @@ public sealed partial class HomeView : Page
 
 	internal void ShowOverlay( FrameworkElement element, FrameworkElement anchor, double width, double height )
 	{
-		if( !ReferenceEquals( _overlayElement, element ) )
-		{
+		if( !ReferenceEquals( _overlayElement, element ) ) {
 			if( _overlayElement is not null )
 				_overlayElement.SizeChanged -= OverlayElement_SizeChanged;
 			_overlayElement = element;
@@ -259,8 +270,7 @@ public sealed partial class HomeView : Page
 	{
 		if( element is null )
 			return;
-		if( ReferenceEquals( _overlayElement, element ) )
-		{
+		if( ReferenceEquals( _overlayElement, element ) ) {
 			element.SizeChanged -= OverlayElement_SizeChanged;
 			_overlayElement = null;
 			_overlayAnchor = null;
@@ -272,13 +282,12 @@ public sealed partial class HomeView : Page
 
 	private (ContentControl Host, Border Drawer, bool Minimal) DrawerTarget( DockPanelKind kind )
 		=> kind == DockPanelKind.Status
-			? ( DockedStatusHost, DockedStatusDrawer, UIStorage.WorkspaceLayout.StatusMinimalMode )
-			: ( DockedSearchHost, DockedSearchDrawer, UIStorage.WorkspaceLayout.SearchMinimalMode );
+			? (DockedStatusHost, DockedStatusDrawer, UIStorage.WorkspaceLayout.StatusMinimalMode)
+			: (DockedSearchHost, DockedSearchDrawer, UIStorage.WorkspaceLayout.SearchMinimalMode);
 
 	private void BuildNavRail()
 	{
-		foreach( PageSpec s in PageSpecs )
-		{
+		foreach( PageSpec s in PageSpecs ) {
 			if( !s.Bottom )
 				AddRail( s.RailName, s.Glyph, s.Label, s.Menu.ToString(), s.Tip, s.Tint, () => { if( !_isUiLocked ) Select( s.Menu ); }, false );
 		}
@@ -303,13 +312,10 @@ public sealed partial class HomeView : Page
 			_tintedRailItems.Add( (item, tint) );
 			if( tag is not null )
 				_pageRailItems.Add( item );
-			if( isBottom )
-			{
+			if( isBottom ) {
 				Grid.SetRow( item, 2 );
 				NavRail.Children.Add( item );
-			}
-			else
-			{
+			} else {
 				NavRailItemsPanel.Children.Add( item );
 			}
 			return item;
@@ -320,8 +326,7 @@ public sealed partial class HomeView : Page
 	{
 		bool isDark = AppComposition.Theme.IsDarkActive;
 		bool highContrast = AppComposition.Theme.HighContrastText;
-		foreach( (NavRailItem item, NavIconTint tint) in _tintedRailItems )
-		{
+		foreach( (NavRailItem item, NavIconTint tint) in _tintedRailItems ) {
 			SolidColorBrush selected = isDark ? tint.DarkSelected : tint.LightSelected;
 			item.IconForeground = highContrast ? selected : ( isDark ? tint.DarkUnselected : tint.LightUnselected );
 			item.SelectedIconForeground = selected;
@@ -347,7 +352,7 @@ public sealed partial class HomeView : Page
 			"Switch to minimal search bar", () => d.SetSearchMinimalMode( true ),
 			"Detach Search into separate window", d.DetachSearchWindow,
 			"Close Search", d.CloseSearchWindow,
-			( "\uE8AB", "Move Search Left or Right", SwapSearchSide ) );
+			("\uE8AB", "Move Search Left or Right", SwapSearchSide) );
 		AddBar( StatusHeaderActions, MiniStatusHostActions,
 			"Switch to minimal status category bar", () => d.SetStatusMinimalMode( true ),
 			"Detach Status Log into separate window", d.DetachStatusWindow,
@@ -383,16 +388,12 @@ public sealed partial class HomeView : Page
 		if( _initialNavScheduled || NavFrame.Content is not null )
 			return;
 		_initialNavScheduled = true;
-		if( DispatcherQueue is { } dq )
-		{
-			dq.TryEnqueue( Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-			{
+		if( DispatcherQueue is { } dq ) {
+			dq.TryEnqueue( Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => {
 				if( IsLoaded && NavFrame.Content is null )
 					Select( NavigatePageMenu.ProfileManager );
 			} );
-		}
-		else
-		{
+		} else {
 			Select( NavigatePageMenu.ProfileManager );
 		}
 	}
@@ -422,26 +423,22 @@ public sealed partial class HomeView : Page
 		RailBackButton.IsHitTestVisible = !locked;
 
 		bool nonStatusRailEnabled = UiLockRules.IsNavRailItemEnabled( locked, isStatusItem: false );
-		foreach( NavRailItem item in _pageRailItems )
-		{
+		foreach( NavRailItem item in _pageRailItems ) {
 			item.IsEnabled = nonStatusRailEnabled;
 			item.IsHitTestVisible = nonStatusRailEnabled;
 		}
-		if( _searchRailItem is not null )
-		{
+		if( _searchRailItem is not null ) {
 			_searchRailItem.IsEnabled = nonStatusRailEnabled;
 			_searchRailItem.IsHitTestVisible = nonStatusRailEnabled;
 		}
-		if( _statusRailItem is not null )
-		{
+		if( _statusRailItem is not null ) {
 			bool statusRailEnabled = UiLockRules.IsNavRailItemEnabled( locked, isStatusItem: true );
 			_statusRailItem.IsEnabled = statusRailEnabled;
 			_statusRailItem.IsHitTestVisible = statusRailEnabled;
 		}
 
-		if( newlyLocked )
-		{
-			UiLockCoordinator.CloseOpenPopups( XamlRoot );
+		if( newlyLocked ) {
+			UiLockCoordinator.CloseOpenPopups( XamlRoot, exemptSubtree: DockedStatusDrawer );
 			EvictFocusFromLockedUi();
 		}
 	}
@@ -454,33 +451,73 @@ public sealed partial class HomeView : Page
 	{
 		if( XamlRoot is not { } root )
 			return;
-		try
-		{
-			if( FocusManager.GetFocusedElement( root ) is DependencyObject focused
-				&& !ReferenceEquals( focused, _statusRailItem )
-				&& !UiLockCoordinator.IsDescendantOf( focused, DockedStatusDrawer )
-				&& !UiLockCoordinator.IsDescendantOf( focused, ShellOverlayCanvas ) )
-			{
-				_statusRailItem?.Focus( FocusState.Programmatic );
-			}
-		}
-		catch { }
+		try {
+			DependencyObject? focused = FocusManager.GetFocusedElement( root ) as DependencyObject;
+			bool shouldEvict = UiLockPolicy.ShouldEvictFocus(
+				hasFocusedElement: focused is not null,
+				isFocusedOnStatusRail: ReferenceEquals( focused, _statusRailItem ),
+				isFocusedInStatusDrawer: UiLockCoordinator.IsDescendantOf( focused, DockedStatusDrawer ),
+				isFocusedInShellOverlay: UiLockCoordinator.IsDescendantOf( focused, ShellOverlayCanvas ) );
+			if( shouldEvict )
+				this.FocusUnlockedShellControl();
+		} catch { }
+	}
+
+	private void FocusUnlockedShellControl()
+	{
+		ShellFocusTarget target = UiLockPolicy.ResolveLockedFocusTarget(
+			isStatusDrawerOpen: this.IsStatusDrawerOpen,
+			hasStatusDrawerTarget: this.StatusPage is not null,
+			hasStatusRailItem: this._statusRailItem is not null );
+		if( target == ShellFocusTarget.StatusDrawer && this.StatusPage?.FocusPrimaryControl() == true )
+			return;
+		if( target != ShellFocusTarget.None )
+			this._statusRailItem?.Focus( FocusState.Programmatic );
 	}
 
 	private void MainUiLockHost_PreviewKeyDown( object sender, KeyRoutedEventArgs e )
+	{
+		ShellShortcutKind shortcut = IsToggleStatusShortcut( e.Key ) ? ShellShortcutKind.ToggleStatus : ShellShortcutKind.None;
+		if( !UiLockRules.IsMainHostInputAllowed( shortcut, _isUiLocked ) )
+			e.Handled = true;
+	}
+
+	private void MainUiLockHost_PreviewKeyUp( object sender, KeyRoutedEventArgs e )
+	{
+		ShellShortcutKind shortcut = IsToggleStatusShortcut( e.Key ) ? ShellShortcutKind.ToggleStatus : ShellShortcutKind.None;
+		if( !UiLockRules.IsMainHostInputAllowed( shortcut, _isUiLocked ) )
+			e.Handled = true;
+	}
+
+	private void MainUiLockHost_ContextRequested( UIElement sender, ContextRequestedEventArgs e )
 	{
 		if( _isUiLocked )
 			e.Handled = true;
 	}
 
+	private void MainUiLockHost_GettingFocus( UIElement sender, GettingFocusEventArgs e )
+	{
+		if( _isUiLocked )
+			e.TryCancel();
+	}
+
 	private void MainUiLockOverlay_SwallowPointer( object sender, PointerRoutedEventArgs e ) => e.Handled = true;
+	private void MainUiLockOverlay_SwallowTapped( object sender, TappedRoutedEventArgs e ) => e.Handled = true;
+	private void MainUiLockOverlay_SwallowDoubleTapped( object sender, DoubleTappedRoutedEventArgs e ) => e.Handled = true;
 	private void MainUiLockOverlay_SwallowRightTapped( object sender, RightTappedRoutedEventArgs e ) => e.Handled = true;
+	private void MainUiLockOverlay_SwallowHolding( object sender, HoldingRoutedEventArgs e ) => e.Handled = true;
+	private void MainUiLockOverlay_SwallowContextRequested( UIElement sender, ContextRequestedEventArgs e ) => e.Handled = true;
+
+	private void MainUiLockOverlay_SwallowDrag( object sender, DragEventArgs e )
+	{
+		e.AcceptedOperation = DataPackageOperation.None;
+		e.Handled = true;
+	}
 
 	private void SetRailSelection( NavigatePageMenu? page )
 	{
 		string? targetTag = page?.ToString();
-		foreach( NavRailItem item in _pageRailItems )
-		{
+		foreach( NavRailItem item in _pageRailItems ) {
 			item.IsSelected = targetTag is not null
 				&& string.Equals( item.Tag as string, targetTag, StringComparison.Ordinal );
 		}
@@ -488,8 +525,7 @@ public sealed partial class HomeView : Page
 
 	private string? SyncSelectionForPage( Type? pageType )
 	{
-		if( pageType == typeof( NotLoggedInView ) )
-		{
+		if( pageType == typeof( NotLoggedInView ) ) {
 			( NavFrame.Content as NotLoggedInView )?.RefreshMessage();
 			SetRailSelection( null );
 			return WindowHelper.Presets.NotLoggedIn;
@@ -517,8 +553,7 @@ public sealed partial class HomeView : Page
 					or NavigatePageMenu.Configuration or NavigatePageMenu.Settings ) )
 			|| ( !AppComposition.Session.IsLoggedIn
 				&& page is NavigatePageMenu.HackFileManager or NavigatePageMenu.DependencyGraph );
-		if( blocked )
-		{
+		if( blocked ) {
 			Navigate( typeof( NotLoggedInView ), WindowHelper.Presets.NotLoggedIn, page, NavigationSlideAxis.Up );
 			return;
 		}
@@ -540,11 +575,9 @@ public sealed partial class HomeView : Page
 
 	private async void Navigate( Type page, string config, NavigatePageMenu menu, NavigationSlideAxis slide )
 	{
-		try
-		{
+		try {
 			int request = ++_navigationRequest;
-			if( NavFrame.CurrentSourcePageType == page )
-			{
+			if( NavFrame.CurrentSourcePageType == page ) {
 				if( HackApp.Window is { } win )
 					ApplyWindowPreset( win, config );
 				( NavFrame.Content as NotLoggedInView )?.RefreshMessage();
@@ -554,8 +587,7 @@ public sealed partial class HomeView : Page
 				return;
 
 			bool firstPage = NavFrame.Content is null;
-			if( !firstPage )
-			{
+			if( !firstPage ) {
 				await UiDispatcher.YieldSliceAsync();
 				if( request != _navigationRequest || NavFrame.CurrentSourcePageType == page )
 					return;
@@ -566,9 +598,7 @@ public sealed partial class HomeView : Page
 				NavigationTransitions.Play( NavFrame.Content, slide );
 			PruneStaleBackStack( IsSessionActive );
 			UpdateRailBackButtonEnabled();
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Error( "Shell", $"Navigation to '{page.Name}' failed: {ex.Message}", ex );
 		}
 	}
@@ -580,12 +610,9 @@ public sealed partial class HomeView : Page
 		TaskCompletionSource changed = new( TaskCreationOptions.RunContinuationsAsynchronously );
 		void OnSizeChanged( object s, WindowSizeChangedEventArgs e ) => changed.TrySetResult();
 		window.SizeChanged += OnSizeChanged;
-		try
-		{
+		try {
 			await Task.WhenAny( changed.Task, Task.Delay( ResizeWaitTimeout ) );
-		}
-		finally
-		{
+		} finally {
 			window.SizeChanged -= OnSizeChanged;
 		}
 		return request == _navigationRequest;
@@ -601,8 +628,7 @@ public sealed partial class HomeView : Page
 
 	private void PruneStaleBackStack( bool isLoggedIn )
 	{
-		for( int i = NavFrame.BackStack.Count - 1; i >= 0; i-- )
-		{
+		for( int i = NavFrame.BackStack.Count - 1; i >= 0; i-- ) {
 			Type t = NavFrame.BackStack[ i ].SourcePageType;
 			bool stale = isLoggedIn
 				? t == typeof( NotLoggedInView )
@@ -612,20 +638,38 @@ public sealed partial class HomeView : Page
 		}
 	}
 
-	private void HomeView_KeyDown( object sender, KeyRoutedEventArgs e )
+	private void HomeView_PreviewKeyDown( object sender, KeyRoutedEventArgs e )
 	{
-		bool ctrl = KeyboardHelper.IsDown( VirtualKey.Control );
-		bool alt = KeyboardHelper.IsDown( VirtualKey.Menu );
-
-		if( alt && e.Key == VirtualKey.S )
-		{
+		if( IsToggleStatusShortcut( e.Key ) ) {
 			e.Handled = true;
 			if( UiLockRules.IsShortcutAllowed( ShellShortcutKind.ToggleStatus, _isUiLocked ) )
 				AppComposition.Dialogs.ToggleStatusWindow();
 			return;
 		}
-		if( alt && e.Key == VirtualKey.Left )
-		{
+		if( !_isUiLocked )
+			return;
+		bool ctrl = KeyboardHelper.IsDown( VirtualKey.Control );
+		bool alt = KeyboardHelper.IsDown( VirtualKey.Menu );
+		if( ( alt && e.Key == VirtualKey.Left )
+			|| ( ctrl && ( e.Key == VirtualKey.F || ResolvePageShortcutIndex( e.Key ) >= 0 ) ) ) {
+			e.Handled = true;
+		}
+	}
+
+	private void HomeView_KeyDown( object sender, KeyRoutedEventArgs e )
+	{
+		if( e.Handled )
+			return;
+		bool ctrl = KeyboardHelper.IsDown( VirtualKey.Control );
+		bool alt = KeyboardHelper.IsDown( VirtualKey.Menu );
+
+		if( alt && e.Key == VirtualKey.S ) {
+			e.Handled = true;
+			if( UiLockRules.IsShortcutAllowed( ShellShortcutKind.ToggleStatus, _isUiLocked ) )
+				AppComposition.Dialogs.ToggleStatusWindow();
+			return;
+		}
+		if( alt && e.Key == VirtualKey.Left ) {
 			e.Handled = true;
 			if( UiLockRules.IsShortcutAllowed( ShellShortcutKind.GoBack, _isUiLocked ) )
 				_ = GoBackAsync();
@@ -633,23 +677,27 @@ public sealed partial class HomeView : Page
 		}
 		if( !ctrl )
 			return;
-		if( e.Key == VirtualKey.F )
-		{
+		if( e.Key == VirtualKey.F ) {
 			e.Handled = true;
 			if( UiLockRules.IsShortcutAllowed( ShellShortcutKind.ToggleSearch, _isUiLocked ) )
 				AppComposition.Dialogs.ToggleSearchWindow();
 			return;
 		}
-		int idx = e.Key is >= VirtualKey.Number1 and <= VirtualKey.Number5 ? e.Key - VirtualKey.Number1
-			: e.Key is >= VirtualKey.NumberPad1 and <= VirtualKey.NumberPad5 ? e.Key - VirtualKey.NumberPad1
-			: -1;
-		if( idx >= 0 )
-		{
+		int idx = ResolvePageShortcutIndex( e.Key );
+		if( idx >= 0 ) {
 			e.Handled = true;
 			if( UiLockRules.IsShortcutAllowed( ShellShortcutKind.NavigatePage, _isUiLocked ) )
 				Select( PageSpecs[ idx ].Menu );
 		}
 	}
+
+	private static bool IsToggleStatusShortcut( VirtualKey key )
+		=> key == VirtualKey.S && KeyboardHelper.IsDown( VirtualKey.Menu );
+
+	private static int ResolvePageShortcutIndex( VirtualKey key )
+		=> key is >= VirtualKey.Number1 and <= VirtualKey.Number5 ? key - VirtualKey.Number1
+			: key is >= VirtualKey.NumberPad1 and <= VirtualKey.NumberPad5 ? key - VirtualKey.NumberPad1
+			: -1;
 
 	private void ApplyStatusDrawerMode()
 	{
@@ -658,8 +706,7 @@ public sealed partial class HomeView : Page
 		bool minimal = UIStorage.WorkspaceLayout.StatusMinimalMode;
 		StatusPage?.SetMinimalMode( minimal );
 		SetDrawerChrome( StatusDrawerHeader, StatusSplitter, MiniStatusHostActions, minimal );
-		if( minimal )
-		{
+		if( minimal ) {
 			StatusDrawerRow.Height = GridLength.Auto;
 			return;
 		}
@@ -674,8 +721,7 @@ public sealed partial class HomeView : Page
 	{
 		GridLength star = new( 1, GridUnitType.Star );
 		_searchColumn = null;
-		if( !IsSearchDrawerOpen )
-		{
+		if( !IsSearchDrawerOpen ) {
 			MainAndSearchGrid.SetGridTracks( [ star ], [ star ] );
 			NavFrame.SetGrid( 0, 0 );
 			SearchSplitter.Visibility = Visibility.Collapsed;
@@ -685,8 +731,7 @@ public sealed partial class HomeView : Page
 		bool minimal = UIStorage.WorkspaceLayout.SearchMinimalMode;
 		SearchPage?.SetMinimalMode( minimal );
 		SetDrawerChrome( SearchDrawerHeader, SearchSplitter, MiniSearchHostActions, minimal );
-		if( minimal )
-		{
+		if( minimal ) {
 			DockedSearchDrawer.BorderThickness = new Thickness( 0, 0, 0, 1 );
 			MainAndSearchGrid.SetGridTracks( [ GridLength.Auto, star ], [ star ] );
 			DockedSearchDrawer.SetGrid( 0, 0 );
@@ -750,15 +795,12 @@ public sealed partial class HomeView : Page
 
 	private async void CloseStatusDrawer()
 	{
-		try
-		{
+		try {
 			if( StatusPage is { } page )
 				await page.RequestCloseAsync();
 			else
 				AppComposition.Dialogs.CloseStatusWindow();
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "Shell", $"Closing status drawer failed: {ex.Message}", ex );
 		}
 	}
@@ -776,12 +818,9 @@ public sealed partial class HomeView : Page
 			actualH = Math.Clamp( _overlayFallbackHeight, 110, 380 );
 
 		Point anchorPos;
-		try
-		{
+		try {
 			anchorPos = anchor.TransformToVisual( ShellOverlayCanvas ).TransformPoint( default );
-		}
-		catch
-		{
+		} catch {
 			return;
 		}
 

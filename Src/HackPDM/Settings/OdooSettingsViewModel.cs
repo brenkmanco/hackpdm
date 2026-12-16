@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Credentials;
 using HackPDM.Core.Odoo;
@@ -11,9 +14,6 @@ using HackPDM.Core.Services;
 using HackPDM.Dialogs;
 using HackPDM.Infrastructure;
 using HackPDM.Search;
-
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -86,8 +86,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 
 	private async Task LoadCredentialsCoreAsync( CancellationToken token )
 	{
-		try
-		{
+		try {
 			OdooDefaults defaults = OdooDefaults.Instance;
 			(string user, string pass) = await Task.Run(
 				() => (defaults.OdooUser ?? string.Empty, defaults.OdooPass ?? string.Empty), token );
@@ -95,19 +94,14 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 				return;
 
 			_credentialsLoadSucceeded = true;
-			UiGuards.RunSuppressed( ref _loadingCredentials, () =>
-			{
+			UiGuards.RunSuppressed( ref _loadingCredentials, () => {
 				if( !_userDirty && string.IsNullOrEmpty( OdooUser ) )
 					OdooUser = user;
 				if( !_passDirty && string.IsNullOrEmpty( OdooPass ) )
 					OdooPass = pass;
 			} );
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
-		}
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+		} catch( Exception ex ) {
 			_credentialsLoadSucceeded = false;
 			HackLogger.Warn( LogCategory, $"Loading stored Odoo credentials failed: {ex.Message}", ex );
 		}
@@ -118,11 +112,9 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 	{
 		if( !await LockGate.EnsureNotLockedAsync( _dialogs, "Save Odoo Settings" ) )
 			return;
-		try
-		{
+		try {
 			EndpointValidationResult endpoint = OdooSettingsRules.ValidateAndNormalizeEndpoint( OdooAddress, OdooPort, OdooUseHttps );
-			if( !endpoint.IsValid )
-			{
+			if( !endpoint.IsValid ) {
 				_session?.LogError( ProfileStatusCategory.Configuration, $"Odoo configuration error: {endpoint.ErrorMessage}" );
 				await _dialogs.ShowMessageAsync( endpoint.ErrorMessage!, endpoint.ErrorTitle!, MessageBoxButtons.OK, MessageBoxIcon.Warning );
 				return;
@@ -131,54 +123,55 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 			OdooPort = endpoint.EffectivePort;
 			OdooUseHttps = endpoint.EffectiveUseHttps;
 
-			if( OdooSettingsRules.RequiresPlainHttpConfirmation( endpoint.BuiltUrl, endpoint.EffectiveUseHttps ) )
-			{
-				if( !await _dialogs.ConfirmAsync(
-					"Without HTTPS your password is sent unencrypted. Save anyway?",
-					"Unencrypted connection",
-					MessageBoxIcon.Warning ) )
-				{
-					_session?.LogWarning(
-						ProfileStatusCategory.Configuration,
-						$"Odoo configuration for '{endpoint.BuiltUrl}' was not saved because unencrypted HTTP was declined." );
-					return;
-				}
-				_session?.LogWarning(
-					ProfileStatusCategory.Connection,
-					$"Plain HTTP enabled for {endpoint.BuiltUrl}; Odoo password will be transmitted unencrypted." );
-			}
-
-			if( ( !_userDirty || !_passDirty ) && _credentialsLoadTask is { IsCompleted: false } pending )
-			{
-				try
-				{
-					await pending;
-				}
-				catch
-				{
-				}
-			}
-
 			string db = OdooDb.Trim();
 			string uiUser = OdooUser;
 			string uiPass = OdooPass;
 			bool userDirty = _userDirty;
 			bool passDirty = _passDirty;
-			bool loadSucceeded = _credentialsLoadSucceeded;
+			bool cancelledPlainHttp = false;
 
 			(bool Changed, string User, CredentialPersistenceAction Action, bool? CredSaved, string? CredError) result =
 				(false, string.Empty, CredentialPersistenceAction.None, null, null);
 			bool locked = await RunWithLockAsync( _dialogs, "Save Odoo Settings", async () =>
 			{
+				if( OdooSettingsRules.RequiresPlainHttpConfirmation( endpoint.BuiltUrl, endpoint.EffectiveUseHttps ) )
+				{
+					if( !await _dialogs.ConfirmAsync(
+						"Without HTTPS your password is sent unencrypted. Save anyway?",
+						"Unencrypted connection",
+						MessageBoxIcon.Warning ) )
+					{
+						_session?.LogWarning(
+							ProfileStatusCategory.Configuration,
+							$"Odoo configuration for '{endpoint.BuiltUrl}' was not saved because unencrypted HTTP was declined." );
+						cancelledPlainHttp = true;
+						return;
+					}
+					_session?.LogWarning(
+						ProfileStatusCategory.Connection,
+						$"Plain HTTP enabled for {endpoint.BuiltUrl}; Odoo password will be transmitted unencrypted." );
+				}
+
+				if( ( !userDirty || !passDirty ) && _credentialsLoadTask is { IsCompleted: false } pending )
+				{
+					try
+					{
+						await pending;
+					}
+					catch
+					{
+					}
+				}
+
+				bool loadSucceeded = _credentialsLoadSucceeded;
 				result = await Task.Run( () => PersistSettings( endpoint, db, uiUser, uiPass, userDirty, passDirty, loadSucceeded ) );
 				if( result.CredError is null && result.Changed )
 					await ResetSessionAfterConnectionChangeAsync();
 			} );
-			if( !locked )
+			if( !locked || cancelledPlainHttp )
 				return;
 
-			if( result.CredError is not null )
-			{
+			if( result.CredError is not null ) {
 				_session?.LogError( ProfileStatusCategory.Configuration, $"Odoo credentials error: {result.CredError}" );
 				await _dialogs.ShowMessageAsync( result.CredError, "Incomplete Credentials", MessageBoxButtons.OK, MessageBoxIcon.Warning );
 				return;
@@ -186,9 +179,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 
 			ReportSavedSettings( result.User, result.Action, result.CredSaved, db, endpoint.BuiltUrl );
 			await _dialogs.ShowMessageAsync( "Odoo settings saved.", "Saved", MessageBoxButtons.OK, MessageBoxIcon.Information );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Error( LogCategory, $"Saving Odoo settings failed: {ex.Message}", ex );
 			_session?.LogError( ProfileStatusCategory.Configuration, $"Failed saving Odoo settings: {ex.Message}" );
 			await _dialogs.ShowMessageAsync(
@@ -209,15 +200,11 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 		bool canUpdateCreds = loadSucceeded || userDirty || passDirty;
 		string? existingUser = null;
 		string? existingPass = null;
-		if( loadSucceeded )
-		{
-			try
-			{
+		if( loadSucceeded ) {
+			try {
 				existingUser = defaults.OdooUser;
 				existingPass = defaults.OdooPass;
-			}
-			catch
-			{
+			} catch {
 			}
 		}
 
@@ -229,8 +216,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 		bool changed = OdooSettingsRules.HasConnectionChanged(
 			defaults.OdooUrl, endpoint.BuiltUrl, defaults.OdooDb, db,
 			existingUser, plan.EffectiveUser, existingPass, plan.EffectivePass, compareCredentials: canUpdateCreds );
-		if( changed )
-		{
+		if( changed ) {
 			defaults.OdooId = 0;
 			defaults.Lookups = OdooLookupCache.Empty;
 		}
@@ -243,16 +229,14 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 		defaults.OdooUrl = endpoint.BuiltUrl;
 
 		bool? persisted = null;
-		if( canUpdateCreds )
-		{
+		if( canUpdateCreds ) {
 			if( loadSucceeded || userDirty )
 				defaults.OdooUser = plan.EffectiveUser;
 			if( loadSucceeded || passDirty )
 				defaults.OdooPass = plan.EffectivePass;
 			if( plan.Action == CredentialPersistenceAction.Save )
 				persisted = defaults.SaveCredentials();
-			else if( plan.Action == CredentialPersistenceAction.Delete )
-			{
+			else if( plan.Action == CredentialPersistenceAction.Delete ) {
 				CrossPlatformCredentialManager.DeleteCredential( defaults.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
 				persisted = true;
 			}
@@ -262,8 +246,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 
 	private async Task ResetSessionAfterConnectionChangeAsync()
 	{
-		if( _session is not null )
-		{
+		if( _session is not null ) {
 			_session.IsLoggedIn = false;
 			_session.VersionMismatchMessage = null;
 		}
@@ -280,18 +263,13 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 		if( credSaved == true && action is CredentialPersistenceAction.Save or CredentialPersistenceAction.Delete )
 			_credentialsLoadSucceeded = true;
 
-		if( action == CredentialPersistenceAction.Save )
-		{
-			if( credSaved == true )
-			{
+		if( action == CredentialPersistenceAction.Save ) {
+			if( credSaved == true ) {
 				string target = OdooDefaults.Instance.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials;
 				_session?.LogInfo( ProfileStatusCategory.Settings, $"Credentials saved to keyring ({target})." );
-			}
-			else
+			} else
 				_session?.LogWarning( ProfileStatusCategory.Settings, "Credentials could not be stored in the system keyring." );
-		}
-		else if( action == CredentialPersistenceAction.Delete )
-		{
+		} else if( action == CredentialPersistenceAction.Delete ) {
 			_session?.LogInfo( ProfileStatusCategory.Settings, "Removed cleared Odoo credentials from keyring." );
 		}
 

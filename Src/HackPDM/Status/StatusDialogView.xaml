@@ -239,15 +239,21 @@
 						IsEnabled="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}" />
 					<CheckBox Content="Close When Complete" IsChecked="{x:Bind ViewModel.AutoClose, Mode=TwoWay}" />
 					<Button
+						x:Name="FullTogglePauseBtn"
 						Command="{x:Bind ViewModel.TogglePauseCommand}"
 						Content="{x:Bind ViewModel.PauseButtonText, Mode=OneWay}"
 						Style="{StaticResource OutlinedButtonStyle}"
 						Visibility="{x:Bind ViewModel.ShowPauseButton, Mode=OneWay}" />
 					<Button
+						x:Name="FullCancelBtn"
 						Command="{x:Bind ViewModel.CancelCommand}"
 						Content="Cancel"
 						Style="{StaticResource OutlinedButtonStyle}" />
-					<Button Click="CmdCloseClick" Content="Close" Style="{StaticResource FilledTonalButtonStyle}" />
+					<Button
+						x:Name="FullCloseBtn"
+						Click="CmdCloseClick"
+						Content="Close"
+						Style="{StaticResource FilledTonalButtonStyle}" />
 				</StackPanel>
 			</Grid>
 		</Grid>
@@ -359,10 +365,12 @@
 						Maximum="{x:Bind ViewModel.MaxCount, Mode=OneWay}"
 						Value="{x:Bind ViewModel.TotalProcessed, Mode=OneWay}" />
 					<Button
+						x:Name="MiniTogglePauseBtn"
 						Command="{x:Bind ViewModel.TogglePauseCommand}"
 						Content="{x:Bind ViewModel.PauseButtonText, Mode=OneWay}"
 						Visibility="{x:Bind ViewModel.ShowPauseButton, Mode=OneWay}" />
 					<Button
+						x:Name="MiniCancelBtn"
 						Command="{x:Bind ViewModel.CancelCommand}"
 						Content="Cancel"
 						Visibility="{x:Bind ViewModel.IsInProcess, Mode=OneWay}" />
@@ -372,6 +380,7 @@
 						Style="{StaticResource FilledButtonStyle}"
 						Visibility="{x:Bind ViewModel.ShowResumableDownloadBanner, Mode=OneWay}" />
 					<Button
+						x:Name="MiniFullLogBtn"
 						Click="OpenFullStatus_Click"
 						Content="Full Log"
 						ToolTipService.ToolTip="Open full Status Dialog" />

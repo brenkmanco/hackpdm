@@ -250,7 +250,7 @@
 				Grid.Column="1"
 				Command="{x:Bind ViewModel.TestConnectionCommand}"
 				Content="{x:Bind ViewModel.TestConnectionButtonText, Mode=OneWay}"
-				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+				IsEnabled="{x:Bind ViewModel.CanMutateSession, Mode=OneWay}"
 				Style="{StaticResource OutlinedButtonStyle}" />
 			<Button
 				Grid.Column="2"

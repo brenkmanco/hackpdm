@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Infrastructure;
 
 using Microsoft.UI.Xaml;
@@ -44,10 +45,8 @@ internal static class UiLockCoordinator
 			return;
 
 		PruneDeadEntries();
-		for( int i = 0; i < Tracked.Count; i++ )
-		{
-			if( Tracked[ i ].Window.TryGetTarget( out Window? existing ) && ReferenceEquals( existing, window ) )
-			{
+		for( int i = 0; i < Tracked.Count; i++ ) {
+			if( Tracked[ i ].Window.TryGetTarget( out Window? existing ) && ReferenceEquals( existing, window ) ) {
 				ApplyCurrentState( Tracked[ i ], window );
 				return;
 			}
@@ -55,48 +54,58 @@ internal static class UiLockCoordinator
 
 		TrackedWindow entry = new( window, presetKey );
 		Tracked.Add( entry );
+		window.Activated += OnTrackedWindowActivated;
 		window.Closed += OnTrackedWindowClosed;
 		EnsureGateAttached();
 		ApplyCurrentState( entry, window );
 	}
 
+	public static void RefreshWindow( Window window )
+	{
+		for( int i = 0; i < Tracked.Count; i++ ) {
+			if( Tracked[ i ].Window.TryGetTarget( out Window? existing ) && ReferenceEquals( existing, window ) ) {
+				ApplyCurrentState( Tracked[ i ], window );
+				return;
+			}
+		}
+	}
+
 	public static void CloseOpenPopups( XamlRoot? root )
+		=> CloseOpenPopups( root, exemptSubtree: null );
+
+	public static void CloseOpenPopups( XamlRoot? root, DependencyObject? exemptSubtree )
 	{
 		if( root is null )
 			return;
-		try
-		{
+		try {
 			IReadOnlyList<Popup> popups = VisualTreeHelper.GetOpenPopupsForXamlRoot( root );
 			Popup[] snapshot = new Popup[ popups.Count ];
 			for( int i = 0; i < popups.Count; i++ )
 				snapshot[ i ] = popups[ i ];
-			for( int i = 0; i < snapshot.Length; i++ )
-			{
+			for( int i = 0; i < snapshot.Length; i++ ) {
 				Popup popup = snapshot[ i ];
+				if( exemptSubtree is not null && IsDescendantOf( popup, exemptSubtree ) )
+					continue;
 				if( popup.Child is ContentDialog dialog )
 					dialog.Hide();
 				else
 					popup.IsOpen = false;
 			}
-		}
-		catch { }
+		} catch { }
 	}
 
 	public static bool IsDescendantOf( DependencyObject? node, DependencyObject? ancestor )
 	{
 		if( node is null || ancestor is null )
 			return false;
-		try
-		{
+		try {
 			DependencyObject? current = node;
-			while( current is not null )
-			{
+			while( current is not null ) {
 				if( ReferenceEquals( current, ancestor ) )
 					return true;
 				current = VisualTreeHelper.GetParent( current );
 			}
-		}
-		catch { }
+		} catch { }
 		return false;
 	}
 
@@ -117,12 +126,10 @@ internal static class UiLockCoordinator
 		bool isLocked = AppComposition.OperationLock.IsLocked;
 		string? activeOp = AppComposition.OperationLock.ActiveOperation;
 
-		for( int i = Tracked.Count - 1; i >= 0; i-- )
-		{
+		for( int i = Tracked.Count - 1; i >= 0; i-- ) {
 			TrackedWindow entry = Tracked[ i ];
-			if( !entry.Window.TryGetTarget( out Window? window ) )
-			{
-				UnhookPreviewKeyDown( entry );
+			if( !entry.Window.TryGetTarget( out Window? window ) ) {
+				UnhookInputGuards( entry );
 				Tracked.RemoveAt( i );
 				continue;
 			}
@@ -131,16 +138,21 @@ internal static class UiLockCoordinator
 		DetachGateIfUnused();
 	}
 
+	private static void OnTrackedWindowActivated( object sender, WindowActivatedEventArgs args )
+	{
+		if( sender is Window window )
+			RefreshWindow( window );
+	}
+
 	private static void OnTrackedWindowClosed( object sender, WindowEventArgs args )
 	{
 		if( sender is not Window closed )
 			return;
+		closed.Activated -= OnTrackedWindowActivated;
 		closed.Closed -= OnTrackedWindowClosed;
-		for( int i = Tracked.Count - 1; i >= 0; i-- )
-		{
-			if( !Tracked[ i ].Window.TryGetTarget( out Window? w ) || ReferenceEquals( w, closed ) )
-			{
-				UnhookPreviewKeyDown( Tracked[ i ] );
+		for( int i = Tracked.Count - 1; i >= 0; i-- ) {
+			if( !Tracked[ i ].Window.TryGetTarget( out Window? w ) || ReferenceEquals( w, closed ) ) {
+				UnhookInputGuards( Tracked[ i ] );
 				Tracked.RemoveAt( i );
 			}
 		}
@@ -149,11 +161,9 @@ internal static class UiLockCoordinator
 
 	private static void PruneDeadEntries()
 	{
-		for( int i = Tracked.Count - 1; i >= 0; i-- )
-		{
-			if( !Tracked[ i ].Window.TryGetTarget( out _ ) )
-			{
-				UnhookPreviewKeyDown( Tracked[ i ] );
+		for( int i = Tracked.Count - 1; i >= 0; i-- ) {
+			if( !Tracked[ i ].Window.TryGetTarget( out _ ) ) {
+				UnhookInputGuards( Tracked[ i ] );
 				Tracked.RemoveAt( i );
 			}
 		}
@@ -164,41 +174,39 @@ internal static class UiLockCoordinator
 
 	private static void ApplyToWindow( TrackedWindow entry, Window window, bool isLocked, string? activeOperation )
 	{
-		try
-		{
+		try {
 			WindowLockPolicy livePolicy = UiLockRules.ClassifyWindow(
 				entry.PresetKey, window.GetType().Name, GetContentPageTypeName( window ) );
-			if( livePolicy != WindowLockPolicy.LockEntireWindow )
-			{
+			if( livePolicy != WindowLockPolicy.LockEntireWindow ) {
 				if( entry.WasLocked )
 					ApplyLockVisuals( entry, window, isLocked: false, activeOperation: null );
 				return;
 			}
 
 			ApplyLockVisuals( entry, window, isLocked, activeOperation );
-		}
-		catch { }
+		} catch { }
 	}
 
 	private static void ApplyLockVisuals( TrackedWindow entry, Window window, bool isLocked, string? activeOperation )
 	{
 		bool newlyLocked = isLocked && !entry.WasLocked;
-		entry.WasLocked = isLocked;
 
-		if( window is IUiLockableWindow custom )
-		{
+		if( window is IUiLockableWindow custom ) {
+			entry.WasLocked = isLocked;
 			custom.SetUiLocked( isLocked, activeOperation );
 			if( newlyLocked )
 				CloseOpenPopups( ( window.Content as UIElement )?.XamlRoot );
 			return;
 		}
 
-		if( window.Content is not UIElement content )
+		if( window.Content is not UIElement content ) {
+			entry.WasLocked = false;
 			return;
+		}
 
-		EnsurePreviewKeyDownHooked( entry, content );
-		if( content is Control control )
-			control.IsEnabled = !isLocked;
+		entry.WasLocked = isLocked;
+		EnsureInputGuardsHooked( entry, content );
+		SetElementTreeEnabled( content, !isLocked );
 		content.IsHitTestVisible = !isLocked;
 		content.Opacity = isLocked ? LockedSecondaryWindowOpacity : 1.0;
 
@@ -206,39 +214,69 @@ internal static class UiLockCoordinator
 			CloseOpenPopups( content.XamlRoot );
 	}
 
-	private static void EnsurePreviewKeyDownHooked( TrackedWindow entry, UIElement content )
+	private static void SetElementTreeEnabled( DependencyObject root, bool isEnabled )
 	{
-		if( entry.HookedContent is { } existingRef && existingRef.TryGetTarget( out UIElement? existing ) )
-		{
+		if( root is Control control ) {
+			control.IsEnabled = isEnabled;
+			return;
+		}
+		int childCount = VisualTreeHelper.GetChildrenCount( root );
+		for( int i = 0; i < childCount; i++ )
+			SetElementTreeEnabled( VisualTreeHelper.GetChild( root, i ), isEnabled );
+	}
+
+	private static void EnsureInputGuardsHooked( TrackedWindow entry, UIElement content )
+	{
+		if( entry.HookedContent is { } existingRef && existingRef.TryGetTarget( out UIElement? existing ) ) {
 			if( ReferenceEquals( existing, content ) )
 				return;
-			existing.PreviewKeyDown -= OnLockedContentPreviewKeyDown;
+			DetachInputGuards( existing );
 		}
-		content.PreviewKeyDown += OnLockedContentPreviewKeyDown;
+		content.PreviewKeyDown += OnLockedContentPreviewKey;
+		content.PreviewKeyUp += OnLockedContentPreviewKey;
+		content.ContextRequested += OnLockedContentContextRequested;
+		content.GettingFocus += OnLockedContentGettingFocus;
 		entry.HookedContent = new WeakReference<UIElement>( content );
 	}
 
-	private static void UnhookPreviewKeyDown( TrackedWindow entry )
+	private static void UnhookInputGuards( TrackedWindow entry )
 	{
 		if( entry.HookedContent is { } existingRef && existingRef.TryGetTarget( out UIElement? existing ) )
-			existing.PreviewKeyDown -= OnLockedContentPreviewKeyDown;
+			DetachInputGuards( existing );
 		entry.HookedContent = null;
 	}
 
-	private static void OnLockedContentPreviewKeyDown( object sender, KeyRoutedEventArgs e )
+	private static void DetachInputGuards( UIElement content )
+	{
+		content.PreviewKeyDown -= OnLockedContentPreviewKey;
+		content.PreviewKeyUp -= OnLockedContentPreviewKey;
+		content.ContextRequested -= OnLockedContentContextRequested;
+		content.GettingFocus -= OnLockedContentGettingFocus;
+	}
+
+	private static void OnLockedContentPreviewKey( object sender, KeyRoutedEventArgs e )
 	{
 		if( AppComposition.OperationLock.IsLocked )
 			e.Handled = true;
 	}
 
+	private static void OnLockedContentContextRequested( UIElement sender, ContextRequestedEventArgs e )
+	{
+		if( AppComposition.OperationLock.IsLocked )
+			e.Handled = true;
+	}
+
+	private static void OnLockedContentGettingFocus( UIElement sender, GettingFocusEventArgs e )
+	{
+		if( AppComposition.OperationLock.IsLocked )
+			e.TryCancel();
+	}
+
 	private static string? GetContentPageTypeName( Window window )
 	{
-		try
-		{
+		try {
 			return ( window.Content as Frame )?.Content?.GetType().Name ?? window.Content?.GetType().Name;
-		}
-		catch
-		{
+		} catch {
 			return null;
 		}
 	}
