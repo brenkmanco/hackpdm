@@ -6,7 +6,7 @@
     <UnoResizetizerEnabled>false</UnoResizetizerEnabled>
     <DisableDefaultUnoResizetizerItems>true</DisableDefaultUnoResizetizerItems>
     <UnoDisableVSWarnWindowsIsFirst>true</UnoDisableVSWarnWindowsIsFirst>
-    <NoWarn>$(NoWarn);NU1605;NU1903;NU1202;CA1416</NoWarn>
+    <NoWarn>$(NoWarn);NU1605;NU1202;CA1416</NoWarn>
     <OutputType Condition="$(TargetFramework.Contains('windows'))">WinExe</OutputType>
     <OutputType Condition="!$(TargetFramework.Contains('windows'))">Exe</OutputType>
     <TargetFrameworks>net10.0-windows10.0.26100.0;net10.0-desktop</TargetFrameworks>

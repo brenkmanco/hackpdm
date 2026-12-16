@@ -1,6 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
 
+#if HAS_SWDOCMGR
 using SolidWorks.Interop.swdocumentmgr;
+#endif
 
 namespace HackPDM.Core.SolidWorks;
 
@@ -64,45 +66,76 @@ public interface ISwDocumentReader
 /// <summary>Which files are SolidWorks documents, and of what kind: the one extension map.</summary>
 public static class SwDocumentTypes
 {
-	/// <summary>Determines the SolidWorks document type of a file from its extension (any case).</summary>
-	public static SwDmDocumentType Of( string? pathOrName )
+	private enum SwDocumentKind
 	{
-		if( string.IsNullOrEmpty( pathOrName ) )
-			return SwDmDocumentType.swDmDocumentUnknown;
+		Unknown = 0,
+		Part = 1,
+		Assembly = 2,
+		Drawing = 3,
+	}
+
+	private static SwDocumentKind Classify( string? pathOrName )
+	{
+		if( string.IsNullOrEmpty( pathOrName ) ) {
+			return SwDocumentKind.Unknown;
+		}
 		ReadOnlySpan<char> ext = Path.GetExtension( pathOrName.AsSpan() );
-		if( ext.Length != 7 || ext[ 0 ] != '.' )
-			return SwDmDocumentType.swDmDocumentUnknown;
+		if( ext.Length != 7 || ext[ 0 ] != '.' ) {
+			return SwDocumentKind.Unknown;
+		}
 		return MatchBareExtension( ext[ 1.. ] );
 	}
 
+#if HAS_SWDOCMGR
+	/// <summary>Determines the SolidWorks document type of a file from its extension (any case).</summary>
+	public static SwDmDocumentType Of( string? pathOrName )
+	{
+		return Classify( pathOrName ) switch {
+			SwDocumentKind.Part => SwDmDocumentType.swDmDocumentPart,
+			SwDocumentKind.Assembly => SwDmDocumentType.swDmDocumentAssembly,
+			SwDocumentKind.Drawing => SwDmDocumentType.swDmDocumentDrawing,
+			_ => SwDmDocumentType.swDmDocumentUnknown,
+		};
+	}
+#endif
+
 	/// <summary>Checks whether a file is a SolidWorks part, assembly or drawing, by extension (any case). The file isn't opened.</summary>
 	public static bool IsSolidWorks( [NotNullWhen( true )] string? pathOrName )
-		=> Of( pathOrName ) != SwDmDocumentType.swDmDocumentUnknown;
+	{
+		return Classify( pathOrName ) != SwDocumentKind.Unknown;
+	}
 
 	/// <summary>Checks whether a file is a SolidWorks drawing (<c>.slddrw</c>), by extension (any case). The file isn't opened.</summary>
 	public static bool IsDrawing( [NotNullWhen( true )] string? pathOrName )
-		=> Of( pathOrName ) == SwDmDocumentType.swDmDocumentDrawing;
+	{
+		return Classify( pathOrName ) == SwDocumentKind.Drawing;
+	}
 
 	/// <summary>Checks whether an extension ("sldprt", ".SLDASM", ...) is a SolidWorks document's.</summary>
 	public static bool IsSolidWorksExtension( [NotNullWhen( true )] string? extension )
 	{
-		if( string.IsNullOrEmpty( extension ) )
+		if( string.IsNullOrEmpty( extension ) ) {
 			return false;
+		}
 		ReadOnlySpan<char> span = extension.AsSpan();
-		if( span[ 0 ] == '.' )
+		if( span[ 0 ] == '.' ) {
 			span = span[ 1.. ];
-		return span.Length == 6 && MatchBareExtension( span ) != SwDmDocumentType.swDmDocumentUnknown;
+		}
+		return span.Length == 6 && MatchBareExtension( span ) != SwDocumentKind.Unknown;
 	}
 
-	private static SwDmDocumentType MatchBareExtension( ReadOnlySpan<char> ext )
+	private static SwDocumentKind MatchBareExtension( ReadOnlySpan<char> ext )
 	{
-		if( ext.Equals( "sldprt", StringComparison.OrdinalIgnoreCase ) )
-			return SwDmDocumentType.swDmDocumentPart;
-		if( ext.Equals( "sldasm", StringComparison.OrdinalIgnoreCase ) )
-			return SwDmDocumentType.swDmDocumentAssembly;
-		if( ext.Equals( "slddrw", StringComparison.OrdinalIgnoreCase ) )
-			return SwDmDocumentType.swDmDocumentDrawing;
-		return SwDmDocumentType.swDmDocumentUnknown;
+		if( ext.Equals( "sldprt", StringComparison.OrdinalIgnoreCase ) ) {
+			return SwDocumentKind.Part;
+		}
+		if( ext.Equals( "sldasm", StringComparison.OrdinalIgnoreCase ) ) {
+			return SwDocumentKind.Assembly;
+		}
+		if( ext.Equals( "slddrw", StringComparison.OrdinalIgnoreCase ) ) {
+			return SwDocumentKind.Drawing;
+		}
+		return SwDocumentKind.Unknown;
 	}
 }
 
