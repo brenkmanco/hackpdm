@@ -1,116 +1,63 @@
 using System;
-using System.IO;
 
 using HackPDM.Core.Pdm;
 
 namespace HackPDM.Login;
 
-/// <summary>How a verified update package should be handed off to the user on the active platform.</summary>
-internal enum UpdateDownloadAction
-{
-	LaunchWindowsInstaller,
-	OpenArchiveFolderForManualInstall,
-}
-
-/// <summary>Pure WinUI-free server update evaluation, URL validation, and platform update handoff rules.</summary>
+/// <summary>Client facade over <see cref="UpdateHandoffPolicy"/> for update evaluation, URL validation, and platform handoff.</summary>
 internal static class UpdateRules
 {
-	public const string DefaultReleaseNotesUrl = ClientUpdate.DefaultReleaseNotesUrl;
+	public const string DefaultReleaseNotesUrl = UpdateHandoffPolicy.DefaultReleaseNotesUrl;
 
 	public static bool TryNormalizeHttpUrl( string? raw, out string? safeUrl )
-		=> ClientUpdate.TryNormalizeHttpUrl( raw, out safeUrl );
+	{
+		return UpdateHandoffPolicy.TryNormalizeHttpUrl( raw, out safeUrl );
+	}
 
-	public static string CurrentRuntimeIdentifier() => ClientUpdate.CurrentRuntimeIdentifier();
+	public static string CurrentRuntimeIdentifier()
+	{
+		return UpdateHandoffPolicy.CurrentRuntimeIdentifier();
+	}
 
 	public static bool IsArchivePackage( string? packagePathOrUrl )
 	{
-		if( string.IsNullOrWhiteSpace( packagePathOrUrl ) ) {
-			return false;
-		}
-		string cleaned = packagePathOrUrl.Trim();
-		int cut = cleaned.IndexOfAny( [ '?', '#' ] );
-		if( cut >= 0 ) {
-			cleaned = cleaned[ ..cut ];
-		}
-		return cleaned.EndsWith( ".tar.gz", StringComparison.OrdinalIgnoreCase )
-			|| cleaned.EndsWith( ".tgz", StringComparison.OrdinalIgnoreCase );
+		return UpdateHandoffPolicy.IsArchivePackage( packagePathOrUrl );
 	}
 
 	public static UpdateDownloadAction GetDownloadAction( string? packagePathOrUrl = null, bool? isWindows = null )
 	{
-		bool windows = isWindows ?? OperatingSystem.IsWindows();
-		return windows && !IsArchivePackage( packagePathOrUrl )
-			? UpdateDownloadAction.LaunchWindowsInstaller
-			: UpdateDownloadAction.OpenArchiveFolderForManualInstall;
+		return UpdateHandoffPolicy.GetDownloadAction( packagePathOrUrl, isWindows );
 	}
 
 	public static string? ResolveDownloadFolderPath( string? packagePath )
 	{
-		if( string.IsNullOrWhiteSpace( packagePath ) ) {
-			return null;
-		}
-		string trimmed = packagePath.Trim();
-		if( trimmed.StartsWith( '/' ) && !trimmed.Contains( '\\' ) ) {
-			int lastSlash = trimmed.LastIndexOf( '/' );
-			return lastSlash <= 0 ? "/" : trimmed[ ..lastSlash ];
-		}
-		if( OperatingSystem.IsWindows() || !trimmed.Contains( '\\' ) ) {
-			string? dir = Path.GetDirectoryName( trimmed );
-			return string.IsNullOrWhiteSpace( dir ) ? null : dir;
-		}
-		int lastBackslash = trimmed.LastIndexOf( '\\' );
-		if( lastBackslash <= 0 ) {
-			return null;
-		}
-		if( lastBackslash == 2 && trimmed[ 1 ] == ':' ) {
-			return trimmed[ ..3 ];
-		}
-		return trimmed[ ..lastBackslash ];
+		return UpdateHandoffPolicy.ResolveDownloadFolderPath( packagePath );
 	}
 
 	public static string FormatRecommendedUpdatePrompt( UpdateInfo update, string currentVersion, bool? isWindows = null )
 	{
-		ArgumentNullException.ThrowIfNull( update );
-		UpdateDownloadAction action = GetDownloadAction( update.DownloadUrl, isWindows );
-		string header = $"A newer version of HackPDM ({update.Version}) is available (you are running {currentVersion}).";
-		return action == UpdateDownloadAction.LaunchWindowsInstaller
-			? $"{header}\n\nDownload and install the update now?"
-			: $"{header}\n\nDownload and verify the update archive now? HackPDM will open the download folder so you can close the app and extract the .tar.gz archive manually.";
+		return UpdateHandoffPolicy.FormatRecommendedUpdatePrompt( update, currentVersion, isWindows );
 	}
 
 	public static string FormatMandatoryUpdatePrompt( UpdateInfo update, string? denialReason, bool? isWindows = null )
 	{
-		ArgumentNullException.ThrowIfNull( update );
-		string baseMsg = $"{denialReason}\nAccess is denied until you update HackPDM to a compatible version.";
-		UpdateDownloadAction action = GetDownloadAction( update.DownloadUrl, isWindows );
-		return action == UpdateDownloadAction.LaunchWindowsInstaller
-			? $"{baseMsg}\n\nDownload and install the published version now?"
-			: $"{baseMsg}\n\nDownload and verify the published update archive now? HackPDM will open the download folder so you can close the app and extract the .tar.gz archive manually.";
+		return UpdateHandoffPolicy.FormatMandatoryUpdatePrompt( update, denialReason, isWindows );
 	}
 
 	public static string FormatDownloadFailedMessage( string? error, string? packageUrl = null, bool? isWindows = null )
-		=> GetDownloadAction( packageUrl, isWindows ) == UpdateDownloadAction.LaunchWindowsInstaller
-			? $"The update was not installed: {error}"
-			: $"The update archive could not be downloaded: {error}";
+	{
+		return UpdateHandoffPolicy.FormatDownloadFailedMessage( error, packageUrl, isWindows );
+	}
 
 	public static string FormatManualExtractMessage( string packagePath, bool folderOpened )
 	{
-		string trimmed = packagePath.Trim();
-		string fileName = ExtractPackageFileName( trimmed );
-		string? folder = ResolveDownloadFolderPath( trimmed );
-		if( folderOpened ) {
-			return $"The verified update archive ({fileName}) was saved to:\n{trimmed}\n\n"
-				+ "The download folder has been opened. Close HackPDM, extract the .tar.gz archive, and replace your existing HackPDM installation files.";
-		}
-		string folderHint = folder is not null ? $" ({folder})" : string.Empty;
-		return $"The verified update archive ({fileName}) was saved to:\n{trimmed}\n\n"
-			+ $"Could not open the download folder automatically{folderHint}. Open that folder, close HackPDM, extract the .tar.gz archive, and replace your existing HackPDM installation files.";
+		return UpdateHandoffPolicy.FormatManualExtractMessage( packagePath, folderOpened );
 	}
 
 	public static string FormatLaunchFailedMessage( string packagePath, bool? isWindows = null )
-		=> GetDownloadAction( packagePath, isWindows ) == UpdateDownloadAction.LaunchWindowsInstaller
-			? $"The update was downloaded to {packagePath} but could not be opened; run it from there."
-			: FormatManualExtractMessage( packagePath, folderOpened: false );
+	{
+		return UpdateHandoffPolicy.FormatLaunchFailedMessage( packagePath, isWindows );
+	}
 
 	public static UpdateInfo? ResolveServerUpdateInfo(
 		Version current,
@@ -120,7 +67,8 @@ internal static class UpdateRules
 		string? rawSha256,
 		bool isMandatory,
 		out string? rejectionReason )
-		=> ClientUpdate.ResolveServerUpdateInfo(
+	{
+		return UpdateHandoffPolicy.ResolveServerUpdateInfo(
 			current,
 			requiredRequirement,
 			latestVersion,
@@ -128,6 +76,7 @@ internal static class UpdateRules
 			rawSha256,
 			isMandatory,
 			out rejectionReason );
+	}
 
 	public static UpdateInfo? ResolveServerUpdateInfo(
 		Version current,
@@ -140,7 +89,8 @@ internal static class UpdateRules
 		out string? rejectionReason,
 		string? edition = null,
 		string? runtimeIdentifier = null )
-		=> ClientUpdate.ResolveServerUpdateInfo(
+	{
+		return UpdateHandoffPolicy.ResolveServerUpdateInfo(
 			current,
 			requiredRequirement,
 			clientReleasesJson,
@@ -151,12 +101,5 @@ internal static class UpdateRules
 			out rejectionReason,
 			edition,
 			runtimeIdentifier );
-
-	private static string ExtractPackageFileName( string packagePath )
-	{
-		int sep = packagePath.LastIndexOfAny( [ '/', '\\' ] );
-		return sep >= 0 && sep + 1 < packagePath.Length
-			? packagePath[ ( sep + 1 ).. ]
-			: packagePath;
 	}
 }
