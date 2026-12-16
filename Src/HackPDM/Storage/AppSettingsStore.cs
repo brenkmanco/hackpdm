@@ -94,7 +94,6 @@ public static class UIStorage
 	public static Dictionary<string, OdooEntryColumnID?> Columns => GlobalData.ColumnsSettings.Columns;
 	public static WorkspaceLayoutSettings WorkspaceLayout => GlobalData.WorkspaceLayout;
 
-	public static void Save() => AppSettingsStore.Backend.SaveUiConfig( GlobalData );
 	public static Task SaveAsync( CancellationToken ct = default )
 		=> AppSettingsStore.Backend.SaveUiConfigAsync( GlobalData, ct );
 	public static Task FlushAsync( CancellationToken ct = default )

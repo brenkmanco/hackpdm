@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
@@ -247,25 +248,12 @@ public sealed class ThemeService
 		this.ApplyUpdate( recolorScheme: true, updatePanel: true, applyMode: true, deferNotify: false );
 	}
 
-	public void Save()
+	public async Task SaveAsync( CancellationToken ct = default )
 	{
 		ThemeSettings previousGlobal = UIStorage.GlobalData.Theme;
 		ThemeSettings snapshot = this.PrepareSaveSnapshot();
 		try {
-			UIStorage.Save();
-			this._savedSettings = snapshot;
-		} catch {
-			UIStorage.GlobalData.Theme = previousGlobal;
-			throw;
-		}
-	}
-
-	public async Task SaveAsync()
-	{
-		ThemeSettings previousGlobal = UIStorage.GlobalData.Theme;
-		ThemeSettings snapshot = this.PrepareSaveSnapshot();
-		try {
-			await UIStorage.SaveAsync();
+			await UIStorage.SaveAsync( ct );
 			this._savedSettings = snapshot;
 		} catch {
 			UIStorage.GlobalData.Theme = previousGlobal;

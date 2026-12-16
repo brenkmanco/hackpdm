@@ -124,70 +124,73 @@ public sealed class DialogService : IDialogService
 		private Task? _detachTask;
 		private CancellationTokenSource? _detachCts;
 		private bool _suppressDockRestore;
+		private long _actionSeq;
 
 		public TPage? CurrentPage { get; private set; }
 
 		public void ShowFull()
 		{
-			SetMinimal( false );
-			Show();
+			this.SetMinimal( false );
+			this.Show();
 		}
 
 		public void Show()
 		{
-			if( !EnsureCanOpenOrActivate( cancelInFlightDetach: true ) )
-				return;
-			if( HackApp.HomePage is { } home ) {
-				home.ShowDrawer( spec.Kind, CurrentPage ??= spec.CreatePage() );
-				if( UiLockPolicy.ShouldActivateWindowOnStatusShow( MessageBox.OpenDialogs.Count > 0 ) )
-					HackApp.Window?.Activate();
+			long seq = ++this._actionSeq;
+			if( this._detachTask is { IsCompleted: false } ) {
+				_ = this.RunAfterInFlightDetachAsync( seq, suppressDockRestore: false, this.ShowCore );
 				return;
 			}
-			DetachSync();
+			this.ShowCore();
 		}
 
 		public void Toggle()
 		{
 			bool isDockedOpen = HackApp.HomePage is { } home && home.IsDrawerOpen( spec.Kind );
-			if( DialogRules.ResolveToggleAction( _window is not null, isDockedOpen ) == PanelToggleAction.Close )
-				Close();
-			else
-				Show();
+			if( DialogRules.ResolveToggleAction( this._window is not null, isDockedOpen ) == PanelToggleAction.Close ) {
+				this.Close();
+			} else {
+				this.Show();
+			}
 		}
 
 		public void Close()
 		{
-			CancelInFlightDetach( suppressDockRestore: true );
-			if( _window is { } win )
+			_ = ++this._actionSeq;
+			this.CancelInFlightDetach( suppressDockRestore: true );
+			if( this._window is { } win ) {
 				win.Close();
-			else
+			} else {
 				HackApp.HomePage?.HideDrawerImmediate( spec.Kind );
+			}
 		}
 
 		public Task DetachOnUiAsync( CancellationToken token = default )
-			=> UiDispatcher.RunAsync( () => DetachAsync( token ), token );
+			=> UiDispatcher.RunAsync( () => this.DetachAsync( token ), token );
 
 		public async Task DetachAsync( CancellationToken token = default )
 		{
-			while( _detachTask is { IsCompleted: false } inFlight ) {
+			long seq = ++this._actionSeq;
+			while( this._detachTask is { IsCompleted: false } inFlight ) {
 				try {
 					await inFlight.WaitAsync( token );
 				} catch when( !token.IsCancellationRequested ) { }
 			}
 			token.ThrowIfCancellationRequested();
-			if( !EnsureCanOpenOrActivate() )
+			if( seq != this._actionSeq || !this.EnsureCanOpenOrActivate() ) {
 				return;
+			}
 
 			CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource( token );
-			_suppressDockRestore = false;
-			_detachCts = linkedCts;
-			_detachTask = DetachCoreAsync( linkedCts.Token );
+			this._suppressDockRestore = false;
+			this._detachCts = linkedCts;
+			this._detachTask = this.DetachCoreAsync( linkedCts.Token );
 			try {
-				await _detachTask;
+				await this._detachTask;
 			} finally {
-				if( ReferenceEquals( _detachCts, linkedCts ) ) {
-					_detachCts = null;
-					_detachTask = null;
+				if( ReferenceEquals( this._detachCts, linkedCts ) ) {
+					this._detachCts = null;
+					this._detachTask = null;
 				}
 				linkedCts.Dispose();
 			}
@@ -208,20 +211,66 @@ public sealed class DialogService : IDialogService
 
 		public void Dock()
 		{
-			CancelInFlightDetach( suppressDockRestore: false );
-			if( _window is not { } win || CurrentPage is not { } page ) {
-				Show();
+			long seq = ++this._actionSeq;
+			if( this._detachTask is { IsCompleted: false } ) {
+				_ = this.RunAfterInFlightDetachAsync( seq, suppressDockRestore: false, this.DockCore );
 				return;
 			}
-			if( HackApp.HomePage is not { } home )
+			this.DockCore();
+		}
+
+		private void ShowCore()
+		{
+			if( !this.EnsureCanOpenOrActivate( cancelInFlightDetach: true ) ) {
 				return;
+			}
+			if( HackApp.HomePage is { } home ) {
+				home.ShowDrawer( spec.Kind, this.CurrentPage ??= spec.CreatePage() );
+				if( UiLockPolicy.ShouldActivateWindowOnStatusShow( MessageBox.OpenDialogs.Count > 0 ) ) {
+					HackApp.Window?.Activate();
+				}
+				return;
+			}
+			this.DetachSync();
+		}
+
+		private void DockCore()
+		{
+			this.CancelInFlightDetach( suppressDockRestore: false );
+			if( this._window is not { } win || this.CurrentPage is not { } page ) {
+				this.ShowCore();
+				return;
+			}
+			if( HackApp.HomePage is not { } home ) {
+				return;
+			}
 			CloseOpenPopups( page.XamlRoot );
 			ResetDetachedPopups( page );
 			page.SetHostMode( isDocked: true );
 			this.UnbindWindow( win, page, clearContent: true, closeWindow: true );
 			home.ShowDrawer( spec.Kind, page );
-			if( UiLockPolicy.ShouldActivateWindowOnStatusShow( MessageBox.OpenDialogs.Count > 0 ) )
+			if( UiLockPolicy.ShouldActivateWindowOnStatusShow( MessageBox.OpenDialogs.Count > 0 ) ) {
 				HackApp.Window?.Activate();
+			}
+		}
+
+		private async Task RunAfterInFlightDetachAsync( long seq, bool suppressDockRestore, Action onReady )
+		{
+			try {
+				while( this._detachTask is { IsCompleted: false } inFlight ) {
+					this.CancelInFlightDetach( suppressDockRestore );
+					try {
+						await inFlight;
+					} catch {
+					}
+					if( seq != this._actionSeq ) {
+						return;
+					}
+				}
+				onReady();
+			} catch( Exception ex ) {
+				HackLogger.Error( "Dialogs", $"Panel transition after detach cancellation failed for {spec.Kind}: {ex.Message}", ex );
+			}
 		}
 
 		private bool CanOpen() => spec.CanOpen?.Invoke() != false;
@@ -240,15 +289,17 @@ public sealed class DialogService : IDialogService
 
 		private bool EnsureCanOpenOrActivate( bool cancelInFlightDetach = false )
 		{
-			if( !CanOpen() ) {
-				Close();
+			if( !this.CanOpen() ) {
+				this.Close();
 				return false;
 			}
-			if( cancelInFlightDetach )
-				CancelInFlightDetach( suppressDockRestore: false );
-			if( _window is { } open ) {
-				if( UiLockPolicy.ShouldActivateWindowOnStatusShow( MessageBox.OpenDialogs.Count > 0 ) )
+			if( cancelInFlightDetach ) {
+				this.CancelInFlightDetach( suppressDockRestore: false );
+			}
+			if( this._window is { } open ) {
+				if( UiLockPolicy.ShouldActivateWindowOnStatusShow( MessageBox.OpenDialogs.Count > 0 ) ) {
 					open.Activate();
+				}
 				return false;
 			}
 			return true;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -53,6 +54,9 @@ public static class AppComposition
 
 	public static bool TryGetWorkflow( out IPdmWorkflowService? workflow )
 		=> ( workflow = Volatile.Read( ref _workflow ) ) is not null;
+
+	public static bool TryGetLocalFiles( [NotNullWhen( true )] out LocalFileWatcher? localFiles )
+		=> ( localFiles = Volatile.Read( ref _localFiles ) ) is not null;
 
 	public static void DisposeLocalFilesIfCreated()
 	{

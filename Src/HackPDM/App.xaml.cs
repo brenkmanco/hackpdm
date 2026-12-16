@@ -37,9 +37,18 @@ public sealed partial class HackApp : Application
 
 	private bool _closeSaveCompleted;
 	private bool _closeSaveInProgress;
+	private Task? _closeSaveTask;
+	private int _windowClosedStarted;
+	private int _workflowShutdownStarted;
 
 	public HackApp()
 	{
+#if WINDOWS
+		if( !TryEnsureSingleInstance() ) {
+			HandleDuplicateInstanceSync();
+			return;
+		}
+#endif
 		AppSettingsStore.StartPreload();
 #if !WINDOWS
 		Uno.UI.FeatureConfiguration.Font.DefaultTextFontFamily = AccessibilityService.FontUriFor( UiFontFamily.Inter );
@@ -224,34 +233,45 @@ public sealed partial class HackApp : Application
 
 	private async void MainWindow_Closing( AppWindow sender, AppWindowClosingEventArgs args )
 	{
-		if( this._closeSaveCompleted )
+		if( this._closeSaveCompleted ) {
 			return;
+		}
 
 		args.Cancel = true;
-		if( this._closeSaveInProgress )
+		if( this._closeSaveInProgress ) {
 			return;
+		}
 
 		this._closeSaveInProgress = true;
 		try {
-			if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow ) && workflow is not null ) {
-				if( !await ConfirmCloseIfBusyAsync( workflow ) ) {
-					this._closeSaveInProgress = false;
-					return;
-				}
-				await RunSafeAsync( "flush active workflow state on close", () => PrepareWorkflowShutdownAsync( workflow ) );
+			IPdmWorkflowService? workflow = AppComposition.TryGetWorkflow( out IPdmWorkflowService? wf ) ? wf : null;
+			if( workflow is not null && !await ConfirmCloseIfBusyAsync( workflow ) ) {
+				this._closeSaveInProgress = false;
+				return;
 			}
 
-			CaptureAllStateSafe( logErrors: true );
-			try {
-				await FlushAndStopServicesAsync( "on close", disposeLocalFiles: false );
-			} finally {
-				this._closeSaveCompleted = true;
-				this._closeSaveInProgress = false;
-			}
+			Task saveTask = this.CompleteMainWindowClosingAsync( workflow );
+			this._closeSaveTask = saveTask;
+			await saveTask;
 			Window?.Close();
 		} catch( Exception ex ) {
 			this._closeSaveInProgress = false;
 			HackLogger.Error( "App", $"Error while closing main window: {ex.Message}", ex );
+		}
+	}
+
+	private async Task CompleteMainWindowClosingAsync( IPdmWorkflowService? workflow )
+	{
+		if( workflow is not null && Interlocked.Exchange( ref this._workflowShutdownStarted, 1 ) == 0 ) {
+			await RunSafeAsync( "flush active workflow state on close", () => PrepareWorkflowShutdownAsync( workflow ) );
+		}
+
+		CaptureAllStateSafe( logErrors: true );
+		try {
+			await FlushAndStopServicesAsync( "on close", disposeLocalFiles: false );
+		} finally {
+			this._closeSaveCompleted = true;
+			this._closeSaveInProgress = false;
 		}
 	}
 
@@ -269,27 +289,26 @@ public sealed partial class HackApp : Application
 
 	private void Window_Closed( object sender, WindowEventArgs args )
 	{
-		RunQuiet( CloseSecondaryWindows );
-		RunQuiet( AppComposition.DisposeLocalFilesIfCreated );
-		if( this._closeSaveCompleted ) {
-			RunQuiet( Automation.AutomationHost.Stop );
-			RunQuiet( ReleaseInstanceGuard );
-			Environment.Exit( 0 );
+		if( Interlocked.Exchange( ref this._windowClosedStarted, 1 ) != 0 ) {
 			return;
 		}
-		if( this._closeSaveInProgress )
-			return;
+
+		bool wasCompleted = this._closeSaveCompleted;
+		Task? inProgressSave = this._closeSaveTask;
 		this._closeSaveInProgress = true;
 		this._closeSaveCompleted = true;
 
-		CaptureAllStateSafe( logErrors: false );
+		RunQuiet( CloseSecondaryWindows );
+		CaptureAllStateSafe( logErrors: !wasCompleted );
 		Task flushTask = RunQuiet( () => UIStorage.BeginFlushFromUiThread(), Task.CompletedTask );
 		Task stopAutomationTask = RunQuiet( () => Automation.AutomationHost.StopAsync(), Task.CompletedTask );
 		new Thread( () =>
 		{
 			try {
-				RunShutdownFlushAsync( flushTask, stopAutomationTask ).GetAwaiter().GetResult();
+				this.RunShutdownFlushAsync( inProgressSave, flushTask, stopAutomationTask )
+					.GetAwaiter().GetResult();
 			} catch { }
+			RunQuiet( AppComposition.DisposeLocalFilesIfCreated );
 			RunQuiet( ReleaseInstanceGuard );
 			Environment.Exit( 0 );
 		} )
@@ -302,26 +321,31 @@ public sealed partial class HackApp : Application
 	private static void CloseSecondaryWindows()
 	{
 		foreach( (int _, Window win) in Automation.AutomationWindows.All ) {
-			if( !ReferenceEquals( win, Window ) )
+			if( !ReferenceEquals( win, Window ) ) {
 				RunQuiet( win.Close );
+			}
 		}
 	}
 
-	private static async Task RunShutdownFlushAsync( Task flushTask, Task stopAutomationTask )
+	private async Task RunShutdownFlushAsync( Task? inProgressSave, Task flushTask, Task stopAutomationTask )
 	{
-		try
-		{
-			if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow ) && workflow is not null )
-				await PrepareWorkflowShutdownAsync( workflow, runOffThread: false ).ConfigureAwait( false );
+		if( inProgressSave is not null ) {
+			try {
+				await inProgressSave.WaitAsync( TimeSpan.FromSeconds( 4 ) ).ConfigureAwait( false );
+			} catch { }
 		}
-		catch { }
-		try
-		{
+		try {
+			if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow )
+				&& workflow is not null
+				&& Interlocked.Exchange( ref this._workflowShutdownStarted, 1 ) == 0 ) {
+				await PrepareWorkflowShutdownAsync( workflow, runOffThread: false ).ConfigureAwait( false );
+			}
+		} catch { }
+		try {
 			await Task.WhenAll( flushTask, stopAutomationTask, HackLogger.FlushAsync() )
 				.WaitAsync( TimeSpan.FromSeconds( 4 ) )
 				.ConfigureAwait( false );
-		}
-		catch { }
+		} catch { }
 	}
 
 	private static async Task FlushAndStopServicesAsync(
@@ -402,6 +426,24 @@ public sealed partial class HackApp : Application
 	}
 
 #if WINDOWS
+	private static void HandleDuplicateInstanceSync()
+	{
+		string message = $"Another HackPDM instance is already running for data directory '{AppDataPaths.Data}'. Exiting.";
+		HackLogger.Warn( "App", message );
+		TryActivateExistingWindow();
+		try {
+			using ManualResetEventSlim flushed = new( false );
+			_ = HackLogger.FlushAsync().ContinueWith(
+				static ( _, state ) => ( (ManualResetEventSlim)state! ).Set(),
+				flushed,
+				CancellationToken.None,
+				TaskContinuationOptions.ExecuteSynchronously,
+				TaskScheduler.Default );
+			_ = flushed.Wait( TimeSpan.FromSeconds( 2 ) );
+		} catch { }
+		Environment.Exit( 0 );
+	}
+
 	private const int SwRestore = 9;
 
 	[LibraryImport( "user32.dll" )]

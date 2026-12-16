@@ -277,12 +277,13 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	}
 
 	[RelayCommand( CanExecute = nameof( CanMutateSession ) )]
-	private Task LogoutAsync() => GuardProfileAsync( "Sign out", ProfileStatusCategory.Login, () =>
-		RunWithLockAsync( _dialogs, "Sign Out", async () => {
+	private Task LogoutAsync() => this.GuardProfileAsync( "Sign out", ProfileStatusCategory.Login, () =>
+		this.RunWithLockAsync( this._dialogs, "Sign Out", async () => {
+			await InvalidateAndWaitPendingInitAsync();
 			string target = await Task.Run( FormatConnectionTarget );
-			ResetSessionState( clearVersionMismatch: true );
-			await _accountChanged();
-			LogBanner( StatusMessage.INFO, ProfileStatusCategory.Login, $"Signed out of Odoo session ({target})." );
+			this.ResetSessionState( clearVersionMismatch: true );
+			await this._accountChanged();
+			this.LogBanner( StatusMessage.INFO, ProfileStatusCategory.Login, $"Signed out of Odoo session ({target})." );
 		} ) );
 
 	[RelayCommand( CanExecute = nameof( CanMutateSession ) )]
@@ -356,21 +357,37 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		}
 
 		bool applied = false;
-		await RunWithLockAsync( _dialogs, "Load Profile", async () => {
+		string? validationError = null;
+		await this.RunWithLockAsync( this._dialogs, "Load Profile", async () => {
+			await InvalidateAndWaitPendingInitAsync( token );
 			bool targetChanged;
 			try {
 				targetChanged = await Task.Run( () => ApplyProfileAndDetectChange( profile ), token );
 			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 				return;
+			} catch( ArgumentException ex ) {
+				validationError = ex.Message;
+				return;
 			}
 
-			ResetSessionState( clearVersionMismatch: true );
-			if( targetChanged )
-				await _accountChanged();
+			this.ResetSessionState( clearVersionMismatch: true );
+			if( targetChanged ) {
+				await this._accountChanged();
+			}
 			applied = true;
 		} );
-		if( !applied )
+		if( validationError is not null ) {
+			this.LogError( ProfileStatusCategory.Configuration, $"Unable to load profile '{fileName}': {validationError}" );
+			await this._dialogs.ShowMessageAsync(
+				$"Profile '{fileName}' is invalid and was not applied:{Environment.NewLine}{validationError}",
+				"Invalid Profile",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Warning );
 			return;
+		}
+		if( !applied ) {
+			return;
+		}
 
 		this.RefreshKeyringWarning();
 		string targetSummary = await Task.Run( FormatConnectionTarget, token );
@@ -474,43 +491,68 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		LoginStatusText = "Opening File Manager…";
 	}
 
+	internal static async Task InvalidateAndWaitPendingInitAsync( CancellationToken token = default )
+	{
+		while( true ) {
+			Task? inflight;
+			lock( InitGate ) {
+				_initGeneration++;
+				inflight = _inflightInitTask;
+			}
+			if( inflight is not { IsCompleted: false } ) {
+				return;
+			}
+			try {
+				await inflight.WaitAsync( token ).ConfigureAwait( false );
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+				throw;
+			} catch {
+			}
+		}
+	}
+
 	private async Task RunOdooInitializeAsync(
 		IProgress<string> stageProgress,
 		List<(string Category, string Message)> errors,
 		CancellationToken token )
 	{
-		Task? priorInit;
-		lock( InitGate )
-			priorInit = _inflightInitTask;
-		if( priorInit is { IsCompleted: false } ) {
+		long myGen;
+		Task initTask;
+		while( true ) {
+			Task? priorInit;
+			lock( InitGate ) {
+				if( _inflightInitTask is { IsCompleted: false } existing ) {
+					priorInit = existing;
+				} else {
+					myGen = ++_initGeneration;
+					initTask = _inflightInitTask = Task.Run( () => OdooDefaults.Instance.InitializeAsync( stageProgress, token ), token );
+					break;
+				}
+			}
 			try {
 				await priorInit.WaitAsync( token );
 			} catch( Exception ) when( !token.IsCancellationRequested ) {
 			}
-			if( !_session.IsLoggedIn )
+			if( !this._session.IsLoggedIn ) {
 				ClearCachedOdooAuth();
-		}
-
-		long myGen;
-		Task initTask;
-		lock( InitGate ) {
-			myGen = ++_initGeneration;
-			initTask = _inflightInitTask = Task.Run( () => OdooDefaults.Instance.InitializeAsync( stageProgress, token ), token );
+			}
 		}
 
 		try {
 			await initTask.WaitAsync( token );
 		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
-			LoginSession capturedSession = _session;
+			LoginSession capturedSession = this._session;
 			_ = initTask.ContinueWith(
 				static ( t, state ) => {
 					_ = t.Exception;
 					(LoginSession s, long gen, Task task) = ( (LoginSession, long, Task) )state!;
 					lock( InitGate ) {
-						if( ReferenceEquals( _inflightInitTask, task ) )
+						if( ReferenceEquals( _inflightInitTask, task ) ) {
 							_inflightInitTask = null;
-						if( _initGeneration == gen && !s.IsLoggedIn )
+						}
+						if( _initGeneration == gen && !s.IsLoggedIn ) {
 							ClearCachedOdooAuth();
+						}
 					}
 				},
 				(capturedSession, myGen, initTask),
@@ -519,19 +561,29 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 				TaskScheduler.Default );
 			throw;
 		} catch( Exception ex ) {
-			ClearInflight();
-			OdooDefaults.Instance.OdooId = 0;
+			bool clearAuth;
+			lock( InitGate ) {
+				if( ReferenceEquals( _inflightInitTask, initTask ) ) {
+					_inflightInitTask = null;
+				}
+				clearAuth = _initGeneration == myGen;
+			}
+			if( clearAuth ) {
+				OdooDefaults.Instance.OdooId = 0;
+			}
 			errors.Add( (ProfileStatusRules.ClassifyErrorCategory( ex.Message ), ex.Message) );
 			return;
 		}
-		ClearInflight();
 
-		void ClearInflight()
-		{
-			lock( InitGate ) {
-				if( ReferenceEquals( _inflightInitTask, initTask ) )
-					_inflightInitTask = null;
+		bool isCurrentGen;
+		lock( InitGate ) {
+			if( ReferenceEquals( _inflightInitTask, initTask ) ) {
+				_inflightInitTask = null;
 			}
+			isCurrentGen = _initGeneration == myGen;
+		}
+		if( !isCurrentGen ) {
+			throw new OperationCanceledException( token );
 		}
 	}
 

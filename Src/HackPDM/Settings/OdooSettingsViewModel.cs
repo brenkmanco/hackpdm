@@ -13,6 +13,7 @@ using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Dialogs;
 using HackPDM.Infrastructure;
+using HackPDM.Login;
 using HackPDM.Search;
 
 using Microsoft.UI.Xaml.Data;
@@ -163,7 +164,8 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 					}
 				}
 
-				bool loadSucceeded = _credentialsLoadSucceeded;
+				await ProfileManagerViewModel.InvalidateAndWaitPendingInitAsync();
+				bool loadSucceeded = this._credentialsLoadSucceeded;
 				result = await Task.Run( () => PersistSettings( endpoint, db, uiUser, uiPass, userDirty, passDirty, loadSucceeded ) );
 				if( result.CredError is null && result.Changed )
 					await ResetSessionAfterConnectionChangeAsync();

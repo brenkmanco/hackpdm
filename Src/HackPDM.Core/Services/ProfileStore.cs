@@ -65,39 +65,66 @@ public static class ProfileStore
 		{
 			OdooDefaults odoo = OdooDefaults.Instance;
 			OdooConnectionSettings conn = odoo.Connection;
+
+			EndpointValidationResult? endpoint = null;
+			if( profile.OdooAddress is not null || profile.OdooPort is not null || profile.OdooUseHttps is not null ) {
+				string? candidateAddress = profile.OdooAddress ?? conn.OdooAddress;
+				string? candidatePort = profile.OdooPort ?? conn.OdooPort;
+				bool candidateUseHttps = profile.OdooUseHttps ?? conn.OdooUseHttps;
+				endpoint = OdooSettingsPolicy.ValidateAndNormalizeEndpoint( candidateAddress, candidatePort, candidateUseHttps );
+				if( !endpoint.IsValid ) {
+					throw new ArgumentException( $"{endpoint.ErrorTitle}: {endpoint.ErrorMessage}", nameof( profile ) );
+				}
+			}
+
+			string? normalizedPwa = null;
+			if( profile.PWAPathAbsolute is not null ) {
+				(string validatedPwa, _, List<string> folderErrors) =
+					HackSettingsPolicy.ValidateFolders( profile.PWAPathAbsolute, PdmConstants.TemporaryPath );
+				if( folderErrors.Count > 0 ) {
+					throw new ArgumentException(
+						$"Invalid PWA folder: {string.Join( "; ", folderErrors )}.", nameof( profile ) );
+				}
+				normalizedPwa = validatedPwa;
+			}
+
 			string? credTarget = profile.OdooCredentialTarget is null
 				? null
 				: profile.OdooCredentialTarget.Length == 0 ? PdmConstants.DefaultOdooCredentials : profile.OdooCredentialTarget;
 
 			List<KeyValuePair<string, object?>> batch = new( 6 );
 			conn.ApplyBatch(
-				profile.OdooAddress, profile.OdooPort, profile.OdooDb, profile.OdooUseHttps, credTarget, batch );
+				endpoint?.NormalizedAddress,
+				endpoint?.EffectivePort,
+				profile.OdooDb,
+				endpoint?.EffectiveUseHttps,
+				credTarget,
+				batch );
 
 			ISettingsProvider? odooSettings = conn.Settings;
-			if( profile.PWAPathAbsolute is not null )
-			{
-				if( ReferenceEquals( odooSettings, HackDefaults.Instance.SettingsProvider ) )
-				{
-					HackDefaults.Instance.SetPwaPathCached( profile.PWAPathAbsolute );
-					batch.Add( new( nameof( SavedProfileData.PWAPathAbsolute ), profile.PWAPathAbsolute ) );
-				}
-				else
-				{
-					HackDefaults.Instance.PwaPathAbsolute = profile.PWAPathAbsolute;
+			if( normalizedPwa is not null ) {
+				if( ReferenceEquals( odooSettings, HackDefaults.Instance.SettingsProvider ) ) {
+					HackDefaults.Instance.SetPwaPathCached( normalizedPwa );
+					batch.Add( new( nameof( SavedProfileData.PWAPathAbsolute ), normalizedPwa ) );
+				} else {
+					HackDefaults.Instance.PwaPathAbsolute = normalizedPwa;
 				}
 			}
 
-			if( batch.Count > 0 )
+			if( batch.Count > 0 ) {
 				odooSettings?.SetMany( batch );
+			}
 
-			conn.OdooUrl = null;
+			conn.OdooUrl = endpoint?.BuiltUrl;
 			odoo.OdooId = 0;
 			odoo.Lookups = OdooLookupCache.Empty;
 
-			if( FirstNonEmpty( profile.Username, conn.OdooUser ) is { } username )
+			if( FirstNonEmpty( profile.Username, conn.OdooUser ) is { } username ) {
 				conn.OdooUser = username;
-			if( FirstNonEmpty( profile.Password, conn.OdooPass ) is { } password )
+			}
+			if( FirstNonEmpty( profile.Password, conn.OdooPass ) is { } password ) {
 				conn.OdooPass = password;
+			}
 		}
 	}
 

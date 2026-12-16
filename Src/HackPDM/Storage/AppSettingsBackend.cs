@@ -139,14 +139,6 @@ internal sealed class AppSettingsBackend(
 		return new AppUiConfig();
 	}
 
-	internal void SaveUiConfig( AppUiConfig config )
-	{
-		this.CaptureSnapshotOnOwnerAsync( config, startWorker: false, cancelDebounce: true, CancellationToken.None )
-			.GetAwaiter().GetResult();
-		this.DrainPendingToDiskAsync( CancellationToken.None ).GetAwaiter().GetResult();
-	}
-
-	internal void FlushUiConfig( AppUiConfig config ) => this.SaveUiConfig( config );
 	internal Task SaveUiConfigAsync( AppUiConfig config, CancellationToken ct = default )
 		=> this.FlushUiConfigAsync( config, ct );
 
