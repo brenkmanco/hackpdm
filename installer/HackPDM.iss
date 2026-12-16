@@ -4,6 +4,14 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+#ifndef AppNumericVersion
+  #define _DashPos Pos("-", AppVersion)
+  #if _DashPos > 0
+    #define AppNumericVersion Copy(AppVersion, 1, _DashPos - 1)
+  #else
+    #define AppNumericVersion AppVersion
+  #endif
+#endif
 #ifndef SourceDir
   #define SourceDir "..\publish\HackPDM"
 #endif
@@ -34,7 +42,8 @@ LicenseFile=..\LICENSE
 VersionInfoProductName=HackPDM
 VersionInfoCompany=HackPDM
 VersionInfoDescription=HackPDM Setup — Open-source PDM client for CAD & Odoo
-VersionInfoVersion={#AppVersion}.0
+VersionInfoVersion={#AppNumericVersion}.0
+VersionInfoTextVersion={#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

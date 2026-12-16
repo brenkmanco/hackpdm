@@ -111,26 +111,40 @@ jobs:
         run: |
           EXPLICIT_TAG="${INPUT_TAG#refs/tags/}"
           if [ -n "$EXPLICIT_TAG" ]; then
-            if [[ ! "$EXPLICIT_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "::error::Invalid release tag input '${EXPLICIT_TAG}' (expected vX.Y.Z)."
+            if [[ ! "$EXPLICIT_TAG" =~ ^v(([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?)$ ]]; then
+              echo "::error::Invalid release tag input '${EXPLICIT_TAG}' (expected vX.Y.Z or vX.Y.Z-prerelease)."
               exit 1
             fi
             REF_TO_PARSE="refs/tags/${EXPLICIT_TAG}"
           else
             REF_TO_PARSE="$GITHUB_REF"
           fi
-          if [[ "$REF_TO_PARSE" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+          if [[ "$REF_TO_PARSE" =~ ^refs/tags/v(([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?)$ ]]; then
             VERSION="${BASH_REMATCH[1]}"
+            NUMERIC_VERSION="${BASH_REMATCH[2]}"
           else
             VERSION="$(sed -n 's/.*<HackPdmVersion[^>]*>\([^<]*\)<\/HackPdmVersion>.*/\1/p' Directory.Build.props | head -n1 | tr -d '[:space:]')"
+            NUMERIC_VERSION="${VERSION%%+*}"
+            NUMERIC_VERSION="${NUMERIC_VERSION%%-*}"
+          fi
+          if [[ ! "$NUMERIC_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Could not determine valid semver version (got version='${VERSION}', numeric='${NUMERIC_VERSION}')."
+            exit 1
+          fi
+          IS_PRERELEASE=false
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE=true
           fi
           echo "HACKPDM_VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Building HackPDM $VERSION for $MATRIX_RID"
+          echo "HACKPDM_NUMERIC_VERSION=$NUMERIC_VERSION" >> "$GITHUB_ENV"
+          echo "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_ENV"
+          echo "Building HackPDM $VERSION (numeric=$NUMERIC_VERSION, prerelease=$IS_PRERELEASE) for $MATRIX_RID"
 
       - name: Unit tests
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
           -p:HackPdmVersion="$HACKPDM_VERSION"
+          -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"
           --logger "console;verbosity=minimal"
 
       - name: Publish (Release, self-contained ${{ matrix.rid }})
@@ -138,6 +152,7 @@ jobs:
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
           -p:Platform="$MATRIX_PLATFORM" -r "$MATRIX_RID" --self-contained true
           -p:HackPdmVersion="$HACKPDM_VERSION"
+          -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"
           -o publish/HackPDM
 
       - name: Add Linux desktop entry
@@ -171,7 +186,7 @@ jobs:
             <key>CFBundleIdentifier</key>
             <string>com.hackpdm.client</string>
             <key>CFBundleVersion</key>
-            <string>${HACKPDM_VERSION}</string>
+            <string>${HACKPDM_NUMERIC_VERSION}</string>
             <key>CFBundleShortVersionString</key>
             <string>${HACKPDM_VERSION}</string>
             <key>CFBundleExecutable</key>

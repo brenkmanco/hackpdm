@@ -35,4 +35,23 @@
     <ProjectReference Include="..\HackPDM.Core\HackPDM.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\HackPDM\Automation\ViewModelRules.cs" Link="LinkedRules\ViewModelRules.cs" />
+    <Compile Include="..\HackPDM\Controls\EntrySelectionRules.cs" Link="LinkedRules\EntrySelectionRules.cs" />
+    <Compile Include="..\HackPDM\Dialogs\DialogRules.cs" Link="LinkedRules\DialogRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\ActionRules.cs" Link="LinkedRules\ActionRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\ColumnRules.cs" Link="LinkedRules\ColumnRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\EntryListRules.cs" Link="LinkedRules\EntryListRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\FolderBadgeRules.cs" Link="LinkedRules\FolderBadgeRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\LayoutRules.cs" Link="LinkedRules\LayoutRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\PathCopyRules.cs" Link="LinkedRules\PathCopyRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\SelectionRules.cs" Link="LinkedRules\SelectionRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\TreeRules.cs" Link="LinkedRules\TreeRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\WatcherRules.cs" Link="LinkedRules\WatcherRules.cs" />
+    <Compile Include="..\HackPDM\Graph\GraphViewRules.cs" Link="LinkedRules\GraphViewRules.cs" />
+    <Compile Include="..\HackPDM\Settings\OdooFileTypeRules.cs" Link="LinkedRules\OdooFileTypeRules.cs" />
+    <Compile Include="..\HackPDM\Themes\ThemeRules.cs" Link="LinkedRules\ThemeRules.cs" />
+    <Compile Include="..\HackPDM\Windowing\WindowPresetRules.cs" Link="LinkedRules\WindowPresetRules.cs" />
+  </ItemGroup>
+
 </Project>

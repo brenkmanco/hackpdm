@@ -53,6 +53,7 @@ jobs:
       contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      semver: ${{ steps.tag.outputs.semver }}
       is_prerelease: ${{ steps.tag.outputs.is_prerelease }}
     steps:
       - name: Resolve release tag
@@ -66,15 +67,17 @@ jobs:
             TAG="${GITHUB_REF#refs/tags/}"
           fi
           TAG="${TAG#refs/tags/}"
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "$TAG" =~ ^v(([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?)$ ]]; then
             echo "::error::Release requires a valid vX.Y.Z tag (got '$TAG'). Pass the 'tag' input when running workflow_dispatch from a branch."
             exit 1
           fi
+          SEMVER="${BASH_REMATCH[1]}"
           IS_PRERELEASE=false
-          if [[ "$TAG" == *-* ]]; then
+          if [[ "$SEMVER" == *-* ]]; then
             IS_PRERELEASE=true
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "semver=${SEMVER}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v4
@@ -84,10 +87,28 @@ jobs:
           merge-multiple: true
 
       - name: Verify release artifacts
+        env:
+          SEMVER: ${{ steps.tag.outputs.semver }}
         shell: bash
         run: |
           ls -la artifacts
           test -n "$(ls -A artifacts)"
+          for expected in \
+            "artifacts/HackPDM-${SEMVER}-win-x64-setup.exe" \
+            "artifacts/HackPDM-${SEMVER}-win-x64-setup.exe.sha256" \
+            "artifacts/HackPDM-${SEMVER}-win-x64.zip" \
+            "artifacts/HackPDM-${SEMVER}-win-x64.zip.sha256" \
+            "artifacts/HackPDM-${SEMVER}-linux-x64.tar.gz" \
+            "artifacts/HackPDM-${SEMVER}-linux-x64.tar.gz.sha256" \
+            "artifacts/HackPDM-${SEMVER}-osx-arm64.tar.gz" \
+            "artifacts/HackPDM-${SEMVER}-osx-arm64.tar.gz.sha256" \
+            "artifacts/HackPDM-${SEMVER}-osx-x64.tar.gz" \
+            "artifacts/HackPDM-${SEMVER}-osx-x64.tar.gz.sha256"; do
+            if [ ! -f "$expected" ]; then
+              echo "::error::Missing expected release artifact '${expected}'."
+              exit 1
+            fi
+          done
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -147,11 +168,12 @@ jobs:
         run: |
           set -euo pipefail
           TAG="$RELEASE_TAG"
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "$TAG" =~ ^v(([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?)$ ]]; then
             echo "::error::Invalid release tag '${TAG}'."
             exit 1
           fi
-          VERSION="${BASH_REMATCH[1]}"
+          SEMVER="${BASH_REMATCH[1]}"
+          VERSION="${BASH_REMATCH[2]}"
           MAJOR="${VERSION%%.*}"
           NEXT_MAJOR=$((MAJOR + 1))
           RELEASE_NOTES_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
@@ -161,10 +183,10 @@ jobs:
               VERSION_RULE=">=${MAJOR}.0.0, <${NEXT_MAJOR}.0.0"
               ;;
             "min")
-              VERSION_RULE=">=${VERSION}, <${NEXT_MAJOR}.0.0"
+              VERSION_RULE=">=${SEMVER}, <${NEXT_MAJOR}.0.0"
               ;;
             "exact")
-              VERSION_RULE="${VERSION}"
+              VERSION_RULE="${SEMVER}"
               ;;
             *)
               VERSION_RULE="${CLIENT_VERSION_RULE}"
@@ -184,16 +206,16 @@ jobs:
               "${pkg_sha}" \
               --edition lite \
               --rid "${rid}" \
-              --latest-version "${VERSION}" \
+              --latest-version "${SEMVER}" \
               --release-notes-url "${RELEASE_NOTES_URL}" \
               ${extra_flag:+"$extra_flag"}
           }
 
-          SETUP_PATH="$(ls artifacts/HackPDM-*-win-x64-setup.exe | head -n1)"
+          SETUP_PATH="$(ls "artifacts/HackPDM-${SEMVER}-win-x64-setup.exe" | head -n1)"
           publish_rid win-x64 "${SETUP_PATH}" --update-legacy-scalars
 
           for RID in linux-x64 osx-arm64 osx-x64; do
-            PKG_PATH="$(ls "artifacts/HackPDM-"*"-${RID}.tar.gz" 2>/dev/null | head -n1 || true)"
+            PKG_PATH="$(ls "artifacts/HackPDM-${SEMVER}-${RID}.tar.gz" 2>/dev/null | head -n1 || true)"
             if [ -z "${PKG_PATH}" ] || [ ! -f "${PKG_PATH}.sha256" ]; then
               echo "Skipping ${RID} (artifact or .sha256 missing in artifacts/)."
               continue

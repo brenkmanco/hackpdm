@@ -67,7 +67,7 @@ jobs:
         with:
           global-json-file: global.json
 
-      # vX.Y.Z (or vX.Y.Z-rc1) tag -> X.Y.Z; otherwise the version in Directory.Build.props
+      # vX.Y.Z or vX.Y.Z-rc1 tag -> full semver X.Y.Z[-pre] + numeric X.Y.Z; otherwise Directory.Build.props
       - name: Version
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -75,31 +75,37 @@ jobs:
         run: |
           $explicitTag = "$env:INPUT_TAG".Trim() -replace '^refs/tags/', ''
           if (-not [string]::IsNullOrWhiteSpace($explicitTag)) {
-            if ($explicitTag -notmatch '^v(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$') {
-              throw "Invalid release tag input '$explicitTag' (expected vX.Y.Z)"
+            if ($explicitTag -notmatch '^v((\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?)$') {
+              throw "Invalid release tag input '$explicitTag' (expected vX.Y.Z or vX.Y.Z-prerelease)"
             }
             $refToParse = "refs/tags/$explicitTag"
           } else {
             $refToParse = $env:GITHUB_REF
           }
-          if ($refToParse -match '^refs/tags/v(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$') {
+          if ($refToParse -match '^refs/tags/v((\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?)$') {
             $version = $Matches[1]
-            $tagName = $refToParse -replace '^refs/tags/', ''
-            $isPrerelease = $tagName.Contains('-')
+            $numericVersion = $Matches[2]
           } elseif ((Get-Content Directory.Build.props -Raw) -match '<HackPdmVersion[^>]*>([^<]+)</HackPdmVersion>') {
             $version = $Matches[1].Trim()
-            $isPrerelease = $false
+            if ($version -match '^(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+              $numericVersion = $Matches[1]
+            }
           }
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "could not work out the version (got '$version')" }
+          if ($numericVersion -notmatch '^\d+\.\d+\.\d+$' -or $version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+            throw "could not work out the version (got version='$version', numeric='$numericVersion')"
+          }
+          $isPrerelease = $version.Contains('-')
           "HACKPDM_VERSION=$version" >> $env:GITHUB_ENV
+          "HACKPDM_NUMERIC_VERSION=$numericVersion" >> $env:GITHUB_ENV
           "IS_PRERELEASE=$($isPrerelease.ToString().ToLower())" >> $env:GITHUB_ENV
-          Write-Host "Building HackPDM $version (prerelease=$isPrerelease)"
+          Write-Host "Building HackPDM $version (numeric=$numericVersion, prerelease=$isPrerelease)"
 
       # no Odoo here: the live-server tests skip themselves; they run in odoo-integration.yml
       - name: Unit tests (Windows)
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
           "-p:HackPdmVersion=$env:HACKPDM_VERSION"
+          "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
 
       - name: Publish (Release, self-contained win-x64)
@@ -107,6 +113,7 @@ jobs:
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
           -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true
           -p:WindowsPackageType=None "-p:HackPdmVersion=$env:HACKPDM_VERSION"
+          "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           -o publish/HackPDM
 
       - name: Check the built version
@@ -114,7 +121,9 @@ jobs:
         run: |
           $exe = Get-Item publish/HackPDM/HackPDM.exe
           $file = $exe.VersionInfo.FileVersion
-          if ($file -ne "$env:HACKPDM_VERSION.0") { throw "HackPDM.exe is version $file, expected $env:HACKPDM_VERSION.0" }
+          $product = $exe.VersionInfo.ProductVersion
+          if ($file -ne "$env:HACKPDM_NUMERIC_VERSION.0") { throw "HackPDM.exe FileVersion is $file, expected $env:HACKPDM_NUMERIC_VERSION.0" }
+          if ($product -ne $env:HACKPDM_VERSION) { throw "HackPDM.exe ProductVersion is $product, expected $env:HACKPDM_VERSION" }
 
       - name: Check Windows signing configuration
         if: env.HAS_CERT != 'true' && (inputs.is_release || startsWith(github.ref, 'refs/tags/v'))
@@ -155,7 +164,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
           }
           if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc" }
-          & $iscc "/DAppVersion=$env:HACKPDM_VERSION" "/DSourceDir=..\publish\HackPDM" "/DOutputDir=..\artifacts" installer\HackPDM.iss
+          & $iscc "/DAppVersion=$env:HACKPDM_VERSION" "/DAppNumericVersion=$env:HACKPDM_NUMERIC_VERSION" "/DSourceDir=..\publish\HackPDM" "/DOutputDir=..\artifacts" installer\HackPDM.iss
           if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
 
       - name: Sign and verify the installer

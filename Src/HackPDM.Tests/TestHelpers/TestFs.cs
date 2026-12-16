@@ -86,6 +86,47 @@ internal sealed class TempDir : IDisposable
 	public void Dispose() => SafeDelete( Path );
 }
 
+/// <summary>
+/// A [Fact] that tests symbolic-link security boundaries. Skips explicitly ([SKIP]) on local developer
+/// workstations whose OS refuses symlink creation, and runs unconditionally in CI so missing privileges
+/// fail loudly instead of passing with 0 assertions.
+/// </summary>
+public sealed class SymlinkFactAttribute : FactAttribute
+{
+	private static readonly bool s_isCi =
+		string.Equals( Environment.GetEnvironmentVariable( "CI" ), "true", StringComparison.OrdinalIgnoreCase )
+		|| string.Equals( Environment.GetEnvironmentVariable( "GITHUB_ACTIONS" ), "true", StringComparison.OrdinalIgnoreCase );
+
+	private static readonly Lazy<(bool Supported, string? Reason)> s_probe = new( ProbeSymlinkSupport );
+
+	public SymlinkFactAttribute()
+	{
+		if( !s_isCi ) {
+			(bool supported, string? reason) = s_probe.Value;
+			if( !supported ) {
+				this.Skip = reason ?? "OS refused symbolic link creation.";
+			}
+		}
+	}
+
+	private static (bool Supported, string? Reason) ProbeSymlinkSupport()
+	{
+		using TempDir probeDir = new( "symlink-probe" );
+		string targetDir = probeDir.SubDir( "target-dir" );
+		string targetFile = probeDir.WriteText( "target-file.txt", "probe" );
+		string dirLink = probeDir.Combine( "dir-link" );
+		string fileLink = probeDir.Combine( "file-link.txt" );
+
+		try {
+			Directory.CreateSymbolicLink( dirLink, targetDir );
+			File.CreateSymbolicLink( fileLink, targetFile );
+			return ( true, null );
+		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException ) {
+			return ( false, $"Symbolic links are unavailable on this machine ({ex.GetType().Name}: {ex.Message})." );
+		}
+	}
+}
+
 /// <summary>Scoped temporary vault + outside + temp layout for symlink escape tests.</summary>
 internal sealed class SymlinkVaultScope : IDisposable
 {
@@ -94,26 +135,35 @@ internal sealed class SymlinkVaultScope : IDisposable
 	private readonly string _prevVault = HackDefaults.Instance.PwaPathAbsolute;
 	private readonly string _prevTemp = PdmConstants.TemporaryPath;
 
-	public string Root => _root.Path;
+	public string Root => this._root.Path;
 	public string Vault { get; }
 	public string Outside { get; }
 	public string Temp { get; }
 
 	public SymlinkVaultScope( string prefix, string? vaultSubPath = null )
 	{
-		_root = new TempDir( prefix );
-		_vaultRel = vaultSubPath ?? "vault";
-		Vault = _root.SubDir( _vaultRel.Split( '/', '\\' ) );
-		Outside = _root.SubDir( "outside" );
-		Temp = _root.SubDir( "temp" );
-		HackDefaults.Instance.PwaPathAbsolute = Vault;
-		PdmConstants.TemporaryPath = Temp;
+		this._root = new TempDir( prefix );
+		this._vaultRel = vaultSubPath ?? "vault";
+		this.Vault = this._root.SubDir( this._vaultRel.Split( '/', '\\' ) );
+		this.Outside = this._root.SubDir( "outside" );
+		this.Temp = this._root.SubDir( "temp" );
+		HackDefaults.Instance.PwaPathAbsolute = this.Vault;
+		PdmConstants.TemporaryPath = this.Temp;
 	}
 
-	public string WriteOutside( string name, string content ) => _root.WriteText( $"outside/{name}", content );
-	public string WriteVault( string name, string content ) => _root.WriteText( $"{_vaultRel}/{name}", content );
-	public bool LinkDir( string vaultRel, string target ) => TryLinkDirectory( Path.Combine( Vault, vaultRel ), target );
-	public bool LinkFile( string vaultRel, string target ) => TryLinkFile( Path.Combine( Vault, vaultRel ), target );
+	public string WriteOutside( string name, string content ) => this._root.WriteText( $"outside/{name}", content );
+	public string WriteVault( string name, string content ) => this._root.WriteText( $"{this._vaultRel}/{name}", content );
+	public bool LinkDir( string vaultRel, string target ) => TryLinkDirectory( Path.Combine( this.Vault, vaultRel ), target );
+	public bool LinkFile( string vaultRel, string target ) => TryLinkFile( Path.Combine( this.Vault, vaultRel ), target );
+
+	public void RequireLinkDir( string vaultRel, string target )
+		=> Assert.True( this.LinkDir( vaultRel, target ), $"Expected directory symlink '{vaultRel}' -> '{target}' to succeed." );
+
+	public void RequireLinkFile( string vaultRel, string target )
+		=> Assert.True( this.LinkFile( vaultRel, target ), $"Expected file symlink '{vaultRel}' -> '{target}' to succeed." );
+
+	public static void RequireDirectoryLink( string linkPath, string targetPath )
+		=> Assert.True( TryLinkDirectory( linkPath, targetPath ), $"Expected directory symlink '{linkPath}' -> '{targetPath}' to succeed." );
 
 	public static bool TryLinkDirectory( string linkPath, string targetPath )
 		=> TestKit.TryIgnore( () => Directory.CreateSymbolicLink( linkPath, targetPath ) );
@@ -123,9 +173,9 @@ internal sealed class SymlinkVaultScope : IDisposable
 
 	public void Dispose()
 	{
-		HackDefaults.Instance.PwaPathAbsolute = _prevVault;
-		PdmConstants.TemporaryPath = _prevTemp;
-		_root.Dispose();
+		HackDefaults.Instance.PwaPathAbsolute = this._prevVault;
+		PdmConstants.TemporaryPath = this._prevTemp;
+		this._root.Dispose();
 	}
 }
 
