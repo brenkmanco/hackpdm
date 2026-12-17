@@ -19,9 +19,18 @@ public sealed class SwStreamStore
 	/// <summary>Files larger than this threshold are indexed and read on demand from disk instead of buffered whole in RAM.</summary>
 	internal const long DefaultInMemoryThresholdBytes = 4 * 1024 * 1024;
 
+	/// <summary>Maximum decoded bytes allowed for any single stream.</summary>
+	internal const int DefaultMaxStreamDecodedBytes = 64 * 1024 * 1024;
+
+	/// <summary>Maximum aggregate decoded bytes cached across all streams in a single store instance.</summary>
+	internal const long DefaultMaxTotalDecodedBytes = 128L * 1024 * 1024;
+
 	private readonly byte[]? _data;
 	private readonly string? _filePath;
 	private readonly long _length;
+	private readonly long _maxTotalDecodedBytes;
+	private readonly int _maxStreamDecodedBytes;
+	private long _decodedBytes;
 	// candidate locations per stream name, in file order (the modern format can hold stale copies)
 	private readonly Dictionary<string, List<StreamSource>> _sources = new( StringComparer.Ordinal );
 	private readonly Dictionary<string, byte[]?> _decoded = new( StringComparer.Ordinal );
@@ -32,28 +41,48 @@ public sealed class SwStreamStore
 	/// <summary>True when stream payloads are read on demand from disk rather than held as a full-file byte array in memory.</summary>
 	internal bool IsFileBacked => this._data is null && this._filePath is not null;
 
-	private SwStreamStore( byte[] data )
+	/// <summary>Total decoded bytes currently cached in this store.</summary>
+	internal long DecodedBytes => this._decodedBytes;
+
+	private SwStreamStore(
+		byte[] data,
+		long maxTotalDecodedBytes = DefaultMaxTotalDecodedBytes,
+		int maxStreamDecodedBytes = DefaultMaxStreamDecodedBytes )
 	{
+		ArgumentOutOfRangeException.ThrowIfNegative( maxTotalDecodedBytes );
+		ArgumentOutOfRangeException.ThrowIfNegative( maxStreamDecodedBytes );
 		this._data = data;
 		this._length = data.Length;
+		this._maxTotalDecodedBytes = maxTotalDecodedBytes;
+		this._maxStreamDecodedBytes = maxStreamDecodedBytes;
 		this.Format = DetectFormat( data );
-		if( this.Format == ContainerFormat.Ole )
+		if( this.Format == ContainerFormat.Ole ) {
 			this.IndexOle( stream: null );
-		else if( this.Format == ContainerFormat.Modern )
+		} else if( this.Format == ContainerFormat.Modern ) {
 			this.IndexModernFromMemory( data );
+		}
 	}
 
-	private SwStreamStore( string filePath, FileStream stream )
+	private SwStreamStore(
+		string filePath,
+		FileStream stream,
+		long maxTotalDecodedBytes = DefaultMaxTotalDecodedBytes,
+		int maxStreamDecodedBytes = DefaultMaxStreamDecodedBytes )
 	{
+		ArgumentOutOfRangeException.ThrowIfNegative( maxTotalDecodedBytes );
+		ArgumentOutOfRangeException.ThrowIfNegative( maxStreamDecodedBytes );
 		this._filePath = filePath;
 		this._length = stream.Length;
+		this._maxTotalDecodedBytes = maxTotalDecodedBytes;
+		this._maxStreamDecodedBytes = maxStreamDecodedBytes;
 		byte[] probe = new byte[ (int)Math.Min( this._length, 64 ) ];
 		int probeLen = ReadAtMost( stream, probe );
 		this.Format = DetectFormat( probe.AsSpan( 0, probeLen ) );
-		if( this.Format == ContainerFormat.Ole )
+		if( this.Format == ContainerFormat.Ole ) {
 			this.IndexOle( stream );
-		else if( this.Format == ContainerFormat.Modern )
+		} else if( this.Format == ContainerFormat.Modern ) {
 			this.IndexModernFromStream( stream );
+		}
 	}
 
 	/// <summary>Indexes a SolidWorks file's streams for lazy decompression, streaming large files from disk without copying them whole into RAM.</summary>
@@ -74,24 +103,43 @@ public sealed class SwStreamStore
 	/// <summary>Indexes the streams of a SolidWorks file already in memory.</summary>
 	public static SwStreamStore FromBytes( byte[] data ) => new( data );
 
+	internal static SwStreamStore FromBytes(
+		byte[] data,
+		long maxTotalDecodedBytes,
+		int maxStreamDecodedBytes = DefaultMaxStreamDecodedBytes )
+	{
+		return new( data, maxTotalDecodedBytes, maxStreamDecodedBytes );
+	}
+
 	/// <summary>Names of all indexed streams.</summary>
 	public IEnumerable<string> Names => this._sources.Keys;
 
 	/// <summary>Gets a stream's decompressed contents, caching the result on first read.</summary>
 	public byte[]? Get( string name )
 	{
-		if( this._decoded.TryGetValue( name, out byte[]? cached ) )
+		if( this._decoded.TryGetValue( name, out byte[]? cached ) ) {
 			return cached;
+		}
+		long remainingBudget = Math.Max( 0L, this._maxTotalDecodedBytes - this._decodedBytes );
+		long maxStreamBytes = Math.Min( this._maxStreamDecodedBytes, remainingBudget );
 		byte[]? result = null;
 		if( this._sources.TryGetValue( name, out List<StreamSource>? candidates ) ) {
 			// Modern SolidWorks files append updated copies later in the file, leaving stale/damaged
 			// copies earlier; scan newest-to-oldest so intact streams resolve first without errors.
 			for( int i = candidates.Count - 1; i >= 0; i-- ) {
 				try {
-					if( ( result = this.ReadSource( candidates[ i ] ) ) is not null )
+					if( ( result = this.ReadSource( candidates[ i ], maxStreamBytes ) ) is not null ) {
 						break;
+					}
 				} catch( Exception e ) when( e is InvalidDataException or ArgumentOutOfRangeException ) {
 				}
+			}
+		}
+		if( result is not null ) {
+			if( result.Length > remainingBudget ) {
+				result = null;
+			} else {
+				this._decodedBytes += result.Length;
 			}
 		}
 		this._decoded[ name ] = result;
@@ -104,18 +152,25 @@ public sealed class SwStreamStore
 	/// <summary>Identifies the container layout from the first bytes of a file.</summary>
 	public static ContainerFormat DetectFormat( ReadOnlySpan<byte> data )
 	{
-		if( data.Length >= 8 && data[ ..8 ].SequenceEqual( OleSignature ) )
+		if( data.Length >= 8 && data[ ..8 ].SequenceEqual( OleSignature ) ) {
 			return ContainerFormat.Ole;
+		}
 		// the first chunk marker sits within the first few dozen bytes (after the 8-byte file header)
-		if( data.Length >= 8 && data[ ..Math.Min( data.Length, 64 ) ].IndexOf( ChunkMarker ) >= 0 )
+		if( data.Length >= 8 && data[ ..Math.Min( data.Length, 64 ) ].IndexOf( ChunkMarker ) >= 0 ) {
 			return ContainerFormat.Modern;
+		}
 		return ContainerFormat.Unknown;
 	}
 
-	private byte[]? ReadSource( StreamSource src ) => src.Kind switch {
-		SourceKind.Modern => this.InflateChecked( src.Start, src.Length, src.UncompressedOrSize, src.Crc ),
-		SourceKind.OleRaw => this.ReadOleRaw( (uint)src.Start, src.UncompressedOrSize ),
-		SourceKind.OleZlb => this.ReadOleRaw( (uint)src.Start, src.UncompressedOrSize ) is { Length: > 24 } raw ? InflateZlb( raw ) : null,
+	private byte[]? ReadSource( StreamSource src, long maxOutputBytes ) => src.Kind switch {
+		SourceKind.Modern => this.InflateChecked( src.Start, src.Length, src.UncompressedOrSize, src.Crc, maxOutputBytes ),
+		SourceKind.OleRaw => src.UncompressedOrSize <= (ulong)maxOutputBytes
+			? this.ReadOleRaw( (uint)src.Start, src.UncompressedOrSize )
+			: null,
+		SourceKind.OleZlb => src.UncompressedOrSize <= (ulong)this._maxStreamDecodedBytes
+			&& this.ReadOleRaw( (uint)src.Start, src.UncompressedOrSize ) is { Length: > 24 } raw
+			? InflateZlb( raw, maxOutputBytes )
+			: null,
 		_ => null,
 	};
 
@@ -305,17 +360,21 @@ public sealed class SwStreamStore
 		return new string( chars );
 	}
 
-	private byte[]? InflateChecked( long start, int length, uint expectedSize, uint expectedCrc )
+	private byte[]? InflateChecked( long start, int length, uint expectedSize, uint expectedCrc, long maxOutputBytes )
 	{
-		if( expectedSize > 512 * 1024 * 1024 )
+		if( expectedSize > (ulong)maxOutputBytes ) {
 			return null;
-		if( expectedSize == 0 )
+		}
+		if( expectedSize == 0 ) {
 			return expectedCrc == 0 ? [] : null;
-		if( length <= 0 || start < 0 || start + length > this._length )
+		}
+		if( length <= 0 || length > this._maxStreamDecodedBytes || start < 0 || start + length > this._length ) {
 			return null;
+		}
 		// DEFLATE max theoretical expansion ratio is ~1032:1
-		if( expectedSize > 1024 * 1024 && (ulong)expectedSize > (ulong)length * 1032 + 1024 )
+		if( expectedSize > 1024 * 1024 && (ulong)expectedSize > (ulong)length * 1032 + 1024 ) {
 			return null;
+		}
 
 		byte[] sourceBuffer;
 		int sourceOffset;
@@ -522,19 +581,31 @@ public sealed class SwStreamStore
 		return this.ReadChainExactFromFile( start, size );
 	}
 
-	private const int MaxZlbOutputBytes = 128 * 1024 * 1024;
+	internal static int ComputeZlbInitialCapacity( uint hinted, int rawLength, long maxOutputBytes = DefaultMaxStreamDecodedBytes )
+	{
+		if( maxOutputBytes <= 0 ) {
+			return 0;
+		}
+		long boundedHintCap = Math.Min( maxOutputBytes, Math.Max( (long)rawLength * 4, 65536L ) );
+		if( hinted > 0 ) {
+			return (int)Math.Min( hinted, boundedHintCap );
+		}
+		return (int)Math.Min( maxOutputBytes, Math.Min( (long)rawLength * 2, 65536L ) );
+	}
 
-	private static byte[]? InflateZlb( byte[] raw )
+	private static byte[]? InflateZlb( byte[] raw, long maxOutputBytes )
 	{
 		// 24-byte header (uncompressed size at 16, compressed size at 20), then an RFC 1950 zlib stream
-		if( raw.Length < 26 )
+		if( raw.Length < 26 || maxOutputBytes < 0 ) {
 			return null;
+		}
 		byte cmf = raw[ 24 ];
 		byte flg = raw[ 25 ];
-		if( ( cmf & 0x0F ) != 8 || ( cmf >> 4 ) > 7 || ( ( ( cmf << 8 ) | flg ) % 31 ) != 0 )
+		if( ( cmf & 0x0F ) != 8 || ( cmf >> 4 ) > 7 || ( ( ( cmf << 8 ) | flg ) % 31 ) != 0 ) {
 			return null;
+		}
 		uint hinted = U32( raw, 16 );
-		int capacity = hinted is > 0 and <= 64 * 1024 * 1024 ? (int)hinted : Math.Min( raw.Length * 2, 64 * 1024 );
+		int capacity = ComputeZlbInitialCapacity( hinted, raw.Length, maxOutputBytes );
 		using MemoryStream input = new( raw, 24, raw.Length - 24, writable: false );
 		using ZLibStream inflater = new( input, CompressionMode.Decompress );
 		using MemoryStream output = new( capacity );
@@ -543,8 +614,9 @@ public sealed class SwStreamStore
 		int read;
 		while( ( read = inflater.Read( buffer, 0, buffer.Length ) ) > 0 ) {
 			total += read;
-			if( total > MaxZlbOutputBytes )
+			if( total > maxOutputBytes ) {
 				return null;
+			}
 			output.Write( buffer, 0, read );
 		}
 		return output.ToByteArrayZeroCopy();

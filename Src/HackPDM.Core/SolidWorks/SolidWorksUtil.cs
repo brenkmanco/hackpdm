@@ -71,6 +71,9 @@ public class SolidWorksUtil
 			s_docMgr = null;
 			s_isExplicit = false;
 			s_initializedSwApi = null;
+#if HAS_SWDOCMGR
+			SwDocMgr.ClearCachedApplication();
+#endif
 		}
 	}
 
@@ -79,9 +82,11 @@ public class SolidWorksUtil
 	{
 		if( OperatingSystem.IsWindows() && !string.IsNullOrEmpty( swApi ) ) {
 			SwDocMgr docMgr = new( swApi );
-			if( SwDocMgr.GetApplication() is not null ) {
+			if( docMgr.IsInitialized ) {
 				return docMgr;
 			}
+		} else {
+			SwDocMgr.ClearCachedApplication();
 		}
 		return new SwFileReader();
 	}

@@ -27,8 +27,11 @@ public static class CrossPlatformCredentialManager
 	private const string DisabledStoreWarning =
 		"OS credential store is disabled or unavailable. Credentials are kept in memory for this session only and will not persist after restart.";
 
+	private readonly record struct SessionEntry( StoredCredential Credential, long Generation );
+
 	private static readonly Lock s_sessionGate = new();
-	private static readonly Dictionary<string, StoredCredential> s_sessionStore = new( StringComparer.Ordinal );
+	private static readonly Dictionary<string, SessionEntry> s_sessionStore = new( StringComparer.Ordinal );
+	private static long s_generation;
 	private static ICredentialStore? s_platformStore = CreatePlatformStore();
 	private static bool s_platformStoreFailed;
 	private static string? s_platformFailureWarning;
@@ -113,17 +116,25 @@ public static class CrossPlatformCredentialManager
 		if( string.IsNullOrEmpty( target ) ) {
 			return null;
 		}
-		ICredentialStore? store = forceSessionOnly ? null : PlatformStore;
-		(string? UserName, string? Password)? fromSession = ReadSession( target );
-		if( fromSession is not null ) {
-			// held in memory while the keychain was unreachable: migrate it into the keychain once available
-			if( fromSession is { UserName: { } user, Password: { } password } && store is not null && store.Write( target, user, password ) ) {
-				RemoveSessionAndClearFailureIfEmpty( target );
+		ICredentialStore? store;
+		SessionEntry? fromSession = null;
+		lock( s_sessionGate ) {
+			store = forceSessionOnly ? null : s_platformStore;
+			if( s_sessionStore.TryGetValue( target, out SessionEntry entry ) ) {
+				fromSession = entry;
 			}
-			return fromSession;
 		}
 
-		return store?.Read( target ) is { } saved ? (saved.UserName, saved.Password) : null;
+		if( fromSession is { } sessionEntry ) {
+			StoredCredential cred = sessionEntry.Credential;
+			// held in memory while the keychain was unreachable: migrate it into the keychain once available
+			if( cred is { UserName: { } user, Password: { } password } && store is not null && store.Write( target, user, password ) ) {
+				TryRemoveMatchingSessionAndClearFailureIfEmpty( target, sessionEntry );
+			}
+			return ( cred.UserName, cred.Password );
+		}
+
+		return store?.Read( target ) is { } saved ? ( saved.UserName, saved.Password ) : null;
 	}
 
 	/// <summary>Saves a login under <paramref name="target"/> in the platform keychain, failing closed to the in-memory session store when unavailable.</summary>
@@ -145,9 +156,14 @@ public static class CrossPlatformCredentialManager
 		if( string.IsNullOrEmpty( target ) || username is null || password is null ) {
 			return;
 		}
-		ICredentialStore? store = forceSessionOnly ? null : PlatformStore;
+		ICredentialStore? store;
+		long writeStartGeneration;
+		lock( s_sessionGate ) {
+			store = forceSessionOnly ? null : s_platformStore;
+			writeStartGeneration = ++s_generation;
+		}
 		if( store is not null && store.Write( target, username, password ) ) {
-			RemoveSessionAndClearFailureIfEmpty( target );
+			RemoveSessionUpToGenerationAndClearFailureIfEmpty( target, writeStartGeneration );
 			return;
 		}
 		if( store is not null ) {
@@ -156,7 +172,7 @@ public static class CrossPlatformCredentialManager
 			lock( s_sessionGate ) {
 				s_platformStoreFailed = true;
 				s_platformFailureWarning = warning;
-				s_sessionStore[ target ] = new( username, password );
+				s_sessionStore[ target ] = new( new StoredCredential( username, password ), ++s_generation );
 			}
 			return;
 		}
@@ -165,14 +181,40 @@ public static class CrossPlatformCredentialManager
 
 	/// <summary>Forgets the login saved under <paramref name="target"/>, in the keychain and in the in-memory session store.</summary>
 	/// <param name="target">The credential name to delete.</param>
+	/// <returns>True when the credential was removed from the platform store (or no platform store is active); false when platform deletion failed.</returns>
 	/// <remarks>Deleting a login that isn't saved does nothing.</remarks>
-	public static void DeleteCredential( string target )
+	public static bool DeleteCredential( string target )
 	{
 		if( string.IsNullOrEmpty( target ) ) {
-			return;
+			return false;
 		}
-		PlatformStore?.Delete( target );
+		ICredentialStore? store;
+		bool hadSessionEntry;
+		lock( s_sessionGate ) {
+			store = s_platformStore;
+			hadSessionEntry = s_sessionStore.ContainsKey( target );
+		}
+
+		bool platformDeleted = store is null || store.Delete( target );
+		if( store is not null && !platformDeleted ) {
+			string warning = $"{store.Name} could not delete credential '{target}'. A previously saved credential may still remain in the OS keychain.";
+			HackLogger.Warn( "Credentials", warning );
+			lock( s_sessionGate ) {
+				bool removedSession = s_sessionStore.Remove( target );
+				bool wasSessionFallbackOnly = hadSessionEntry || removedSession;
+				if( !wasSessionFallbackOnly ) {
+					s_platformStoreFailed = true;
+					s_platformFailureWarning = warning;
+				} else if( s_sessionStore.Count == 0 ) {
+					s_platformStoreFailed = false;
+					s_platformFailureWarning = null;
+				}
+			}
+			return false;
+		}
+
 		RemoveSessionAndClearFailureIfEmpty( target );
+		return true;
 	}
 
 	// ---------------------------------------------------------------- in-memory session store
@@ -183,8 +225,8 @@ public static class CrossPlatformCredentialManager
 			return null;
 		}
 		lock( s_sessionGate ) {
-			return s_sessionStore.TryGetValue( target, out StoredCredential? entry )
-				? (entry.UserName, entry.Password)
+			return s_sessionStore.TryGetValue( target, out SessionEntry entry )
+				? ( entry.Credential.UserName, entry.Credential.Password )
 				: null;
 		}
 	}
@@ -195,7 +237,7 @@ public static class CrossPlatformCredentialManager
 			return;
 		}
 		lock( s_sessionGate ) {
-			s_sessionStore[ target ] = new( username, password );
+			s_sessionStore[ target ] = new( new StoredCredential( username, password ), ++s_generation );
 		}
 	}
 
@@ -205,6 +247,43 @@ public static class CrossPlatformCredentialManager
 			s_sessionStore.Clear();
 			s_platformStoreFailed = false;
 			s_platformFailureWarning = null;
+			s_generation++;
+		}
+	}
+
+	private static void TryRemoveMatchingSessionAndClearFailureIfEmpty( string target, SessionEntry expected )
+	{
+		if( string.IsNullOrEmpty( target ) ) {
+			return;
+		}
+		lock( s_sessionGate ) {
+			if( !s_sessionStore.TryGetValue( target, out SessionEntry current )
+				|| current.Generation != expected.Generation
+				|| current.Credential != expected.Credential ) {
+				return;
+			}
+			_ = s_sessionStore.Remove( target );
+			if( s_sessionStore.Count == 0 ) {
+				s_platformStoreFailed = false;
+				s_platformFailureWarning = null;
+			}
+		}
+	}
+
+	private static void RemoveSessionUpToGenerationAndClearFailureIfEmpty( string target, long maxGeneration )
+	{
+		if( string.IsNullOrEmpty( target ) ) {
+			return;
+		}
+		lock( s_sessionGate ) {
+			if( s_sessionStore.TryGetValue( target, out SessionEntry current ) && current.Generation > maxGeneration ) {
+				return;
+			}
+			_ = s_sessionStore.Remove( target );
+			if( s_sessionStore.Count == 0 ) {
+				s_platformStoreFailed = false;
+				s_platformFailureWarning = null;
+			}
 		}
 	}
 

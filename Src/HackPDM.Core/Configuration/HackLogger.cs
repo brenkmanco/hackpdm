@@ -70,6 +70,7 @@ public static class HackLogger
 {
 	public const long DefaultMaxFileBytes = 10L * 1024 * 1024;
 	public const int DefaultMaxRetainedFiles = 10;
+	public const int DefaultChannelCapacity = 8_192;
 	public const string LogLevelEnvVar = "HACKPDM_LOG_LEVEL";
 
 	private readonly record struct PendingLogEntry(
@@ -83,11 +84,19 @@ public static class HackLogger
 		TaskCompletionSource? FlushBarrier = null );
 
 	private const int MaxBatchLines = 64;
+	private const long DroppedNoticeIntervalMs = 1000;
 
-	private static readonly object Gate = new();
-	private static readonly Channel<PendingLogEntry> LogChannel = Channel.CreateUnbounded<PendingLogEntry>(
-		new UnboundedChannelOptions { SingleReader = true, SingleWriter = false, AllowSynchronousContinuations = false } );
+	private static readonly Lock s_gate = new();
+	private static readonly Channel<PendingLogEntry> LogChannel = Channel.CreateBounded<PendingLogEntry>(
+		new BoundedChannelOptions( DefaultChannelCapacity )
+		{
+			SingleReader = true,
+			SingleWriter = false,
+			AllowSynchronousContinuations = false,
+			FullMode = BoundedChannelFullMode.Wait,
+		} );
 	private static readonly Task WriterTask = StartWriterLoop();
+	private static TaskCompletionSource? s_testPauseTcs;
 	private static string? _logDirectoryOverride;
 	private static string? _cachedLogDir;
 	private static int _cachedDayKey;
@@ -97,11 +106,14 @@ public static class HackLogger
 	private static int _maxRetainedFiles = DefaultMaxRetainedFiles;
 	private static long _configEpoch;
 	private static int _recentErrorCount;
+	private static long _droppedEntryCount;
+	private static long _pendingDroppedCount;
 	private static bool _prunedOnStart;
 
 	public static HackLogLevel MinimumLevel { get; set; } = ResolveDefaultLevel();
 	public static string LogDirectory => _logDirectoryOverride ?? Path.Combine( AppDataPaths.Data, "logs" );
 	public static int RecentErrorCount => Volatile.Read( ref _recentErrorCount );
+	public static long DroppedEntryCount => Volatile.Read( ref _droppedEntryCount );
 
 	public static void Configure(
 		string? logDirectory = null,
@@ -109,16 +121,35 @@ public static class HackLogger
 		long maxFileBytes = DefaultMaxFileBytes,
 		int maxRetainedFiles = DefaultMaxRetainedFiles )
 	{
-		lock( Gate )
+		lock( s_gate ) {
 			ResetConfigLocked( logDirectory, Math.Max( 1024, maxFileBytes ), Math.Max( 1, maxRetainedFiles ), minimumLevel );
+		}
 	}
 
 	public static void ResetToDefaults()
 	{
-		lock( Gate )
-		{
+		lock( s_gate ) {
 			ResetConfigLocked( null, DefaultMaxFileBytes, DefaultMaxRetainedFiles, ResolveDefaultLevel() );
 			Volatile.Write( ref _recentErrorCount, 0 );
+			Interlocked.Exchange( ref _droppedEntryCount, 0 );
+			Interlocked.Exchange( ref _pendingDroppedCount, 0 );
+		}
+	}
+
+	internal static IDisposable PauseWriterForTests()
+	{
+		TaskCompletionSource tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		TaskCompletionSource? previous = Interlocked.Exchange( ref s_testPauseTcs, tcs );
+		previous?.TrySetResult();
+		return new WriterPauseScope( tcs );
+	}
+
+	private sealed class WriterPauseScope( TaskCompletionSource tcs ) : IDisposable
+	{
+		public void Dispose()
+		{
+			Interlocked.CompareExchange( ref s_testPauseTcs, null, tcs );
+			tcs.TrySetResult();
 		}
 	}
 
@@ -144,10 +175,23 @@ public static class HackLogger
 
 	public static Task FlushAsync( CancellationToken token = default )
 	{
+		long epoch = Volatile.Read( ref _configEpoch );
 		TaskCompletionSource barrier = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		if( !LogChannel.Writer.TryWrite( new PendingLogEntry( Volatile.Read( ref _configEpoch ), FlushBarrier: barrier ) ) )
-			return Task.CompletedTask;
-		return token.CanBeCanceled ? barrier.Task.WaitAsync( token ) : barrier.Task;
+		PendingLogEntry marker = new( epoch, FlushBarrier: barrier );
+		if( LogChannel.Writer.TryWrite( marker ) ) {
+			return token.CanBeCanceled ? barrier.Task.WaitAsync( token ) : barrier.Task;
+		}
+		return FlushSlowAsync( marker, barrier, token );
+	}
+
+	private static async Task FlushSlowAsync( PendingLogEntry marker, TaskCompletionSource barrier, CancellationToken token )
+	{
+		await LogChannel.Writer.WriteAsync( marker, token ).ConfigureAwait( false );
+		if( token.CanBeCanceled ) {
+			await barrier.Task.WaitAsync( token ).ConfigureAwait( false );
+		} else {
+			await barrier.Task.ConfigureAwait( false );
+		}
 	}
 
 	public static void Debug( string category, string message, Exception? ex = null, string? correlationId = null )
@@ -172,19 +216,25 @@ public static class HackLogger
 		Exception? ex = null,
 		string? correlationId = null )
 	{
-		if( level >= HackLogLevel.Error )
+		if( level >= HackLogLevel.Error ) {
 			Interlocked.Increment( ref _recentErrorCount );
-		if( level < MinimumLevel || MinimumLevel == HackLogLevel.None )
+		}
+		if( level < MinimumLevel || MinimumLevel == HackLogLevel.None ) {
 			return;
+		}
 
-		LogChannel.Writer.TryWrite( new PendingLogEntry(
+		PendingLogEntry entry = new(
 			Volatile.Read( ref _configEpoch ),
 			DateTimeOffset.UtcNow,
 			level,
 			category,
 			message,
 			ex,
-			correlationId ) );
+			correlationId );
+		if( !LogChannel.Writer.TryWrite( entry ) ) {
+			Interlocked.Increment( ref _droppedEntryCount );
+			Interlocked.Increment( ref _pendingDroppedCount );
+		}
 	}
 
 	public static string? WriteCrashDump( string source, Exception? exception, string? appVersion = null, string? context = null )
@@ -201,25 +251,56 @@ public static class HackLogger
 		sb.AppendLine( $"RecentErrorCount: {RecentErrorCount}" );
 		sb.AppendLine();
 		sb.AppendLine( "Exception:" );
-		sb.AppendLine( exception is null ? "(none)" : LogRedactor.Redact( exception.ToString() ) );
+		sb.AppendLine( FormatExceptionForCrashDump( exception ) );
 
-		Critical( source, $"Unhandled exception: {exception?.Message ?? "unknown"}", exception );
-		_ = FlushAsync();
-		lock( Gate )
-		{
-			try
-			{
+		Interlocked.Increment( ref _recentErrorCount );
+		string? criticalPayload = null;
+		long criticalPayloadBytes = 0;
+		if( HackLogLevel.Critical >= MinimumLevel && MinimumLevel != HackLogLevel.None ) {
+			string crashMessage = $"Unhandled exception: {exception?.Message ?? "unknown"}";
+			string line;
+			try {
+				line = FormatLine( now, HackLogLevel.Critical, source, crashMessage, exception, null );
+			} catch( Exception formatEx ) {
+				PendingLogEntry fallbackEntry = new(
+					Volatile.Read( ref _configEpoch ),
+					now,
+					HackLogLevel.Critical,
+					source,
+					crashMessage,
+					exception );
+				line = FormatFallbackLine( fallbackEntry, formatEx );
+			}
+			criticalPayload = line + Environment.NewLine;
+			criticalPayloadBytes = Encoding.UTF8.GetByteCount( criticalPayload );
+		}
+
+		lock( s_gate ) {
+			if( criticalPayload is not null ) {
+				AppendPayloadLocked( now, Volatile.Read( ref _configEpoch ), criticalPayload, criticalPayloadBytes );
+			}
+			try {
 				string dir = LogDirectory;
 				Directory.CreateDirectory( dir );
 				string path = Path.Combine( dir, $"crash-{now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid().ToString( "N" )[ ..8 ]}.log" );
 				File.WriteAllText( path, sb.ToString(), Encoding.UTF8 );
 				PruneCrashDumps( dir );
 				return path;
-			}
-			catch
-			{
+			} catch {
 				return null;
 			}
+		}
+	}
+
+	private static string FormatExceptionForCrashDump( Exception? exception )
+	{
+		if( exception is null ) {
+			return "(none)";
+		}
+		try {
+			return LogRedactor.Redact( exception.ToString() );
+		} catch( Exception formatEx ) {
+			return $"[Exception formatting failed: {formatEx.GetType().Name}]";
 		}
 	}
 
@@ -238,6 +319,10 @@ public static class HackLogger
 		sb.AppendLine( $"Log Level: {MinimumLevel}" );
 		sb.AppendLine( $"Logs Directory: {LogDirectory}" );
 		sb.AppendLine( $"Session Errors Logged: {RecentErrorCount}" );
+		long dropped = DroppedEntryCount;
+		if( dropped > 0 ) {
+			sb.AppendLine( $"Dropped Log Entries: {dropped}" );
+		}
 		AppendIf( sb, "Credential Store", credentialStore );
 		AppendIf( sb, "Odoo URL", odooUrl, redact: true );
 		AppendIf( sb, "Odoo DB", odooDb );
@@ -315,26 +400,64 @@ public static class HackLogger
 		long batchByteCount = 0;
 		DateTimeOffset batchTimestamp = default;
 		long batchEpoch = -1;
+		long lastDropNoticeTick = 0;
 
 		void FlushBatch()
 		{
-			if( batchLines == 0 )
+			if( batchLines == 0 ) {
 				return;
+			}
 			string payload = batch.ToString();
 			long payloadBytes = batchByteCount;
 			batch.Clear();
-			if( batch.Capacity > 64 * 1024 )
+			if( batch.Capacity > 64 * 1024 ) {
 				batch.Capacity = 4096;
+			}
 			batchLines = 0;
 			batchByteCount = 0;
 			AppendPayloadSafe( batchTimestamp, batchEpoch, payload, payloadBytes );
 		}
 
+		void MaybeAppendDroppedNotice( bool force )
+		{
+			if( Volatile.Read( ref _pendingDroppedCount ) <= 0 ) {
+				return;
+			}
+			long nowTick = Environment.TickCount64;
+			if( !force && nowTick - lastDropNoticeTick < DroppedNoticeIntervalMs ) {
+				return;
+			}
+			long dropped = Interlocked.Exchange( ref _pendingDroppedCount, 0 );
+			if( dropped <= 0 ) {
+				return;
+			}
+			lastDropNoticeTick = nowTick;
+			DateTimeOffset noticeTime = DateTimeOffset.UtcNow;
+			long totalDropped = Volatile.Read( ref _droppedEntryCount );
+			string noticeLine = FormatLine(
+				noticeTime,
+				HackLogLevel.Warning,
+				nameof( HackLogger ),
+				$"Log queue full (capacity {DefaultChannelCapacity}); dropped {dropped} log entries (total dropped: {totalDropped}).",
+				null,
+				null );
+			string noticePayload = noticeLine + Environment.NewLine;
+			AppendPayloadSafe(
+				noticeTime,
+				Volatile.Read( ref _configEpoch ),
+				noticePayload,
+				Encoding.UTF8.GetByteCount( noticePayload ) );
+		}
+
 		while( await reader.WaitToReadAsync().ConfigureAwait( false ) ) {
+			if( Volatile.Read( ref s_testPauseTcs ) is { } pause ) {
+				await pause.Task.ConfigureAwait( false );
+			}
 			while( reader.TryRead( out PendingLogEntry entry ) ) {
 				if( entry.FlushBarrier is { } barrier ) {
 					try {
 						FlushBatch();
+						MaybeAppendDroppedNotice( force: true );
 					} finally {
 						barrier.TrySetResult();
 					}
@@ -359,6 +482,7 @@ public static class HackLogger
 							|| batchLines >= MaxBatchLines
 							|| ( _cachedFileBytes + batchByteCount + lineBytes > Volatile.Read( ref _maxFileBytes ) && batchByteCount > 0 ) ) ) {
 						FlushBatch();
+						MaybeAppendDroppedNotice( force: false );
 					}
 
 					if( batchLines == 0 ) {
@@ -373,61 +497,66 @@ public static class HackLogger
 					batchLines = 0;
 					batchByteCount = 0;
 				}
+
+				if( Volatile.Read( ref s_testPauseTcs ) is { } midPause ) {
+					await midPause.Task.ConfigureAwait( false );
+				}
 			}
 			FlushBatch();
+			MaybeAppendDroppedNotice( force: true );
 		}
 	}
 
 	private static void AppendPayloadSafe( DateTimeOffset nowUtc, long epoch, string payload, long payloadBytes )
 	{
-		lock( Gate )
-		{
-			if( epoch != Volatile.Read( ref _configEpoch ) )
-				return;
-			try
-			{
-				string dir = LogDirectory;
-				bool dirChanged = !string.Equals( _cachedLogDir, dir, StringComparison.Ordinal );
-				if( dirChanged )
-				{
-					Directory.CreateDirectory( dir );
-					InvalidateFileCache();
-					_cachedLogDir = dir;
-				}
-				bool needsPrune = false;
-				if( !_prunedOnStart )
-				{
-					_prunedOnStart = true;
-					needsPrune = true;
-				}
+		lock( s_gate ) {
+			AppendPayloadLocked( nowUtc, epoch, payload, payloadBytes );
+		}
+	}
 
-				int dayKey = DayKey( nowUtc );
-				if( _cachedDayKey != dayKey || _cachedBasePath is null )
-				{
-					_cachedDayKey = dayKey;
-					_cachedBasePath = Path.Combine( dir, $"hackpdm-{nowUtc:yyyyMMdd}.log" );
-					FileInfo info = new( _cachedBasePath );
-					_cachedFileBytes = info.Exists ? info.Length : 0;
-					if( !info.Exists )
-						needsPrune = true;
-				}
-
-				if( _cachedFileBytes >= _maxFileBytes && TryRotateLogFile( dir, _cachedBasePath ) )
-				{
-					_cachedFileBytes = 0;
-					needsPrune = true;
-				}
-
-				File.AppendAllText( _cachedBasePath, payload, Encoding.UTF8 );
-				_cachedFileBytes += payloadBytes;
-
-				if( needsPrune )
-					PruneOldLogs( dir );
-			}
-			catch
-			{
+	private static void AppendPayloadLocked( DateTimeOffset nowUtc, long epoch, string payload, long payloadBytes )
+	{
+		if( epoch != Volatile.Read( ref _configEpoch ) ) {
+			return;
+		}
+		try {
+			string dir = LogDirectory;
+			bool dirChanged = !string.Equals( _cachedLogDir, dir, StringComparison.Ordinal );
+			if( dirChanged ) {
+				Directory.CreateDirectory( dir );
 				InvalidateFileCache();
+				_cachedLogDir = dir;
 			}
+			bool needsPrune = false;
+			if( !_prunedOnStart ) {
+				_prunedOnStart = true;
+				needsPrune = true;
+			}
+
+			int dayKey = DayKey( nowUtc );
+			if( _cachedDayKey != dayKey || _cachedBasePath is null ) {
+				_cachedDayKey = dayKey;
+				_cachedBasePath = Path.Combine( dir, $"hackpdm-{nowUtc:yyyyMMdd}.log" );
+				FileInfo info = new( _cachedBasePath );
+				_cachedFileBytes = info.Exists ? info.Length : 0;
+				if( !info.Exists ) {
+					needsPrune = true;
+				}
+			}
+
+			if( _cachedFileBytes >= _maxFileBytes && TryRotateLogFile( dir, _cachedBasePath ) ) {
+				_cachedFileBytes = 0;
+				needsPrune = true;
+			}
+
+			File.AppendAllText( _cachedBasePath, payload, Encoding.UTF8 );
+			_cachedFileBytes += payloadBytes;
+
+			if( needsPrune ) {
+				PruneOldLogs( dir );
+			}
+		} catch {
+			InvalidateFileCache();
 		}
 	}
 

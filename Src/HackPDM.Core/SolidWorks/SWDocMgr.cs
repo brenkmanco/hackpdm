@@ -17,28 +17,87 @@ public class SwDocMgr
 #endif
 {
 #if HAS_SWDOCMGR
+	private static readonly Lock s_appGate = new();
 	private static SwDMApplication? s_swDocMgr;
+	private static Func<string, SwDMApplication?> s_applicationFactory = CreateComApplication;
 	private static readonly SwFileReader s_previewReader = new();
+	private readonly SwDMApplication? _swDocMgr;
 
-	/// <summary>Starts the SolidWorks Document Manager with a licence key and stores it for every instance.</summary>
+	/// <summary>Starts the SolidWorks Document Manager with a licence key and stores it for this instance and <see cref="GetApplication"/>.</summary>
 	public SwDocMgr( string strLicenseKey )
 	{
-		try {
-			if( !OperatingSystem.IsWindows() || string.IsNullOrEmpty( strLicenseKey ) ) {
-				return;
+		lock( s_appGate ) {
+			s_swDocMgr = null;
+			try {
+				if( !OperatingSystem.IsWindows() || string.IsNullOrEmpty( strLicenseKey ) ) {
+					return;
+				}
+				SwDMApplication? app = s_applicationFactory( strLicenseKey );
+				this._swDocMgr = app;
+				s_swDocMgr = app;
+			} catch( Exception ex ) {
+				s_swDocMgr = null;
+				HackLogger.Debug( nameof( SwDocMgr ), $"Could not initialize SolidWorks Document Manager: {ex.Message}", ex );
 			}
-			SwDMClassFactory swClassFact = new();
-			s_swDocMgr = swClassFact.GetApplication( strLicenseKey );
-		} catch( Exception ex ) {
-			HackLogger.Debug( nameof( SwDocMgr ), $"Could not initialize SolidWorks Document Manager: {ex.Message}", ex );
 		}
 	}
 
-	/// <summary>Returns the Document Manager application created by the last successful <see cref="SwDocMgr(string)"/> call.</summary>
+	internal bool IsInitialized => this._swDocMgr is not null;
+
+	/// <summary>Returns the Document Manager application created by the last <see cref="SwDocMgr(string)"/> call.</summary>
 	/// <returns>The shared application, or null when none could be created (wrong licence key, Document Manager not installed, not Windows).</returns>
 	public static SwDMApplication? GetApplication()
 	{
-		return s_swDocMgr;
+		lock( s_appGate ) {
+			return s_swDocMgr;
+		}
+	}
+
+	internal static void ClearCachedApplication()
+	{
+		lock( s_appGate ) {
+			s_swDocMgr = null;
+		}
+	}
+
+	private static SwDMApplication? CreateComApplication( string strLicenseKey )
+	{
+		SwDMClassFactory swClassFact = new();
+		return swClassFact.GetApplication( strLicenseKey );
+	}
+
+	internal static IDisposable? TryUseTestApplicationFactory( Func<string, bool> shouldSucceed )
+	{
+		ArgumentNullException.ThrowIfNull( shouldSucceed );
+		lock( s_appGate ) {
+			Func<string, SwDMApplication?> previousFactory = s_applicationFactory;
+			SwDMApplication? previousApp = s_swDocMgr;
+			s_applicationFactory = key => shouldSucceed( key )
+				? System.Reflection.DispatchProxy.Create<SwDMApplication, TestSwDmAppProxy>()
+				: throw new COMException( "Invalid SolidWorks Document Manager license key." );
+			return new TestFactoryScope( previousFactory, previousApp );
+		}
+	}
+
+	internal static bool HasCachedApplication => GetApplication() is not null;
+
+	private sealed class TestFactoryScope( Func<string, SwDMApplication?> previousFactory, SwDMApplication? previousApp ) : IDisposable
+	{
+		public void Dispose()
+		{
+			lock( s_appGate ) {
+				s_applicationFactory = previousFactory;
+				s_swDocMgr = previousApp;
+			}
+		}
+	}
+
+	public class TestSwDmAppProxy : System.Reflection.DispatchProxy
+	{
+		protected override object? Invoke( System.Reflection.MethodInfo? targetMethod, object?[]? args )
+		{
+			return null;
+		}
 	}
 
 	/// <summary>Lists the non-virtual external references of a document through the Document Manager (<c>GetAllExternalReferences4</c>).</summary>
@@ -46,14 +105,14 @@ public class SwDocMgr
 	{
 		SwDMDocument? rawDoc = null;
 		try {
-			if( !TryOpenDocument( fileName, noInterrupt, out _, out rawDoc ) ) {
+			if( !this.TryOpenDocument( fileName, noInterrupt, out _, out rawDoc ) ) {
 				return null;
 			}
 			if( rawDoc is not SwDMDocument19 swDoc ) {
 				return !noInterrupt ? throw new Exception( "Failed to open solidworks file: " + fileName ) : null;
 			}
 
-			SwDMSearchOption swSearchOpt = Started.GetSearchOptionObject();
+			SwDMSearchOption swSearchOpt = this.Started.GetSearchOptionObject();
 			object? rawDepends = swDoc.GetAllExternalReferences4( swSearchOpt, out _, out object? oIsVirtual, out _ );
 			return ExtractDependencies( rawDepends, oIsVirtual );
 		} catch( Exception ex ) when( noInterrupt && ex is COMException or InvalidCastException ) {
@@ -67,7 +126,7 @@ public class SwDocMgr
 	/// <summary>Reads file-level and per-configuration custom properties through the Document Manager.</summary>
 	public List<Tuple<string, string, string, object>>? GetProperties( string fileName )
 	{
-		if( !TryOpenDocument( fileName, noInterrupt: false, out SwDmDocumentType swDocType, out SwDMDocument? swDoc ) ) {
+		if( !this.TryOpenDocument( fileName, noInterrupt: false, out SwDmDocumentType swDocType, out SwDMDocument? swDoc ) ) {
 			return null;
 		}
 
@@ -101,10 +160,10 @@ public class SwDocMgr
 
 	// Open helper
 
-	private static SwDMApplication Started
-		=> s_swDocMgr ?? throw new InvalidOperationException( "The SolidWorks Document Manager was not started." );
+	private SwDMApplication Started
+		=> this._swDocMgr ?? throw new InvalidOperationException( "The SolidWorks Document Manager was not started." );
 
-	private static bool TryOpenDocument( string fileName, bool noInterrupt, out SwDmDocumentType docType, out SwDMDocument? doc )
+	private bool TryOpenDocument( string fileName, bool noInterrupt, out SwDmDocumentType docType, out SwDMDocument? doc )
 	{
 		doc = null;
 		docType = SwDocumentTypes.Of( fileName );
@@ -112,7 +171,7 @@ public class SwDocMgr
 			return false;
 		}
 
-		SwDMDocument? rawDoc = Started.GetDocument( fileName, docType, true, out SwDmDocumentOpenError nRetVal );
+		SwDMDocument? rawDoc = this.Started.GetDocument( fileName, docType, true, out SwDmDocumentOpenError nRetVal );
 		if( SwDmDocumentOpenError.swDmDocumentOpenErrorNone != nRetVal || rawDoc is null ) {
 			rawDoc?.CloseDoc();
 			if( !noInterrupt ) {
@@ -162,6 +221,14 @@ public class SwDocMgr
 				value is bool b ? b : string.Equals( text, "Yes", StringComparison.OrdinalIgnoreCase ) ),
 			_ => ( "", value ),
 		};
+	}
+#else
+	internal static bool HasCachedApplication => false;
+
+	internal static IDisposable? TryUseTestApplicationFactory( Func<string, bool> shouldSucceed )
+	{
+		ArgumentNullException.ThrowIfNull( shouldSucceed );
+		return null;
 	}
 #endif
 

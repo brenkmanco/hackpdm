@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Xml.Linq;
 
 using HackPDM.Core.Pdm;
@@ -197,16 +198,26 @@ public sealed partial class SwFileReader : ISwDocumentReader
 			.Select( static e => e.Attribute( "swPath" )?.Value )
 			.Where( static path => !string.IsNullOrEmpty( path ) )!;
 
-	private static XDocument? ParseXml( string? xml )
+	internal const long MaxXmlCharacters = 16L * 1024 * 1024;
+
+	internal static XDocument? ParseXml( string? xml, long maxCharacters = MaxXmlCharacters )
 	{
-		if( xml is null )
+		if( xml is null || xml.Length > maxCharacters ) {
 			return null;
-		try
-		{
-			return XDocument.Parse( xml );
 		}
-		catch( System.Xml.XmlException )
-		{
+		try {
+			XmlReaderSettings settings = new()
+			{
+				DtdProcessing = DtdProcessing.Prohibit,
+				XmlResolver = null,
+				MaxCharactersInDocument = maxCharacters,
+				MaxCharactersFromEntities = 1024,
+				IgnoreWhitespace = true,
+			};
+			using StringReader stringReader = new( xml );
+			using XmlReader xmlReader = XmlReader.Create( stringReader, settings );
+			return XDocument.Load( xmlReader );
+		} catch( XmlException ) {
 			return null;
 		}
 	}
