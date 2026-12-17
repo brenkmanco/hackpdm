@@ -311,7 +311,7 @@ public sealed class DiagnosticsBundleExporterTests : IDisposable
 		Assert.Contains( "[REDACTED]", text );
 	}
 
-	[Fact]
+	[SymlinkFact]
 	public async Task ExportAsync_SkipsSymlinksWhenSupportedByPlatform()
 	{
 		string logDir = this._tempDir.SubDir( "symlink-logs" );
@@ -319,9 +319,7 @@ public sealed class DiagnosticsBundleExporterTests : IDisposable
 		string outsideFile = this._tempDir.WriteText( "outside-secret.log", "outside-secret-payload" );
 		string linkPath = Path.Combine( logDir, "linked.log" );
 
-		if( !SymlinkVaultScope.TryLinkFile( linkPath, outsideFile ) ) {
-			return;
-		}
+		SymlinkVaultScope.RequireFileLink( linkPath, outsideFile );
 
 		File.WriteAllText( Path.Combine( logDir, "real.log" ), "real-log-line" );
 		string zipPath = this._tempDir.Combine( "symlink-bundle.zip" );

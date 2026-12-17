@@ -38,25 +38,26 @@ public sealed class OdooTransportAndRpcHardeningTests
 		using TcpListener redirectListener = new( IPAddress.Loopback, 0 );
 		redirectListener.Start();
 		int redirectPort = ( (IPEndPoint)redirectListener.LocalEndpoint ).Port;
+		int redirectHits = 0;
 		Task serveRedirect = Task.Run( async () =>
 		{
-			try
-			{
-				using TcpClient client = await redirectListener.AcceptTcpClientAsync( stop.Token );
-				NetworkStream stream = client.GetStream();
-				byte[] buf = new byte[ 4096 ];
-				_ = await stream.ReadAsync( buf, stop.Token );
-				string responseText =
-					$"HTTP/1.1 {redirectStatus} Redirect\r\n" +
-					$"Location: http://127.0.0.1:{targetPort}/jsonrpc\r\n" +
-					"Content-Length: 0\r\n" +
-					"Connection: close\r\n\r\n";
-				byte[] respBytes = Encoding.ASCII.GetBytes( responseText );
-				await stream.WriteAsync( respBytes, stop.Token );
-				await stream.FlushAsync( stop.Token );
-			}
-			catch( Exception ex ) when( ex is OperationCanceledException or SocketException )
-			{
+			try {
+				while( !stop.IsCancellationRequested ) {
+					using TcpClient client = await redirectListener.AcceptTcpClientAsync( stop.Token );
+					Interlocked.Increment( ref redirectHits );
+					NetworkStream stream = client.GetStream();
+					byte[] buf = new byte[ 4096 ];
+					_ = await stream.ReadAsync( buf, stop.Token );
+					string responseText =
+						$"HTTP/1.1 {redirectStatus} Redirect\r\n" +
+						$"Location: http://127.0.0.1:{targetPort}/jsonrpc\r\n" +
+						"Content-Length: 0\r\n" +
+						"Connection: close\r\n\r\n";
+					byte[] respBytes = Encoding.ASCII.GetBytes( responseText );
+					await stream.WriteAsync( respBytes, stop.Token );
+					await stream.FlushAsync( stop.Token );
+				}
+			} catch( Exception ex ) when( ex is OperationCanceledException or SocketException ) {
 			}
 		} );
 
@@ -75,7 +76,9 @@ public sealed class OdooTransportAndRpcHardeningTests
 			OdooDefaults.Instance.OdooId = 44;
 			Result<int> loginRes = await OdooRpc.LoginAsync( timeoutMs: 5000 );
 			Assert.False( loginRes.Ok );
+			Assert.Contains( redirectStatus.ToString(), loginRes.Error, StringComparison.Ordinal );
 			Assert.Equal( 0, OdooDefaults.Instance.OdooId );
+			Assert.Equal( 2, Volatile.Read( ref redirectHits ) );
 			Assert.Equal( 0, Volatile.Read( ref targetConnections ) );
 		}
 		finally

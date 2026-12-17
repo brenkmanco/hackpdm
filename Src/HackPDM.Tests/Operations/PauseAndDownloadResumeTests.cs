@@ -125,10 +125,12 @@ public sealed class PauseAndDownloadResumeTests
 			} )
 			.On( HpVersion.ModelName, "read_contents", call =>
 			{
-				if( Interlocked.Increment( ref chunkCallCount ) == 1 )
+				if( Interlocked.Increment( ref chunkCallCount ) == 1 ) {
 					chunkPause.RequestPause();
-				long offset = call.Args[ 5 ][ 1 ].GetInt64();
-				int take = (int)Math.Min( call.Args[ 5 ][ 2 ].GetInt32(), Math.Max( 0, largeBytes.Length - offset ) );
+				}
+				long offset = call.Args[ 6 ].GetInt64();
+				int wanted = call.Args[ 7 ].GetInt32();
+				int take = (int)Math.Min( wanted, Math.Max( 0, largeBytes.Length - offset ) );
 				return new { data = Convert.ToBase64String( largeBytes, (int)offset, take ) };
 			} )
 			.Host();
@@ -154,18 +156,26 @@ public sealed class PauseAndDownloadResumeTests
 		using IDisposable _ = TestKit.TransferLimits( chunkBytes: 1024 );
 
 		HpVersion largeVersion = TestKit.HpVer( 555, "large.bin", largeBytes );
+		long streamedBytes = 0;
 		using CancellationTokenSource chunkCts = new();
 		Task<Result<string>> largeTask = ContentTransfer.DownloadToTempFileAsync(
-			largeVersion, chunkCts.Token, pause: chunkPause );
+			largeVersion,
+			chunkCts.Token,
+			onBytes: b => Interlocked.Add( ref streamedBytes, b ),
+			pause: chunkPause );
 
 		await TestKit.WaitUntilAsync( () => chunkPause.State == OperationPauseState.Paused );
 		Assert.Equal( 1, Volatile.Read( ref chunkCallCount ) );
+		Assert.Equal( 1024, Volatile.Read( ref streamedBytes ) );
+		Assert.NotEmpty( Directory.GetFiles( Path.GetTempPath(), "hackpdm-*.part" )
+			.Except( existingParts, StringComparer.OrdinalIgnoreCase ) );
 
 		chunkCts.Cancel();
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () => largeTask.Wait5s() );
 		string[] newParts = [ .. Directory.GetFiles( Path.GetTempPath(), "hackpdm-*.part" )
 			.Except( existingParts, StringComparer.OrdinalIgnoreCase ) ];
 		Assert.Empty( newParts );
+		Assert.Empty( host.Server.HandlerExceptions );
 	}
 
 	[Fact]

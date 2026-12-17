@@ -31,7 +31,9 @@ internal sealed class MockOdooServer : IAsyncDisposable
 	private int _connections;
 
 	public ConcurrentQueue<RpcCall> Calls { get; } = new();
-	public int Connections => Volatile.Read( ref _connections );
+	public ConcurrentQueue<Exception> HandlerExceptions { get; } = new();
+	public bool ThrowOnHandlerExceptions { get; set; } = true;
+	public int Connections => Volatile.Read( ref this._connections );
 	public string BaseUrl => $"http://127.0.0.1:{( (IPEndPoint)_listener.LocalEndpoint ).Port}";
 	public string JsonRpcUrl => $"{BaseUrl}/jsonrpc";
 
@@ -145,6 +147,7 @@ internal sealed class MockOdooServer : IAsyncDisposable
 		}
 		catch( Exception ex )
 		{
+			this.HandlerExceptions.Enqueue( ex );
 			return JsonRpc.Error( "ServerError", ex.Message );
 		}
 	}
@@ -160,14 +163,16 @@ internal sealed class MockOdooServer : IAsyncDisposable
 
 	public async ValueTask DisposeAsync()
 	{
-		_stop.Cancel();
-		_listener.Stop();
-		try
-		{
-			await _acceptLoop;
+		this._stop.Cancel();
+		this._listener.Stop();
+		try {
+			await this._acceptLoop;
+		} catch {
 		}
-		catch { }
-		_stop.Dispose();
+		this._stop.Dispose();
+		if( this.ThrowOnHandlerExceptions && !this.HandlerExceptions.IsEmpty ) {
+			throw new AggregateException( "MockOdooServer handler threw unexpected exception(s).", this.HandlerExceptions );
+		}
 	}
 }
 
@@ -259,7 +264,12 @@ internal sealed class OdooMock
 			OdooRows.Version( versionId, fileName, payload, entryId: entryId,
 				checkoutUser: false, createUid: OdooRows.M2O( 7, "tester" ) ) );
 		object[] readRow = [ OdooRows.Version( versionId, fileName, payload, includeContents: true ) ];
-		_ = gate is not null ? OnGated( HpVersion.ModelName, "read", gate, readRow ) : On( HpVersion.ModelName, "read", readRow );
+		_ = gate is not null
+			? this.On( HpVersion.ModelName, "read", call =>
+				call.FieldsJson.Contains( nameof( HpVersion.file_contents ), StringComparison.Ordinal )
+					? gate.Enter( readRow )
+					: readRow )
+			: this.On( HpVersion.ModelName, "read", readRow );
 		if( withRootDir )
 			On( HpDirectory.ModelName, "get_children_directories_by_id",
 				new { id = 1, name = "root", child_directories = Array.Empty<object>() } );

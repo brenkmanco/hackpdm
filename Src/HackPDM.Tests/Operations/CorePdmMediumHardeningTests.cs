@@ -57,6 +57,7 @@ public sealed class CorePdmMediumHardeningTests
 		byte[] expectedBytes = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"u8.ToArray();
 		byte[] tamperedBytes = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"u8.ToArray();
 		List<string> readFieldLists = [];
+		int readContentsCalls = 0;
 
 		using IDisposable limits = TestKit.TransferLimits( inlineBytes: 32, chunkBytes: 32 );
 		await using OdooTestHost host = OdooMock.Create()
@@ -70,8 +71,10 @@ public sealed class CorePdmMediumHardeningTests
 			} )
 			.On( HpVersion.ModelName, "read_contents", call =>
 			{
-				long offset = call.Args[ 5 ][ 1 ].GetInt64();
-				int take = (int)Math.Min( call.Args[ 5 ][ 2 ].GetInt32(), Math.Max( 0, tamperedBytes.Length - offset ) );
+				Interlocked.Increment( ref readContentsCalls );
+				long offset = call.Args[ 6 ].GetInt64();
+				int wanted = call.Args[ 7 ].GetInt32();
+				int take = (int)Math.Min( wanted, Math.Max( 0, tamperedBytes.Length - offset ) );
 				return new { data = Convert.ToBase64String( tamperedBytes, (int)offset, take ) };
 			} )
 			.Host();
@@ -87,12 +90,19 @@ public sealed class CorePdmMediumHardeningTests
 			checksum = null,
 		};
 
-		List<HpVersion> failed = await VersionFileService.DownloadAllAsync( [ largeMissingChecksum ] );
+		RecordingReporter reporter = new();
+		List<HpVersion> failed = await VersionFileService.DownloadAllAsync( [ largeMissingChecksum ], log: reporter.Log );
 
 		Assert.Single( failed );
 		Assert.Equal( 703, failed[ 0 ].id );
+		Assert.True( Volatile.Read( ref readContentsCalls ) >= 2 );
 		Assert.False( File.Exists( Path.Combine( host.Vault, "large.bin" ) ) );
 		Assert.Contains( readFieldLists, f => f.Contains( nameof( HpVersion.checksum ), StringComparison.Ordinal ) );
+		Assert.Contains(
+			reporter.Logs,
+			static l => l.Status == StatusMessage.ERROR
+				&& l.Message.Contains( "does not match the vault's checksum", StringComparison.OrdinalIgnoreCase ) );
+		Assert.Empty( host.Server.HandlerExceptions );
 	}
 
 	[Fact]
@@ -228,7 +238,7 @@ public sealed class CorePdmMediumHardeningTests
 	}
 
 	[Fact]
-	public void EntryFileService_FindLocalFiles_AndDeleteFiles_RejectTraversalAndSymlinks()
+	public void EntryFileService_FindLocalFiles_AndDeleteFiles_RejectTraversal()
 	{
 		using SymlinkVaultScope scope = new( "entry-files-m19" );
 		string subDir = Directory.CreateDirectory( Path.Combine( scope.Vault, "Sub" ) ).FullName;
@@ -264,36 +274,51 @@ public sealed class CorePdmMediumHardeningTests
 		// Normal file deletion works.
 		service.DeleteFiles( [ new FileInfo( deletableVaultFile ) ] );
 		Assert.False( File.Exists( deletableVaultFile ) );
+	}
 
-		// Symlink checks (requires OS symlink privilege; skip symlink-specific assertions if OS denies creation).
-		if( scope.LinkFile( "Sub/link-secret.txt", outsideSecret )
-			&& scope.LinkDir( "EscapeDir", scope.Outside ) ) {
-			List<FileInfo> withSymlinks = service.FindLocalFiles(
-				subDir,
-				[
-					new EntryRow { Name = "safe.txt" },
-					new EntryRow { Name = "link-secret.txt" },
-				] );
-			Assert.Single( withSymlinks );
-			Assert.Empty( service.FindLocalFiles(
-				Path.Combine( scope.Vault, "EscapeDir" ),
-				[ new EntryRow { Name = "secret.txt" } ] ) );
-			Assert.Empty( service.FindLocalFiles(
-				Path.Combine( scope.Vault, "EscapeDir", "Nested" ),
-				[ new EntryRow { Name = "nested-secret.txt" } ] ) );
+	[SymlinkFact]
+	public void EntryFileService_FindLocalFiles_AndDeleteFiles_RejectSymlinks()
+	{
+		using SymlinkVaultScope scope = new( "entry-files-m19-sym" );
+		string subDir = Directory.CreateDirectory( Path.Combine( scope.Vault, "Sub" ) ).FullName;
+		_ = scope.WriteVault( "Sub/safe.txt", "safe" );
+		string outsideSecret = scope.WriteOutside( "secret.txt", "TOP_SECRET" );
+		string outsideNestedDir = Directory.CreateDirectory( Path.Combine( scope.Outside, "Nested" ) ).FullName;
+		string outsideNested = Path.Combine( outsideNestedDir, "nested-secret.txt" );
+		File.WriteAllText( outsideNested, "NESTED_SECRET" );
 
-			service.DeleteFiles(
+		FileOps.SetReadOnly( outsideSecret, true );
+		FileOps.SetReadOnly( outsideNested, true );
+
+		scope.RequireLinkFile( "Sub/link-secret.txt", outsideSecret );
+		scope.RequireLinkDir( "EscapeDir", scope.Outside );
+
+		EntryFileService service = new();
+		List<FileInfo> withSymlinks = service.FindLocalFiles(
+			subDir,
 			[
-				new FileInfo( Path.Combine( scope.Vault, "Sub", "link-secret.txt" ) ),
-				new FileInfo( Path.Combine( scope.Vault, "EscapeDir", "secret.txt" ) ),
-				new FileInfo( Path.Combine( scope.Vault, "EscapeDir", "Nested", "nested-secret.txt" ) ),
+				new EntryRow { Name = "safe.txt" },
+				new EntryRow { Name = "link-secret.txt" },
 			] );
+		Assert.Single( withSymlinks );
+		Assert.Empty( service.FindLocalFiles(
+			Path.Combine( scope.Vault, "EscapeDir" ),
+			[ new EntryRow { Name = "secret.txt" } ] ) );
+		Assert.Empty( service.FindLocalFiles(
+			Path.Combine( scope.Vault, "EscapeDir", "Nested" ),
+			[ new EntryRow { Name = "nested-secret.txt" } ] ) );
 
-			Assert.True( File.Exists( outsideSecret ) );
-			Assert.True( new FileInfo( outsideSecret ).IsReadOnly );
-			Assert.True( File.Exists( outsideNested ) );
-			Assert.True( new FileInfo( outsideNested ).IsReadOnly );
-		}
+		service.DeleteFiles(
+		[
+			new FileInfo( Path.Combine( scope.Vault, "Sub", "link-secret.txt" ) ),
+			new FileInfo( Path.Combine( scope.Vault, "EscapeDir", "secret.txt" ) ),
+			new FileInfo( Path.Combine( scope.Vault, "EscapeDir", "Nested", "nested-secret.txt" ) ),
+		] );
+
+		Assert.True( File.Exists( outsideSecret ) );
+		Assert.True( new FileInfo( outsideSecret ).IsReadOnly );
+		Assert.True( File.Exists( outsideNested ) );
+		Assert.True( new FileInfo( outsideNested ).IsReadOnly );
 	}
 
 	[Fact]

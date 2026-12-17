@@ -25,6 +25,9 @@ concurrency:
   group: odoo-integration-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   odoo-integration:
     runs-on: ubuntu-latest
@@ -56,10 +59,10 @@ jobs:
       DOTNET_NOLOGO: "1"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Checkout wyrmpdm-odoo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: moonxbears/wyrmpdm-odoo
           ref: 6af970946ac1d92ed312c64e447762b0638c33c2 # moonxbears/wyrmpdm-odoo main as of 2026-12-15
@@ -100,7 +103,7 @@ jobs:
           docker run --rm --network host "$ODOO_IMAGE"
           python3 /opt/hackpdm/seed_smoke_data.py "$ODOO_URL" "$ODOO_DB" "$ODOO_USER" "$ODOO_PASSWORD"
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: global.json
 
@@ -126,7 +129,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-results
           path: TestResults

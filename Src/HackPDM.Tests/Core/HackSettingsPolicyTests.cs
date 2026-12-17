@@ -51,15 +51,13 @@ public sealed class HackSettingsPolicyTests
 		Assert.Equal( expected, HackSettingsPolicy.NormalizeDirectoryPath( unnormalized ) );
 	}
 
-	[Fact]
+	[SymlinkFact]
 	public void NormalizeDirectoryPath_ResolvesExistingSymlinkPrefixWhenSupported()
 	{
 		using TempDir root = new( "hacksettings-symlink" );
 		string realTarget = root.SubDir( "real-vault" );
 		string linkPath = root.Combine( "linked-vault" );
-		if( !SymlinkVaultScope.TryLinkDirectory( linkPath, realTarget ) ) {
-			return;
-		}
+		SymlinkVaultScope.RequireDirectoryLink( linkPath, realTarget );
 
 		string candidate = Path.Combine( linkPath, "nested", "folder" );
 		string expected = Path.Combine( Path.TrimEndingDirectorySeparator( Path.GetFullPath( realTarget ) ), "nested", "folder" );
@@ -67,7 +65,7 @@ public sealed class HackSettingsPolicyTests
 	}
 
 	[Fact]
-	public void ArePathsOverlapping_DetectsSameChildParentAndSymlinkOverlapButNotSiblings()
+	public void ArePathsOverlapping_DetectsSameChildParentButNotSiblings()
 	{
 		using TempDir root = new( "hacksettings-overlap" );
 		string pwa = root.SubDir( "vault" );
@@ -81,6 +79,22 @@ public sealed class HackSettingsPolicyTests
 		Assert.False( HackSettingsPolicy.ArePathsOverlapping( pwa, siblingPrefix ) );
 		Assert.False( HackSettingsPolicy.ArePathsOverlapping( null, pwa ) );
 		Assert.False( HackSettingsPolicy.ArePathsOverlapping( pwa, "relative" ) );
+	}
+
+	[SymlinkFact]
+	public void ArePathsOverlapping_DetectsSymlinkOverlap()
+	{
+		using TempDir root = new( "hacksettings-overlap-sym" );
+		string realVault = root.SubDir( "real-vault" );
+		string linkedVault = root.Combine( "linked-vault" );
+		SymlinkVaultScope.RequireDirectoryLink( linkedVault, realVault );
+
+		string tempInsideLinkedVault = Path.Combine( linkedVault, "temp" );
+		Assert.True( HackSettingsPolicy.ArePathsOverlapping( realVault, linkedVault ) );
+		Assert.True( HackSettingsPolicy.ArePathsOverlapping( realVault, tempInsideLinkedVault ) );
+
+		(_, _, List<string> errors) = HackSettingsPolicy.ValidateFolders( realVault, tempInsideLinkedVault );
+		Assert.Equal( [ HackSettingsPolicy.OverlapErrorMessage ], errors );
 	}
 
 	[Fact]

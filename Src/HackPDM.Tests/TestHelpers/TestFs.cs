@@ -165,6 +165,9 @@ internal sealed class SymlinkVaultScope : IDisposable
 	public static void RequireDirectoryLink( string linkPath, string targetPath )
 		=> Assert.True( TryLinkDirectory( linkPath, targetPath ), $"Expected directory symlink '{linkPath}' -> '{targetPath}' to succeed." );
 
+	public static void RequireFileLink( string linkPath, string targetPath )
+		=> Assert.True( TryLinkFile( linkPath, targetPath ), $"Expected file symlink '{linkPath}' -> '{targetPath}' to succeed." );
+
 	public static bool TryLinkDirectory( string linkPath, string targetPath )
 		=> TestKit.TryIgnore( () => Directory.CreateSymbolicLink( linkPath, targetPath ) );
 
@@ -325,15 +328,18 @@ internal sealed class RpcGate : IDisposable
 	private readonly ManualResetEventSlim _started = new( false );
 	private readonly ManualResetEventSlim _release = new( false );
 	private int _entries;
+	private int _timedOut;
 
-	public int Entries => Volatile.Read( ref _entries );
-	public bool ReleasedCleanly { get; private set; }
+	public int Entries => Volatile.Read( ref this._entries );
+	public bool ReleasedCleanly => Volatile.Read( ref this._entries ) > 0 && Volatile.Read( ref this._timedOut ) == 0;
 
 	public void Enter( int waitSeconds = 10 )
 	{
-		Interlocked.Increment( ref _entries );
-		_started.Set();
-		ReleasedCleanly = _release.Wait( TimeSpan.FromSeconds( waitSeconds ) );
+		Interlocked.Increment( ref this._entries );
+		this._started.Set();
+		if( !this._release.Wait( TimeSpan.FromSeconds( waitSeconds ) ) ) {
+			Interlocked.Exchange( ref this._timedOut, 1 );
+		}
 	}
 
 	public T Enter<T>( T result, int waitSeconds = 10 )

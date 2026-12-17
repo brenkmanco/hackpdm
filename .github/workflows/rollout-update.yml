@@ -26,6 +26,11 @@ on:
         required: false
         default: ""
         type: string
+      allow_partial:
+        description: "Allow rolling out when one or more non-Windows platform checksums are missing from the release"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -40,10 +45,10 @@ jobs:
       ODOO_PASSWORD: ${{ secrets.ODOO_PASSWORD }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Checkout release publisher from wyrmpdm-odoo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: moonxbears/wyrmpdm-odoo
           ref: 6af970946ac1d92ed312c64e447762b0638c33c2 # moonxbears/wyrmpdm-odoo main as of 2026-12-15
@@ -55,6 +60,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_ROLLOUT_MODE: ${{ inputs.rollout_mode }}
           INPUT_CUSTOM_VERSION_RULE: ${{ inputs.custom_version_rule }}
+          INPUT_ALLOW_PARTIAL: ${{ inputs.allow_partial }}
         shell: bash
         run: |
           set -euo pipefail
@@ -98,17 +104,31 @@ jobs:
 
           ROLLOUT_DIR="$(mktemp -d)"
           trap 'rm -rf "$ROLLOUT_DIR"' EXIT
-          gh release download "$TAG" --pattern "*.sha256" --dir "$ROLLOUT_DIR" || true
+          gh release download "$TAG" --pattern "*.sha256" --dir "$ROLLOUT_DIR"
+
+          WIN_PKG="HackPDM-${VERSION}-win-x64-setup.exe"
+          if [ ! -f "${ROLLOUT_DIR}/${WIN_PKG}.sha256" ]; then
+            echo "::error::Required Windows checksum '${WIN_PKG}.sha256' not found in release ${TAG}."
+            exit 1
+          fi
+
+          MISSING_RIDS=()
+          for RID in linux-x64 osx-arm64 osx-x64; do
+            PKG_NAME="HackPDM-${VERSION}-${RID}.tar.gz"
+            if [ ! -f "${ROLLOUT_DIR}/${PKG_NAME}.sha256" ]; then
+              MISSING_RIDS+=("${RID} (${PKG_NAME}.sha256)")
+            fi
+          done
+          if [ "${#MISSING_RIDS[@]}" -gt 0 ] && [ "$INPUT_ALLOW_PARTIAL" != "true" ]; then
+            echo "::error::Missing expected platform checksum(s) in release ${TAG}: ${MISSING_RIDS[*]}. Re-run with allow_partial=true to allow a partial rollout."
+            exit 1
+          fi
 
           publish_rid() {
             local rid="$1" pkg_name="$2" extra_flag="${3:-}"
             local sha_path="${ROLLOUT_DIR}/${pkg_name}.sha256"
             if [ ! -f "$sha_path" ]; then
-              if [ -n "$extra_flag" ]; then
-                echo "::error::Required Windows checksum '${pkg_name}.sha256' not found in release ${TAG}."
-                exit 1
-              fi
-              echo "Skipping ${rid} (${pkg_name}.sha256 not present in release ${TAG})."
+              echo "::warning::Skipping ${rid} (${pkg_name}.sha256 not present in release ${TAG}; allow_partial=true)."
               return 0
             fi
             local pkg_sha pkg_url
@@ -126,7 +146,7 @@ jobs:
               ${extra_flag:+"$extra_flag"}
           }
 
-          publish_rid win-x64 "HackPDM-${VERSION}-win-x64-setup.exe" --update-legacy-scalars
+          publish_rid win-x64 "${WIN_PKG}" --update-legacy-scalars
           for RID in linux-x64 osx-arm64 osx-x64; do
             publish_rid "${RID}" "HackPDM-${VERSION}-${RID}.tar.gz"
           done

@@ -226,6 +226,32 @@ public sealed class FileManagerRulesTests
 	}
 
 	[Fact]
+	public void ActionRules_BuildsPromptsAndChecksRemainingFiles()
+	{
+		CheckoutPlan plan = new(
+			SelectedEntryIds: [ 1 ],
+			DependencyEntryIds: [ 2, 3 ],
+			ModifiedLocalPaths: [ @"C:\vault\a.sldprt", @"C:\vault\b.sldasm" ] );
+
+		PromptSpec? depPrompt = ActionRules.BuildDependencyPrompt( plan, checkout: true );
+		Assert.NotNull( depPrompt );
+		Assert.Contains( "2 additional dependency", depPrompt.Message );
+
+		PromptSpec? revertPrompt = ActionRules.BuildUncheckoutRevertPrompt( plan );
+		Assert.NotNull( revertPrompt );
+		Assert.Contains( "a.sldprt", revertPrompt.Message );
+
+		Assert.Equal( "Completed!", ActionRules.BuildOperationOutcomeMessage( false, false ) );
+		Assert.Null( ActionRules.BuildOperationOutcomeMessage( true, false ) );
+		Assert.NotNull( ActionRules.BuildPermanentDeleteErrorMessage( false, false ) );
+		Assert.Equal( [ @"C:\keep.txt" ], ActionRules.FindRemainingFiles( [ @"C:\keep.txt", @"C:\gone.txt", "" ], p => p == @"C:\keep.txt" ) );
+	}
+}
+
+[Collection( SharedStateCollection.Name )]
+public sealed class FileManagerWatcherRulesTests
+{
+	[Fact]
 	public void WatcherRules_MergesAndClassifiesHerePendingElsewhereAndTreeUpdates()
 	{
 		using PwaScope scope = new( create: true );
@@ -269,27 +295,5 @@ public sealed class FileManagerRulesTests
 		Assert.True( batch.TreeChanged );
 		Assert.True( batch.ReloadCurrentEntries );
 		Assert.Equal( "root", batch.FallbackSelectedPath );
-	}
-
-	[Fact]
-	public void ActionRules_BuildsPromptsAndChecksRemainingFiles()
-	{
-		CheckoutPlan plan = new(
-			SelectedEntryIds: [ 1 ],
-			DependencyEntryIds: [ 2, 3 ],
-			ModifiedLocalPaths: [ @"C:\vault\a.sldprt", @"C:\vault\b.sldasm" ] );
-
-		PromptSpec? depPrompt = ActionRules.BuildDependencyPrompt( plan, checkout: true );
-		Assert.NotNull( depPrompt );
-		Assert.Contains( "2 additional dependency", depPrompt.Message );
-
-		PromptSpec? revertPrompt = ActionRules.BuildUncheckoutRevertPrompt( plan );
-		Assert.NotNull( revertPrompt );
-		Assert.Contains( "a.sldprt", revertPrompt.Message );
-
-		Assert.Equal( "Completed!", ActionRules.BuildOperationOutcomeMessage( false, false ) );
-		Assert.Null( ActionRules.BuildOperationOutcomeMessage( true, false ) );
-		Assert.NotNull( ActionRules.BuildPermanentDeleteErrorMessage( false, false ) );
-		Assert.Equal( [ @"C:\keep.txt" ], ActionRules.FindRemainingFiles( [ @"C:\keep.txt", @"C:\gone.txt", "" ], p => p == @"C:\keep.txt" ) );
 	}
 }

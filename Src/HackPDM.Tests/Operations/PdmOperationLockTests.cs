@@ -78,6 +78,7 @@ public sealed class PdmOperationLockTests
 		}
 
 		TResult outcome = await primaryTask.Wait5s();
+		Assert.True( gate.ReleasedCleanly, $"{expectedOpName} RPC gate timed out before explicit release." );
 		assertResult?.Invoke( outcome, host );
 		Assert.False( opLock.IsLocked );
 		Assert.Null( opLock.ActiveOperation );
@@ -337,6 +338,8 @@ public sealed class PdmOperationLockTests
 				Assert.Single( await entryDetails.GetVersionInfoAsync( remoteEntry ) );
 				Assert.NotNull( await new QueryEntryList().LoadAsync( 1, "root", false, false, CancellationToken.None ) );
 				Assert.NotNull( await new QueryTree().LoadAsync( null ) );
+				Assert.True( opLock.IsLocked );
+				Assert.Equal( "Get Latest", opLock.ActiveOperation );
 			},
 			configureHost: h => h.WithRootDir(),
 			assertResult: ( _, host ) => Assert.True( File.Exists( Path.Combine( host.Vault, "part.txt" ) ) ) );

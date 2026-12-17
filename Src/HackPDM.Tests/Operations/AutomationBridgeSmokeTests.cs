@@ -846,7 +846,6 @@ public sealed class AutomationVaultBoundaryTests
 		string insideFile = scope.WriteVault( "sub/part.sldprt", "solid" );
 		string outsideFile = scope.WriteOutside( "secret.txt", "secret" );
 		string traversalToOutside = Path.Combine( scope.Vault, "sub", "..", "..", "outside", "secret.txt" );
-		bool symlinkCreated = scope.LinkFile( "link_secret.txt", outsideFile );
 
 		RecordingEntryFileService entryFiles = new();
 		AutomationRegistry registry = AutomationTestKit.CreateCoreRegistry(
@@ -868,12 +867,6 @@ public sealed class AutomationVaultBoundaryTests
 			"files.open",
 			"""{"path":"relative.txt"}""",
 			AutomationErrorCodes.InvalidArguments );
-		if( symlinkCreated ) {
-			await registry.InvokeErrorAsync(
-				"files.open",
-				JsonSerializer.Serialize( new { path = Path.Combine( scope.Vault, "link_secret.txt" ) } ),
-				AutomationErrorCodes.InvalidArguments );
-		}
 
 		await registry.InvokeErrorAsync(
 			"files.open_folder",
@@ -902,6 +895,35 @@ public sealed class AutomationVaultBoundaryTests
 			JsonSerializer.Serialize( new { path = insideFolder } ) );
 		Assert.True( folderResult[ "opened" ]!.GetValue<bool>() );
 		Assert.Equal( [ Path.GetFullPath( insideFolder ) ], entryFiles.OpenedFolders );
+	}
+
+	[SymlinkFact]
+	public async Task FilesOpenAndOpenFolder_RejectSymlinkEscapes()
+	{
+		using SymlinkVaultScope scope = new( "auto-vault-sym" );
+		string outsideFile = scope.WriteOutside( "secret.txt", "secret" );
+		scope.RequireLinkFile( "link_secret.txt", outsideFile );
+		scope.RequireLinkDir( "link_outside_dir", scope.Outside );
+
+		RecordingEntryFileService entryFiles = new();
+		AutomationRegistry registry = AutomationTestKit.CreateCoreRegistry(
+			new CoreAutomationServices
+			{
+				Workflow = static () => new FakeWorkflowService(),
+				EntryFiles = entryFiles,
+			} );
+
+		await registry.InvokeErrorAsync(
+			"files.open",
+			JsonSerializer.Serialize( new { path = Path.Combine( scope.Vault, "link_secret.txt" ) } ),
+			AutomationErrorCodes.InvalidArguments );
+		await registry.InvokeErrorAsync(
+			"files.open_folder",
+			JsonSerializer.Serialize( new { path = Path.Combine( scope.Vault, "link_outside_dir" ) } ),
+			AutomationErrorCodes.InvalidArguments );
+
+		Assert.Empty( entryFiles.OpenedFiles );
+		Assert.Empty( entryFiles.OpenedFolders );
 	}
 
 	private sealed class RecordingEntryFileService : IEntryFileService

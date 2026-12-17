@@ -5,9 +5,10 @@ name: Windows build
 # Called via workflow_call from .github/workflows/release.yml for v* tag releases and Odoo rollouts,
 # and runs independently on branch pushes, PRs, and manual workflow_dispatch.
 #
-# Code signing runs only when these repository secrets are set:
+# Code signing runs only on tag/release builds (inputs.is_release or refs/tags/v*) when these
+# repository secrets are set:
 #   WINDOWS_CERT_PFX_BASE64  the code-signing certificate (.pfx), base64-encoded
-#   WINDOWS_CERT_PASSWORD    its password
+#   WINDOWS_CERT_PASSWORD    its password (optional if the .pfx has no password)
 # Optional repository variable:
 #   REQUIRE_WINDOWS_SIGNING  set to "true" to fail unsigned tag/release builds instead of warning
 
@@ -49,7 +50,84 @@ permissions:
   contents: read
 
 jobs:
+  windows-ci:
+    if: "!startsWith(github.ref, 'refs/tags/v') && !inputs.is_release"
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      WINDOWS_TFM: net10.0-windows10.0.26100.0
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          global-json-file: global.json
+
+      - name: Version
+        shell: pwsh
+        run: |
+          if ((Get-Content Directory.Build.props -Raw) -match '<HackPdmVersion[^>]*>([^<]+)</HackPdmVersion>') {
+            $version = $Matches[1].Trim()
+            if ($version -match '^(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+              $numericVersion = $Matches[1]
+            }
+          }
+          if ($numericVersion -notmatch '^\d+\.\d+\.\d+$' -or $version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+            throw "could not work out the version (got version='$version', numeric='$numericVersion')"
+          }
+          "HACKPDM_VERSION=$version" >> $env:GITHUB_ENV
+          "HACKPDM_NUMERIC_VERSION=$numericVersion" >> $env:GITHUB_ENV
+          Write-Host "Building HackPDM CI $version (numeric=$numericVersion)"
+
+      # no Odoo here: the live-server tests skip themselves; they run in odoo-integration.yml
+      - name: Unit tests (Windows)
+        run: >-
+          dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          "-p:HackPdmVersion=$env:HACKPDM_VERSION"
+          "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
+          --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
+
+      - name: Publish (Release, self-contained win-x64)
+        run: >-
+          dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
+          -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true
+          -p:WindowsPackageType=None "-p:HackPdmVersion=$env:HACKPDM_VERSION"
+          "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
+          -o publish/HackPDM
+
+      - name: Check the built version
+        shell: pwsh
+        run: |
+          $exe = Get-Item publish/HackPDM/HackPDM.exe
+          $file = $exe.VersionInfo.FileVersion
+          $product = $exe.VersionInfo.ProductVersion
+          if ($file -ne "$env:HACKPDM_NUMERIC_VERSION.0") { throw "HackPDM.exe FileVersion is $file, expected $env:HACKPDM_NUMERIC_VERSION.0" }
+          if ($product -ne $env:HACKPDM_VERSION) { throw "HackPDM.exe ProductVersion is $product, expected $env:HACKPDM_VERSION" }
+
+      - name: Build installer (unsigned CI check)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --version=6.4.3 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc" }
+          & $iscc "/DAppVersion=$env:HACKPDM_VERSION" "/DAppNumericVersion=$env:HACKPDM_NUMERIC_VERSION" "/DSourceDir=..\publish\HackPDM" "/DOutputDir=..\artifacts" installer\HackPDM.iss
+          if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: windows-test-results
+          path: TestResults
+          if-no-files-found: ignore
+
   windows:
+    if: "startsWith(github.ref, 'refs/tags/v') || inputs.is_release"
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -61,9 +139,9 @@ jobs:
       REQUIRE_WINDOWS_SIGNING: ${{ vars.REQUIRE_WINDOWS_SIGNING }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: global.json
 
@@ -136,7 +214,7 @@ jobs:
           Write-Host "::warning::WINDOWS_CERT_PFX_BASE64 is not configured; Windows binaries and installer will be built unsigned."
 
       - name: Sign and verify the app
-        if: env.HAS_CERT == 'true'
+        if: env.HAS_CERT == 'true' && (inputs.is_release || startsWith(github.ref, 'refs/tags/v'))
         env:
           CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
@@ -146,8 +224,13 @@ jobs:
           try {
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT))
             $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+            if (-not $signtool) { throw "signtool.exe not found" }
             $files = Get-ChildItem publish/HackPDM -Include HackPDM.exe,HackPDM*.dll -Recurse
-            & $signtool.FullName sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:CERT_PASSWORD $files.FullName
+            $signArgs = @('sign', '/fd', 'sha256', '/tr', 'http://timestamp.digicert.com', '/td', 'sha256', '/f', $pfx)
+            if (-not [string]::IsNullOrEmpty($env:CERT_PASSWORD)) {
+              $signArgs += @('/p', $env:CERT_PASSWORD)
+            }
+            & $signtool.FullName @signArgs @($files.FullName)
             if ($LASTEXITCODE -ne 0) { throw "signing failed" }
             & $signtool.FullName verify /pa /v publish/HackPDM/HackPDM.exe
             if ($LASTEXITCODE -ne 0) { throw "signature verification failed for HackPDM.exe" }
@@ -168,7 +251,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
 
       - name: Sign and verify the installer
-        if: env.HAS_CERT == 'true'
+        if: env.HAS_CERT == 'true' && (inputs.is_release || startsWith(github.ref, 'refs/tags/v'))
         env:
           CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
@@ -178,8 +261,13 @@ jobs:
           try {
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT))
             $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+            if (-not $signtool) { throw "signtool.exe not found" }
             $setup = (Get-ChildItem artifacts\*-setup.exe).FullName
-            & $signtool.FullName sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:CERT_PASSWORD $setup
+            $signArgs = @('sign', '/fd', 'sha256', '/tr', 'http://timestamp.digicert.com', '/td', 'sha256', '/f', $pfx)
+            if (-not [string]::IsNullOrEmpty($env:CERT_PASSWORD)) {
+              $signArgs += @('/p', $env:CERT_PASSWORD)
+            }
+            & $signtool.FullName @signArgs $setup
             if ($LASTEXITCODE -ne 0) { throw "signing failed" }
             & $signtool.FullName verify /pa /v $setup
             if ($LASTEXITCODE -ne 0) { throw "signature verification failed for installer" }
@@ -198,13 +286,13 @@ jobs:
             Write-Host "$hash  $($_.Name)"
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hackpdm-${{ env.HACKPDM_VERSION }}-win-x64
           path: artifacts
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: windows-test-results

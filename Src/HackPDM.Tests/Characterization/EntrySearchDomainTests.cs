@@ -69,32 +69,38 @@ public class EntrySearchDomainTests
 	[Fact]
 	public void TryBuildPropertyFilterTerm_NormalizesDateAndRejectsInvalidTypedValues()
 	{
-		OdooDefaults.Instance.Lookups = TestKit.PropCache(
-			( 1, "Mass", "number" ), ( 2, "Approved", "yesno" ), ( 3, "ReleasedOn", "date" ), ( 4, "Material", "text" ) );
+		OdooLookupCache previousLookups = OdooDefaults.Instance.Lookups;
+		try {
+			OdooDefaults.Instance.Lookups = TestKit.PropCache(
+				( 1, "Mass", "number" ), ( 2, "Approved", "yesno" ), ( 3, "ReleasedOn", "date" ), ( 4, "Material", "text" ) );
 
-		Assert.True( QuerySearch.TryBuildPropertyFilterTerm(
-			new SearchPropertiesRow { ID = 3, Value = " 12/31/2026 " },
-			out string dateField, out object? dateVal, out string? dateErr ) );
-		Assert.Equal( nameof( HpVersionProperty.date_value ), dateField );
-		Assert.Equal( "2026-12-31 00:00:00", dateVal );
-		Assert.Null( dateErr );
+			Assert.True( QuerySearch.TryBuildPropertyFilterTerm(
+				new SearchPropertiesRow { ID = 3, Value = " 12/31/2026 " },
+				out string dateField, out object? dateVal, out string? dateErr ) );
+			Assert.Equal( nameof( HpVersionProperty.date_value ), dateField );
+			Assert.Equal( "2026-12-31 00:00:00", dateVal );
+			Assert.Null( dateErr );
 
-		Assert.True( QuerySearch.TryBuildPropertyFilterTerm(
-			new SearchPropertiesRow { ID = 3, Value = "2026-07-04 15:30:45" },
-			out _, out object? dtVal, out _ ) );
-		Assert.Equal( "2026-07-04 15:30:45", dtVal );
+			Assert.True( QuerySearch.TryBuildPropertyFilterTerm(
+				new SearchPropertiesRow { ID = 3, Value = "2026-07-04 15:30:45" },
+				out _, out object? dtVal, out _ ) );
+			Assert.Equal( "2026-07-04 15:30:45", dtVal );
 
-		static void AssertFails( int propId, string? val, string expectedErr )
-		{
-			Assert.False( QuerySearch.TryBuildPropertyFilterTerm(
-				new SearchPropertiesRow { ID = propId, Value = val }, out _, out object? outVal, out string? err ) );
-			Assert.Null( outVal );
-			Assert.Contains( expectedErr, err );
+			static void AssertFails( int propId, string? val, string expectedErr )
+			{
+				Assert.False( QuerySearch.TryBuildPropertyFilterTerm(
+					new SearchPropertiesRow { ID = propId, Value = val }, out _, out object? outVal, out string? err ) );
+				Assert.Null( outVal );
+				Assert.Contains( expectedErr, err );
+			}
+
+			foreach( string? badDate in new[] { null, "", "   ", "31/12/2026", "not-a-date" } ) {
+				AssertFails( 3, badDate, "valid date" );
+			}
+			AssertFails( 1, "NaN", "valid number" );
+			AssertFails( 2, "perhaps", "true/false" );
+		} finally {
+			OdooDefaults.Instance.Lookups = previousLookups;
 		}
-
-		foreach( string? badDate in new[] { null, "", "   ", "31/12/2026", "not-a-date" } )
-			AssertFails( 3, badDate, "valid date" );
-		AssertFails( 1, "NaN", "valid number" );
-		AssertFails( 2, "perhaps", "true/false" );
 	}
 }

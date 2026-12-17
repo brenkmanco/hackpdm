@@ -100,15 +100,13 @@ public sealed class SandboxIsolationTests
 		Assert.False( outRoot.Reason.HasFlag( HackResult.SandboxedDependency ) );
 	}
 
-	[Fact]
+	[SymlinkFact]
 	public void ScanSingle_EnforceFalse_StillRejectsSymlinkEscapeInsideVault()
 	{
 		using SymlinkVaultScope scope = new( "sandbox-symlink" );
 		string outsidePart = WriteModernSwFile( scope.Outside, "secret.SLDPRT" );
 		string symlinkPart = Path.Combine( scope.Vault, "EscapeLink.SLDPRT" );
-		if( !SymlinkVaultScope.TryLinkFile( symlinkPart, outsidePart ) ) {
-			return;
-		}
+		scope.RequireLinkFile( "EscapeLink.SLDPRT", outsidePart );
 
 		string vaultAsm = WriteModernSwFile( scope.Vault, "top.SLDASM", [ symlinkPart ] );
 		(bool success, List<HackFile> files, List<BrokenDependency> broken) = DependencyScanner.ScanSingle(
