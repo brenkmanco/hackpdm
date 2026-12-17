@@ -244,6 +244,43 @@ public sealed class AuditAutomationFixTests
 		Assert.Single( entryFiles.OpenedFiles );
 	}
 
+	[Fact]
+	public async Task FilesOpen_RemoteEntryId_BlocksExecutableExtension_AndAllowsSafeExtension()
+	{
+		RecordingEntryFileService entryFiles = new();
+		RecordingEntryDetails details = new();
+		details.VersionNamesByEntryId[ 101 ] = "malicious.exe";
+		details.VersionNamesByEntryId[ 102 ] = "helper.ps1";
+		details.VersionNamesByEntryId[ 103 ] = "bracket.sldprt";
+
+		AutomationRegistry registry = AutomationTestKit.CreateCoreRegistry(
+			new CoreAutomationServices
+			{
+				Workflow = static () => new FakeWorkflowService(),
+				EntryFiles = entryFiles,
+				EntryDetails = details,
+			},
+			allowDestructive: true );
+
+		await registry.InvokeErrorAsync(
+			"files.open",
+			"""{"entry_id":101}""",
+			AutomationErrorCodes.Disabled );
+		await registry.InvokeErrorAsync(
+			"files.open",
+			"""{"entry_id":102}""",
+			AutomationErrorCodes.Disabled );
+		await registry.InvokeErrorAsync(
+			"files.open",
+			"""{"entry_id":999}""",
+			AutomationErrorCodes.NotFound );
+		Assert.Empty( entryFiles.OpenedRemoteEntryIds );
+
+		JsonNode ok = await registry.InvokeOkAsync( "files.open", """{"entry_id":103}""" );
+		Assert.True( ok[ "opened" ]!.GetValue<bool>() );
+		Assert.Equal( [ 103 ], entryFiles.OpenedRemoteEntryIds );
+	}
+
 	// ------------------------------------------------------------------ H-07
 
 	[Theory]
@@ -319,6 +356,37 @@ public sealed class AuditAutomationFixTests
 		AutomationException roEx = Assert.Throws<AutomationException>( () =>
 			readOnly.ThrowIfDialogResponseRefused( caption, message, result ) );
 		Assert.Equal( AutomationErrorCodes.Disabled, roEx.Code );
+	}
+
+	[Theory]
+	[InlineData( true, false )]
+	[InlineData( true, true )]
+	[InlineData( false, false )]
+	[InlineData( false, true )]
+	public void DialogResponsePolicy_BlocksAffirmativeOnRealUpdateHandoffPolicyPrompts(
+		bool isWindows, bool isMandatory )
+	{
+		UpdateInfo update = new(
+			"2.0.0",
+			isWindows ? "https://example.invalid/HackPDM-2.0.0-win-x64-setup.exe" : "https://example.invalid/HackPDM-2.0.0-linux-x64.tar.gz",
+			new string( 'a', 64 ),
+			"https://example.invalid/releases/v2.0.0",
+			"server",
+			isMandatory );
+		string caption = isMandatory ? "Version Mismatch — Update Required" : "HackPDM Update Available";
+		string message = isMandatory
+			? UpdateHandoffPolicy.FormatMandatoryUpdatePrompt( update, "Client version 1.0.0 is below minimum 2.0.0.", isWindows )
+			: UpdateHandoffPolicy.FormatRecommendedUpdatePrompt( update, "1.0.0", isWindows );
+
+		Assert.True( AutomationPolicy.IsDestructiveDialogResponse( caption, message, DialogResult.Yes ) );
+		Assert.False( AutomationPolicy.IsDestructiveDialogResponse( caption, message, DialogResult.No ) );
+
+		AutomationPolicy noDestructive = new() { ReadOnly = false, AllowDestructive = false };
+		AutomationException ex = Assert.Throws<AutomationException>( () =>
+			noDestructive.ThrowIfDialogResponseRefused( caption, message, DialogResult.Yes ) );
+		Assert.Equal( AutomationErrorCodes.Disabled, ex.Code );
+
+		noDestructive.ThrowIfDialogResponseRefused( caption, message, DialogResult.No );
 	}
 
 	// ------------------------------------------------------------------ H-09
@@ -654,6 +722,7 @@ public sealed class AuditAutomationFixTests
 	private sealed class RecordingEntryFileService : IEntryFileService
 	{
 		public List<string> OpenedFiles { get; } = [];
+		public List<int> OpenedRemoteEntryIds { get; } = [];
 
 		public string? ResolveLocalDirectory( string? nodePath ) => PwaPaths.ToAbsolute( nodePath );
 		public Task<IReadOnlyList<string>> OpenEntriesAsync(
@@ -666,7 +735,11 @@ public sealed class AuditAutomationFixTests
 			this.OpenedFiles.Add( path );
 			return true;
 		}
-		public Task OpenLatestRemoteAsync( int entryId, CancellationToken token = default ) => Task.CompletedTask;
+		public Task OpenLatestRemoteAsync( int entryId, CancellationToken token = default )
+		{
+			this.OpenedRemoteEntryIds.Add( entryId );
+			return Task.CompletedTask;
+		}
 		public List<FileInfo> FindLocalFiles( string directory, IEnumerable<EntryRow> entries ) => [];
 		public void DeleteFiles( IEnumerable<FileInfo> files ) { }
 		public int? CountFiles( string directory ) => 0;
@@ -681,6 +754,7 @@ public sealed class AuditAutomationFixTests
 	private sealed class RecordingEntryDetails : IQueryEntryDetails
 	{
 		public List<(int VersionId, byte[] Bytes)> UploadedPreviews { get; } = [];
+		public Dictionary<int, string> VersionNamesByEntryId { get; } = [];
 
 		public Task<List<HistoryRow>> GetHistoryAsync( EntryRow entry, CancellationToken token = default )
 			=> Task.FromResult<List<HistoryRow>>( [] );
@@ -691,7 +765,12 @@ public sealed class AuditAutomationFixTests
 		public Task<List<PropertiesRow>> GetPropertiesAsync( EntryRow entry, CancellationToken token = default )
 			=> Task.FromResult<List<PropertiesRow>>( [] );
 		public Task<List<VersionRow>> GetVersionInfoAsync( EntryRow entry, CancellationToken token = default )
-			=> Task.FromResult<List<VersionRow>>( [] );
+		{
+			if( entry.Id is int id && this.VersionNamesByEntryId.TryGetValue( id, out string? name ) ) {
+				return Task.FromResult<List<VersionRow>>( [ new VersionRow { Id = id * 10, Name = name } ] );
+			}
+			return Task.FromResult<List<VersionRow>>( [] );
+		}
 		public ValueTask<byte[]?> GetPreviewImageAsync( int? versionId, CancellationToken token = default )
 			=> ValueTask.FromResult<byte[]?>( null );
 		public ValueTask<byte[]?> GetLocalPreviewImageAsync( string? filePath, CancellationToken token = default )

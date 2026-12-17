@@ -242,6 +242,21 @@ public static partial class CoreAutomationCommands
 				int? entryId = a.Int( "entry_id" );
 				if( entryId is int id ) {
 					LockWorkflow( services, "Preview Latest Remote" );
+					List<VersionRow> versions = await services.EntryDetails
+						.GetVersionInfoAsync( new EntryRow { Id = id }, token )
+						.ConfigureAwait( false );
+					string? remoteName = versions.FirstOrDefault()?.Name;
+					if( string.IsNullOrWhiteSpace( remoteName ) ) {
+						throw AutomationException.NotFound( $"hp.entry {id} has no latest version to open" );
+					}
+					if( !LocalFileWriter.IsSingleSafeFileName( remoteName ) ) {
+						throw AutomationException.Invalid( $"remote file name '{remoteName}' is not a safe file name" );
+					}
+					if( IsBlockedOpenExtension( remoteName ) ) {
+						throw new AutomationException(
+							AutomationErrorCodes.Disabled,
+							$"opening executable or script file '{remoteName}' is not allowed via automation" );
+					}
 					await services.EntryFiles.OpenLatestRemoteAsync( id, token ).ConfigureAwait( false );
 					return new { opened = true };
 				}

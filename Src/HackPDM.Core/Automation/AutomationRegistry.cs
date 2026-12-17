@@ -25,6 +25,8 @@ public sealed record AutomationPolicy
 		"remove",
 		"erase",
 		"wipe",
+		"install",
+		"installer",
 	};
 
 	private static readonly (string First, string Second)[] s_destructivePairs =
@@ -76,6 +78,8 @@ public sealed record AutomationPolicy
 			s_destructiveTokens.GetAlternateLookup<ReadOnlySpan<char>>();
 		ReadOnlySpan<char> span = target.AsSpan();
 		ReadOnlySpan<char> prev = default;
+		bool sawDownload = false;
+		bool sawUpdate = false;
 		int index = 0;
 
 		while( index < span.Length ) {
@@ -91,6 +95,15 @@ public sealed record AutomationPolicy
 			ReadOnlySpan<char> token = span[ start..index ];
 			if( tokenLookup.Contains( token ) )
 				return true;
+
+			if( token.Equals( "download", StringComparison.OrdinalIgnoreCase ) ) {
+				sawDownload = true;
+			} else if( token.Equals( "update", StringComparison.OrdinalIgnoreCase ) ) {
+				sawUpdate = true;
+			}
+			if( sawDownload && sawUpdate ) {
+				return true;
+			}
 
 			if( !prev.IsEmpty ) {
 				foreach( (string first, string second) in s_destructivePairs ) {
