@@ -76,11 +76,13 @@ internal static class WatcherRules
 
 			string[]? itemSegments = null;
 			bool isDirectory = change.IsDirectory || ( change.Kind != LocalChangeKind.Deleted && directoryExists( change.FullPath ) );
-			if( !isDirectory && change.Kind == LocalChangeKind.Deleted && treeSnapshot is not null )
-			{
+			if( !isDirectory && itemServerPath is not null ) {
 				itemSegments = PwaPaths.Segments( itemServerPath );
-				if( itemSegments.Length > 0 )
+				if( itemSegments.Length == 0 ) {
+					isDirectory = true;
+				} else if( change.Kind == LocalChangeKind.Deleted && treeSnapshot is not null ) {
 					isDirectory = WithTreeLock( treeLock, () => treeSnapshot.FindBySegments( itemSegments ) is not null );
+				}
 			}
 
 			if( isDirectory ) {

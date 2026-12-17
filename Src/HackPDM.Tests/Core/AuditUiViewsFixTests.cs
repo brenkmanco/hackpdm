@@ -92,6 +92,49 @@ public sealed class AuditUiViewsFixTests
 	}
 
 	[Fact]
+	public void WatcherRules_ClassifyChanges_HandlesVaultRootDeletedWithIsDirectoryFalseAndNullTree()
+	{
+		using PwaScope scope = new( create: true );
+		Lock treeLock = new();
+		DirectoryNode tree = new( "root", 1 ) { ExistsLocally = true, ChildrenLoaded = true };
+		DirectoryNode localSub = new( "LocalSub", 0 ) { ExistsLocally = true, ChildrenLoaded = true };
+		DirectoryNode syncedSub = new( "SyncedSub", 5 ) { ExistsLocally = true, ChildrenLoaded = true };
+		tree.Children.Add( localSub );
+		tree.Children.Add( syncedSub );
+
+		// Real LocalFileWatcher.HandlePathEvent always emits IsDirectory = false for Deleted events.
+		ClassifiedWatcherBatch deletedBatch = WatcherRules.ClassifyChanges(
+			[ new LocalFileChange( scope.Absolute, LocalChangeKind.Deleted, IsDirectory: false ) ],
+			listed: @"root\LocalSub",
+			activeFolder: @"root\LocalSub",
+			treeSnapshot: tree,
+			treeLock: treeLock,
+			entriesLoading: false,
+			directoryExists: static _ => false );
+
+		Assert.True( deletedBatch.TreeChanged );
+		Assert.True( deletedBatch.ReloadCurrentEntries );
+		Assert.Equal( "root", deletedBatch.FallbackSelectedPath );
+		Assert.False( tree.ExistsLocally );
+		Assert.Single( tree.Children );
+		Assert.Same( syncedSub, tree.Children[ 0 ] );
+		Assert.False( syncedSub.ExistsLocally );
+
+		// Vault root deletion must also trigger refresh when treeSnapshot has not been loaded yet.
+		ClassifiedWatcherBatch nullTreeBatch = WatcherRules.ClassifyChanges(
+			[ new LocalFileChange( scope.Absolute, LocalChangeKind.Deleted, IsDirectory: false ) ],
+			listed: "root",
+			activeFolder: "root",
+			treeSnapshot: null,
+			treeLock: null,
+			entriesLoading: false,
+			directoryExists: static _ => false );
+
+		Assert.True( nullTreeBatch.TreeChanged );
+		Assert.True( nullTreeBatch.ReloadCurrentEntries );
+	}
+
+	[Fact]
 	public void PwaPaths_IsInsideDirectory_RejectsVaultRootWhenAllowRootIsFalse()
 	{
 		using PwaScope scope = new( create: true );

@@ -154,6 +154,8 @@ public sealed partial class EntryTableView : TableView
 		this.AddHandler( PointerReleasedEvent, new PointerEventHandler( this.OnRowPointerReleased ), handledEventsToo: true );
 		this.AddHandler( PointerMovedEvent, new PointerEventHandler( this.OnRowPointerMoved ), handledEventsToo: true );
 		this.AddHandler( PointerExitedEvent, new PointerEventHandler( this.OnTablePointerExited ), handledEventsToo: true );
+		this.AddHandler( KeyDownEvent, new KeyEventHandler( this.OnTableKeyDown ), handledEventsToo: true );
+		this.LostFocus += this.OnTableLostFocus;
 		this.SelectionChanged += this.OnTableSelectionChanged;
 		this.ContainerContentChanging += this.OnRowContainerContentChanging;
 		this.Items.VectorChanged += this.OnItemsVectorChanged;
@@ -324,7 +326,6 @@ public sealed partial class EntryTableView : TableView
 		if( this._isUpdatingSelection ) {
 			return;
 		}
-		this.ClearExpectedSelectionAfterRelease();
 		if( e.AddedItems is { Count: > 0 } ) {
 			foreach( object added in e.AddedItems ) {
 				this._justAddedByTableView.Add( added );
@@ -482,6 +483,32 @@ public sealed partial class EntryTableView : TableView
 	{
 		this._expectedSelectionAfterRelease = null;
 		this._expectedSelectionPointerId = null;
+	}
+
+	private void OnTableKeyDown( object sender, KeyRoutedEventArgs e )
+	{
+		if( this._expectedSelectionAfterRelease is null ) {
+			return;
+		}
+		if( e.Key is VirtualKey.Control or VirtualKey.LeftControl or VirtualKey.RightControl
+			or VirtualKey.Shift or VirtualKey.LeftShift or VirtualKey.RightShift
+			or VirtualKey.Menu or VirtualKey.LeftMenu or VirtualKey.RightMenu ) {
+			return;
+		}
+		this.ClearExpectedSelectionAfterRelease();
+	}
+
+	private void OnTableLostFocus( object sender, RoutedEventArgs e )
+	{
+		if( this._expectedSelectionAfterRelease is null ) {
+			return;
+		}
+		if( this.XamlRoot is { } xamlRoot
+			&& FocusManager.GetFocusedElement( xamlRoot ) is DependencyObject focused
+			&& ( ReferenceEquals( focused, this ) || ReferenceEquals( focused.FindAncestor<EntryTableView>(), this ) ) ) {
+			return;
+		}
+		this.ClearExpectedSelectionAfterRelease();
 	}
 
 	protected override void PrepareContainerForItemOverride( DependencyObject element, object item )
