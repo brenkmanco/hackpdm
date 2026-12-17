@@ -100,10 +100,11 @@ public static partial class CoreAutomationCommands
 		AutomationArgs a, AutomationContext ctx, CoreAutomationServices services,
 		Func<Task> operation, object? subject, CancellationToken token = default, string? operationName = null )
 	{
+		if( AutomationPolicy.IsAutoAcceptDialogs( a ) ) {
+			ctx.Registry.Policy.ThrowIfRefused( "dialogs.auto_accept", isReadOnly: false, isDestructive: true );
+		}
 		token.ThrowIfCancellationRequested();
-		using IDisposable operationLease = services.Workflow().OperationLock.AcquireOrThrow( operationName ?? "PDM operation" );
-		DialogCaptureRun capture = new( a, ctx.Registry.Events, maxLog: 500 );
-		ctx.Emit( "operation.started", subject );
+		IDisposable operationLease = services.Workflow().OperationLock.AcquireOrThrow( operationName ?? "PDM operation" );
 		OperationOutcome outcome = new( false, false, false );
 		string? error = null;
 		bool cancelledByToken = false;
@@ -111,36 +112,34 @@ public static partial class CoreAutomationCommands
 
 		void TriggerCancel()
 		{
-			if( Interlocked.Exchange( ref cancelInvoked, 1 ) == 0 )
+			if( Interlocked.Exchange( ref cancelInvoked, 1 ) == 0 ) {
 				services.CancelOperation?.Invoke();
+			}
 		}
 
-		try
-		{
-			using( capture.Begin() )
-			{
-				try
-				{
+		try {
+			DialogCaptureRun capture = new( a, ctx.Registry.Events, maxLog: 500 );
+			ctx.Emit( "operation.started", subject );
+			using( capture.Begin() ) {
+				try {
 					using CancellationTokenRegistration cancelReg = token.Register( static cb => ( (Action)cb! )(), (Action)TriggerCancel );
-					outcome = await services.TrackOperation( operation ).WaitAsync( token ).ConfigureAwait( false );
-				}
-				catch( OperationCanceledException ) when( token.IsCancellationRequested )
-				{
+					outcome = await services.TrackOperation( operation ).ConfigureAwait( false );
+					if( token.IsCancellationRequested ) {
+						TriggerCancel();
+						cancelledByToken = true;
+						outcome = new OperationOutcome( false, false, true );
+						token.ThrowIfCancellationRequested();
+					}
+				} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 					TriggerCancel();
 					cancelledByToken = true;
 					outcome = new OperationOutcome( false, false, true );
 					throw;
-				}
-				catch( OperationCanceledException )
-				{
+				} catch( OperationCanceledException ) {
 					outcome = new OperationOutcome( false, false, true );
-				}
-				catch( PdmOperationInProgressException )
-				{
+				} catch( PdmOperationInProgressException ) {
 					throw;
-				}
-				catch( Exception e )
-				{
+				} catch( Exception e ) {
 					error = e.Message;
 					outcome = new OperationOutcome( false, true, false );
 				}
@@ -156,9 +155,8 @@ public static partial class CoreAutomationCommands
 				dialogs = capture.DialogSummaries(),
 				log = capture.StatusLog(),
 			};
-		}
-		finally
-		{
+		} finally {
+			operationLease.Dispose();
 			ctx.Emit( "operation.completed", new
 			{
 				completedWithoutErrors = !cancelledByToken && outcome.CompletedWithoutErrors && error is null,

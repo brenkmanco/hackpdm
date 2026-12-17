@@ -15,6 +15,7 @@ using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
 
 using HackPDM.Core.Automation;
+using HackPDM.Core.Services;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -134,11 +135,15 @@ internal static class ViewModelAutomation
 	internal static JsonObject ReadScalarValues( LiveViewModel vm )
 	{
 		JsonObject props = [];
-		foreach( PropertyInfo p in InspectableProperties( vm.Instance.GetType() ) )
-		{
+		foreach( PropertyInfo p in InspectableProperties( vm.Instance.GetType() ) ) {
+			if( ViewModelRules.IsSensitiveProperty( p ) ) {
+				props[ p.Name ] = ViewModelRules.RedactedValue;
+				continue;
+			}
 			object? value = AutomationSafe.TryGet( () => p.GetValue( vm.Instance ) );
-			if( value is not ICollection && AutomationJson.ToNode( value, s_propertyLimits ) is { } node )
+			if( value is not ICollection && AutomationJson.ToNode( value, s_propertyLimits ) is { } node ) {
 				props[ p.Name ] = node;
+			}
 		}
 		return props;
 	}
@@ -177,22 +182,29 @@ internal static class ViewModelAutomation
 				[ "type" ] = FriendlyName( p.PropertyType ),
 				[ "writable" ] = p.SetMethod is { IsPublic: true },
 			};
-			if( includeValues )
-			{
-				object? value = AutomationSafe.TryGet( () => p.GetValue( instance ) );
-				if( value is ICollection col )
-					json[ "count" ] = col.Count;
-				else
-					json[ "value" ] = AutomationJson.ToNode( value, s_propertyLimits );
+			if( includeValues ) {
+				if( ViewModelRules.IsSensitiveProperty( p ) ) {
+					json[ "value" ] = ViewModelRules.RedactedValue;
+				} else {
+					object? value = AutomationSafe.TryGet( () => p.GetValue( instance ) );
+					if( value is ICollection col ) {
+						json[ "count" ] = col.Count;
+					} else {
+						json[ "value" ] = AutomationJson.ToNode( value, s_propertyLimits );
+					}
+				}
 			}
 			return (JsonNode)json;
 		} ) );
 
 	public static JsonNode? ReadProperty( LiveViewModel vm, string name, int maxItems, int offset )
 	{
-		object? value = FindProperty( vm, name ).GetValue( vm.Instance );
-		if( value is IEnumerable items and not string and not IDictionary )
-		{
+		PropertyInfo prop = FindProperty( vm, name );
+		if( ViewModelRules.IsSensitiveProperty( prop ) ) {
+			return JsonValue.Create( ViewModelRules.RedactedValue );
+		}
+		object? value = prop.GetValue( vm.Instance );
+		if( value is IEnumerable items and not string and not IDictionary ) {
 			return new JsonObject
 			{
 				[ "total" ] = value is ICollection col ? col.Count : null,
@@ -245,17 +257,27 @@ internal static class ViewModelAutomation
 		return new { command = p.Name, completed = true };
 	}
 
-	public static object? SetProperty( LiveViewModel vm, string name, JsonElement value )
+	public static object? SetProperty(
+		LiveViewModel vm, string name, JsonElement value,
+		AutomationPolicy? policy = null, string outerCommand = "vm.set" )
 	{
 		PropertyInfo p = FindProperty( vm, name );
-		if( p.SetMethod is not { IsPublic: true } )
+		EnforceResolvedPolicy( policy, outerCommand, vm, p.Name, rawArgs: null );
+		if( AppComposition.OperationLock.IsLocked ) {
+			string active = AppComposition.OperationLock.ActiveOperation ?? "another operation";
+			throw AutomationException.Busy( PdmOperationInProgressException.FormatBusy( active, $"Set {vm.Key}.{p.Name}" ) );
+		}
+		if( p.SetMethod is not { IsPublic: true } ) {
 			throw AutomationException.Invalid( $"'{vm.Key}.{p.Name}' is read-only" );
+		}
 		p.SetValue( vm.Instance, ConvertArgument( vm, value, p.PropertyType, p.Name ) );
 		return new
 		{
 			property = p.Name,
-			value = AutomationJson.ToNode(
-				AutomationSafe.TryGet( () => p.GetValue( vm.Instance ) ), AutomationJson.SnapshotLimits.Shallow ),
+			value = ViewModelRules.IsSensitiveProperty( p )
+				? JsonValue.Create( ViewModelRules.RedactedValue )
+				: AutomationJson.ToNode(
+					AutomationSafe.TryGet( () => p.GetValue( vm.Instance ) ), AutomationJson.SnapshotLimits.Shallow ),
 		};
 	}
 

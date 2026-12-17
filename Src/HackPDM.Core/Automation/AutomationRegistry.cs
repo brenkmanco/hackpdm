@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Pdm;
 
 namespace HackPDM.Core.Automation;
 
@@ -52,6 +53,18 @@ public sealed record AutomationPolicy
 	{
 		ArgumentNullException.ThrowIfNull( args );
 		return AutomationDialogScope.ParseModeOrDefault( args ) == AutomationDialogMode.AutoAccept;
+	}
+
+	public static bool IsAffirmativeDialogResult( DialogResult result )
+	{
+		return result is DialogResult.OK or DialogResult.Yes or DialogResult.Retry
+			or DialogResult.Ignore or DialogResult.TryAgain or DialogResult.Continue;
+	}
+
+	public static bool IsDestructiveDialogResponse( string? caption, string? message, DialogResult result )
+	{
+		return IsAffirmativeDialogResult( result )
+			&& ( IsDestructiveTarget( caption ) || IsDestructiveTarget( message ) );
 	}
 
 	public static bool IsDestructiveTarget( string? target )
@@ -167,6 +180,17 @@ public sealed record AutomationPolicy
 	{
 		if( this.RefusalForVmMember( outerCommand, vmKey, member, isAutoAccept, extraTargets ) is { } refusal )
 			throw new AutomationException( AutomationErrorCodes.Disabled, refusal );
+	}
+
+	public void ThrowIfDialogResponseRefused( string? caption, string? message, DialogResult result )
+	{
+		bool isDestructive = IsDestructiveDialogResponse( caption, message, result );
+		this.ThrowIfRefused(
+			$"dialogs.respond.{result}",
+			isReadOnly: false,
+			isDestructive,
+			"dialogs.respond",
+			caption );
 	}
 
 	private bool IsAnyDenied( string? primary, ReadOnlySpan<string?> extraTargets )
@@ -523,12 +547,13 @@ public sealed class AutomationRegistry
 			async ( a, _, token ) => {
 				string prefix = a.RequiredString( "kind_prefix" );
 				string? contains = a.String( "contains" );
+				TimeSpan timeout = a.BoundedTimeSpanMs( "timeout_ms", 30_000, 0, 600_000 );
 				long after = a.Int( "after" ) ?? this.Events.LastSequence;
 				AutomationEvent? evt = await this.Events.WaitForAsync(
 					after,
 					e => e.Kind.StartsWith( prefix, StringComparison.OrdinalIgnoreCase )
 						&& ( contains is null || ( e.Payload?.ToJsonString() ?? "" ).Contains( contains, StringComparison.OrdinalIgnoreCase ) ),
-					a.TimeSpanMs( "timeout_ms", 30_000 ),
+					timeout,
 					token ).ConfigureAwait( false );
 				return new { found = evt is not null, @event = evt?.ToJson(), lastSequence = this.Events.LastSequence };
 			} );

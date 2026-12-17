@@ -213,9 +213,18 @@ public sealed class AutomationArgs
 		throw Invalid( name, "an integer" );
 	}
 
-	public int Int( string name, int fallback ) => Int( name ) ?? fallback;
-	public int RequiredInt( string name ) => Int( name ) ?? throw Missing( name );
-	internal TimeSpan TimeSpanMs( string name, int fallback ) => TimeSpan.FromMilliseconds( Int( name, fallback ) );
+	public int Int( string name, int fallback ) => this.Int( name ) ?? fallback;
+	public int RequiredInt( string name ) => this.Int( name ) ?? throw Missing( name );
+	internal TimeSpan TimeSpanMs( string name, int fallback ) => TimeSpan.FromMilliseconds( this.Int( name, fallback ) );
+
+	internal TimeSpan BoundedTimeSpanMs( string name, int fallback, int minMs, int maxMs )
+	{
+		int ms = this.Int( name, fallback );
+		if( ms < minMs || ms > maxMs ) {
+			throw Invalid( name, $"an integer between {minMs} and {maxMs}" );
+		}
+		return TimeSpan.FromMilliseconds( ms );
+	}
 
 	public bool? Bool( string name ) => !TryGet( name, out JsonElement v )
 		? null

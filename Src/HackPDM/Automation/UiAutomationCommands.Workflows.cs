@@ -244,18 +244,27 @@ internal static partial class UiAutomationCommands
 					("vault_path", "Absolute local working folder") )
 				.TimeoutMs( 120_000, "Maximum wait", 1000, 600_000 )
 				.UiDialogs( withEnum: false ),
-			static ( a, ctx, token ) => RunWithSessionGateAsync( "Sign In", token, () => LoginSessionAsync( a, ctx, token ) ),
+			static ( a, ctx, token ) =>
+			{
+				EnforceSessionVmPolicy( ctx.Registry.Policy, a, "session.login", "Login" );
+				return RunWithSessionGateAsync( "Sign In", token, () => LoginSessionAsync( a, ctx, token ) );
+			},
 			AutomationHints.RequiresUi | AutomationHints.OpenWorld );
 
 		session.Add( "logout", "Sign out",
 			"Signs out of the Odoo session (Profile Manager's Sign out).",
-			static ( a, ctx, token ) => RunWithSessionGateAsync( "Sign Out", token, async () =>
+			static ( a, ctx, token ) =>
 			{
-				await EnsureProfileManagerIdleAsync( navigate: true, "ProfileManagerViewModel is busy", token );
-				object? outcome = await InvokeVmCommandInScopeAsync( a, ctx, token, nameof( ProfileManagerViewModel ), "Logout" );
-				ctx.Emit( "session.changed", new { loggedIn = AppComposition.Session.IsLoggedIn } );
-				return (object)new { loggedIn = AppComposition.Session.IsLoggedIn, outcome };
-			} ), UiChange );
+				EnforceSessionVmPolicy( ctx.Registry.Policy, a, "session.logout", "Logout" );
+				return RunWithSessionGateAsync( "Sign Out", token, async () =>
+				{
+					await EnsureProfileManagerIdleAsync( navigate: true, "ProfileManagerViewModel is busy", token );
+					object? outcome = await InvokeVmCommandInScopeAsync(
+						a, ctx, token, "session.logout", nameof( ProfileManagerViewModel ), "Logout" );
+					ctx.Emit( "session.changed", new { loggedIn = AppComposition.Session.IsLoggedIn } );
+					return (object)new { loggedIn = AppComposition.Session.IsLoggedIn, outcome };
+				} );
+			}, UiChange | AutomationHints.Destructive );
 
 		session.Add( "apply_profile", "Load a connection profile",
 			"Applies a saved HackPDM profile JSON file (server, database, user, vault path, optionally password) like Profile Manager's Load. Call session.login afterwards.",
@@ -264,8 +273,18 @@ internal static partial class UiAutomationCommands
 				"Load Profile", token, () => ApplyProfileAsync( a.RequiredString( "path" ), token ) ) );
 	}
 
+	private static void EnforceSessionVmPolicy(
+		AutomationPolicy policy, AutomationArgs a, string outerCommand, string member )
+	{
+		bool isAutoAccept = AutomationPolicy.IsAutoAcceptDialogs( a );
+		policy.ThrowIfVmMemberRefused(
+			outerCommand, nameof( ProfileManagerViewModel ), member, isAutoAccept,
+			outerCommand, isAutoAccept ? "dialogs.auto_accept" : null );
+	}
+
 	private static async Task<object?> LoginSessionAsync( AutomationArgs a, AutomationContext ctx, CancellationToken token )
 	{
+		EnforceSessionVmPolicy( ctx.Registry.Policy, a, "session.login", "Login" );
 		await EnsureProfileManagerIdleAsync( navigate: true, ProfileBusyMessage, token );
 		using( AppComposition.OperationLock.AcquireOrThrow( "Sign In" ) )
 		{
@@ -277,7 +296,7 @@ internal static partial class UiAutomationCommands
 
 		TimeSpan timeout = a.TimeSpanMs( "timeout_ms", 120_000 );
 		object? outcome = await InvokeVmCommandInScopeAsync(
-			a, ctx, token, nameof( ProfileManagerViewModel ), "Login" ).WaitAsync( timeout, token );
+			a, ctx, token, "session.login", nameof( ProfileManagerViewModel ), "Login" ).WaitAsync( timeout, token );
 
 		bool loggedIn = AppComposition.Session.IsLoggedIn && OdooDefaults.Instance.OdooId > 0;
 		if( loggedIn )

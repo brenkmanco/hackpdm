@@ -18,6 +18,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 
 namespace HackPDM.Automation;
 
@@ -31,7 +32,7 @@ internal static partial class UiAutomationCommands
 	private static readonly string[] s_dialogResultValues = [ "OK", "Cancel", "Yes", "No", "Retry", "Abort", "Ignore", "TryAgain", "Continue" ];
 	private static readonly string[] s_panelActionValues = [ "show", "close", "toggle", "detach", "dock", "minimal", "full" ];
 	private static readonly HashSet<string> s_affirmativeDialogLabels = new( StringComparer.OrdinalIgnoreCase ) {
-		"OK", "Yes", "Retry", "Ignore", "Continue",
+		"OK", "Yes", "Retry", "Ignore", "Try", "TryAgain", "Continue",
 	};
 
 	private const string DialogsArgDescription =
@@ -100,9 +101,13 @@ internal static partial class UiAutomationCommands
 				.TimeoutMs( 10_000, "How long to wait for the page", 0, 60_000 ),
 			static async ( a, _, token ) =>
 			{
+				ThrowIfOperationLocked( "Navigate" );
 				NavigatePageMenu page = a.RequiredEnum<NavigatePageMenu>( "page" );
 				Type expected = HomeView.PageTypeOf( page );
-				await UiThread.RunAsync( () => AppComposition.Navigation.NavigateTo( page ), token );
+				await UiThread.RunAsync( () => {
+					ThrowIfOperationLocked( "Navigate" );
+					AppComposition.Navigation.NavigateTo( page );
+				}, token );
 				bool shown = await UiThread.WaitUntilAsync(
 					() => HackApp.HomePage?.ContentFrame.CurrentSourcePageType is { } t
 						&& ( t == expected || t == typeof( NotLoggedInView ) ),
@@ -112,12 +117,15 @@ internal static partial class UiAutomationCommands
 
 		nav.Add( "back", "Go back",
 			"Goes back to the previously shown page (the rail's back button).",
-			static ( _, _, token ) => UiThread.RunAsync<object?>( async () =>
-			{
-				HomeView home = HackApp.HomePage ?? throw AutomationException.UiUnavailable( "the home page is not loaded" );
-				await home.GoBackAsync();
-				return CurrentNav();
-			}, token ) );
+			static ( _, _, token ) => {
+				ThrowIfOperationLocked( "Navigate Back" );
+				return UiThread.RunAsync<object?>( async () => {
+					ThrowIfOperationLocked( "Navigate Back" );
+					HomeView home = HackApp.HomePage ?? throw AutomationException.UiUnavailable( "the home page is not loaded" );
+					await home.GoBackAsync();
+					return CurrentNav();
+				}, token );
+			} );
 
 		CommandGroup panels = r.Group( "panels", UiChange );
 		foreach( (string panel, string title, bool isStatus) in new[] { ("status", "Status Log", true), ("search", "Search Vault", false) } ) {
@@ -126,8 +134,16 @@ internal static partial class UiAutomationCommands
 				static s => s.String( "action", "What to do", required: true, @enum: s_panelActionValues ),
 				async ( a, _, token ) =>
 				{
+					if( !isStatus ) {
+						ThrowIfOperationLocked( "Search Vault" );
+					}
 					string action = a.RequiredString( "action" ).ToLowerInvariant();
-					await UiThread.RunAsync( () => ExecutePanelActionAsync( isStatus, action, token ), token );
+					await UiThread.RunAsync( () => {
+						if( !isStatus ) {
+							ThrowIfOperationLocked( "Search Vault" );
+						}
+						return ExecutePanelActionAsync( isStatus, action, token );
+					}, token );
 					await Task.Delay( 250, token );
 					return await UiThread.RunAsync( CurrentNav, token );
 				} );
@@ -361,28 +377,65 @@ internal static partial class UiAutomationCommands
 
 	private static bool IsDestructiveMessageBoxAffirmative( FrameworkElement fe, string? label )
 	{
-		if( fe is not ButtonBase || fe.XamlRoot?.Content is not MessageBox box )
+		if( fe is not ButtonBase || label is null || !s_affirmativeDialogLabels.Contains( label ) ) {
 			return false;
-		if( label is null || !s_affirmativeDialogLabels.Contains( label ) )
+		}
+		MessageBox? box = ResolveMessageBox( fe );
+		if( box is null ) {
 			return false;
+		}
+
+		MessageBox.OpenDialog? openDialog = MessageBox.OpenDialogs
+			.FirstOrDefault( d => ReferenceEquals( d.Page, box ) );
+		if( openDialog is not null
+			&& ( AutomationPolicy.IsDestructiveTarget( openDialog.Caption )
+				|| AutomationPolicy.IsDestructiveTarget( openDialog.Message ) ) ) {
+			return true;
+		}
 
 		string? title = AutomationWindows.All
-			.FirstOrDefault( w => ReferenceEquals( w.Window.Content, box ) )
+			.FirstOrDefault( w => ReferenceEquals( UnwrapMessageBox( w.Window.Content ), box ) )
 			.Window?.Title;
-		if( AutomationPolicy.IsDestructiveTarget( title ) )
+		if( AutomationPolicy.IsDestructiveTarget( title ) ) {
 			return true;
+		}
 
 		return UiInspector.Walk( box )
 			.OfType<TextBlock>()
 			.Any( static tb => AutomationPolicy.IsDestructiveTarget( tb.Text ) );
 	}
 
+	private static MessageBox? ResolveMessageBox( FrameworkElement fe )
+	{
+		if( UnwrapMessageBox( fe.XamlRoot?.Content ) is { } fromRoot ) {
+			return fromRoot;
+		}
+		DependencyObject? current = fe;
+		while( current is not null ) {
+			if( current is MessageBox box ) {
+				return box;
+			}
+			current = AutomationSafe.TryGet( () => VisualTreeHelper.GetParent( current ) );
+		}
+		return null;
+	}
+
+	private static MessageBox? UnwrapMessageBox( object? content )
+	{
+		return content switch
+		{
+			MessageBox direct => direct,
+			Frame { Content: MessageBox framed } => framed,
+			_ => null,
+		};
+	}
+
 	private static async Task<object?> CaptureScreenshotAsync( AutomationArgs a, AutomationContext ctx, CancellationToken token )
 	{
 		string? rawSavePath = a.String( "save_path" );
-		if( a.NonEmpty( "save_path" ) is not null )
-			ctx.Registry.Policy.ThrowIfRefused( "ui.screenshot.save_path", isReadOnly: false, isDestructive: false, "ui.screenshot" );
-		string? savePath = rawSavePath is not null ? ValidateScreenshotSavePath( rawSavePath ) : null;
+		string? savePath = rawSavePath is not null
+			? AutomationPathGuard.EnforceScreenshotSavePolicy( ctx.Registry.Policy, rawSavePath )
+			: null;
 
 		(byte[] bgra, int w, int h) = await UiThread.RunAsync( () => {
 			UIElement target = a.NonEmpty( "element_id" ) is { } eid
@@ -394,8 +447,7 @@ internal static partial class UiAutomationCommands
 
 		byte[] png = await Task.Run( () => PngEncoder.FromBgra( bgra, w, h ), token );
 		if( savePath is not null ) {
-			Directory.CreateDirectory( Path.GetDirectoryName( savePath )! );
-			await File.WriteAllBytesAsync( savePath, png, token );
+			await AutomationPathGuard.WriteScreenshotFileAsync( savePath, png, ctx.Registry.Policy, token );
 		}
 		return new {
 			mimeType = "image/png",
@@ -405,27 +457,6 @@ internal static partial class UiAutomationCommands
 			savedTo = savePath,
 			base64 = a.Bool( "include_data", true ) ? Convert.ToBase64String( png ) : null,
 		};
-	}
-
-	private static string ValidateScreenshotSavePath( string rawPath )
-	{
-		if( string.IsNullOrWhiteSpace( rawPath ) )
-			throw AutomationException.Invalid( "'save_path' must not be empty or whitespace" );
-
-		string fullPath;
-		try {
-			fullPath = Path.GetFullPath( rawPath );
-		} catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException ) {
-			throw AutomationException.Invalid( $"'save_path' is not a valid path: {ex.Message}" );
-		}
-
-		string? directory = Path.GetDirectoryName( fullPath );
-		string fileName = Path.GetFileName( fullPath );
-		if( string.IsNullOrEmpty( directory ) || string.IsNullOrEmpty( fileName ) )
-			throw AutomationException.Invalid( "'save_path' must specify a file path with a parent directory" );
-		if( Directory.Exists( fullPath ) )
-			throw AutomationException.Invalid( "'save_path' points to a directory, not a file" );
-		return fullPath;
 	}
 
 	// ------------------------------------------------------------------ dialogs
@@ -442,21 +473,22 @@ internal static partial class UiAutomationCommands
 			"Answers an open message box as if its button were clicked. 'result' is the button: OK, Cancel, Yes, No, Retry, Abort, Ignore, TryAgain, Continue. Without 'id' the most recently opened dialog is answered.",
 			static s => s.Integer( "id", "Dialog id from dialogs.list (default: newest)" )
 				.String( "result", "Button to press", required: true, @enum: s_dialogResultValues ),
-			static ( a, _ ) =>
+			static ( a, ctx ) =>
 			{
 				IReadOnlyList<MessageBox.OpenDialog> open = MessageBox.OpenDialogs;
-				if( open.Count == 0 )
+				if( open.Count == 0 ) {
 					throw AutomationException.NotFound( "no dialog is open" );
+				}
 				MessageBox.OpenDialog dialog = a.Int( "id" ) is int id
 					? open.FirstOrDefault( d => d.Id == id ) ?? throw AutomationException.NotFound( $"no open dialog {id}" )
 					: open[ ^1 ];
 				DialogResult result = a.RequiredEnum<DialogResult>( "result" );
 				IReadOnlyList<DialogResult> allowed = MessageBox.ResultsFor( dialog.Buttons );
-				if( !allowed.Contains( result ) )
-				{
+				if( !allowed.Contains( result ) ) {
 					throw AutomationException.Invalid(
 						$"dialog {dialog.Id} offers {string.Join( ", ", allowed )}, not {result}" );
 				}
+				ctx.Registry.Policy.ThrowIfDialogResponseRefused( dialog.Caption, dialog.Message, result );
 				dialog.Page.RespondForAutomation( result );
 				return new { answered = dialog.Id, result = result.ToString() };
 			}, UiAct );
@@ -502,11 +534,20 @@ internal static partial class UiAutomationCommands
 			static ( m, a ) => ViewModelAutomation.ReadProperty(
 				m, a.RequiredString( "property" ), a.Int( "max_items", 100 ), a.Int( "offset", 0 ) ) );
 
-		vm.AddVm( "set", "Set a view-model property",
+		vm.AddUi( "set", "Set a view-model property",
 			"Sets a writable property of a live view model (e.g. a search text, a filter flag, ShowInactive, IsGroupingEnabled, SelectedEntries). Row-typed values can be given as an id, a name or {id}/{name}; they are looked up in the view model's lists.",
-			static s => s.String( "property", "Property name", required: true ).Any( "value", "New value", required: true ),
-			static ( m, a ) => ViewModelAutomation.SetProperty( m, a.RequiredString( "property" ), a.Required( "value" ) ),
-			UiChange );
+			static s => s.Vm( "View model key" )
+				.String( "property", "Property name", required: true )
+				.Any( "value", "New value", required: true ),
+			static ( a, ctx ) => {
+				string vmKey = a.RequiredString( "vm" );
+				string propName = a.RequiredString( "property" );
+				ctx.Registry.Policy.ThrowIfVmMemberRefused( "vm.set", vmKey, propName );
+				ThrowIfOperationLocked( $"Set {vmKey}.{propName}" );
+				LiveViewModel target = ViewModelAutomation.Get( vmKey );
+				return ViewModelAutomation.SetProperty(
+					target, propName, a.Required( "value" ), ctx.Registry.Policy, "vm.set" );
+			}, UiChange );
 
 		vm.Add( "invoke", "Run a view-model command",
 			"Executes a command of a live view model — the same code path as the button or menu item — e.g. HackFileManagerViewModel.GetLatestSelectedCommand, ProfileManagerViewModel.LoginCommand, SearchOdooViewModel.SearchCommand. Waits for async commands unless wait=false. Returns the command outcome plus any status log lines and dialogs it produced.",
@@ -578,6 +619,14 @@ internal static partial class UiAutomationCommands
 			}, UiRead );
 	}
 
+	private static void ThrowIfOperationLocked( string actionName )
+	{
+		if( AppComposition.OperationLock.IsLocked ) {
+			string active = AppComposition.OperationLock.ActiveOperation ?? "another operation";
+			throw AutomationException.Busy( PdmOperationInProgressException.FormatBusy( active, actionName ) );
+		}
+	}
+
 	private static Task<object?> RunVmMemberInScopeAsync(
 		AutomationArgs a, AutomationContext ctx, CancellationToken token,
 		string outerCommand, string vmKey, string member, Func<LiveViewModel, Task<object?>> execute )
@@ -589,13 +638,19 @@ internal static partial class UiAutomationCommands
 
 	private static Task<object?> InvokeVmCommandInScopeAsync(
 		AutomationArgs a, AutomationContext ctx, CancellationToken token,
-		string vmKey, string command, JsonElement parameter = default, bool wait = true )
-		=> RunInUiScopeAsync( a, ctx, token, () =>
-			ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( vmKey ), command, parameter, wait ) );
+		string outerCommand, string vmKey, string command, JsonElement parameter = default, bool wait = true )
+	{
+		return RunVmMemberInScopeAsync( a, ctx, token, outerCommand, vmKey, command,
+			vm => ViewModelAutomation.InvokeCommandAsync(
+				vm, command, parameter, wait, ctx.Registry.Policy, a, outerCommand ) );
+	}
 
 	private static async Task<object?> RunInUiScopeAsync(
 		AutomationArgs a, AutomationContext ctx, CancellationToken token, Func<Task<object?>> work )
 	{
+		if( AutomationPolicy.IsAutoAcceptDialogs( a ) ) {
+			ctx.Registry.Policy.ThrowIfRefused( "dialogs.auto_accept", isReadOnly: false, isDestructive: true );
+		}
 		DialogCaptureRun capture = new( a, ctx.Registry.Events, maxLog: 300 );
 		object? result = await UiThread.RunAsync( async () =>
 		{

@@ -26,14 +26,22 @@ internal readonly struct DialogCaptureRun( AutomationArgs args, AutomationEventH
 {
 	private readonly AutomationDialogMode _mode = AutomationDialogScope.ParseModeOrDefault( args );
 	private readonly List<CapturedDialog> _dialogs = [];
+	private readonly Lock _gate = new();
 	private readonly long _startSeq = events.LastSequence;
 
-	public IDisposable Begin() => AutomationDialogScope.Begin( _mode, _dialogs );
-	public List<object> DialogSummaries() => _dialogs.Select( static d => (object)new
+	public IDisposable Begin() => AutomationDialogScope.Begin( this._mode, this._dialogs, this._gate );
+
+	public List<object> DialogSummaries()
 	{
-		d.Caption, d.Message, buttons = d.Buttons.ToString(), autoAnswer = d.AutoAnswer?.ToString(),
-	} ).ToList();
-	public List<JsonNode?> StatusLog() => events.PayloadsSince( _startSeq, maxLog, "status.log" );
+		lock( this._gate ) {
+			return this._dialogs.Select( static d => (object)new
+			{
+				d.Caption, d.Message, buttons = d.Buttons.ToString(), autoAnswer = d.AutoAnswer?.ToString(),
+			} ).ToList();
+		}
+	}
+
+	public List<JsonNode?> StatusLog() => events.PayloadsSince( this._startSeq, maxLog, "status.log" );
 }
 
 /// <summary>
@@ -54,7 +62,10 @@ public static class AutomationDialogScope
 
 	/// <summary>Starts a scope; dispose it to restore the previous one. Dialogs seen are appended to <paramref name="captured"/>.</summary>
 	public static IDisposable Begin( AutomationDialogMode mode, List<CapturedDialog>? captured = null )
-		=> Current.Value = new Scope( mode, captured ?? [], Current.Value );
+		=> Begin( mode, captured, gate: null );
+
+	internal static IDisposable Begin( AutomationDialogMode mode, List<CapturedDialog>? captured, Lock? gate )
+		=> Current.Value = new Scope( mode, captured ?? [], gate ?? new Lock(), Current.Value );
 
 	/// <summary>
 	/// Called by the dialog service. Returns true with the answer when the active scope answers the dialog without
@@ -106,21 +117,23 @@ public static class AutomationDialogScope
 	internal static AutomationDialogMode ParseModeOrDefault( AutomationArgs args )
 		=> TryParseMode( args.String( "dialogs" ), out AutomationDialogMode parsed ) ? parsed : AutomationDialogMode.AutoOk;
 
-	private sealed class Scope( AutomationDialogMode mode, List<CapturedDialog> captured, Scope? previous ) : IDisposable
+	private sealed class Scope( AutomationDialogMode mode, List<CapturedDialog> captured, Lock gate, Scope? previous ) : IDisposable
 	{
-		private readonly Lock _gate = new();
+		private readonly Lock _gate = gate;
 		public AutomationDialogMode Mode { get; } = mode;
 
 		public void Record( CapturedDialog dialog )
 		{
-			lock( _gate )
+			lock( this._gate ) {
 				captured.Add( dialog );
+			}
 		}
 
 		public void Dispose()
 		{
-			if( ReferenceEquals( Current.Value, this ) )
+			if( ReferenceEquals( Current.Value, this ) ) {
 				Current.Value = previous;
+			}
 		}
 	}
 }
