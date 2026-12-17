@@ -144,23 +144,23 @@ internal sealed class AppSettingsBackend(
 
 	internal async Task FlushUiConfigAsync( AppUiConfig config, CancellationToken ct = default )
 	{
-		await this.CaptureSnapshotOnOwnerAsync( config, startWorker: false, cancelDebounce: true, ct ).ConfigureAwait( false );
-		await Task.Run( () => this.DrainPendingToDiskAsync( ct ), ct ).ConfigureAwait( false );
+		long targetSeq = await this.CaptureSnapshotOnOwnerAsync( config, startWorker: false, ct ).ConfigureAwait( false );
+		await Task.Run( () => this.DrainPendingToDiskAsync( targetSeq, ct ), ct ).ConfigureAwait( false );
 	}
 
 	internal Task BeginFlushFromUiThread( AppUiConfig config, CancellationToken ct = default )
 	{
-		this.RecordSnapshot( config, startWorker: false, cancelDebounce: true );
-		return Task.Run( () => this.DrainPendingToDiskAsync( ct ), ct );
+		long targetSeq = this.RecordSnapshot( config, startWorker: false );
+		return Task.Run( () => this.DrainPendingToDiskAsync( targetSeq, ct ), ct );
 	}
 
 	internal void QueueSaveUiConfig( AppUiConfig config )
 	{
 		if( hasUiThreadAccess() ) {
-			this.RecordSnapshot( config, startWorker: true, cancelDebounce: false );
+			_ = this.RecordSnapshot( config, startWorker: true );
 		} else {
 			_ = this.CaptureSnapshotOnOwnerAsync(
-				config, startWorker: true, cancelDebounce: false, CancellationToken.None, warnOnError: true );
+				config, startWorker: true, CancellationToken.None, warnOnError: true );
 		}
 	}
 
@@ -243,48 +243,42 @@ internal sealed class AppSettingsBackend(
 		return Interlocked.CompareExchange( ref this._globalData, loaded, null ) ?? loaded;
 	}
 
-	private async Task CaptureSnapshotOnOwnerAsync(
+	private async Task<long> CaptureSnapshotOnOwnerAsync(
 		AppUiConfig config,
 		bool startWorker,
-		bool cancelDebounce,
 		CancellationToken ct,
 		bool warnOnError = false )
 	{
 		if( hasUiThreadAccess() ) {
-			this.RecordSnapshot( config, startWorker, cancelDebounce );
-			return;
+			return this.RecordSnapshot( config, startWorker );
 		}
 		try {
-			await runOnUiThreadAsync( () => this.RecordSnapshot( config, startWorker, cancelDebounce ), ct )
+			long seq = 0;
+			await runOnUiThreadAsync( () => seq = this.RecordSnapshot( config, startWorker ), ct )
 				.ConfigureAwait( false );
+			return seq;
 		} catch( InvalidOperationException ) when( !warnOnError ) {
-			this.RecordSnapshot( config, startWorker, cancelDebounce );
+			return this.RecordSnapshot( config, startWorker );
 		} catch( Exception e ) when( warnOnError ) {
 			HackLogger.Warn( "Settings", $"Could not enqueue UI config save from background thread: {e.Message}", e );
+			return 0;
 		}
 	}
 
-	private void RecordSnapshot( AppUiConfig config, bool startWorker, bool cancelDebounce )
+	private long RecordSnapshot( AppUiConfig config, bool startWorker )
 	{
-		CancellationTokenSource? debounceToCancel = null;
 		JsonElement snapshot = JsonSerializer.SerializeToElement( config, AppUiConfig.JsonOptions );
 		lock( this._saveGate ) {
-			this._pendingUiConfig = ( ++this._latestSaveSeq, snapshot );
+			long seq = ++this._latestSaveSeq;
+			this._pendingUiConfig = ( seq, snapshot );
 			config.IsLoadedFromFile = true;
-			if( cancelDebounce ) {
-				this._debounceDeadlineTick = 0;
-				debounceToCancel = this._debounceCts;
-				this._debounceCts = null;
-			} else if( startWorker ) {
+			if( startWorker ) {
 				this._debounceDeadlineTick = this._debounceMs > 0 ? Environment.TickCount64 + this._debounceMs : 0;
 				if( this._scheduledWorkerTask is null || this._scheduledWorkerTask.IsCompleted ) {
 					this._scheduledWorkerTask = Task.Run( this.RunDebouncedWorkerAsync );
 				}
 			}
-		}
-		if( debounceToCancel is not null ) {
-			debounceToCancel.Cancel();
-			debounceToCancel.Dispose();
+			return seq;
 		}
 	}
 
@@ -321,6 +315,7 @@ internal sealed class AppSettingsBackend(
 		while( true ) {
 			int waitMs;
 			CancellationTokenSource cts;
+			CancellationToken token;
 			lock( this._saveGate ) {
 				if( this._pendingUiConfig is null ) {
 					return;
@@ -332,33 +327,54 @@ internal sealed class AppSettingsBackend(
 				waitMs = (int)Math.Min( remaining, int.MaxValue );
 				cts = new CancellationTokenSource();
 				this._debounceCts = cts;
+				token = cts.Token;
 			}
 			try {
-				if( !await AsyncDelay.WaitAsync( waitMs, cts.Token ).ConfigureAwait( false ) ) {
+				if( !await AsyncDelay.WaitAsync( waitMs, token ).ConfigureAwait( false ) ) {
 					return;
 				}
 			} finally {
-				bool shouldDispose;
 				lock( this._saveGate ) {
-					shouldDispose = ReferenceEquals( this._debounceCts, cts );
-					if( shouldDispose ) {
+					if( ReferenceEquals( this._debounceCts, cts ) ) {
 						this._debounceCts = null;
 					}
 				}
-				if( shouldDispose ) {
-					cts.Dispose();
-				}
+				cts.Dispose();
 			}
 		}
 	}
 
-	private async Task DrainPendingToDiskAsync( CancellationToken ct )
+	private async Task DrainPendingToDiskAsync( long targetSeq, CancellationToken ct )
 	{
 		await this._writeSemaphore.WaitAsync( ct ).ConfigureAwait( false );
 		try {
 			_ = this.TryDrainPendingLocked();
+			long written = Volatile.Read( ref this._lastWrittenSeq );
+			if( written < targetSeq ) {
+				throw new IOException(
+					$"UI config save sequence {targetSeq} was not written to disk (last written: {written})." );
+			}
+			this.CancelDebounceIfIdle();
 		} finally {
 			this._writeSemaphore.Release();
+		}
+	}
+
+	private void CancelDebounceIfIdle()
+	{
+		CancellationTokenSource? debounceToCancel = null;
+		lock( this._saveGate ) {
+			if( this._pendingUiConfig is null ) {
+				this._debounceDeadlineTick = 0;
+				debounceToCancel = this._debounceCts;
+				this._debounceCts = null;
+			}
+		}
+		if( debounceToCancel is not null ) {
+			try {
+				debounceToCancel.Cancel();
+			} catch( ObjectDisposedException ) {
+			}
 		}
 	}
 
@@ -367,7 +383,6 @@ internal sealed class AppSettingsBackend(
 		(long Seq, JsonElement Snapshot)? work;
 		lock( this._saveGate ) {
 			work = this._pendingUiConfig;
-			this._pendingUiConfig = null;
 		}
 		if( work is not { Seq: long seq, Snapshot: JsonElement snapshot } ) {
 			return false;
@@ -375,6 +390,11 @@ internal sealed class AppSettingsBackend(
 		if( seq > Volatile.Read( ref this._lastWrittenSeq ) ) {
 			this.WriteUiConfigLocked( this.GetOrOpen(), snapshot );
 			Volatile.Write( ref this._lastWrittenSeq, seq );
+		}
+		lock( this._saveGate ) {
+			if( this._pendingUiConfig is { Seq: long pendingSeq } && pendingSeq <= seq ) {
+				this._pendingUiConfig = null;
+			}
 		}
 		return true;
 	}

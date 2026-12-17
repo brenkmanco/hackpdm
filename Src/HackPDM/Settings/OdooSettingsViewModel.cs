@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -42,7 +43,9 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 	[ObservableProperty] public partial string OdooPort { get; set; }
 	[ObservableProperty] public partial string OdooDb { get; set; }
 	[ObservableProperty] public partial string OdooUser { get; set; } = string.Empty;
-	[ObservableProperty] public partial string OdooPass { get; set; } = string.Empty;
+	[ObservableProperty]
+	[JsonIgnore]
+	public partial string OdooPass { get; set; } = string.Empty;
 	[ObservableProperty] public partial bool OdooUseHttps { get; set; }
 
 	partial void OnOdooUserChanged( string value ) => _userDirty |= !_loadingCredentials;
@@ -218,16 +221,25 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 		bool changed = OdooSettingsRules.HasConnectionChanged(
 			defaults.OdooUrl, endpoint.BuiltUrl, defaults.OdooDb, db,
 			existingUser, plan.EffectiveUser, existingPass, plan.EffectivePass, compareCredentials: canUpdateCreds );
+
+		KeyValuePair<string, object?>[] settingsBatch =
+		[
+			new( nameof( OdooConnectionSettings.OdooAddress ), endpoint.NormalizedAddress ),
+			new( nameof( OdooConnectionSettings.OdooPort ), endpoint.EffectivePort ),
+			new( nameof( OdooConnectionSettings.OdooDb ), db ),
+			new( nameof( OdooConnectionSettings.OdooUseHttps ), endpoint.EffectiveUseHttps ),
+		];
+		defaults.Settings?.SetManyOrThrow( settingsBatch );
+
 		if( changed ) {
 			defaults.OdooId = 0;
 			defaults.Lookups = OdooLookupCache.Empty;
 		}
 
-		List<KeyValuePair<string, object?>> batch = new( 4 );
+		List<KeyValuePair<string, object?>> inMemoryBatch = new( 4 );
 		defaults.Connection.ApplyBatch(
 			endpoint.NormalizedAddress, endpoint.EffectivePort, db, endpoint.EffectiveUseHttps,
-			credentialTarget: null, batch );
-		defaults.Settings?.SetMany( batch );
+			credentialTarget: null, inMemoryBatch );
 		defaults.OdooUrl = endpoint.BuiltUrl;
 
 		bool? persisted = null;

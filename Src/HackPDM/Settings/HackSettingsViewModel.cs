@@ -115,14 +115,14 @@ public sealed partial class HackSettingsViewModel : OperationLockedViewModelBase
 	private static bool ApplyFolderSettings( string pwa, string temp )
 	{
 		string previousPwa = HackDefaults.Instance.PwaPathAbsolute;
-		HackDefaults.Instance.SetPwaPathCached( pwa );
-		HackDefaults.Instance.PwaPathRelative = new DirectoryInfo( pwa ).Name;
-		PdmConstants.TemporaryPath = temp;
-		HackDefaults.Instance.SettingsProvider?.SetMany(
+		HackDefaults.Instance.SettingsProvider?.SetManyOrThrow(
 		[
 			new( nameof( SavedProfileData.PWAPathAbsolute ), pwa ),
 			new( nameof( PdmConstants.TemporaryPath ), temp ),
 		] );
+		HackDefaults.Instance.SetPwaPathCached( pwa );
+		HackDefaults.Instance.PwaPathRelative = new DirectoryInfo( pwa ).Name;
+		PdmConstants.TemporaryPath = temp;
 		return HackSettingsRules.HasVaultPathChanged( previousPwa, pwa );
 	}
 

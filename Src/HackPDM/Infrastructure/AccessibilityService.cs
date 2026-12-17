@@ -199,45 +199,129 @@ public static class AccessibilityService
 	{
 		FontFamily font = GetFontFamily( settings.FontFamily );
 		int spacing = settings.CharacterSpacing;
-		double chromeDelta = settings.EffectiveChromeFontSize - AccessibilitySettings.DefaultChromeFont;
-		WalkVisualTree( root, node =>
-		{
+		double chromeFont = settings.EffectiveChromeFontSize;
+		double chromeDelta = chromeFont - AccessibilitySettings.DefaultChromeFont;
+		(bool ancestorChromeScaled, bool inTabViewItem) = GetAncestorChromeState( root );
+		WalkChromeSubtree( root, font, spacing, chromeFont, chromeDelta, ancestorChromeScaled, inTabViewItem );
+	}
+
+	private static void WalkChromeSubtree(
+		DependencyObject node,
+		FontFamily font,
+		int spacing,
+		double chromeFont,
+		double chromeDelta,
+		bool ancestorChromeScaled,
+		bool inTabViewItem )
+	{
+		bool nextAncestorScaled = ancestorChromeScaled;
+		bool nextInTabViewItem = inTabViewItem;
+
+		if( node is TabViewItem tabItem ) {
+			if( !IsIconFont( tabItem.FontFamily ) ) {
+				tabItem.FontFamily = font;
+#if WINDOWS
+				tabItem.CharacterSpacing = spacing;
+#endif
+				if( Math.Abs( tabItem.FontSize - chromeFont ) >= 0.05 ) {
+					tabItem.FontSize = chromeFont;
+				}
+			}
+			nextAncestorScaled = true;
+			nextInTabViewItem = true;
+		} else {
 			if( node is FontIcon or SymbolIcon or TableViewRow or TreeViewItem or ListViewItem
-				|| ( node is TableView or ListView && !double.IsNaN( RowSizing.GetBaseFontSize( node ) ) ) )
-				return false;
-			if( node is Control ctrl && !IsIconFont( ctrl.FontFamily ) )
-			{
+				|| ( node is TableView or ListView && !double.IsNaN( RowSizing.GetBaseFontSize( node ) ) ) ) {
+				return;
+			}
+
+			if( inTabViewItem && node is ContentPresenter presenter ) {
+				if( Math.Abs( presenter.FontSize - chromeFont ) >= 0.05 ) {
+					presenter.FontSize = chromeFont;
+				}
+			} else if( node is Control ctrl && !IsIconFont( ctrl.FontFamily ) ) {
 				ctrl.FontFamily = font;
 #if WINDOWS
 				ctrl.CharacterSpacing = spacing;
 #endif
-				if( node is ButtonBase or TabViewItem or ComboBox or TextBox or BreadcrumbBar or RadioButton )
-					ApplyChromeSize( ctrl, chromeDelta );
-			}
-			else if( node is TextBlock tb && !IsIconFont( tb.FontFamily ) )
-			{
+				if( IsChromeControl( ctrl ) ) {
+					if( !ancestorChromeScaled || HasOwnOrTrackedFontSize( ctrl, Control.FontSizeProperty ) ) {
+						ApplyChromeSize( ctrl, chromeDelta );
+					}
+					nextAncestorScaled = true;
+				}
+			} else if( node is TextBlock tb && !IsIconFont( tb.FontFamily ) ) {
 				tb.FontFamily = font;
 				tb.CharacterSpacing = spacing;
-				ApplyChromeSize( tb, chromeDelta );
+				if( !ancestorChromeScaled || HasOwnOrTrackedFontSize( tb, TextBlock.FontSizeProperty ) ) {
+					ApplyChromeSize( tb, chromeDelta );
+				}
 			}
-			return true;
-		} );
+		}
+
+		int count = VisualTreeHelper.GetChildrenCount( node );
+		for( int i = 0; i < count; i++ ) {
+			WalkChromeSubtree(
+				VisualTreeHelper.GetChild( node, i ),
+				font,
+				spacing,
+				chromeFont,
+				chromeDelta,
+				nextAncestorScaled,
+				nextInTabViewItem );
+		}
+	}
+
+	private static (bool AncestorChromeScaled, bool InTabViewItem) GetAncestorChromeState( DependencyObject node )
+	{
+		bool ancestorChromeScaled = false;
+		bool inTabViewItem = false;
+		DependencyObject? parent = VisualTreeHelper.GetParent( node );
+		while( parent is not null ) {
+			if( parent is TabViewItem ) {
+				return ( true, true );
+			}
+			if( parent is Control ctrl && IsChromeControl( ctrl ) ) {
+				ancestorChromeScaled = true;
+			}
+			parent = VisualTreeHelper.GetParent( parent );
+		}
+		return ( ancestorChromeScaled, inTabViewItem );
+	}
+
+	private static bool IsChromeControl( Control ctrl )
+		=> ctrl is ButtonBase or ComboBox or TextBox or BreadcrumbBar;
+
+	private static bool HasOwnOrTrackedFontSize( DependencyObject element, DependencyProperty fontSizeProperty )
+	{
+		return !double.IsNaN( (double)element.GetValue( BaseChromeFontSizeProperty ) )
+			|| !ReferenceEquals( element.ReadLocalValue( fontSizeProperty ), DependencyProperty.UnsetValue );
 	}
 
 	private static void ApplyChromeSize( FrameworkElement element, double delta )
 	{
-		double current = element switch { Control ctrl => ctrl.FontSize, TextBlock tb => tb.FontSize, _ => double.NaN };
-		if( double.IsNaN( current ) || current <= 0 )
+		double current = element switch
+		{
+			Control ctrl => ctrl.FontSize,
+			TextBlock tb => tb.FontSize,
+			_ => double.NaN,
+		};
+		if( double.IsNaN( current ) || current <= 0 ) {
 			return;
+		}
 		double baseSize = (double)element.GetValue( BaseChromeFontSizeProperty );
-		if( double.IsNaN( baseSize ) )
-			element.SetValue( BaseChromeFontSizeProperty, baseSize = current );
+		if( double.IsNaN( baseSize ) ) {
+			baseSize = current;
+			element.SetValue( BaseChromeFontSizeProperty, baseSize );
+		}
 		double next = Math.Clamp( baseSize + delta, 9, 28 );
-		if( Math.Abs( current - next ) < 0.05 )
+		if( Math.Abs( current - next ) < 0.05 ) {
 			return;
-		if( element is Control targetCtrl )
+		}
+		if( element is Control targetCtrl ) {
 			targetCtrl.FontSize = next;
-		else if( element is TextBlock targetTb )
+		} else if( element is TextBlock targetTb ) {
 			targetTb.FontSize = next;
+		}
 	}
 }

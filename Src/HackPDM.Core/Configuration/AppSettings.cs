@@ -48,6 +48,8 @@ public interface ISettingsProvider
 	bool Contains( string key );
 	void Remove( string key );
 
+	void SetOrThrow<T>( string key, T value ) => this.Set( key, value );
+
 	void SetMany( IEnumerable<KeyValuePair<string, object?>> values )
 	{
 		foreach( (string key, object? value) in values ) {
@@ -56,6 +58,20 @@ public interface ISettingsProvider
 			} else {
 				this.Set( key, value );
 			}
+		}
+	}
+
+	void SetManyOrThrow( IEnumerable<KeyValuePair<string, object?>> values ) => this.SetMany( values );
+
+	bool TrySetMany( IEnumerable<KeyValuePair<string, object?>> values, [NotNullWhen( false )] out string? error )
+	{
+		try {
+			this.SetManyOrThrow( values );
+			error = null;
+			return true;
+		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or TimeoutException ) {
+			error = ex.Message;
+			return false;
 		}
 	}
 }
@@ -152,20 +168,43 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	public void SetOrThrow<T>( string key, T value )
 	{
 		this.CommitBatch( CreateSingleUpdate( key, value ), out string? error, out Exception? exception );
+		ThrowIfWriteFailed( error, exception );
+	}
+
+	public void SetMany( IEnumerable<KeyValuePair<string, object?>> values ) => this.TrySetMany( values, out _ );
+
+	public bool TrySetMany( IEnumerable<KeyValuePair<string, object?>> values ) => this.TrySetMany( values, out _ );
+
+	public bool TrySetMany( IEnumerable<KeyValuePair<string, object?>> values, [NotNullWhen( false )] out string? error )
+	{
+		ArgumentNullException.ThrowIfNull( values );
+		List<(string Key, JsonElement? Element)> updates = PrepareBatchUpdates( values );
+		if( updates.Count == 0 ) {
+			error = null;
+			return true;
+		}
+		this.CommitBatch( updates, out error, out _ );
+		return error is null;
+	}
+
+	public void SetManyOrThrow( IEnumerable<KeyValuePair<string, object?>> values )
+	{
+		ArgumentNullException.ThrowIfNull( values );
+		List<(string Key, JsonElement? Element)> updates = PrepareBatchUpdates( values );
+		if( updates.Count == 0 ) {
+			return;
+		}
+		this.CommitBatch( updates, out string? error, out Exception? exception );
+		ThrowIfWriteFailed( error, exception );
+	}
+
+	private static void ThrowIfWriteFailed( string? error, Exception? exception )
+	{
 		if( exception is not null ) {
 			ExceptionDispatchInfo.Capture( exception ).Throw();
 		}
 		if( error is not null ) {
 			throw new IOException( error );
-		}
-	}
-
-	public void SetMany( IEnumerable<KeyValuePair<string, object?>> values )
-	{
-		ArgumentNullException.ThrowIfNull( values );
-		List<(string Key, JsonElement? Element)> updates = PrepareBatchUpdates( values );
-		if( updates.Count > 0 ) {
-			this.CommitBatch( updates, out _, out _ );
 		}
 	}
 
