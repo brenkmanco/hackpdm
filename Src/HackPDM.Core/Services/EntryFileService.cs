@@ -183,6 +183,7 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 	public int? CountFiles( string directory )
 	{
 		if( string.IsNullOrWhiteSpace( directory )
+			|| !PwaPaths.IsInside( directory )
 			|| PwaPaths.IsReparsePointOrSymlink( directory )
 			|| !Directory.Exists( directory ) )
 			return null;
@@ -195,10 +196,13 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 	public void DeleteDirectory( string directory )
 	{
 		operationLock?.ThrowIfLockedByOther( "Delete Local Directory" );
-		if( string.IsNullOrWhiteSpace( directory ) || PwaPaths.IsReparsePointOrSymlink( directory ) )
+		if( string.IsNullOrWhiteSpace( directory ) )
 			return;
-		TryIo( $"delete directory '{directory}'", () =>
-		{
+		if( !PwaPaths.IsInside( directory ) || PwaPaths.IsReparsePointOrSymlink( directory ) ) {
+			HackLogger.Warn( nameof( EntryFileService ), $"Refused deleting directory outside vault or via symlink '{directory}'." );
+			return;
+		}
+		TryIo( $"delete directory '{directory}'", () => {
 			FileOps.ClearReadOnlyRecursive( directory );
 			Directory.Delete( directory, true );
 		} );

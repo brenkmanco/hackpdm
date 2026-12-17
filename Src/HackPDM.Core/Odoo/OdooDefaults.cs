@@ -153,8 +153,8 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 
 	private void UpdateCredentialTargetLocked( string? value, List<KeyValuePair<string, object?>>? batch = null )
 	{
-		if( !string.Equals( this._credentialTarget, value, StringComparison.Ordinal ) )
-		{
+		string? currentTarget = this.GetCredentialTargetLocked();
+		if( !string.Equals( currentTarget, value, StringComparison.Ordinal ) ) {
 			this._user = null;
 			this._pass = null;
 		}

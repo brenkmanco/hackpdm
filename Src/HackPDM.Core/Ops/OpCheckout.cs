@@ -167,13 +167,12 @@ public static class OpCheckout
 	internal static async Task<List<string>> FindModifiedLocalPathsAsync(
 		IReadOnlyList<HpEntry> entries, CancellationToken token = default )
 	{
+		if( entries.Count == 0 )
+			return [];
 		Dictionary<int, HpVersion> byVid = await VersionFileService
 			.FetchLatestVersionsForExistingLocalsAsync( entries, token ).ConfigureAwait( false );
-		if( byVid.Count == 0 )
-			return [];
 		string?[] hits = new string?[ entries.Count ];
-		Parallel.For( 0, entries.Count, AsyncHelper.ParallelOptions( FileOps.DiskParallelism, token ), i =>
-		{
+		Parallel.For( 0, entries.Count, AsyncHelper.ParallelOptions( FileOps.DiskParallelism, token ), i => {
 			if( VersionFileService.IsLocalFileModified( entries[ i ], byVid, out string? localPath, out _ ) )
 				hits[ i ] = localPath;
 		} );

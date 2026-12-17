@@ -403,8 +403,11 @@ public sealed class RpcAndWorkflowProductionTests
 	[Fact]
 	public async Task CheckoutOperations_SetsExplicitLastError_WhenNodeOrVersionMissing_AndUpdatesReadOnly()
 	{
-		await using OdooTestHost host = new( call => call.ModelMethod is "checkout_entry" or "write" );
-		string local = host.WriteVaultText( "part.txt", "hello" );
+		byte[] partBytes = "hello"u8.ToArray();
+		await using OdooTestHost host = new( call => call.Is( HpVersion.ModelName, "read" )
+			? (object)new object[] { OdooRows.Version( 20, "part.txt", partBytes, wcn: @"root\part.txt", includeContents: false ) }
+			: call.ModelMethod is "checkout_entry" or "write" );
+		string local = host.WriteVaultBytes( "part.txt", partBytes );
 
 		HpEntry missingVersion = new() { id = 1, name = "no_ver.txt", deleted = false };
 		Assert.False( await OpCheckout.CheckOutEntryAsync( missingVersion ) );

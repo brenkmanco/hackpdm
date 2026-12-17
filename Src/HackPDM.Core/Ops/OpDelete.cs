@@ -8,6 +8,8 @@ namespace HackPDM.Core.Ops;
 public static class OpDelete
 {
 	private const int DeleteTimeoutMs = 100_000;
+	private const int EntryReadChunkSize = 10_000;
+	private const int EntryReadTimeoutMs = 90_000;
 	private static readonly string[] DeleteExcludedFields =
 		[ nameof( HpEntry.type_id ), nameof( HpEntry.cat_id ), nameof( HpEntry.checkout_node ) ];
 
@@ -197,9 +199,16 @@ public static class OpDelete
 
 	internal static async Task<bool> SetDeletedByIdsAsync( IReadOnlyList<int> entryIds, bool deleted, OpContext context )
 	{
-		HpEntry[]? entries = await HpEntry.GetRecordsByIdsAsync(
-			entryIds, excludedFields: DeleteExcludedFields, token: context.Token ).ConfigureAwait( false );
-		return await SetDeletedAsync( entries, deleted, context.Log, context.Token ).ConfigureAwait( false );
+		if( entryIds is not { Count: > 0 } )
+			return false;
+		Result<List<HpEntry>> readResult = await ReadEntriesByIdChunksAsync(
+			entryIds, extraFilter: null, context.Token ).ConfigureAwait( false );
+		if( !readResult.Ok ) {
+			context.Log( StatusMessage.ERROR,
+				$"Could not load entries to {( deleted ? "delete" : "restore" )}: {readResult.Error}" );
+			return false;
+		}
+		return await SetDeletedAsync( [ .. readResult.Value! ], deleted, context.Log, context.Token ).ConfigureAwait( false );
 	}
 
 	internal static async Task<bool> RestoreDirectoryAsync( int directoryId, bool withSubdirectories, OpContext context )
@@ -212,7 +221,7 @@ public static class OpDelete
 		}
 		int restoredDirCount = dirRestore.ValueOr( [] ).Count;
 
-		HpEntry[]? entries;
+		HpEntry[] entries;
 		if( withSubdirectories ) {
 			Result<IReadOnlyList<int>> idsResult = await HpDirectory.GetDirectoryEntryIDsAsync(
 				directoryId, withSubEntries: true, withDeleted: true, token: context.Token ).ConfigureAwait( false );
@@ -224,20 +233,53 @@ public static class OpDelete
 			if( ids.Count == 0 ) {
 				return restoredDirCount > 0;
 			}
-			entries = await HpEntry.GetRecordsByIdsAsync(
-				ids, searchFilters: OdooDomain.Where( nameof( HpEntry.deleted ), true ),
-				excludedFields: DeleteExcludedFields, token: context.Token ).ConfigureAwait( false );
+			Result<List<HpEntry>> entriesResult = await ReadEntriesByIdChunksAsync(
+				ids, OdooDomain.Where( nameof( HpEntry.deleted ), true ), context.Token ).ConfigureAwait( false );
+			if( !entriesResult.Ok ) {
+				context.Log( StatusMessage.ERROR, $"Could not load deleted entries to restore: {entriesResult.Error}" );
+				return false;
+			}
+			entries = [ .. entriesResult.Value! ];
 		} else {
 			OdooDomain filter = OdooDomain.Where( nameof( HpEntry.deleted ), true )
 				.And( nameof( HpEntry.dir_id ), directoryId );
-			entries = await HpEntry.GetRecordsByIdsAsync(
-				null, searchFilters: filter, excludedFields: DeleteExcludedFields, token: context.Token )
+			Result<HpEntry[]> entriesResult = await Repository<HpEntry>.SearchReadAsync(
+				filter, new FieldSelection( Excluded: DeleteExcludedFields ), timeoutMs: EntryReadTimeoutMs, token: context.Token )
 				.ConfigureAwait( false );
+			if( !entriesResult.Ok ) {
+				context.Log( StatusMessage.ERROR, $"Could not load deleted entries to restore: {entriesResult.Error}" );
+				return false;
+			}
+			entries = entriesResult.Value ?? [];
 		}
-		if( entries is not { Length: > 0 } ) {
+		if( entries.Length == 0 ) {
 			return restoredDirCount > 0;
 		}
 		return await SetDeletedAsync( entries, deleted: false, context.Log, context.Token ).ConfigureAwait( false );
+	}
+
+	private static async Task<Result<List<HpEntry>>> ReadEntriesByIdChunksAsync(
+		IReadOnlyList<int> entryIds, OdooDomain? extraFilter, CancellationToken token )
+	{
+		if( entryIds.Count == 0 )
+			return Result<List<HpEntry>>.Success( [] );
+		FieldSelection fields = new( Excluded: DeleteExcludedFields );
+		Result<HpEntry[]>[] pages = await OdooRpc.FetchChunksAsync(
+			entryIds, EntryReadChunkSize, pause: null,
+			( chunk, ct ) => extraFilter is null
+				? Repository<HpEntry>.ReadAsync( chunk, fields, timeoutMs: EntryReadTimeoutMs, token: ct ).AsTask()
+				: Repository<HpEntry>.SearchReadAsync(
+					extraFilter.And( nameof( HpEntry.id ), Operators.In, chunk ), fields, timeoutMs: EntryReadTimeoutMs, token: ct ),
+			token ).ConfigureAwait( false );
+
+		List<HpEntry> entries = new( entryIds.Count );
+		foreach( Result<HpEntry[]> page in pages ) {
+			if( !page.Ok )
+				return Result<List<HpEntry>>.Fail( page.Error, page.FailureKind );
+			if( page.Value is { Length: > 0 } rows )
+				entries.AddRange( rows );
+		}
+		return Result<List<HpEntry>>.Success( entries );
 	}
 
 	private static void ApplyDeleteResult(

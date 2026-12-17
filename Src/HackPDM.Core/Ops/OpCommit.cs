@@ -93,11 +93,12 @@ public static class OpCommit
 				throw;
 			}
 
-			(bool ok, string? error) serverCommit = await context
-				.RunScopedAsync( () => commit.ServerCommit( context.Token ) ).ConfigureAwait( false );
+			(bool ok, string? error, bool outcomeUnknown) serverCommit = await context
+				.RunScopedAsync( () => commit.ServerCommitDetailedAsync( context.Token ) ).ConfigureAwait( false );
 			if( !serverCommit.ok ) {
 				cleared = true;
-				await SafeClearCommitAsync( commit ).ConfigureAwait( false );
+				if( !serverCommit.outcomeUnknown )
+					await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 				return await FailAsync(
 					$"Commit failed: {serverCommit.error}", $"Commit failed on the server: {serverCommit.error}" )
 					.ConfigureAwait( false );
@@ -425,7 +426,8 @@ public static class OpCommit
 		HackFile hack, HpPDMCommit commit, bool inOdoo, Dictionary<string, HpDirectory>? directoryCache,
 		IReadOnlyDictionary<string, HpEntry>? remoteEntryCache, CancellationToken token, OperationPauseController? pause )
 	{
-		using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
+		using OperationPauseController.WorkScope _ = await OperationPauseController
+			.EnterScopeAsync( pause, token ).ConfigureAwait( false );
 		HpEntry? entry;
 		if( inOdoo )
 		{

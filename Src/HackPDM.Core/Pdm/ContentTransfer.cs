@@ -287,12 +287,12 @@ public static class ContentTransfer
 			string? lastError = null;
 			while( offset < size )
 			{
-				await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 				token.ThrowIfCancellationRequested();
 				if( failures >= MaxAttempts )
 					return Result<bool>.Fail( $"upload failed at byte {offset} of {size}: {lastError}" );
 
-				using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
+				using OperationPauseController.WorkScope _ = await OperationPauseController
+					.EnterScopeAsync( pause, token ).ConfigureAwait( false );
 				stream.Position = offset;
 				int wanted = (int)Math.Min( bufferSize, size - offset );
 				int read = await stream.ReadAtLeastAsync(

@@ -350,7 +350,7 @@ internal sealed class InterleavedDownloadQueue
 
 	private static int CompareBySize( HpVersion first, HpVersion second, bool sizeDescending )
 	{
-		int sizeCmp = ( first.file_size ?? 0 ).CompareTo( second.file_size ?? 0 );
+		int sizeCmp = ( first.file_size ?? 0L ).CompareTo( second.file_size ?? 0L );
 		return sizeCmp != 0
 			? ( sizeDescending ? -sizeCmp : sizeCmp )
 			: ( first.id ?? 0 ).CompareTo( second.id ?? 0 );
@@ -363,7 +363,7 @@ internal sealed class InterleavedDownloadQueue
 		while( _inlineSmallIndex <= _inlineLargeIndex && batch.Count < maxCount )
 		{
 			HpVersion next = _inlineAscending[ fromLargeEnd ? _inlineLargeIndex : _inlineSmallIndex ];
-			long size = Math.Max( 0, (long)( next.file_size ?? 0 ) );
+			long size = Math.Max( 0L, next.file_size ?? 0L );
 			if( batch.Count > 0 && bytes + size > byteBudget )
 				break;
 			batch.Add( next );

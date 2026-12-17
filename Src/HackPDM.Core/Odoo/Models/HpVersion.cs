@@ -18,7 +18,7 @@ public sealed class HpVersion : HpRecord<HpVersion>, IOdooModel<HpVersion>
 		OdooField<HpVersion>.Many2Many( nameof( parent_ids ), static ( r, v ) => r.parent_ids = v, static r => r.parent_ids ),
 		OdooField<HpVersion>.Many2Many( nameof( child_ids ), static ( r, v ) => r.child_ids = v, static r => r.child_ids ),
 		OdooField<HpVersion>.DateTime( nameof( file_modify_stamp ), static ( r, v ) => r.file_modify_stamp = v, static r => r.file_modify_stamp ),
-		OdooField<HpVersion>.Int( nameof( file_size ), static ( r, v ) => r.file_size = v, static r => r.file_size ),
+		OdooField<HpVersion>.Long( nameof( file_size ), static ( r, v ) => r.file_size = v, static r => r.file_size ),
 		OdooField<HpVersion>.Bytes( nameof( preview_image ), static ( r, v ) => r.preview_image = v, static r => r.preview_image ),
 		OdooField<HpVersion>.Bytes( nameof( file_contents ), static ( r, v ) => r.file_contents = v, static r => r.file_contents ) );
 
@@ -36,7 +36,7 @@ public sealed class HpVersion : HpRecord<HpVersion>, IOdooModel<HpVersion>
 	public Many2Many? parent_ids { get; set; }
 	public Many2Many? child_ids { get; set; }
 	public DateTime? file_modify_stamp { get; set; }
-	public int? file_size { get; set; }
+	public long? file_size { get; set; }
 	public byte[]? preview_image { get; set; }
 	public byte[]? file_contents { get; set; }
 	internal bool? IsEntryCheckedOutToCurrentUser { get; set; }

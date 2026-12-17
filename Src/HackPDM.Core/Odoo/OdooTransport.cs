@@ -86,11 +86,18 @@ public static class OdooTransport
 
 	private static void NoteConnectionReuse( string url, HttpResponseMessage response )
 	{
-		bool keepAlive = response.Version >= HttpVersion.Version11
-			? response.Headers.ConnectionClose != true
-			: response.Headers.Connection.Contains( "keep-alive", StringComparer.OrdinalIgnoreCase );
-		if( !keepAlive )
-			ClosesConnections.TryAdd( AuthorityOf( url ), true );
+		string authority = AuthorityOf( url );
+		if( response.Version < HttpVersion.Version11 ) {
+			if( response.Headers.Connection.Contains( "keep-alive", StringComparer.OrdinalIgnoreCase ) ) {
+				ClosesConnections.TryRemove( authority, out _ );
+			} else {
+				ClosesConnections.TryAdd( authority, true );
+			}
+			return;
+		}
+		if( response.Headers.ConnectionClose != true ) {
+			ClosesConnections.TryRemove( authority, out _ );
+		}
 	}
 
 	private static CancellationTokenSource RequestTimeout( int timeoutMs )
@@ -127,8 +134,8 @@ public static class OdooTransport
 			message,
 			HttpCompletionOption.ResponseHeadersRead,
 			cts.Token ).ConfigureAwait( false );
-		NoteConnectionReuse( url, response );
 		response.EnsureSuccessStatusCode();
+		NoteConnectionReuse( url, response );
 		Stream stream = await response.Content.ReadAsStreamAsync( cts.Token ).ConfigureAwait( false );
 		await using( stream.ConfigureAwait( false ) )
 		{
@@ -331,11 +338,11 @@ public static class OdooTransport
 	internal static Result<T> ParseRpcResult<T>( JsonElement root, Func<JsonElement, Result<T>> mapResult )
 	{
 		if( root.ValueKind == JsonValueKind.Null )
-			return Result<T>.Fail( "no response from the server" );
+			return Result<T>.FailTransport( "no response from the server" );
 		if( root.ValueKind != JsonValueKind.Object )
 			throw new JsonException( $"Expected JSON-RPC response object, got {root.ValueKind}." );
 		if( TryKind( root, "error", JsonValueKind.Object, out JsonElement err ) )
-			return Result<T>.Fail( ParseError( err ).Describe() );
+			return Result<T>.Fail( ParseError( err ).Describe(), RpcFailureKind.ServerError );
 		return mapResult( root.TryGetProperty( "result", out JsonElement res ) ? res : default );
 	}
 

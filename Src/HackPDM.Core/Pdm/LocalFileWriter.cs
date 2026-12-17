@@ -136,7 +136,7 @@ public static class LocalFileWriter
 		return true;
 	}
 
-	private static string? ResolveTargetInRoot( string? dir, string? name, string? allowedRoot, bool warnOnReject = true )
+	internal static string? ResolveTargetInRoot( string? dir, string? name, string? allowedRoot, bool warnOnReject = true )
 	{
 		if( dir is not { Length: > 0 } || !IsSingleSafeFileName( name ) )
 			return null;

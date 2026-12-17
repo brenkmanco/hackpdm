@@ -43,7 +43,8 @@ public sealed class OpContext(
 
 	public void Log( StatusMessage status, string message ) => ( log ?? Reporter.Log ).Invoke( status, message );
 	public ValueTask WaitIfPausedAsync() => OperationPauseController.WaitIfPausedAsync( Pause, Token );
-	public OperationPauseController.WorkScope EnterWorkScope() => OperationPauseController.EnterScope( Pause );
+	public OperationPauseController.WorkScope EnterWorkScope() => OperationPauseController.EnterScope( this.Pause );
+	public ValueTask<OperationPauseController.WorkScope> EnterWorkScopeAsync() => OperationPauseController.EnterScopeAsync( this.Pause, this.Token );
 	internal Task<T> RunScopedAsync<T>( Func<Task<T>> work ) => OperationPauseController.RunScopedAsync( Pause, work, Token );
 	internal Task RunScopedAsync( Func<Task> work ) => OperationPauseController.RunScopedAsync( Pause, work, Token );
 

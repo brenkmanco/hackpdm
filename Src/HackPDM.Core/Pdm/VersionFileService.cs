@@ -360,17 +360,15 @@ public static class VersionFileService
 		HpVersion version, bool strictLatest, Action<VersionSkipReason, HpVersion, string?> onSkip )
 	{
 		string? expectedChecksum = ExpectedChecksum( version );
-		if( strictLatest && expectedChecksum is null )
-		{
+		if( strictLatest && expectedChecksum is null ) {
 			onSkip( VersionSkipReason.MissingChecksum, version, null );
-			return default;
+			return new( FilterSlotKind.Failed );
 		}
 		string? localPath = strictLatest
 			? ResolveVersionLocalPath( version )
 			: version.LocalDirectory() is { } dir && LocalFileWriter.IsSingleSafeFileName( version.name )
 				? PwaPaths.ResolveInsideRoot( dir, version.name, allowRoot: false ) : null;
-		if( localPath is null )
-		{
+		if( localPath is null ) {
 			onSkip( VersionSkipReason.BadPath, version, null );
 			return new( FilterSlotKind.Failed );
 		}
@@ -379,19 +377,15 @@ public static class VersionFileService
 
 		string? localChecksum = Checksums.OfFile( localPath );
 		if( expectedChecksum is { Length: > 0 } && localChecksum is { Length: > 0 }
-			&& string.Equals( localChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) )
-		{
+			&& string.Equals( localChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase ) ) {
 			onSkip( VersionSkipReason.UpToDate, version, localPath );
 			return default;
 		}
-		if( localChecksum is not null )
-		{
+		if( localChecksum is not null ) {
 			string? serverPath = version.windows_complete_name
 				?? ( strictLatest ? null : PwaPaths.ToServerName( localPath ) );
 			return new( FilterSlotKind.Conflict, localPath, serverPath, localChecksum );
 		}
-		if( strictLatest )
-			return new( FilterSlotKind.Ready );
 		onSkip( VersionSkipReason.UnreadableLocal, version, localPath );
 		return new( FilterSlotKind.Failed );
 	}
@@ -519,7 +513,8 @@ public static class VersionFileService
 					entry.checkout_node = null;
 					entry.is_checked_out = false;
 					(bool keptModified, OperationCanceledException? cancelError) = await HandlePostUnCheckoutLocalFileAsync(
-						entry, latestVersionsById, revertLocalChanges && pendingCancel is null, log,
+						entry, latestVersionsById, verifyLocalChanges || revertLocalChanges,
+						revertLocalChanges && pendingCancel is null, log,
 						pendingCancel is null ? token : CancellationToken.None ).ConfigureAwait( false );
 					if( keptModified )
 						keptModifiedCount++;
@@ -547,7 +542,7 @@ public static class VersionFileService
 			.Distinct() ];
 		return QueryDependencies.FetchVersionsMapAsync(
 			versionIds, VersionChecksumFields, UnCheckoutBatchSize, pause: null,
-			maxParallelism: null, throwErrorPrefix: null, token );
+			maxParallelism: null, throwErrorPrefix: "Could not verify local file modifications", token );
 	}
 
 	internal static bool IsLocalFileModified(
@@ -556,17 +551,18 @@ public static class VersionFileService
 	{
 		localPath = ResolveEntryLocalPath( entry );
 		latestVersion = null;
-		if( localPath is null
-			|| new FileInfo( localPath ) is not { Exists: true } info
-			|| entry.latest_version_id?.id is not int vid
-			|| !latestVersionsById.TryGetValue( vid, out latestVersion ) )
+		if( localPath is null || new FileInfo( localPath ) is not { Exists: true } info )
 			return false;
+		if( entry.latest_version_id?.id is not int vid
+			|| vid <= 0
+			|| !latestVersionsById.TryGetValue( vid, out latestVersion ) )
+			return true;
 		if( ExpectedChecksum( latestVersion ) is not { } expected )
 			return true;
-		if( latestVersion.file_size is > 0 and int remoteSize && info.Length != remoteSize )
+		if( latestVersion.file_size is > 0 and long remoteSize && info.Length != remoteSize )
 			return true;
 		string? actual = info.Length == 0 ? Checksums.EmptySha1 : Checksums.OfFile( localPath );
-		return actual is not null && !string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase );
+		return actual is null || !string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase );
 	}
 
 	private static string? ResolveAllowedDownloadRoot( string toPath )
@@ -704,7 +700,7 @@ public static class VersionFileService
 		List<HpVersion> group, int attempt, Dictionary<int, HpVersion> pending,
 		Dictionary<int, string> lastError, BatchTransferContext ctx )
 	{
-		long bytes = group.Sum( static v => (long)( v.file_size ?? 0 ) );
+		long bytes = group.Sum( static v => v.file_size ?? 0L );
 		int timeout = ContentTransfer.TimeoutMs( bytes, attempt );
 		long rpcStart = Stopwatch.GetTimestamp();
 		string[] fields = group.All( HasDownloadMetadata ) ? FileContentsOnlyFields : ContentFields;
@@ -721,7 +717,7 @@ public static class VersionFileService
 			if( rec?.id is int recId and > 0 )
 			{
 				byId[ recId ] = rec;
-				receivedBytes += rec.file_contents?.Length ?? Math.Max( 0, rec.file_size ?? 0 );
+				receivedBytes += rec.file_contents?.Length ?? Math.Max( 0L, rec.file_size ?? 0L );
 			}
 		}
 		if( read.Ok && byId.Count > 0 )
@@ -775,33 +771,41 @@ public static class VersionFileService
 		HpVersion version, string? targetDir, string? allowedRoot, CancellationToken token,
 		Action<long>? onBytes, TransferThrottle? controller, OperationPauseController? pause )
 	{
-		Result<string> temp = await ContentTransfer.DownloadToTempFileAsync(
-			version, token, onBytes, controller, pause ).ConfigureAwait( false );
-		if( !temp.Ok || string.IsNullOrEmpty( temp.Value ) )
-			return temp.Error ?? "download failed";
-
 		HackFile large = version.ToHackFile( contentsInFile: true );
 		if( targetDir is not null )
 			large.DirectoryName = targetDir;
-		using( OperationPauseController.EnterScope( pause ) )
-		{
-			bool moved = allowedRoot is not null
-				? await LocalFileWriter.WriteFromFileInRootAsync( large, temp.Value, allowedRoot ).ConfigureAwait( false )
-				: await LocalFileWriter.WriteFromFileAsync( large, temp.Value ).ConfigureAwait( false );
-			if( moved )
-				return null;
+		string? targetPath = allowedRoot is not null
+			? LocalFileWriter.ResolveTargetInRoot( large.DirectoryName, large.Name, allowedRoot, warnOnReject: false )
+			: LocalFileWriter.LocalTargetPath( large );
+		if( targetPath is null || Path.GetDirectoryName( targetPath ) is not { Length: > 0 } stagingDirectory )
+			return "could not write the file locally";
+
+		Result<string> temp = await ContentTransfer.DownloadToTempFileAsync(
+			version, stagingDirectory, token, onBytes, controller, pause ).ConfigureAwait( false );
+		if( !temp.Ok || string.IsNullOrEmpty( temp.Value ) )
+			return temp.Error ?? "download failed";
+
+		bool placed = false;
+		try {
+			using( await OperationPauseController.EnterScopeAsync( pause, token ).ConfigureAwait( false ) ) {
+				placed = allowedRoot is not null
+					? await LocalFileWriter.WriteFromFileInRootAsync( large, temp.Value, allowedRoot ).ConfigureAwait( false )
+					: await LocalFileWriter.WriteFromFileAsync( large, temp.Value ).ConfigureAwait( false );
+			}
+			return placed ? null : "could not write the file locally";
+		} finally {
+			if( !placed )
+				AtomicFileStore.TryDelete( temp.Value );
 		}
-		AtomicFileStore.TryDelete( temp.Value );
-		return "could not write the file locally";
 	}
 
 	private static async Task<(bool KeptModified, OperationCanceledException? CancelError)> HandlePostUnCheckoutLocalFileAsync(
-		HpEntry entry, Dictionary<int, HpVersion> latestVersionsById, bool revertLocalChanges,
+		HpEntry entry, Dictionary<int, HpVersion> latestVersionsById, bool verifyLocalChanges, bool revertLocalChanges,
 		Action<StatusMessage, string>? log, CancellationToken token )
 	{
 		if( ResolveEntryLocalPath( entry ) is not { } localPath || !File.Exists( localPath ) )
 			return ( false, null );
-		if( !IsLocalFileModified( entry, latestVersionsById, out _, out HpVersion? latestVer ) ) {
+		if( !verifyLocalChanges || !IsLocalFileModified( entry, latestVersionsById, out _, out HpVersion? latestVer ) ) {
 			FileOps.SetReadOnly( localPath, true );
 			return ( false, null );
 		}

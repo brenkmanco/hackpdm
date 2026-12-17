@@ -81,6 +81,8 @@ public readonly struct OdooField<T>( string name, Action<T, object?> read, Func<
 		=> Map( name, OdooValues.ReadBool, set, get, OdooValues.OutBool );
 	public static OdooField<T> Int( string name, Action<T, int?> set, Func<T, int?> get )
 		=> Map( name, OdooValues.ReadInt, set, get );
+	public static OdooField<T> Long( string name, Action<T, long?> set, Func<T, long?> get )
+		=> Map( name, OdooValues.ReadLong, set, get );
 	public static OdooField<T> Float( string name, Action<T, float?> set, Func<T, float?> get )
 		=> Map( name, OdooValues.ReadFloat, set, get, OdooValues.OutFloat );
 	public static OdooField<T> DateTime( string name, Action<T, DateTime?> set, Func<T, DateTime?> get )

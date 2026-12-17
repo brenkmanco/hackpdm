@@ -30,14 +30,25 @@ public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 
 	public async Task<(bool Committed, string? Error)> ServerCommit( CancellationToken token = default )
 	{
-		Result<IReadOnlyList<OdooRow>> response = await StartCommitRpcAsync( token ).ConfigureAwait( false );
-		return response.Ok
-			? ApplyServerRow( response.Value )
-			: await ResolveAfterFailedStartAsync( response.Error, token ).ConfigureAwait( false );
+		(bool committed, string? error, _) = await this.ServerCommitDetailedAsync( token ).ConfigureAwait( false );
+		return ( committed, error );
+	}
+
+	internal async Task<(bool Committed, string? Error, bool OutcomeUnknown)> ServerCommitDetailedAsync(
+		CancellationToken token = default )
+	{
+		Result<IReadOnlyList<OdooRow>> response = await this.StartCommitRpcAsync( token ).ConfigureAwait( false );
+		if( response.Ok ) {
+			(bool committed, string? error) = this.ApplyServerRow( response.Value );
+			return ( committed, error, false );
+		}
+		if( !response.IsTransportUnknown )
+			return ( false, response.Error, false );
+		return await this.ResolveAfterFailedStartAsync( response.Error, token ).ConfigureAwait( false );
 	}
 
 	private Task<Result<IReadOnlyList<OdooRow>>> StartCommitRpcAsync( CancellationToken token )
-		=> OdooRpc.ExecuteAsync<IReadOnlyList<OdooRow>>( ModelName, "start_commit", [ id ], CommitTimeoutMs, token );
+		=> OdooRpc.ExecuteAsync<IReadOnlyList<OdooRow>>( ModelName, "start_commit", [ this.id ], CommitTimeoutMs, token );
 
 	/// <summary>Delays between checks of a commit whose <c>start_commit</c> call failed in transit.</summary>
 	internal static int[] OutcomeRetryDelaysMs { get; set; } = [ 2_000, 5_000, 10_000 ];
@@ -49,22 +60,27 @@ public sealed class HpPDMCommit : HpRecord<HpPDMCommit>, IOdooModel<HpPDMCommit>
 	/// commit that is already committed (or failed and cleared), and a retry racing the first request
 	/// waits for its row lock, so the retry is safe and returns the real outcome.
 	/// </summary>
-	private async Task<(bool Committed, string? Error)> ResolveAfterFailedStartAsync( string? firstError, CancellationToken token )
+	private async Task<(bool Committed, string? Error, bool OutcomeUnknown)> ResolveAfterFailedStartAsync(
+		string? firstError, CancellationToken token )
 	{
-		HackLogger.Warn( nameof( HpPDMCommit ), $"start_commit for commit {id} failed ({firstError}); checking its outcome on the server" );
+		HackLogger.Warn( nameof( HpPDMCommit ), $"start_commit for commit {this.id} failed ({firstError}); checking its outcome on the server" );
 		string? lastError = firstError;
-		foreach( int delayMs in OutcomeRetryDelaysMs )
-		{
-			if( await ReadOutcomeAsync( token ).ConfigureAwait( false ) is { } decided )
-				return decided;
+		foreach( int delayMs in OutcomeRetryDelaysMs ) {
+			if( await this.ReadOutcomeAsync( token ).ConfigureAwait( false ) is { } decided )
+				return ( decided.Committed, decided.Error, false );
 			await Task.Delay( delayMs, token ).ConfigureAwait( false );
-			Result<IReadOnlyList<OdooRow>> retry = await StartCommitRpcAsync( token ).ConfigureAwait( false );
-			if( retry.Ok )
-				return ApplyServerRow( retry.Value );
+			Result<IReadOnlyList<OdooRow>> retry = await this.StartCommitRpcAsync( token ).ConfigureAwait( false );
+			if( retry.Ok ) {
+				(bool committed, string? error) = this.ApplyServerRow( retry.Value );
+				return ( committed, error, false );
+			}
+			if( !retry.IsTransportUnknown )
+				return ( false, retry.Error, false );
 			lastError = retry.Error;
 		}
-		return await ReadOutcomeAsync( token ).ConfigureAwait( false )
-			?? ( false, $"{lastError ?? "no response from the server"}. The server may still finish this commit; refresh before committing again." );
+		if( await this.ReadOutcomeAsync( token ).ConfigureAwait( false ) is { } finalOutcome )
+			return ( finalOutcome.Committed, finalOutcome.Error, false );
+		return ( false, $"{lastError ?? "no response from the server"}. The server may still finish this commit; refresh before committing again.", true );
 	}
 
 	/// <summary>The commit's outcome when the server has decided it (committed or errored), otherwise null.</summary>

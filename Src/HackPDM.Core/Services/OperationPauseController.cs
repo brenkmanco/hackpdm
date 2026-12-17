@@ -40,6 +40,16 @@ public sealed class OperationPauseController
 		return new WorkScope( controller );
 	}
 
+	/// <summary>Atomically waits while paused and enters a work scope under the pause gate so work cannot start after <see cref="OperationPauseState.Paused"/>.</summary>
+	public static ValueTask<WorkScope> EnterScopeAsync( OperationPauseController? controller, CancellationToken token = default )
+	{
+		if( controller is null ) {
+			token.ThrowIfCancellationRequested();
+			return ValueTask.FromResult( default( WorkScope ) );
+		}
+		return controller.EnterScopeAsync( token );
+	}
+
 	/// <summary>Waits while <paramref name="controller"/> is paused; a null controller completes at once without checking <paramref name="token"/>.</summary>
 	public static ValueTask WaitIfPausedAsync( OperationPauseController? controller, CancellationToken token )
 		=> controller?.WaitIfPausedAsync( token ) ?? ValueTask.CompletedTask;
@@ -47,19 +57,28 @@ public sealed class OperationPauseController
 	internal static async Task<T> RunScopedAsync<T>(
 		OperationPauseController? controller, Func<Task<T>> work, CancellationToken token )
 	{
-		await WaitIfPausedAsync( controller, token ).ConfigureAwait( false );
-		token.ThrowIfCancellationRequested();
-		using WorkScope _ = EnterScope( controller );
+		using WorkScope _ = await EnterScopeAsync( controller, token ).ConfigureAwait( false );
 		return await work().ConfigureAwait( false );
 	}
 
 	internal static async Task RunScopedAsync(
 		OperationPauseController? controller, Func<Task> work, CancellationToken token )
 	{
-		await WaitIfPausedAsync( controller, token ).ConfigureAwait( false );
-		token.ThrowIfCancellationRequested();
-		using WorkScope _ = EnterScope( controller );
+		using WorkScope _ = await EnterScopeAsync( controller, token ).ConfigureAwait( false );
 		await work().ConfigureAwait( false );
+	}
+
+	/// <summary>Atomically acquires a work scope only when not paused, looping on resume if paused.</summary>
+	public ValueTask<WorkScope> EnterScopeAsync( CancellationToken token = default )
+	{
+		token.ThrowIfCancellationRequested();
+		lock( this._gate ) {
+			if( Volatile.Read( ref this._pauseFlag ) == 0 || this._state == OperationPauseState.None ) {
+				this._activeWorkUnits++;
+				return ValueTask.FromResult( new WorkScope( this ) );
+			}
+		}
+		return this.EnterScopeSlowAsync( token );
 	}
 
 	public ValueTask WaitIfPausedAsync( CancellationToken token = default )
@@ -122,6 +141,23 @@ public sealed class OperationPauseController
 		tcs?.TrySetResult();
 		if( shouldDrain )
 			this.DrainNotifications();
+	}
+
+	private async ValueTask<WorkScope> EnterScopeSlowAsync( CancellationToken token )
+	{
+		while( true ) {
+			token.ThrowIfCancellationRequested();
+			Task waitTask;
+			lock( this._gate ) {
+				if( Volatile.Read( ref this._pauseFlag ) == 0 || this._state == OperationPauseState.None ) {
+					this._activeWorkUnits++;
+					return new WorkScope( this );
+				}
+				this._resumeTcs ??= new TaskCompletionSource( TaskCreationOptions.RunContinuationsAsynchronously );
+				waitTask = this._resumeTcs.Task;
+			}
+			await waitTask.WaitAsync( token ).ConfigureAwait( false );
+		}
 	}
 
 	private async ValueTask WaitSlowAsync( CancellationToken token )

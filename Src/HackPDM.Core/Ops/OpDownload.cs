@@ -236,26 +236,43 @@ public static class OpDownload
 		DeltaProgressCoalescer progress = new( onProgress );
 		(List<HpVersion> result, List<HpVersion> _) = await VersionFileService.FilterVersionsForDownloadAsync(
 			versions, strictLatest: true,
-			onSkip: ( reason, v, _ ) => {
+			onSkip: ( reason, v, localPath ) => {
 				switch( reason ) {
 					case VersionSkipReason.MissingChecksum:
 						log?.Invoke( StatusMessage.ERROR, $"Checksum not found for version: {v.name}" );
+						RecordFilterFailure( summary, v, "checksum missing on server" );
+						progress.Report( 1, 0 );
 						break;
 					case VersionSkipReason.BadPath:
 						log?.Invoke( StatusMessage.ERROR, $"Refused invalid or unsafe local path for version: {v.name}" );
-						if( v.id is int badId and > 0 )
-							summary.FailedIds.Add( badId );
-						summary.Failed.Enqueue( $"{VersionFileService.DisplayPath( v )}: invalid or unsafe local path" );
+						RecordFilterFailure( summary, v, "invalid or unsafe local path" );
+						progress.Report( 1, 0 );
+						break;
+					case VersionSkipReason.UnreadableLocal:
+						log?.Invoke( StatusMessage.ERROR,
+							$"Could not read local file '{localPath ?? v.name}' to verify local changes; skipping overwrite." );
+						RecordFilterFailure( summary, v, "local file could not be read to verify local changes" );
+						progress.Report( 1, 0 );
+						break;
+					case VersionSkipReason.ConflictRpcFailed:
+						log?.Invoke( StatusMessage.ERROR,
+							$"Could not verify local changes for '{localPath ?? v.name}'; skipping overwrite." );
+						RecordFilterFailure( summary, v, "could not verify local changes against vault history" );
+						progress.Report( 1, 0 );
 						break;
 					case VersionSkipReason.LocalModified:
 						string shown = VersionFileService.DisplayPath( v );
 						log?.Invoke( StatusMessage.WARNING,
 							$"Kept local changes to {shown}: the local file is not a version from the vault, so it was not overwritten (commit it, or delete the local copy to get the vault's)" );
 						summary.KeptLocalChanges.Enqueue( shown );
+						summary.AddSkipped();
+						progress.Report( 0, 1 );
+						break;
+					default:
+						summary.AddSkipped();
+						progress.Report( 0, 1 );
 						break;
 				}
-				summary.AddSkipped();
-				progress.Report( 0, 1 );
 			}, cToken, pause: null, log ).ConfigureAwait( false );
 
 		progress.Flush();
@@ -263,6 +280,13 @@ public static class OpDownload
 		if( upToDate > 0 )
 			log?.Invoke( StatusMessage.FOUND, $"Skipped {upToDate} up-to-date file(s)." );
 		return result;
+	}
+
+	private static void RecordFilterFailure( DownloadSummary summary, HpVersion version, string reason )
+	{
+		if( version.id is int id and > 0 )
+			summary.FailedIds.Add( id );
+		summary.Failed.Enqueue( $"{VersionFileService.DisplayPath( version )}: {reason}" );
 	}
 
 	private static async Task TransferResolvedAsync(
@@ -275,7 +299,7 @@ public static class OpDownload
 		int maxBatchCount = VersionFileService.ClampedBatchSize();
 		TransferThrottle controller = new( maxBatchCount );
 		if( logStart ) {
-			long totalBytes = toDownload.Sum( static v => Math.Max( 0, (long)( v.file_size ?? 0 ) ) );
+			long totalBytes = toDownload.Sum( static v => Math.Max( 0L, v.file_size ?? 0L ) );
 			context.Log( StatusMessage.INFO,
 				$"Downloading {toDownload.Count} file(s) ({ByteSize.Format( totalBytes )}, {summary.Skipped} skipped; adaptive ≤{maxBatchCount} files / {ByteSize.Format( controller.CurrentBatchBytes )} targeting {TransferThrottle.TargetRpcSeconds:F0}s/RPC)..." );
 		}

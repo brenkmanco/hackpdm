@@ -105,10 +105,10 @@ public static class OdooRpc
 			{
 				string detail = Describe( e );
 				HackLogger.Error( nameof( OdooRpc ), $"RPC transport error on {service}.{method}: {detail}", e );
-				return Result<T>.Fail( detail );
+				return Result<T>.FailTransport( detail );
 			}
 		}
-		return Result<T>.Fail( "no response from the server" );
+		return Result<T>.FailTransport( "no response from the server" );
 	}
 
 	public static Task<Result<T>> ExecuteAsync<T>(

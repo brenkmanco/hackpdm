@@ -61,10 +61,11 @@ public static class ProfileStore
 	public static void Apply( SavedProfileData profile )
 	{
 		ArgumentNullException.ThrowIfNull( profile );
-		lock( ApplyGate )
-		{
+		lock( ApplyGate ) {
 			OdooDefaults odoo = OdooDefaults.Instance;
 			OdooConnectionSettings conn = odoo.Connection;
+			string? previousUrl = conn.OdooUrl;
+			string? previousTarget = conn.OdooCredentialTarget;
 
 			EndpointValidationResult? endpoint = null;
 			if( profile.OdooAddress is not null || profile.OdooPort is not null || profile.OdooUseHttps is not null ) {
@@ -91,6 +92,14 @@ public static class ProfileStore
 			string? credTarget = profile.OdooCredentialTarget is null
 				? null
 				: profile.OdooCredentialTarget.Length == 0 ? PdmConstants.DefaultOdooCredentials : profile.OdooCredentialTarget;
+			bool targetChanged = credTarget is not null
+				&& !string.Equals( previousTarget, credTarget, StringComparison.Ordinal );
+			string? previousUser = targetChanged ? null : conn.OdooUser;
+			bool endpointChanged = endpoint is not null
+				&& !string.Equals( previousUrl, endpoint.BuiltUrl, StringComparison.OrdinalIgnoreCase );
+			bool userChanged = !targetChanged
+				&& !string.IsNullOrEmpty( profile.Username )
+				&& !string.Equals( previousUser, profile.Username, StringComparison.Ordinal );
 
 			List<KeyValuePair<string, object?>> batch = new( 6 );
 			conn.ApplyBatch(
@@ -119,13 +128,45 @@ public static class ProfileStore
 			odoo.OdooId = 0;
 			odoo.Lookups = OdooLookupCache.Empty;
 
-			if( FirstNonEmpty( profile.Username, conn.OdooUser ) is { } username ) {
-				conn.OdooUser = username;
-			}
-			if( FirstNonEmpty( profile.Password, conn.OdooPass ) is { } password ) {
-				conn.OdooPass = password;
-			}
+			ApplyCredentials( conn, profile, targetChanged, endpointChanged, userChanged, previousUser );
 		}
+	}
+
+	private static void ApplyCredentials(
+		OdooConnectionSettings conn,
+		SavedProfileData profile,
+		bool targetChanged,
+		bool endpointChanged,
+		bool userChanged,
+		string? previousUser )
+	{
+		if( !string.IsNullOrEmpty( profile.Password ) ) {
+			if( FirstNonEmpty( profile.Username, conn.OdooUser ) is { } username )
+				conn.OdooUser = username;
+			conn.OdooPass = profile.Password;
+			return;
+		}
+		if( targetChanged ) {
+			string? targetUser = conn.OdooUser;
+			if( !string.IsNullOrEmpty( profile.Username ) ) {
+				if( !string.IsNullOrEmpty( targetUser )
+					&& !string.Equals( targetUser, profile.Username, StringComparison.Ordinal ) ) {
+					conn.OdooPass = "";
+				}
+				conn.OdooUser = profile.Username;
+			}
+			return;
+		}
+		if( endpointChanged || userChanged ) {
+			if( FirstNonEmpty( profile.Username, previousUser ) is { } username )
+				conn.OdooUser = username;
+			conn.OdooPass = "";
+			return;
+		}
+		if( FirstNonEmpty( profile.Username, previousUser ) is { } keptUser )
+			conn.OdooUser = keptUser;
+		if( FirstNonEmpty( profile.Password, conn.OdooPass ) is { } keptPass )
+			conn.OdooPass = keptPass;
 	}
 
 	public static Task ApplyAsync( SavedProfileData profile, CancellationToken token = default )
