@@ -69,10 +69,14 @@ internal static class ActionRules
 		=> EntryActionRules.CanRunLocalDirectoryOp( dir, isOperationBusy );
 
 	public static bool CanLocalDeleteDirectory( DirectoryRef? dir, bool isOperationBusy = false )
-		=> EntryActionRules.CanRunLocalDirectoryOp( dir, isOperationBusy );
+		=> EntryActionRules.CanRunLocalDirectoryOp( dir, isOperationBusy )
+			&& !IsVaultRootDirectory( dir );
 
 	public static bool CanDeleteDirectorySubmenu( DirectoryRef? dir, bool isOperationBusy = false )
-		=> EntryActionRules.CanDeleteDirectorySubmenu( dir, isOperationBusy );
+		=> CanLocalDeleteDirectory( dir, isOperationBusy ) || CanRunRemoteDirectoryOp( dir, isOperationBusy );
+
+	private static bool IsVaultRootDirectory( DirectoryRef? dir )
+		=> dir is null || PwaPaths.Segments( dir.TreePath ).Length == 0;
 
 	public static bool CanGetLatestSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
 		=> EntryActionRules.CanGetLatest( selected, isOperationBusy );

@@ -137,7 +137,14 @@
 							Grid.Column="2"
 							Command="{x:Bind ViewModel.CancelOperationCommand}"
 							Content="Cancel"
-							Style="{StaticResource TextButtonStyle}" />
+							Style="{StaticResource TextButtonStyle}"
+							Visibility="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}" />
+						<TextBlock
+							Grid.Column="2"
+							VerticalAlignment="Center"
+							Style="{StaticResource HackCaptionStyle}"
+							Text="Cancel in Status Log"
+							Visibility="{x:Bind ViewModel.IsOperationLocked, Mode=OneWay}" />
 					</Grid>
 					<ProgressBar Height="4" IsIndeterminate="{x:Bind ViewModel.IsBusy, Mode=OneWay}" />
 				</StackPanel>

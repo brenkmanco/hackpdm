@@ -119,6 +119,7 @@ public sealed partial class EntryTableView : TableView
 	private bool _clearJustAddedScheduled;
 	private bool _alternateRefreshScheduled;
 	private List<object>? _expectedSelectionAfterRelease;
+	private uint? _expectedSelectionPointerId;
 	private const long CellRepairFrameBudgetMs = 4;
 	private const int ImmediateRepairRowThreshold = 25;
 	private const int MaxCellRepairRetries = 12;
@@ -253,7 +254,7 @@ public sealed partial class EntryTableView : TableView
 	private void OnEntryTableUnloaded( object sender, RoutedEventArgs e )
 	{
 		this._isTableLoaded = false;
-		this._expectedSelectionAfterRelease = null;
+		this.ClearExpectedSelectionAfterRelease();
 		this._lastHoverSource = null;
 		this.SetThemeSubscription( false );
 		this.SetHoveredRow( null );
@@ -291,7 +292,7 @@ public sealed partial class EntryTableView : TableView
 
 	private void OnItemsVectorChanged( IObservableVector<object> sender, IVectorChangedEventArgs e )
 	{
-		this._expectedSelectionAfterRelease = null;
+		this.ClearExpectedSelectionAfterRelease();
 		if( e.CollectionChange is CollectionChange.Reset or CollectionChange.ItemRemoved
 			|| this._anchorIndex >= this.Items.Count ) {
 			this._anchorIndex = -1;
@@ -320,18 +321,21 @@ public sealed partial class EntryTableView : TableView
 
 	private void OnTableSelectionChanged( object sender, SelectionChangedEventArgs e )
 	{
-		if( _isUpdatingSelection )
+		if( this._isUpdatingSelection ) {
 			return;
-		if( e.AddedItems is { Count: > 0 } )
-		{
-			foreach( object added in e.AddedItems )
-				_justAddedByTableView.Add( added );
-			ScheduleClearJustAdded();
-			int idx = Items.IndexOf( e.AddedItems[ e.AddedItems.Count - 1 ] );
-			if( idx >= 0 )
-				_anchorIndex = idx;
 		}
-		RefreshAllRowHighlights();
+		this.ClearExpectedSelectionAfterRelease();
+		if( e.AddedItems is { Count: > 0 } ) {
+			foreach( object added in e.AddedItems ) {
+				this._justAddedByTableView.Add( added );
+			}
+			this.ScheduleClearJustAdded();
+			int idx = this.Items.IndexOf( e.AddedItems[ e.AddedItems.Count - 1 ] );
+			if( idx >= 0 ) {
+				this._anchorIndex = idx;
+			}
+		}
+		this.RefreshAllRowHighlights();
 	}
 
 	private void ScheduleClearJustAdded()
@@ -350,9 +354,10 @@ public sealed partial class EntryTableView : TableView
 
 	private void OnRowPointerPressed( object sender, PointerRoutedEventArgs e )
 	{
-		this._expectedSelectionAfterRelease = null;
-		if( this.SelectionMode == ListViewSelectionMode.None || this.FindAncestorRow( e.OriginalSource as DependencyObject ) is not { } row )
+		this.ClearExpectedSelectionAfterRelease();
+		if( this.SelectionMode == ListViewSelectionMode.None || this.FindAncestorRow( e.OriginalSource as DependencyObject ) is not { } row ) {
 			return;
+		}
 		int index = this.IndexFromContainer( row );
 		object? item = this.ItemFromContainer( row );
 		if( index < 0 || item is null )
@@ -383,17 +388,18 @@ public sealed partial class EntryTableView : TableView
 			sourceElement.ReleasePointerCaptures();
 		}
 
+		uint pointerId = e.Pointer.PointerId;
 		bool ctrl = IsKeyDown( e, VirtualKeyModifiers.Control, VirtualKey.Control );
 		bool shift = IsKeyDown( e, VirtualKeyModifiers.Shift, VirtualKey.Shift );
-		TableViewRow? previousHover = _hoveredRow;
-		_hoveredRow = row;
-		_realizedRows.Add( row );
+		TableViewRow? previousHover = this._hoveredRow;
+		this._hoveredRow = row;
+		this._realizedRows.Add( row );
 
-		bool refreshedAll = SelectionMode switch
+		bool refreshedAll = this.SelectionMode switch
 		{
-			ListViewSelectionMode.Single => ApplySelection( [ item ], index, reconcileOnRelease: true, refreshIfUnchanged: false ),
-			ListViewSelectionMode.Multiple => ToggleItemSelection( item, index ),
-			ListViewSelectionMode.Extended => ApplyExtendedSelection( item, index, ctrl, shift ),
+			ListViewSelectionMode.Single => this.ApplySelection( [ item ], index, reconcileOnRelease: true, refreshIfUnchanged: false, pointerId ),
+			ListViewSelectionMode.Multiple => this.ToggleItemSelection( item, index, pointerId ),
+			ListViewSelectionMode.Extended => this.ApplyExtendedSelection( item, index, ctrl, shift, pointerId ),
 			_ => false,
 		};
 		if( !refreshedAll )
@@ -410,31 +416,41 @@ public sealed partial class EntryTableView : TableView
 
 	private void OnRowPointerMoved( object sender, PointerRoutedEventArgs e )
 	{
-		if( SelectionMode == ListViewSelectionMode.None )
-		{
-			_lastHoverSource = null;
-			SetHoveredRow( null );
+		if( this._expectedSelectionPointerId is uint expectedPointerId
+			&& e.Pointer.PointerId == expectedPointerId
+			&& !e.GetCurrentPoint( this ).Properties.IsLeftButtonPressed ) {
+			this.ClearExpectedSelectionAfterRelease();
+		}
+		if( this.SelectionMode == ListViewSelectionMode.None ) {
+			this._lastHoverSource = null;
+			this.SetHoveredRow( null );
 			return;
 		}
-		if( ReferenceEquals( e.OriginalSource, _lastHoverSource ) )
+		if( ReferenceEquals( e.OriginalSource, this._lastHoverSource ) ) {
 			return;
-		_lastHoverSource = e.OriginalSource;
-		SetHoveredRow( FindAncestorRow( e.OriginalSource as DependencyObject ) );
+		}
+		this._lastHoverSource = e.OriginalSource;
+		this.SetHoveredRow( this.FindAncestorRow( e.OriginalSource as DependencyObject ) );
 	}
 
 	private void OnTablePointerExited( object sender, PointerRoutedEventArgs e )
 	{
-		_lastHoverSource = null;
-		SetHoveredRow( null );
+		this._lastHoverSource = null;
+		this.SetHoveredRow( null );
 	}
 
 	private void OnRowPointerReleased( object sender, PointerRoutedEventArgs e )
 	{
-		if( _expectedSelectionAfterRelease is not { } expected )
+		if( this._expectedSelectionAfterRelease is not { } expected ) {
 			return;
-		_expectedSelectionAfterRelease = null;
-		if( !EntrySelectionRules.SelectionMatches( SelectedItems, expected ) )
-			ApplySelection( expected, _anchorIndex, reconcileOnRelease: false );
+		}
+		if( this._expectedSelectionPointerId is uint expectedPointerId && e.Pointer.PointerId != expectedPointerId ) {
+			return;
+		}
+		this.ClearExpectedSelectionAfterRelease();
+		if( !EntrySelectionRules.SelectionMatches( this.SelectedItems, expected ) ) {
+			this.ApplySelection( expected, this._anchorIndex, reconcileOnRelease: false );
+		}
 	}
 
 	protected override void OnPointerMoved( PointerRoutedEventArgs e )
@@ -457,9 +473,15 @@ public sealed partial class EntryTableView : TableView
 
 	private void ResetPointerInteraction( PointerRoutedEventArgs e )
 	{
-		this._expectedSelectionAfterRelease = null;
+		this.ClearExpectedSelectionAfterRelease();
 		this.SetHoveredRow( null );
 		this.ReleasePointerCaptures();
+	}
+
+	private void ClearExpectedSelectionAfterRelease()
+	{
+		this._expectedSelectionAfterRelease = null;
+		this._expectedSelectionPointerId = null;
 	}
 
 	protected override void PrepareContainerForItemOverride( DependencyObject element, object item )
@@ -529,43 +551,55 @@ public sealed partial class EntryTableView : TableView
 		this.ResetRowHighlight( row );
 	}
 
-	private bool ApplyExtendedSelection( object item, int index, bool ctrl, bool shift )
+	private bool ApplyExtendedSelection( object item, int index, bool ctrl, bool shift, uint pointerId )
 	{
-		if( !shift && ctrl )
-			return ToggleItemSelection( item, index );
-		var (target, nextAnchor) = EntrySelectionRules.ComputeExtendedSelection(
-			Items, SelectedItems, _anchorIndex, index, item, ctrl, shift, _justAddedByTableView );
-		return ApplySelection( target, nextAnchor, reconcileOnRelease: true, refreshIfUnchanged: false );
+		if( !shift && ctrl ) {
+			return this.ToggleItemSelection( item, index, pointerId );
+		}
+		(List<object> target, int nextAnchor) = EntrySelectionRules.ComputeExtendedSelection(
+			this.Items, this.SelectedItems, this._anchorIndex, index, item, ctrl, shift, this._justAddedByTableView );
+		return this.ApplySelection( target, nextAnchor, reconcileOnRelease: true, refreshIfUnchanged: false, pointerId );
 	}
 
-	private bool ToggleItemSelection( object item, int index )
+	private bool ToggleItemSelection( object item, int index, uint pointerId )
 	{
-		var (_, _, wasSelectedBeforePress) = EntrySelectionRules.ComputeToggleSelection(
-			SelectedItems, item, _justAddedByTableView.Contains( item ) );
-		_anchorIndex = index;
+		(List<object> _, bool _, bool wasSelectedBeforePress) = EntrySelectionRules.ComputeToggleSelection(
+			this.SelectedItems, item, this._justAddedByTableView.Contains( item ) );
+		this._anchorIndex = index;
 
-		if( SelectionMode == ListViewSelectionMode.Single )
-			return ApplySelection( wasSelectedBeforePress ? [] : [ item ], index, reconcileOnRelease: true, refreshIfUnchanged: false );
+		if( this.SelectionMode == ListViewSelectionMode.Single ) {
+			return this.ApplySelection(
+				wasSelectedBeforePress ? [] : [ item ],
+				index,
+				reconcileOnRelease: true,
+				refreshIfUnchanged: false,
+				pointerId );
+		}
 
 		bool changed = false;
-		MutateSelectionBatch( () =>
-		{
-			if( wasSelectedBeforePress )
-				changed = SelectedItems.Remove( item );
-			else if( !SelectedItems.Contains( item ) )
-			{
-				SelectedItems.Add( item );
+		this.MutateSelectionBatch( () => {
+			if( wasSelectedBeforePress ) {
+				changed = this.SelectedItems.Remove( item );
+			} else if( !this.SelectedItems.Contains( item ) ) {
+				this.SelectedItems.Add( item );
 				changed = true;
 			}
-			_expectedSelectionAfterRelease = [ .. SelectedItems ];
+			this._expectedSelectionAfterRelease = [ .. this.SelectedItems ];
+			this._expectedSelectionPointerId = pointerId;
 		}, notify: () => changed );
 		return changed;
 	}
 
-	private bool ApplySelection( List<object> target, int anchorIndex, bool reconcileOnRelease, bool refreshIfUnchanged = true )
+	private bool ApplySelection(
+		List<object> target,
+		int anchorIndex,
+		bool reconcileOnRelease,
+		bool refreshIfUnchanged = true,
+		uint? pointerId = null )
 	{
-		_anchorIndex = anchorIndex;
-		_expectedSelectionAfterRelease = reconcileOnRelease ? target : null;
+		this._anchorIndex = anchorIndex;
+		this._expectedSelectionAfterRelease = reconcileOnRelease ? target : null;
+		this._expectedSelectionPointerId = reconcileOnRelease ? pointerId : null;
 
 		if( EntrySelectionRules.SelectionMatches( SelectedItems, target ) )
 		{
@@ -1167,31 +1201,39 @@ public sealed partial class EntryTableView : TableView
 	private void DropHeaderShadows()
 	{
 #if !WINDOWS
-		if( _headerShadowsDropped || _headerShadowLayoutHandler is not null )
+		if( !this._isTableLoaded || this._headerShadowsDropped || this._headerShadowLayoutHandler is not null ) {
 			return;
+		}
 		void TryDropOrWatch()
 		{
-			if( _headerShadowsDropped || _headerShadowLayoutHandler is not null )
+			if( !this._isTableLoaded || this._headerShadowsDropped || this._headerShadowLayoutHandler is not null ) {
 				return;
-			if( Visibility == Visibility.Visible && TryDropHeaderShadows() )
-			{
-				_headerShadowsDropped = true;
+			}
+			if( this.Visibility == Visibility.Visible && this.TryDropHeaderShadows() ) {
+				this._headerShadowsDropped = true;
 				return;
 			}
 			int attempts = 0;
 			void OnLayoutUpdated( object? sender, object e )
 			{
-				if( Visibility != Visibility.Visible || ( !TryDropHeaderShadows() && ++attempts < 10 ) )
+				if( !this._isTableLoaded ) {
+					this.LayoutUpdated -= OnLayoutUpdated;
+					this._headerShadowLayoutHandler = null;
 					return;
-				_headerShadowsDropped = true;
-				LayoutUpdated -= OnLayoutUpdated;
-				_headerShadowLayoutHandler = null;
+				}
+				if( this.Visibility != Visibility.Visible || ( !this.TryDropHeaderShadows() && ++attempts < 10 ) ) {
+					return;
+				}
+				this._headerShadowsDropped = true;
+				this.LayoutUpdated -= OnLayoutUpdated;
+				this._headerShadowLayoutHandler = null;
 			}
-			_headerShadowLayoutHandler = OnLayoutUpdated;
-			LayoutUpdated += OnLayoutUpdated;
+			this._headerShadowLayoutHandler = OnLayoutUpdated;
+			this.LayoutUpdated += OnLayoutUpdated;
 		}
-		if( DispatcherQueue is not { } dq || !dq.TryEnqueue( DispatcherQueuePriority.Low, TryDropOrWatch ) )
+		if( this.DispatcherQueue is not { } dq || !dq.TryEnqueue( DispatcherQueuePriority.Low, TryDropOrWatch ) ) {
 			TryDropOrWatch();
+		}
 #endif
 	}
 

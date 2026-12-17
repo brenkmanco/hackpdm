@@ -228,7 +228,10 @@ public sealed partial class DependencyGraphView : Page
 			return;
 
 		TreePlanNode? plan = await Task.Run( () =>
-			token.IsCancellationRequested ? null : TreeRules.TryBuildPlan( root, token: token ) );
+			token.IsCancellationRequested
+				? null
+				: this.ViewModel.ReadTreeLocked( currentRoot => TreeRules.TryBuildPlan( currentRoot ?? root, token: token ) ),
+			token );
 		if( plan is null || IsAborted( token ) )
 			return;
 		await DirectoryTreeBuilder.BuildSlicedAsync( FolderTree, plan, sliceBudgetMs: 4, token );

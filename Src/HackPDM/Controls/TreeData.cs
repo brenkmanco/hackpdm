@@ -44,6 +44,15 @@ public sealed partial class TreeData : ObservableObject
 	[NotifyPropertyChangedFor( nameof( NameFontWeight ) )]
 	public partial bool IsSelectedInTree { get; internal set; }
 
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( OriginLabel ), nameof( TooltipText ) )]
+	public partial FolderOriginKind Origin { get; internal set; }
+
+	partial void OnOriginChanged( FolderOriginKind value )
+	{
+		this._cachedTooltipText = null;
+	}
+
 	[ObservableProperty] public partial bool IsLastSibling { get; private set; }
 	[ObservableProperty] public partial bool[] AncestorContinuations { get; private set; }
 	[ObservableProperty] public partial int BranchRevision { get; private set; }
@@ -59,7 +68,6 @@ public sealed partial class TreeData : ObservableObject
 	public TreeViewNode? Node { get; internal set; }
 	public TreeData? Parent => Node?.Depth <= 0 ? null : Node?.Parent?.LinkedData;
 	public int? DirectoryId { get; set; }
-	public FolderOriginKind Origin { get; internal set; }
 	public int SiblingIndex { get; private set; }
 	public bool HasSubfoldersHint { get; internal set; }
 

@@ -83,26 +83,59 @@ internal static class WatcherRules
 					isDirectory = WithTreeLock( treeLock, () => treeSnapshot.FindBySegments( itemSegments ) is not null );
 			}
 
-			if( isDirectory )
-			{
+			if( isDirectory ) {
 				itemSegments ??= PwaPaths.Segments( itemServerPath );
-				if( itemSegments.Length > 0 && treeSnapshot is not null )
-				{
-					WithTreeLock( treeLock, () =>
-					{
-						if( change.Kind == LocalChangeKind.Created )
+				if( itemSegments.Length > 0 && treeSnapshot is not null ) {
+					WithTreeLock( treeLock, () => {
+						if( change.Kind == LocalChangeKind.Created ) {
 							treeChanged |= treeSnapshot.EnsureLocalPath( itemSegments );
-						else if( change.Kind == LocalChangeKind.Deleted )
-						{
+						} else if( change.Kind == LocalChangeKind.Deleted ) {
 							treeChanged |= treeSnapshot.MarkLocalDeleted( itemSegments );
-							if( activeFolder is not null && PwaPaths.IsSameOrAncestorTreePath( itemServerPath, activeFolder ) )
+							if( activeFolder is not null && PwaPaths.IsSameOrAncestorTreePath( itemServerPath, activeFolder ) ) {
 								reloadCurrentEntries = true;
+							}
 						}
 						return true;
 					} );
+				} else if( itemSegments.Length == 0 && itemServerPath is not null ) {
+					if( change.Kind == LocalChangeKind.Deleted ) {
+						if( treeSnapshot is not null ) {
+							WithTreeLock( treeLock, () => {
+								if( treeSnapshot.ExistsLocally ) {
+									treeSnapshot.ExistsLocally = false;
+									treeChanged = true;
+								}
+								for( int childIndex = treeSnapshot.Children.Count - 1; childIndex >= 0; childIndex-- ) {
+									treeChanged |= treeSnapshot.MarkLocalDeleted( [ treeSnapshot.Children[ childIndex ].Name ] );
+								}
+								return true;
+							} );
+						} else {
+							treeChanged = true;
+						}
+						if( activeFolder is not null ) {
+							reloadCurrentEntries = true;
+						}
+					} else if( change.Kind == LocalChangeKind.Created ) {
+						if( treeSnapshot is not null ) {
+							WithTreeLock( treeLock, () => {
+								if( !treeSnapshot.ExistsLocally ) {
+									treeSnapshot.ExistsLocally = true;
+									treeChanged = true;
+								}
+								return true;
+							} );
+						} else {
+							treeChanged = true;
+						}
+						if( activeFolder is not null && PwaPaths.SameTreePath( itemServerPath, activeFolder ) ) {
+							reloadCurrentEntries = true;
+						}
+					}
 				}
-				if( parentFolder is not null && ( listed is null || !PwaPaths.SameTreePath( parentFolder, listed ) ) )
+				if( parentFolder is not null && ( listed is null || !PwaPaths.SameTreePath( parentFolder, listed ) ) ) {
 					MergeElsewhere( elsewhere, parentFolder, change.Kind );
+				}
 				continue;
 			}
 

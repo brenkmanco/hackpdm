@@ -87,7 +87,7 @@
 										IconSize="22"
 										IsOpen="{x:Bind IsExpanded, Mode=OneWay}"
 										IsRoot="{x:Bind IsRootNode}"
-										Origin="{x:Bind Origin}" />
+										Origin="{x:Bind Origin, Mode=OneWay}" />
 									<TextBlock
 										Margin="0,0,6,0"
 										VerticalAlignment="Center"

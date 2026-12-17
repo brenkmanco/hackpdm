@@ -79,10 +79,11 @@ public sealed partial class HackFileManagerViewModel
 		GroupByCommand.NotifyCanExecuteChanged();
 	}
 
-	private bool CanRunRemoteDirectoryOp() => ActionRules.CanRunRemoteDirectoryOp( SelectedDirectory, IsOperationBusy );
-	private bool CanRunLocalDirectoryOp() => ActionRules.CanCommitDirectory( SelectedDirectory, IsOperationBusy );
-	public bool CanRunRemoteDirectorySubmenu => CanRunRemoteDirectoryOp();
-	public bool CanDeleteDirectorySubmenu => ActionRules.CanDeleteDirectorySubmenu( SelectedDirectory, IsOperationBusy );
+	private bool CanRunRemoteDirectoryOp() => ActionRules.CanRunRemoteDirectoryOp( this.SelectedDirectory, this.IsOperationBusy );
+	private bool CanRunLocalDirectoryOp() => ActionRules.CanCommitDirectory( this.SelectedDirectory, this.IsOperationBusy );
+	private bool CanLocalDeleteDirectory() => ActionRules.CanLocalDeleteDirectory( this.SelectedDirectory, this.IsOperationBusy );
+	public bool CanRunRemoteDirectorySubmenu => this.CanRunRemoteDirectoryOp();
+	public bool CanDeleteDirectorySubmenu => ActionRules.CanDeleteDirectorySubmenu( this.SelectedDirectory, this.IsOperationBusy );
 
 	private bool CanGetLatestSelected() => ActionRules.CanGetLatestSelected( SelectedEntries, IsOperationBusy );
 	private bool CanCheckoutSelected() => ActionRules.CanCheckoutSelected( SelectedEntries, IsOperationBusy );
@@ -384,12 +385,13 @@ public sealed partial class HackFileManagerViewModel
 				() => Task.Run( () => _files.OpenFolder( localDirectory ) ) ) );
 	}
 
-	[RelayCommand( CanExecute = nameof( CanRunLocalDirectoryOp ) )]
-	private Task LocalDeleteDirectoryAsync() => GuardAsync( "Delete local folder", () => RunSerializedOperationAsync( "Delete Local Directory", async () => {
-		string? localDirectory = SelectedLocalDirectory;
-		if( SelectedDirectory is null || SelectedDirectory.IsRemoteOnly || string.IsNullOrWhiteSpace( localDirectory )
-			|| !PwaPaths.IsInsideDirectory( localDirectory, PwaPaths.Vault, allowRoot: true ) )
+	[RelayCommand( CanExecute = nameof( CanLocalDeleteDirectory ) )]
+	private Task LocalDeleteDirectoryAsync() => this.GuardAsync( "Delete local folder", () => this.RunSerializedOperationAsync( "Delete Local Directory", async () => {
+		string? localDirectory = this.SelectedLocalDirectory;
+		if( this.SelectedDirectory is null || this.SelectedDirectory.IsRemoteOnly || string.IsNullOrWhiteSpace( localDirectory )
+			|| !PwaPaths.IsInsideDirectory( localDirectory, PwaPaths.Vault, allowRoot: false ) ) {
 			return;
+		}
 		if( await Task.Run( () => _files.CountFiles( localDirectory ) ) is not int count )
 			return;
 		bool confirmed = await Dialogs.ConfirmAsync(
