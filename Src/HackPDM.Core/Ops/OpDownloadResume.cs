@@ -145,6 +145,7 @@ internal sealed class DownloadCheckpointTracker
 		{
 			SingleReader = true,
 			SingleWriter = false,
+			AllowSynchronousContinuations = false,
 			FullMode = BoundedChannelFullMode.DropWrite,
 		} );
 	private Task? _flushWorkerTask;
@@ -160,8 +161,7 @@ internal sealed class DownloadCheckpointTracker
 		DownloadResumeState? existingState = null, bool includeDependencies = false )
 	{
 		this._store = store;
-		this._state = new()
-		{
+		this._state = new() {
 			AccountKey = accountKey,
 			VaultPath = vaultPath,
 			OperationKind = operationKind,
@@ -224,16 +224,6 @@ internal sealed class DownloadCheckpointTracker
 			this._flushChannel.Writer.TryWrite( 0 );
 	}
 
-	public void Complete()
-	{
-		lock( this._gate ) {
-			if( this._completed )
-				return;
-			this._completed = true;
-		}
-		this._flushChannel.Writer.TryComplete();
-	}
-
 	public async Task CompleteAsync()
 	{
 		Task? worker;
@@ -242,8 +232,9 @@ internal sealed class DownloadCheckpointTracker
 			worker = this._flushWorkerTask;
 		}
 		this._flushChannel.Writer.TryComplete();
-		if( worker is not null )
+		if( worker is not null ) {
 			await worker.ConfigureAwait( false );
+		}
 	}
 
 	private async Task RunFlushLoopAsync()

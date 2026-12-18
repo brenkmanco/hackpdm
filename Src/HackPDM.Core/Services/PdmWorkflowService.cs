@@ -554,44 +554,66 @@ public sealed class PdmWorkflowService(
 		DownloadResumeState? existingState, bool flushInitially,
 		Func<OpContext, Func<DownloadCheckpointTracker?>, Task<TRes>> body, CancellationToken externalToken )
 	{
+		externalToken.ThrowIfCancellationRequested();
+		using IDisposable? operationLease = operationName is { Length: > 0 } opName
+			? this._operationLock.AcquireOrThrow( opName )
+			: null;
+
 		bool persistEnabled = HackDefaults.Instance?.PersistDownloadResume ?? true;
 		DownloadCheckpointTracker? checkpoint = null;
+		bool checkpointRegistered = false;
 		string pausedMsg = persistEnabled
 			? "Download paused at a safe stopping point. Click Resume to continue (or close the app to resume later)."
 			: "Download paused at a safe stopping point. Click Resume to continue.";
 
 		try {
-			return await OpRunner.RunFuncAsync(
-				ctx => body( ctx, () => checkpoint ),
-				new OpContext( this._reporter, this._reporter.Log, this._localFiles, operationName is null ? null : this._operationLock ),
-				new OpRunOptions(
-					OperationName: operationName, Caption: caption, CanPause: true, SuspendWatcher: true,
-					OnPauseChanged: this.MakePauseHandler( pausedMsg, "Resuming download...", () => checkpoint?.FlushSync() ),
-					OnCancelledAsync: ext => this.HandleDownloadCancellationAsync( checkpoint, ext ),
-					BeforeRun: _ => {
-						if( persistEnabled ) {
-							checkpoint = new DownloadCheckpointTracker(
-								this._resumeStore, OpDownloadResume.CurrentAccountKey(),
-								HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty, resumeKind, label,
-								pendingEntryIds, checkoutEntryIds, existingState, includeDependencies );
-							if( flushInitially )
-								checkpoint.FlushSync();
-						}
-						lock( this._stateGate ) {
-							this._shutdownPreservingDownload = false;
-							this._activeDownloadCheckpoint = checkpoint;
+			try {
+				return await OpRunner.RunFuncAsync(
+					async ctx => {
+						try {
+							return await body( ctx, () => checkpoint ).ConfigureAwait( false );
+						} finally {
+							if( checkpoint is not null ) {
+								await checkpoint.CompleteAsync().ConfigureAwait( false );
+							}
 						}
 					},
-					FinallyAction: () => {
-						checkpoint?.Complete();
-						lock( this._stateGate ) {
-							if( ReferenceEquals( this._activeDownloadCheckpoint, checkpoint ) )
-								this._activeDownloadCheckpoint = null;
-							this._shutdownPreservingDownload = false;
+					this.CreateOpContext(),
+					new OpRunOptions(
+						OperationName: null, Caption: caption, CanPause: true, SuspendWatcher: true,
+						OnPauseChanged: this.MakePauseHandler( pausedMsg, "Resuming download...", () => checkpoint?.FlushSync() ),
+						OnCancelledAsync: ext => this.HandleDownloadCancellationAsync( checkpoint, ext ),
+						BeforeRun: _ => {
+							if( persistEnabled ) {
+								checkpoint = new DownloadCheckpointTracker(
+									this._resumeStore, OpDownloadResume.CurrentAccountKey(),
+									HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty, resumeKind, label,
+									pendingEntryIds, checkoutEntryIds, existingState, includeDependencies );
+								if( flushInitially ) {
+									checkpoint.FlushSync();
+								}
+							}
+							lock( this._stateGate ) {
+								this._shutdownPreservingDownload = false;
+								this._activeDownloadCheckpoint = checkpoint;
+							}
+							checkpointRegistered = true;
+						} ),
+					externalToken ).ConfigureAwait( false );
+			} finally {
+				if( checkpoint is not null ) {
+					await checkpoint.CompleteAsync().ConfigureAwait( false );
+				}
+				if( checkpointRegistered ) {
+					lock( this._stateGate ) {
+						if( ReferenceEquals( this._activeDownloadCheckpoint, checkpoint ) ) {
+							this._activeDownloadCheckpoint = null;
 						}
-						this.ResumableDownloadChanged?.Invoke();
-					} ),
-				externalToken ).ConfigureAwait( false );
+						this._shutdownPreservingDownload = false;
+					}
+					this.ResumableDownloadChanged?.Invoke();
+				}
+			}
 		} catch( OdooException ex ) {
 			this._reporter.Log( StatusMessage.ERROR, $"Download failed: {ex.Message}" );
 			await this._reporter.NotifyAsync( $"Download failed: {ex.Message}", caption ).ConfigureAwait( false );
@@ -599,16 +621,21 @@ public sealed class PdmWorkflowService(
 		}
 	}
 
-	private Task HandleDownloadCancellationAsync( DownloadCheckpointTracker? checkpoint, CancellationToken externalToken )
+	private async Task HandleDownloadCancellationAsync( DownloadCheckpointTracker? checkpoint, CancellationToken externalToken )
 	{
+		if( checkpoint is not null ) {
+			await checkpoint.CompleteAsync().ConfigureAwait( false );
+		}
+
 		bool preserve;
-		lock( this._stateGate )
+		lock( this._stateGate ) {
 			preserve = this._shutdownPreservingDownload;
+		}
 		if( preserve && checkpoint is not null && checkpoint.HasWork() ) {
 			checkpoint.FlushSync();
-			return Task.CompletedTask;
+			return;
 		}
 		checkpoint?.Clear();
-		return this.NotifyIfUserCancelledAsync( externalToken, "Cancelled Download" );
+		await this.NotifyIfUserCancelledAsync( externalToken, "Cancelled Download" ).ConfigureAwait( false );
 	}
 }
