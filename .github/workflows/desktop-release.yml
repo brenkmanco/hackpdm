@@ -151,13 +151,25 @@ jobs:
           -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"
           --logger "console;verbosity=minimal"
 
-      - name: Publish (Release, self-contained ${{ matrix.rid }})
+      - name: Publish (Release, self-contained single-file ${{ matrix.rid }})
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
           -p:Platform="$MATRIX_PLATFORM" -r "$MATRIX_RID" --self-contained true
+          -p:PublishSingleFile=true
           -p:HackPdmVersion="$HACKPDM_VERSION"
           -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"
           -o publish/HackPDM
+
+      - name: Verify Linux single-executable output
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find publish/HackPDM -type f | sort)
+          if [ "${#files[@]}" -ne 1 ] || [ "${files[0]}" != "publish/HackPDM/HackPDM" ]; then
+            echo "::error::Expected single-executable publish containing only publish/HackPDM/HackPDM, found: ${files[*]}"
+            exit 1
+          fi
 
       - name: Add Linux desktop entry
         if: matrix.rid == 'linux-x64'
@@ -165,6 +177,8 @@ jobs:
         run: |
           cp packaging/linux/hackpdm.desktop publish/HackPDM/
           cp packaging/linux/install-desktop-entry.sh publish/HackPDM/
+          mkdir -p publish/HackPDM/Assets
+          cp Src/HackPDM/Assets/Square150x150Logo.scale-200.png publish/HackPDM/Assets/
           chmod +x publish/HackPDM/install-desktop-entry.sh
 
       - name: Package macOS .app bundle

@@ -131,9 +131,15 @@ public static partial class ClientUpdate
 
 	public static Version Current { get; } = typeof( ClientUpdate ).Assembly.GetName().Version ?? new Version( 0, 0 );
 
-	public static string CurrentText { get; } =
-		typeof( ClientUpdate ).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-		?? Current.ToString();
+	public static string CurrentText { get; } = ResolveVersionText( typeof( ClientUpdate ).Assembly, Current );
+
+	internal static string ResolveVersionText( Assembly assembly, Version fallback )
+	{
+		ArgumentNullException.ThrowIfNull( assembly );
+		ArgumentNullException.ThrowIfNull( fallback );
+		string? informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Trim();
+		return !string.IsNullOrEmpty( informational ) ? informational : FormatVersion( fallback );
+	}
 
 	public static bool TryCompareVersions( string? left, string? right, out int comparison )
 	{

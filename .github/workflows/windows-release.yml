@@ -1,7 +1,8 @@
 name: Windows build
 
 # Builds the Windows client (the main platform) in Release, runs the unit tests on Windows, and
-# packages a self-contained win-x64 build as a zip and a per-user installer, each with its SHA-256.
+# packages a self-contained single-executable win-x64 build as a standalone exe, zip, and per-user
+# installer, each with its SHA-256.
 # Called via workflow_call from .github/workflows/release.yml for v* tag releases and Odoo rollouts,
 # and runs independently on branch pushes, PRs, and manual workflow_dispatch.
 #
@@ -92,17 +93,22 @@ jobs:
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
 
-      - name: Publish (Release, self-contained win-x64)
+      - name: Publish (Release, self-contained single-file win-x64)
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
           -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true
-          -p:WindowsPackageType=None "-p:HackPdmVersion=$env:HACKPDM_VERSION"
+          -p:PublishSingleFile=true -p:WindowsPackageType=None
+          "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           -o publish/HackPDM
 
-      - name: Check the built version
+      - name: Check the built version and single-file output
         shell: pwsh
         run: |
+          $published = @(Get-ChildItem publish/HackPDM -Recurse -File)
+          if ($published.Count -ne 1 -or $published[0].Name -ne 'HackPDM.exe') {
+            throw "Expected single-executable publish containing only HackPDM.exe, found: $($published.Name -join ', ')"
+          }
           $exe = Get-Item publish/HackPDM/HackPDM.exe
           $file = $exe.VersionInfo.FileVersion
           $product = $exe.VersionInfo.ProductVersion
@@ -190,17 +196,22 @@ jobs:
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
 
-      - name: Publish (Release, self-contained win-x64)
+      - name: Publish (Release, self-contained single-file win-x64)
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
           -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true
-          -p:WindowsPackageType=None "-p:HackPdmVersion=$env:HACKPDM_VERSION"
+          -p:PublishSingleFile=true -p:WindowsPackageType=None
+          "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           -o publish/HackPDM
 
-      - name: Check the built version
+      - name: Check the built version and single-file output
         shell: pwsh
         run: |
+          $published = @(Get-ChildItem publish/HackPDM -Recurse -File)
+          if ($published.Count -ne 1 -or $published[0].Name -ne 'HackPDM.exe') {
+            throw "Expected single-executable publish containing only HackPDM.exe, found: $($published.Name -join ', ')"
+          }
           $exe = Get-Item publish/HackPDM/HackPDM.exe
           $file = $exe.VersionInfo.FileVersion
           $product = $exe.VersionInfo.ProductVersion
@@ -229,7 +240,8 @@ jobs:
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT))
             $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
             if (-not $signtool) { throw "signtool.exe not found" }
-            $files = Get-ChildItem publish/HackPDM -Include HackPDM.exe,HackPDM*.dll -Recurse
+            $files = @(Get-ChildItem publish/HackPDM -Include HackPDM.exe,HackPDM*.dll -Recurse)
+            if ($files.Count -eq 0) { throw "No HackPDM binaries found to sign" }
             $signArgs = @('sign', '/fd', 'sha256', '/tr', 'http://timestamp.digicert.com', '/td', 'sha256', '/f', $pfx)
             if (-not [string]::IsNullOrEmpty($env:CERT_PASSWORD)) {
               $signArgs += @('/p', $env:CERT_PASSWORD)
@@ -279,10 +291,11 @@ jobs:
             Remove-Item $pfx -ErrorAction SilentlyContinue
           }
 
-      - name: Zip and checksums
+      - name: Package standalone exe, zip, and checksums
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force artifacts | Out-Null
+          Copy-Item publish/HackPDM/HackPDM.exe "artifacts/HackPDM-$env:HACKPDM_VERSION-win-x64.exe"
           Compress-Archive -Path publish/HackPDM/* -DestinationPath "artifacts/HackPDM-$env:HACKPDM_VERSION-win-x64.zip"
           Get-ChildItem artifacts -File | Where-Object Extension -ne '.sha256' | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()

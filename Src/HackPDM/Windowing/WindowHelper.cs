@@ -61,7 +61,17 @@ public static partial class WindowHelper
 	private static string? ResolveAppIconPath()
 	{
 		string path = Path.Combine( AppContext.BaseDirectory, "Assets", "hackpdm-icon.ico" );
-		return File.Exists( path ) ? path : null;
+		if( File.Exists( path ) ) {
+			return path;
+		}
+		string? processDir = Path.GetDirectoryName( Environment.ProcessPath );
+		if( !string.IsNullOrEmpty( processDir ) ) {
+			string siblingPath = Path.Combine( processDir, "Assets", "hackpdm-icon.ico" );
+			if( File.Exists( siblingPath ) ) {
+				return siblingPath;
+			}
+		}
+		return null;
 	}
 
 	public static WindowPreset Preset( string name )
