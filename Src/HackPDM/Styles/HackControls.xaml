@@ -112,12 +112,15 @@
 		<Setter Property="HorizontalContentAlignment" Value="Left" />
 		<Setter Property="VerticalContentAlignment" Value="Center" />
 		<Setter Property="UseSystemFocusVisuals" Value="False" />
+		<Setter Property="MaxDropDownHeight" Value="504" />
 		<Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
 		<Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
+		<Setter Property="ScrollViewer.HorizontalScrollMode" Value="Disabled" />
+		<Setter Property="ScrollViewer.VerticalScrollMode" Value="Auto" />
 		<Setter Property="ItemsPanel">
 			<Setter.Value>
 				<ItemsPanelTemplate>
-					<ItemsStackPanel />
+					<CarouselPanel />
 				</ItemsPanelTemplate>
 			</Setter.Value>
 		</Setter>
@@ -222,6 +225,11 @@
 								</VisualState>
 								<VisualState x:Name="Unfocused" />
 								<VisualState x:Name="PointerFocused" />
+								<VisualState x:Name="FocusedDropDown">
+									<VisualState.Setters>
+										<Setter Target="PopupBorder.Visibility" Value="Visible" />
+									</VisualState.Setters>
+								</VisualState>
 							</VisualStateGroup>
 							<VisualStateGroup x:Name="DropDownStates">
 								<VisualState x:Name="Opened">
