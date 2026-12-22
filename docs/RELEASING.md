@@ -28,23 +28,23 @@ Pushing any `v*` tag (or dispatching [`.github/workflows/release.yml`](../.githu
 
 ### 1. Release Orchestrator ([`.github/workflows/release.yml`](../.github/workflows/release.yml))
 1. **Parallel reusable workflows (`workflow_call`, `secrets: inherit`):** Calls `odoo-integration.yml`, `windows-release.yml`, and `desktop-release.yml`.
-2. **`release` job (`needs: [odoo-integration, windows, desktop]`):** Gated on green Odoo integration tests and all platform builds. Downloads all `hackpdm-*` artifacts (`merge-multiple: true`), verifies all 10 expected artifacts and `.sha256` files exist (`win-x64-setup.exe`, `win-x64.zip`, `linux-x64.tar.gz`, `osx-arm64.tar.gz`, `osx-x64.tar.gz` plus each `.sha256`), and creates a single GitHub Release via SHA-pinned `softprops/action-gh-release` (`# v2.6.2`, `generate_release_notes: true`, marking tags containing `-` as prereleases).
+2. **`release` job (`needs: [odoo-integration, windows, desktop]`):** Gated on green Odoo integration tests and all platform builds. Downloads all `hackpdm-*` artifacts (`merge-multiple: true`), verifies all 12 expected artifacts and `.sha256` files exist (`HackPDM-<ver>-win-x64-setup.exe`, `HackPDM-<ver>-win-x64.exe`, `HackPDM-<ver>-win-x64.zip`, `HackPDM-<ver>-linux-x64.tar.gz`, `HackPDM-<ver>-osx-arm64.tar.gz`, `HackPDM-<ver>-osx-x64.tar.gz`, plus each `.sha256` — matching [`.github/workflows/release.yml`](../.github/workflows/release.yml) lines 96–108, with the standalone `HackPDM-<ver>-win-x64.exe` and its `.sha256` added in `97d7a5f`), and creates a single GitHub Release via SHA-pinned `softprops/action-gh-release` (`# v2.6.2`, `generate_release_notes: true`, marking tags containing `-` as prereleases).
 3. **`rollout-odoo` job (`needs: release`, `environment: production`, stable tags only):** Runs when the tag does **not** contain `-` (skipping prereleases like `v1.2.0-rc1`) and all four `ODOO_*` secrets are set. Sparse-checks out `deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo` (pinned to `6af970946ac1d92ed312c64e447762b0638c33c2`, `main` as of 2026-12-15) into `deps/odoo/`, downloads all `hackpdm-*` artifacts, validates `CLIENT_VERSION_RULE` format (`^[0-9<>=][0-9.<>=,; -]*$`), publishes `win-x64` via `python3 deps/odoo/deploy/publish_client_release.py` with `--edition lite --rid win-x64 --latest-version "${SEMVER}" --release-notes-url ... --update-legacy-scalars --`, and also publishes each available desktop `.tar.gz` RID (`linux-x64`, `osx-arm64`, `osx-x64`) into `client_releases_json` without `--update-legacy-scalars`.
 
 ### 2. Windows Build & Installer ([`.github/workflows/windows-release.yml`](../.github/workflows/windows-release.yml))
 Called by `release.yml` via `workflow_call` (inputs: `tag`, `is_release`), and also runs independently on branch pushes/PRs touching `Src/**`, `installer/**`, `global.json`, `Directory.Build.props`, or `.github/workflows/windows-release.yml`, and on `workflow_dispatch`:
-1. **`windows-ci` job (branch pushes, PRs, non-release dispatch):** Runs unit tests (`-p:HackPdmVersion`, `-p:HackPdmNumericVersion`), publishes self-contained `win-x64`, verifies `HackPDM.exe` `FileVersion == X.Y.Z.0` and `ProductVersion == $HACKPDM_VERSION`, and runs an unsigned Inno Setup installer check (`ISCC.exe` with `/DAppVersion` and `/DAppNumericVersion`, pinned `6.4.3` fallback).
+1. **`windows-ci` job (branch pushes, PRs, non-release dispatch):** Runs unit tests (`-p:HackPdmVersion`, `-p:HackPdmNumericVersion`), publishes self-contained single-file `win-x64` (`-p:PublishSingleFile=true -p:WindowsPackageType=None`, defaulting to `-p:EnableSwDocMgr=false`), verifies `publish/HackPDM/` contains only `HackPDM.exe` with `FileVersion == X.Y.Z.0` and `ProductVersion == $HACKPDM_VERSION`, and runs an unsigned Inno Setup installer check (`ISCC.exe` with `/DAppVersion` and `/DAppNumericVersion`, pinned `6.4.3` fallback).
 2. **`windows` job (tag/release builds):** Runs `dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release -p:HackPdmVersion=${{ env.HACKPDM_VERSION }} -p:HackPdmNumericVersion=${{ env.HACKPDM_NUMERIC_VERSION }} --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults` (live `[OdooFact]` tests self-skip when `ODOO_*` env vars are unset; they run in `odoo-integration.yml`).
-3. **Publish:** Builds self-contained `win-x64` (`net10.0-windows10.0.26100.0`, `-p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true -p:WindowsPackageType=None -p:HackPdmVersion=${{ env.HACKPDM_VERSION }} -p:HackPdmNumericVersion=${{ env.HACKPDM_NUMERIC_VERSION }}`) and verifies `HackPDM.exe` `FileVersion == X.Y.Z.0` and `ProductVersion == $HACKPDM_VERSION`.
+3. **Publish:** Builds self-contained single-file `win-x64` (`net10.0-windows10.0.26100.0`, `-p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true -p:PublishSingleFile=true -p:WindowsPackageType=None -p:HackPdmVersion=${{ env.HACKPDM_VERSION }} -p:HackPdmNumericVersion=${{ env.HACKPDM_NUMERIC_VERSION }}`) with `-p:EnableSwDocMgr=false` as the default (managed pure-C# `SwFileReader` only; `SolidWorks.Interop.swdocumentmgr.dll` is stripped from the repo and not bundled unless a developer opts in with a locally supplied DLL and `-p:EnableSwDocMgr=true`), and verifies `publish/HackPDM/` contains only `HackPDM.exe` with `FileVersion == X.Y.Z.0` and `ProductVersion == $HACKPDM_VERSION`.
 4. **Signing check & Authenticode signing:** On tag/release (`workflow_call` / `v*` tag) builds when `WINDOWS_CERT_PFX_BASE64` is unset, emits a `::warning::` (or fails hard if repository variable `REQUIRE_WINDOWS_SIGNING=true`). When `WINDOWS_CERT_PFX_BASE64` is set, signs `HackPDM.exe` and `HackPDM*.dll` with SHA-256 (`signtool.exe sign /fd sha256 /tr http://timestamp.digicert.com /td sha256`) and verifies via `signtool.exe verify /pa /v`.
 5. **Inno Setup Installer:** Uses `${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe` if present, otherwise installs pinned Inno Setup `6.4.3` (`choco install innosetup --version=6.4.3 --no-progress -y`), and compiles [`installer/HackPDM.iss`](../installer/HackPDM.iss) (default `AppVersion "1.1.0"`, stripping `+build` and `-prerelease` suffixes for `AppNumericVersion`; `PrivilegesRequired=lowest`, installs per-user into `{localappdata}\Programs\HackPDM`, `CloseApplications=yes`, `RestartApplications=no`, `/DAppVersion`, `/DAppNumericVersion`) to produce `HackPDM-X.Y.Z-win-x64-setup.exe`. If cert secrets are set, signs and verifies the setup executable as well.
-6. **Zip & SHA-256 Checksums:** Creates `HackPDM-X.Y.Z-win-x64.zip`, writes lowercase `<sha256>  <filename>` `.sha256` files for every artifact, and uploads the `hackpdm-X.Y.Z-win-x64` artifact.
+6. **Standalone Exe, Zip & SHA-256 Checksums:** Copies `publish/HackPDM/HackPDM.exe` to `artifacts/HackPDM-X.Y.Z-win-x64.exe`, creates `HackPDM-X.Y.Z-win-x64.zip`, writes lowercase `<sha256>  <filename>` `.sha256` files for every artifact (6 Windows files total), and uploads the `hackpdm-X.Y.Z-win-x64` artifact.
 
 ### 3. Linux & macOS Desktop Build ([`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml))
 Called by `release.yml` via `workflow_call` (inputs: `tag`, `is_release`), and also runs independently on branch pushes (`branches: ["**"]`) and `pull_request` touching `Src/**`, `packaging/linux/**`, `global.json`, `Directory.Build.props`, or `.github/workflows/desktop-release.yml`, as well as `workflow_dispatch`:
 1. **`desktop-ci` job (branch pushes & PRs):** Runs on `ubuntu-latest` for non-tag, non-`workflow_dispatch`, non-release-caller runs, building `dotnet build Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop` and running `dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release`.
 2. **`build` matrix (`workflow_call` from `release.yml`, `v*` tag refs, & `workflow_dispatch`):** Runs on `ubuntu-latest` (`linux-x64`, `platform: x64`), `macos-14` (`osx-arm64`, `platform: ARM64`), and `macos-15-intel` (`osx-x64`, `platform: x64`).
-3. **Unit tests & Publish:** Runs `dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release -p:HackPdmVersion="$HACKPDM_VERSION" -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"`, then publishes self-contained `net10.0-desktop` builds (`-p:Platform="$MATRIX_PLATFORM" -r "$MATRIX_RID" --self-contained true -p:HackPdmVersion="$HACKPDM_VERSION" -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"`).
+3. **Unit tests & Publish:** Runs `dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release -p:HackPdmVersion="$HACKPDM_VERSION" -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"`, then publishes self-contained single-file `net10.0-desktop` builds (`-p:Platform="$MATRIX_PLATFORM" -r "$MATRIX_RID" --self-contained true -p:PublishSingleFile=true -p:HackPdmVersion="$HACKPDM_VERSION" -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"`), defaulting to `-p:EnableSwDocMgr=false` (`SwFileReader` only; `SolidWorks.Interop.swdocumentmgr.dll` is not bundled). On `linux-x64`, verifies `publish/HackPDM/` contains only the single `publish/HackPDM/HackPDM` executable before adding the desktop entry files.
 4. **Linux Desktop Entry:** For `linux-x64`, copies [`packaging/linux/hackpdm.desktop`](../packaging/linux/hackpdm.desktop) and [`packaging/linux/install-desktop-entry.sh`](../packaging/linux/install-desktop-entry.sh) into `publish/HackPDM/` (`chmod +x`). Running `./install-desktop-entry.sh` installs the launcher into `${XDG_DATA_HOME:-$HOME/.local/share}/applications/hackpdm.desktop` and icon into `${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps/hackpdm.png`.
 5. **macOS `.app` Bundle, Developer ID Signing & Notarization (Optional):** For `osx-*` legs, packages `publish/HackPDM.app` (`Contents/MacOS/HackPDM` + `Contents/Info.plist`: `CFBundleIdentifier=com.hackpdm.client`, `LSMinimumSystemVersion=12.0`, `CFBundleVersion`/`CFBundleShortVersionString`). Emits a `::warning::` when `MACOS_CERT_P12_BASE64` / `MACOS_CERT_PASSWORD` are unset. When both are set, imports the `.p12` into a temporary keychain, signs `.dylib`/`.so` with timestamp, other Mach-O executables with `--options runtime --timestamp`, and `Contents/MacOS/HackPDM` + `HackPDM.app` with Hardened Runtime + `.NET` JIT entitlements, verifying each Mach-O and `--deep` on `HackPDM.app`. When `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` are also set, submits a `ditto` `.zip` via `xcrun notarytool submit --wait --output-format json`, verifies `status == "Accepted"` (dumping `notarytool log` on failure), and runs `xcrun stapler staple` + `xcrun stapler validate` (emitting a `::warning::` if unnotarized).
 6. **Archive & SHA-256:** Creates `HackPDM-X.Y.Z-<rid>.tar.gz` (extracting to `HackPDM/` on Linux and `HackPDM.app/` on macOS) and `.tar.gz.sha256`, and uploads the `hackpdm-X.Y.Z-<rid>` artifact for `release.yml`.
@@ -62,14 +62,16 @@ Called by `release.yml` via `workflow_call`, and also runs on branch pushes/PRs 
 To reproduce the CI publish outputs locally (matching the workflows above):
 
 ```bash
-# Windows (x64, primary unpackaged self-contained WinUI 3 target)
+# Windows (x64, primary unpackaged self-contained single-file WinUI 3 target; EnableSwDocMgr=false is the default)
 dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-windows10.0.26100.0 \
   -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true \
-  -p:WindowsPackageType=None -p:HackPdmVersion=1.2.0 -o publish/HackPDM
+  -p:PublishSingleFile=true -p:WindowsPackageType=None -p:EnableSwDocMgr=false \
+  -p:HackPdmVersion=1.2.0 -o publish/HackPDM
 
 # Linux / macOS (use -p:Platform=ARM64 for osx-arm64, -p:Platform=x64 for linux-x64 / osx-x64)
 dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop \
   -p:Platform=<x64|ARM64> -r <rid> --self-contained true \
+  -p:PublishSingleFile=true -p:EnableSwDocMgr=false \
   -p:HackPdmVersion=1.2.0 -o publish/HackPDM
 ```
 
@@ -77,34 +79,105 @@ dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop \
 
 ## 3. Repository Secrets & Variables
 
-Configure these under **GitHub Repository -> Settings -> Secrets and variables -> Actions**:
+Configure signing secrets/variables at **repository scope** (**GitHub Repository -> Settings -> Secrets and variables -> Actions**, **Secrets** and **Variables** tabs). Configure Odoo rollout secrets under the **`production` environment** (**Settings -> Environments -> `production`**) so production credentials are scoped to the `rollout-odoo` (`release.yml`) and `rollout` (`rollout-update.yml`) jobs, both of which declare `environment: production`.
 
 ### Windows Code Signing (Optional, Recommended for Windows)
-| Name | Kind | Purpose |
+| Name | Kind & Scope | Purpose |
 | :--- | :--- | :--- |
-| `WINDOWS_CERT_PFX_BASE64` | Secret | Base64-encoded Authenticode `.pfx` certificate |
-| `WINDOWS_CERT_PASSWORD` | Secret | Password for the `.pfx` certificate |
-| `REQUIRE_WINDOWS_SIGNING` | Variable | Set to `true` to fail unsigned tag/release (`workflow_call` / `v*` tag) builds instead of emitting a `::warning::` |
+| `WINDOWS_CERT_PFX_BASE64` | Repo Secret | Base64-encoded Authenticode `.pfx` certificate |
+| `WINDOWS_CERT_PASSWORD` | Repo Secret | Password for the `.pfx` certificate (optional if unprotected) |
+| `REQUIRE_WINDOWS_SIGNING` | Repo Variable | Set to `true` to fail unsigned tag/release (`workflow_call` / `v*` tag) builds instead of emitting a `::warning::` |
 
 ### macOS Code Signing & Notarization (Optional, Recommended for macOS)
-| Name | Kind | Purpose |
+| Name | Kind & Scope | Purpose |
 | :--- | :--- | :--- |
-| `MACOS_CERT_P12_BASE64` | Secret | Base64-encoded Developer ID Application `.p12` certificate |
-| `MACOS_CERT_PASSWORD` | Secret | Password for the `.p12` certificate |
-| `APPLE_ID` | Secret | Apple ID email used by `xcrun notarytool` |
-| `APPLE_TEAM_ID` | Secret | Apple Developer Team ID |
-| `APPLE_APP_PASSWORD` | Secret | App-specific password for `xcrun notarytool` |
+| `MACOS_CERT_P12_BASE64` | Repo Secret | Base64-encoded Developer ID Application `.p12` certificate |
+| `MACOS_CERT_PASSWORD` | Repo Secret | Password for the `.p12` certificate |
+| `APPLE_ID` | Repo Secret | Apple ID email used by `xcrun notarytool` |
+| `APPLE_TEAM_ID` | Repo Secret | Apple Developer Team ID |
+| `APPLE_APP_PASSWORD` | Repo Secret | App-specific password for `xcrun notarytool` |
 
 ### Automatic Odoo Update Rollout (Optional)
-| Name | Kind | Purpose |
+| Name | Kind & Scope | Purpose |
 | :--- | :--- | :--- |
-| `ODOO_URL` | Secret | Production Odoo URL (e.g., `https://pdm.example.com`) |
-| `ODOO_DB` | Secret | Odoo database name |
-| `ODOO_USER` | Secret | Odoo administrator login |
-| `ODOO_PASSWORD` | Secret | Odoo administrator password or API key |
-| `CLIENT_VERSION_RULE` | Variable | Rollout policy on stable tag push: `soft` (default), `min`, `exact`, or a custom range (e.g., `>=1.2.0, <2.0.0`) |
+| `ODOO_URL` | `production` Env Secret | Production Odoo URL (e.g., `https://pdm.example.com`) |
+| `ODOO_DB` | `production` Env Secret | Odoo database name |
+| `ODOO_USER` | `production` Env Secret | Odoo administrator login |
+| `ODOO_PASSWORD` | `production` Env Secret | Odoo administrator password or API key |
+| `CLIENT_VERSION_RULE` | `production` Env Variable *(or Repo Variable fallback)* | Read from `vars.CLIENT_VERSION_RULE` inside `release.yml`'s `rollout-odoo` job (`environment: production`); environment scope overrides repo scope. Values: `soft` (default), `min`, `exact`, or a custom range (e.g., `>=1.2.0, <2.0.0`). Not read by `rollout-update.yml`, which uses manual `workflow_dispatch` inputs. |
 
 If any of the four `ODOO_*` secrets is unset, `rollout-odoo` skips cleanly and the GitHub Release still succeeds.
+
+### Operator Setup Guide (Copy-Paste)
+
+#### 1. Encode Signing Certificates as Single-Line Base64
+
+**PowerShell (Windows):**
+```powershell
+# Copy .pfx base64 (no line wraps) to the clipboard for pasting into the GitHub Web UI
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\codesign.pfx")) | Set-Clipboard
+
+# Or write to a temporary file (delete immediately after uploading)
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\codesign.pfx")) | Set-Content -NoNewline -Encoding ascii pfx.b64
+# Remove-Item pfx.b64
+```
+*(Use the same command with `codesign.p12` if encoding a macOS certificate on Windows.)*
+
+**Bash (Linux / macOS):**
+```bash
+# Linux (GNU coreutils) — disable line wrapping
+base64 -w 0 /path/to/codesign.pfx
+
+# macOS (BSD base64) — disable line wrapping
+base64 -b 0 -i /path/to/codesign.p12
+
+# Portable (Linux or macOS) — single-line output without trailing newline
+base64 < /path/to/codesign.p12 | tr -d '\n'
+```
+
+#### 2. Web UI Path
+- **Repository Secrets & Variables** (`WINDOWS_CERT_*`, `REQUIRE_WINDOWS_SIGNING`, `MACOS_CERT_*`, `APPLE_*`):
+  Open **GitHub Repository -> Settings -> Secrets and variables -> Actions** -> **Secrets** / **Variables** tab.
+- **`production` Environment** (`ODOO_URL`, `ODOO_DB`, `ODOO_USER`, `ODOO_PASSWORD`, and optionally `CLIENT_VERSION_RULE`):
+  Open **GitHub Repository -> Settings -> Environments -> `production`** (create the `production` environment first if it does not exist; optionally require reviewers or restrict deployment branches).
+
+#### 3. GitHub CLI (`gh`) Commands
+Authenticate first with `gh auth login` (needs repository admin access). Omitting `--body` prompts interactively so secrets are not recorded in shell history.
+
+**PowerShell (Windows signing):**
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\codesign.pfx")) | gh secret set WINDOWS_CERT_PFX_BASE64 --repo moonxbears/wyrmpdm
+gh secret set WINDOWS_CERT_PASSWORD --repo moonxbears/wyrmpdm
+gh variable set REQUIRE_WINDOWS_SIGNING --repo moonxbears/wyrmpdm --body "true"
+```
+
+**Bash (Windows signing, macOS signing/notarization, and Odoo `production` rollout):**
+```bash
+# Ensure the 'production' environment exists before setting env-scoped secrets/variables
+gh api -X PUT repos/moonxbears/wyrmpdm/environments/production >/dev/null
+
+# Windows code signing (repository scope)
+base64 < /path/to/codesign.pfx | tr -d '\n' | gh secret set WINDOWS_CERT_PFX_BASE64 --repo moonxbears/wyrmpdm
+gh secret set WINDOWS_CERT_PASSWORD --repo moonxbears/wyrmpdm
+gh variable set REQUIRE_WINDOWS_SIGNING --repo moonxbears/wyrmpdm --body "true"
+
+# macOS code signing & notarization (repository scope)
+base64 < /path/to/codesign.p12 | tr -d '\n' | gh secret set MACOS_CERT_P12_BASE64 --repo moonxbears/wyrmpdm
+gh secret set MACOS_CERT_PASSWORD --repo moonxbears/wyrmpdm
+gh secret set APPLE_ID --repo moonxbears/wyrmpdm
+gh secret set APPLE_TEAM_ID --repo moonxbears/wyrmpdm
+gh secret set APPLE_APP_PASSWORD --repo moonxbears/wyrmpdm
+
+# Odoo automatic rollout ('production' environment scope)
+gh secret set ODOO_URL --env production --repo moonxbears/wyrmpdm
+gh secret set ODOO_DB --env production --repo moonxbears/wyrmpdm
+gh secret set ODOO_USER --env production --repo moonxbears/wyrmpdm
+gh secret set ODOO_PASSWORD --env production --repo moonxbears/wyrmpdm
+
+# Optional CLIENT_VERSION_RULE: --env production overrides any repo-level value in release.yml
+# (omit --env production to set it as a repository-level fallback)
+gh variable set CLIENT_VERSION_RULE --env production --repo moonxbears/wyrmpdm --body "soft"
+```
 
 ---
 
