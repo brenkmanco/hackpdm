@@ -305,6 +305,7 @@ public sealed class SolidWorksAndGraphFixTests : IDisposable
 		Assert.Null( typeof( SwDocMgr ).GetNestedType( "TestSwDmAppProxy" ) );
 		Assert.Null( typeof( SwDocMgr ).GetMethod( "TryUseTestApplicationFactory", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public ) );
 
+#if HAS_SWDOCMGR
 		SwDocMgr emptyKey = new( "" );
 		Assert.False( emptyKey.IsInitialized );
 		Assert.Null( emptyKey.GetDependencies( "readme.txt", noInterrupt: true ) );
@@ -322,6 +323,7 @@ public sealed class SolidWorksAndGraphFixTests : IDisposable
 			Assert.True( thrown is System.Runtime.InteropServices.COMException or InvalidOperationException );
 		}
 		SwDocMgr.ClearCachedApplication();
+#endif
 	}
 
 	[Fact]

@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(EnableSwDocMgr)' != 'false' and Exists('lib\SolidWorks.Interop.swdocumentmgr.dll')">
+  <PropertyGroup Condition="'$(EnableSwDocMgr)' == 'true' and Exists('lib\SolidWorks.Interop.swdocumentmgr.dll')">
     <DefineConstants>$(DefineConstants);HAS_SWDOCMGR</DefineConstants>
   </PropertyGroup>
 
@@ -25,7 +25,7 @@
     <PackageReference Include="System.IO.Hashing" Version="10.0.12" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(EnableSwDocMgr)' != 'false' and Exists('lib\SolidWorks.Interop.swdocumentmgr.dll')">
+  <ItemGroup Condition="'$(EnableSwDocMgr)' == 'true' and Exists('lib\SolidWorks.Interop.swdocumentmgr.dll')">
     <Reference Include="SolidWorks.Interop.swdocumentmgr">
       <HintPath>lib\SolidWorks.Interop.swdocumentmgr.dll</HintPath>
     </Reference>
