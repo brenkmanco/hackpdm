@@ -13,23 +13,20 @@
 		ContextRequested="OnPipContextRequested"
 		GettingFocus="OnPipGettingFocus"
 		PreviewKeyDown="OnPipPreviewKey"
-		PreviewKeyUp="OnPipPreviewKey"
-		RowDefinitions="Auto,*">
+		PreviewKeyUp="OnPipPreviewKey">
 		<Grid
-			x:Name="PipTitleBar"
-			Grid.Row="0"
-			Height="32"
-			Background="Transparent"
-			Visibility="Collapsed" />
-
-		<Grid x:Name="PipContentRoot" Grid.Row="1" Padding="8">
+			x:Name="PipContentRoot"
+			Padding="8"
+			HorizontalAlignment="Stretch"
+			VerticalAlignment="Stretch">
 			<TextBlock
 				x:Name="PipEmptyText"
 				HorizontalAlignment="Center"
 				VerticalAlignment="Center"
 				Foreground="{ThemeResource OnSurfaceVariantBrush}"
 				Text="No preview available"
-				TextAlignment="Center" />
+				TextAlignment="Center"
+				TextWrapping="Wrap" />
 			<Image
 				x:Name="PipImage"
 				HorizontalAlignment="Stretch"
@@ -40,7 +37,6 @@
 
 		<Button
 			x:Name="ExitPipButton"
-			Grid.Row="1"
 			Width="40"
 			Height="40"
 			Margin="10"
@@ -58,7 +54,6 @@
 
 		<Border
 			x:Name="PipLockOverlay"
-			Grid.Row="1"
 			AllowDrop="True"
 			Background="{ThemeResource HackUiLockScrimBrush}"
 			ContextRequested="OnLockOverlayContextRequested"
