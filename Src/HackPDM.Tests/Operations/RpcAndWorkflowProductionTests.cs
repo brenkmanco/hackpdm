@@ -754,6 +754,53 @@ public sealed class RpcAndWorkflowProductionTests
 	}
 
 	[Fact]
+	public async Task LocalFileWatcher_ErrorBurstAndStaleWatcherError_DoNotSuppressEventsAfterVaultSwitch()
+	{
+		using TempDir root1 = new( "wb1", create: false );
+		using TempDir root2 = new( "wb2", create: false );
+		ConcurrentQueue<LocalFileChange> seen = new();
+		int overflowCount = 0;
+		using LocalFileWatcher watcher = new();
+		watcher.Changed += batch => {
+			foreach( LocalFileChange change in batch ) {
+				seen.Enqueue( change );
+			}
+		};
+		watcher.Overflowed += () => Interlocked.Increment( ref overflowCount );
+
+		watcher.Watch( root1.Path );
+		FileSystemWatcher? firstWatcher = watcher.ActiveWatcher;
+		Assert.NotNull( firstWatcher );
+
+		watcher.OnWatcherError( root1.Path, firstWatcher!, new IOException( "vault1 error" ) );
+		Assert.Equal( 1, Volatile.Read( ref overflowCount ) );
+		Assert.Null( watcher.ActiveWatcher );
+		Assert.True( watcher.IsBurstActive );
+		Assert.Equal( 1, watcher.ConsecutiveOverflows );
+		Directory.Delete( root1.Path, recursive: true );
+
+		watcher.Watch( root2.Path );
+		FileSystemWatcher? secondWatcher = watcher.ActiveWatcher;
+		Assert.NotNull( secondWatcher );
+		Assert.NotSame( firstWatcher, secondWatcher );
+		Assert.False( watcher.IsBurstActive );
+		Assert.Equal( 0, watcher.ConsecutiveOverflows );
+
+		watcher.OnWatcherError( root1.Path, firstWatcher!, new IOException( "delayed stale error" ) );
+		Assert.Same( secondWatcher, watcher.ActiveWatcher );
+		Assert.False( watcher.IsBurstActive );
+		Assert.Equal( 0, watcher.ConsecutiveOverflows );
+		Assert.Equal( 1, Volatile.Read( ref overflowCount ) );
+
+		string freshPath = root2.Combine( "fresh.txt" );
+		await File.WriteAllTextAsync( freshPath, "ok" );
+		await TestKit.WaitUntilAsync( () => seen.Any( c => string.Equals( c.FullPath, freshPath, PwaPaths.PathComparison ) ) );
+		Assert.False( Directory.Exists( root1.Path ) );
+		Assert.Equal( 1, Volatile.Read( ref overflowCount ) );
+		Assert.DoesNotContain( seen, c => c.FullPath.StartsWith( root1.Path, StringComparison.OrdinalIgnoreCase ) );
+	}
+
+	[Fact]
 	public async Task EntryFileService_HasConflictingLocalCopyAsync_DetectsMismatchAndMatch()
 	{
 		using ScopedOdooEnvironment env = new();

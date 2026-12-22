@@ -142,6 +142,30 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable, IAsyncDis
 
 	private bool IsSuspended => Volatile.Read( ref this._suspendCount ) > 0;
 
+	internal FileSystemWatcher? ActiveWatcher {
+		get {
+			lock( this._gate ) {
+				return this._watcher;
+			}
+		}
+	}
+
+	internal bool IsBurstActive {
+		get {
+			lock( this._gate ) {
+				return this._burstActive;
+			}
+		}
+	}
+
+	internal int ConsecutiveOverflows {
+		get {
+			lock( this._gate ) {
+				return this._consecutiveOverflows;
+			}
+		}
+	}
+
 	public IDisposable Suspend()
 	{
 		lock( this._gate ) {
@@ -400,23 +424,22 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable, IAsyncDis
 		}
 	}
 
-	private void OnWatcherError( string folder, FileSystemWatcher failedWatcher, Exception ex )
+	internal void OnWatcherError( string folder, FileSystemWatcher failedWatcher, Exception ex )
 	{
 		bool suspended;
 		bool emitOverflowNow = false;
 		int recoveryDelayMs = 1000;
 		lock( this._gate ) {
-			suspended = this.IsSuspended;
-			bool shouldRecover = false;
-			if( !this._disposed && ReferenceEquals( this._watcher, failedWatcher ) ) {
-				this.DisposeWatcherLocked();
-				shouldRecover = !suspended;
+			if( this._disposed || !ReferenceEquals( this._watcher, failedWatcher ) ) {
+				return;
 			}
-			if( !suspended && !this._disposed ) {
+			suspended = this.IsSuspended;
+			this.DisposeWatcherLocked();
+			if( !suspended ) {
 				this._consecutiveOverflows = Math.Min( this._consecutiveOverflows + 1, 4 );
 				recoveryDelayMs = Math.Min( 3000, 1000 * ( 1 << Math.Min( this._consecutiveOverflows - 1, 2 ) ) );
 				this.EnterBurstLocked( Math.Max( BurstSettleMs, recoveryDelayMs + 250 ), out emitOverflowNow );
-				if( shouldRecover && this._recoveryAttemptsRemaining == 0 ) {
+				if( this._recoveryAttemptsRemaining == 0 ) {
 					this._recoveryFolder = folder;
 					this._recoveryAttemptsRemaining = MaxRecoveryAttempts;
 					this._recoveryDelayMs = recoveryDelayMs;
@@ -666,7 +689,8 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable, IAsyncDis
 	{
 		Interlocked.Increment( ref this._watchGeneration );
 		this.CancelRecoveryLocked();
-		this._batcher.Clear();
+		this.ResetBatchAndTimersLocked();
+		this._consecutiveOverflows = 0;
 		this.DisposeWatcherLocked();
 		this._folder = null;
 	}
