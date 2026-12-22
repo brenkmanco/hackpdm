@@ -119,10 +119,11 @@ jobs:
           - os: ubuntu-latest
             rid: linux-x64
             platform: x64
-          - os: macos-14
+          - os: macos-15
             rid: osx-arm64
             platform: ARM64
-          - os: macos-15-intel
+          # Cross-compile osx-x64 on Apple Silicon macos-15 because macos-15-intel hosted runners time out unacquired.
+          - os: macos-15
             rid: osx-x64
             platform: x64
     runs-on: ${{ matrix.os }}
@@ -181,6 +182,7 @@ jobs:
           echo "Building HackPDM $VERSION (numeric=$NUMERIC_VERSION, prerelease=$IS_PRERELEASE) for $MATRIX_RID"
 
       - name: Unit tests
+        if: matrix.rid != 'osx-x64'
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
           -p:EnableSwDocMgr=false
@@ -230,6 +232,20 @@ jobs:
           mv publish/HackPDM/* "${APP_BUNDLE}/Contents/MacOS/"
           rmdir publish/HackPDM
           chmod +x "${APP_BUNDLE}/Contents/MacOS/HackPDM"
+          MAIN_ARCH="$(file -b "${APP_BUNDLE}/Contents/MacOS/HackPDM")"
+          case "$MATRIX_RID" in
+            osx-arm64) EXPECTED_ARCH="arm64" ;;
+            osx-x64) EXPECTED_ARCH="x86_64" ;;
+            *)
+              echo "::error::Unexpected macOS RID '${MATRIX_RID}'."
+              exit 1
+              ;;
+          esac
+          if [[ "$MAIN_ARCH" != *"Mach-O"* || "$MAIN_ARCH" != *"$EXPECTED_ARCH"* ]]; then
+            echo "::error::Expected Mach-O architecture '${EXPECTED_ARCH}' for ${MATRIX_RID}, got: ${MAIN_ARCH}"
+            exit 1
+          fi
+          echo "Verified ${MATRIX_RID} binary architecture: ${MAIN_ARCH}"
           cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
