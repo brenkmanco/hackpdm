@@ -152,7 +152,7 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 		}
 	}
 
-	private static bool IsUncOrDevicePath( string path )
+	internal static bool IsUncOrDevicePath( string path )
 	{
 		ReadOnlySpan<char> span = path.AsSpan().TrimStart();
 		if( span.Length < 2 || span[ 0 ] is not ( '\\' or '/' ) ) {

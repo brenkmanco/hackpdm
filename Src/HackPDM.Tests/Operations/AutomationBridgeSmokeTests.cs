@@ -670,8 +670,18 @@ public sealed class AutomationBridgeSmokeTests
 		await client2.InitializeAsync( options.Token, "c2" );
 		await TestKit.WaitUntilAsync( () => server.ActiveConnections == 2 );
 
-		await Assert.ThrowsAnyAsync<TimeoutException>( () =>
-			AutomationPipeClient.ConnectAsync( options.PipeName, timeoutMs: 150 ) );
+		if( OperatingSystem.IsWindows() ) {
+			await Assert.ThrowsAnyAsync<TimeoutException>( () =>
+				AutomationPipeClient.ConnectAsync( options.PipeName, timeoutMs: 150 ) );
+		} else {
+			// On Unix, .NET NamedPipeServerStream shares a listening UDS whose kernel backlog accepts queued connects,
+			// so verify the server still caps ActiveConnections at 2 and never runs the 3rd client's handshake while full.
+			await using AutomationPipeClient queued = await AutomationPipeClient.ConnectAsync( options.PipeName, timeoutMs: 500 );
+			Assert.Equal( 2, server.ActiveConnections );
+			await queued.SendRequestAsync( 99, "initialize", new JsonObject { [ "token" ] = options.Token, [ "clientName" ] = "c-queued" } );
+			await Assert.ThrowsAnyAsync<TimeoutException>( () => queued.ReadAsync( timeoutMs: 150 ) );
+			Assert.Equal( 2, server.ActiveConnections );
+		}
 
 		await client1.SendInvokeAsync( 1, "test.slow" );
 		await client1.SendInvokeAsync( 2, "test.slow" );

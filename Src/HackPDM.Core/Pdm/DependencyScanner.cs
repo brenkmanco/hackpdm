@@ -308,8 +308,13 @@ public static class DependencyScanner
 
 	private static string UnresolvedPath( string stored, string referencing )
 	{
-		return OperatingSystem.IsWindows() || Path.GetDirectoryName( referencing ) is not { Length: > 0 } dir
-			? stored : Path.Combine( dir, SwReferenceResolver.FileName( stored ) );
+		if( OperatingSystem.IsWindows() || Path.GetDirectoryName( referencing ) is not { Length: > 0 } dir ) {
+			return stored;
+		}
+		if( Path.IsPathFullyQualified( stored ) && !SwReferenceResolver.IsUncOrDevicePath( stored ) ) {
+			return stored;
+		}
+		return Path.Combine( dir, SwReferenceResolver.FileName( stored ) );
 	}
 
 	private sealed class BrokenKeyComparer : IEqualityComparer<(string? Path, HackResult Reason)>
