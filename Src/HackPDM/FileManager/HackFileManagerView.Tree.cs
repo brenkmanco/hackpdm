@@ -776,6 +776,9 @@ public sealed partial class HackFileManagerView
 
 			EntryRow entry = ViewModel.Entries.FirstOrDefault( e => string.Equals( e.Name, fileName, StringComparison.OrdinalIgnoreCase ) )
 				?? throw new ArgumentException( $"Entry '{fileName}' was not found in '{node.LinkedData.FullPath}'.", nameof( fileName ) );
+			if( this.ListTabs is not null && this.RootEntryList is not null && !ReferenceEquals( this.ListTabs.SelectedItem, this.RootEntryList ) ) {
+				this.ListTabs.SelectedItem = this.RootEntryList;
+			}
 			SelectEntryRows( [ entry ], focus: true, scroll: true );
 		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) { } catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"Unable to find search selection '{fileName}': {ex.Message}", ex );

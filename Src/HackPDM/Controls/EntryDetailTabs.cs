@@ -1,15 +1,24 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+
+using WinUI.TableView;
 
 namespace HackPDM.Controls;
+
+/// <summary>Identified Where Used (parent) or Dependents (child) row invoked from <see cref="EntryDetailTabs"/>.</summary>
+public readonly record struct RelatedEntryTarget( string Kind, int VersionId, string? BasePath, string? Name );
 
 /// <summary>
 /// Reusable five-tab entry detail inspector (History, Where Used, Dependents, Properties, Info)
@@ -117,6 +126,7 @@ public sealed partial class EntryDetailTabs : TabView
 
 	public event Action<string?, bool>? TabSelectionChanged;
 	public event Action<string, EntryTableView>? TableRealized;
+	public event Action<RelatedEntryTarget>? RelatedEntryInvoked;
 
 	public TabViewItem? SelectedTabItem => SelectedItem as TabViewItem;
 	public string? SelectedTabName => SelectedTabItem?.Name;
@@ -197,6 +207,12 @@ public sealed partial class EntryDetailTabs : TabView
 			table.Style = style;
 		if( spec.Name == PdmConstants.HistoryTab )
 			table.ContextFlyout = HistoryContextFlyout;
+		if( spec.Name is PdmConstants.ParentTab or PdmConstants.ChildTab ) {
+			table.AddHandler(
+				UIElement.DoubleTappedEvent,
+				new DoubleTappedEventHandler( this.OnRelatedTableDoubleTapped ),
+				handledEventsToo: true );
+		}
 		PopulateColumns( spec, table );
 		if( DetailSource is { } store )
 			table.ItemsSource = spec.Items( store );
@@ -276,6 +292,105 @@ public sealed partial class EntryDetailTabs : TabView
 			}
 			column.MinWidth = minWidth > 0 ? minWidth : 0;
 		}
+	}
+
+	/// <summary>Validates a related-entry target and extracts safe folder segments and file name for locating in File Manager.</summary>
+	public static bool TryResolveRelatedLocateTarget(
+		RelatedEntryTarget target,
+		out string[] segments,
+		out string fileName,
+		out string? error )
+	{
+		segments = [];
+		fileName = string.Empty;
+		if( string.IsNullOrWhiteSpace( target.Name ) ) {
+			error = "This entry has no file name and cannot be located (it may be missing or unsynced).";
+			return false;
+		}
+		string trimmedName = target.Name.Trim();
+		if( !LocalFileWriter.IsSingleSafeFileName( trimmedName ) ) {
+			error = $"Cannot locate '{trimmedName}': invalid file name.";
+			return false;
+		}
+		if( !string.IsNullOrWhiteSpace( target.BasePath ) ) {
+			string rawPath = target.BasePath;
+			string trimmedStart = rawPath.TrimStart();
+			if( rawPath.Contains( ':' )
+				|| trimmedStart.StartsWith( @"\\", StringComparison.Ordinal )
+				|| trimmedStart.StartsWith( "//", StringComparison.Ordinal )
+				|| trimmedStart.StartsWith( '\\' )
+				|| trimmedStart.StartsWith( '/' )
+				|| Path.IsPathRooted( rawPath )
+				|| ContainsTraversalSegment( rawPath ) ) {
+				error = $"Cannot locate '{trimmedName}': invalid folder path '{rawPath}'.";
+				return false;
+			}
+			segments = PwaPaths.Segments( rawPath );
+		}
+		fileName = trimmedName;
+		error = null;
+		return true;
+	}
+
+	private void OnRelatedTableDoubleTapped( object sender, DoubleTappedRoutedEventArgs e )
+	{
+		if( sender is not EntryTableView table ) {
+			return;
+		}
+		object? item = ResolveDoubleTappedItem( table, e.OriginalSource as DependencyObject );
+		if( item is null || TryExtractRelatedTarget( item ) is not { } target ) {
+			return;
+		}
+		e.Handled = true;
+		this.RelatedEntryInvoked?.Invoke( target );
+	}
+
+	private static object? ResolveDoubleTappedItem( EntryTableView table, DependencyObject? source )
+	{
+		TableViewRow? row = FindDataRow( source, table );
+		if( row is null ) {
+			return null;
+		}
+		object? item = table.ItemFromContainer( row );
+		if( item is null || ReferenceEquals( item, DependencyProperty.UnsetValue ) ) {
+			item = row.Content;
+		}
+		return ReferenceEquals( item, DependencyProperty.UnsetValue ) ? null : item;
+	}
+
+	private static TableViewRow? FindDataRow( DependencyObject? source, EntryTableView table )
+	{
+		for( DependencyObject? current = source;
+			current is not null && !ReferenceEquals( current, table );
+			current = VisualTreeHelper.GetParent( current ) ) {
+			if( current is TableViewRow row ) {
+				return row;
+			}
+			if( current is TableViewHeaderRow or TableViewColumnHeader or ScrollBar or ButtonBase ) {
+				return null;
+			}
+		}
+		return null;
+	}
+
+	private static RelatedEntryTarget? TryExtractRelatedTarget( object item )
+	{
+		return item switch {
+			ParentRow parent => new RelatedEntryTarget( "parent", parent.Version, parent.BasePath, parent.Name ),
+			ChildrenRow child => new RelatedEntryTarget( "child", child.Version, child.BasePath, child.Name ),
+			_ => null,
+		};
+	}
+
+	private static bool ContainsTraversalSegment( string path )
+	{
+		foreach( string segment in path.Split( [ '\\', '/' ], StringSplitOptions.RemoveEmptyEntries ) ) {
+			string trimmed = segment.Trim();
+			if( trimmed is "." or ".." ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static int FindSpecIndex( string tabName )

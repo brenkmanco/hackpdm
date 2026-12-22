@@ -123,6 +123,9 @@ public sealed partial class DependencyGraphView : Page
 		this.GraphFoldersCard.NodeExpansionChanged -= this.OnFolderNodeExpansionChanged;
 		this._expandingFolders.Clear();
 		this.SetThemeSubscription( false );
+		if( this.DetailTabs is not null ) {
+			this.DetailTabs.RelatedEntryInvoked -= this.OnRelatedEntryInvoked;
+		}
 		Graph.CancelPendingRenders();
 		ViewModel.SaveNavigationState( _selectedFolderNode?.LinkedData.FullPath );
 		ViewModel.GraphArranged -= OnGraphArranged;
@@ -350,7 +353,30 @@ public sealed partial class DependencyGraphView : Page
 	}
 
 	private void DetailTabs_Loaded( object sender, RoutedEventArgs e )
-		=> DetailTabs?.SelectTabByIndex( ( int )_selectedDetailTab );
+	{
+		if( this.DetailTabs is not { } tabs ) {
+			return;
+		}
+		tabs.RelatedEntryInvoked -= this.OnRelatedEntryInvoked;
+		tabs.RelatedEntryInvoked += this.OnRelatedEntryInvoked;
+		tabs.SelectTabByIndex( ( int )this._selectedDetailTab );
+	}
+
+	private async void OnRelatedEntryInvoked( RelatedEntryTarget target )
+	{
+		if( this._left || this.ViewModel.IsOperationLocked ) {
+			return;
+		}
+		try {
+			if( !EntryDetailTabs.TryResolveRelatedLocateTarget( target, out string[] segments, out string fileName, out string? error ) ) {
+				HackLogger.Warn( LogCategory, $"Locating {target.Kind} entry failed: {error}" );
+				return;
+			}
+			await AppComposition.LocateInFileManagerAsync( segments, fileName, notifyOnFailure: true );
+		} catch( Exception ex ) {
+			HackLogger.Warn( LogCategory, $"Locating {target.Kind} entry failed: {ex.Message}", ex );
+		}
+	}
 
 	private void DetailTabs_SelectionChanged( string? tabName, bool _ )
 	{

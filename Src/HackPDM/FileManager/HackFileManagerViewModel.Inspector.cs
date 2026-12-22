@@ -17,13 +17,21 @@ public sealed partial class HackFileManagerViewModel
 	private CancellationTokenSource? _detailsCancellation;
 	private CancellationTokenSource? _previewCancellation;
 	private int _previewVersionGeneration;
+	private int? _activePreviewVersionId;
 	private EntryRow? _currentDetailEntry;
 	private bool _isClearingDetails;
 	private bool _isDetailsPaneVisible = true;
 	private bool _isPreviewPaneVisible = true;
 	private bool _previewLoadedForCurrent;
 
-	internal bool IsClearingDetails => _isClearingDetails;
+	internal bool IsClearingDetails => this._isClearingDetails;
+	public string? PreviewTargetLabel { get; private set; }
+
+	private int? ActiveHistoryVersionIdForUpload
+		=> string.Equals( this.SelectedDetailTab, PdmConstants.HistoryTab, StringComparison.Ordinal )
+			&& this.SelectedHistory?.Version is int histId and > 0
+			? histId
+			: null;
 
 	public void SetInspectorVisibility( bool showDetails, bool showPreview )
 	{
@@ -47,9 +55,11 @@ public sealed partial class HackFileManagerViewModel
 
 	public void ClearDetails()
 	{
-		_currentDetailEntry = null;
-		_previewLoadedForCurrent = false;
-		ClearDetailCollections();
+		this._currentDetailEntry = null;
+		this._activePreviewVersionId = null;
+		this.PreviewTargetLabel = null;
+		this._previewLoadedForCurrent = false;
+		this.ClearDetailCollections();
 	}
 
 	private void ClearDetailCollections() => UiGuards.RunSuppressed( ref _isClearingDetails, () => {
@@ -72,11 +82,13 @@ public sealed partial class HackFileManagerViewModel
 	public Task LoadSelectedDetailTabAsync( EntryRow? entry )
 		=> LoadDetailsAsync( entry, "Switching detail tab" );
 
-	public Task PreviewVersionAsync( int? versionId, string? localPath = null )
-		=> LoadPreviewCoreAsync(
+	public Task PreviewVersionAsync( int? versionId, string? localPath = null, string? displayLabel = null )
+		=> this.LoadPreviewCoreAsync(
 			versionId is > 0 || !string.IsNullOrEmpty( localPath ),
+			versionId is > 0 ? versionId : null,
+			displayLabel,
 			async token => {
-				(byte[]? bytes, _) = await FetchPreviewBytesAsync(
+				(byte[]? bytes, _) = await this.FetchPreviewBytesAsync(
 					versionId,
 					() => !string.IsNullOrEmpty( localPath )
 						&& PwaPaths.IsInside( localPath )
@@ -90,10 +102,12 @@ public sealed partial class HackFileManagerViewModel
 			$"version {versionId}" );
 
 	private Task LoadEntryPreviewAsync( EntryRow? entry )
-		=> LoadPreviewCoreAsync(
+		=> this.LoadPreviewCoreAsync(
 			entry is not null,
+			entry?.LatestId is > 0 ? entry.LatestId : null,
+			entry is not null && !string.IsNullOrWhiteSpace( entry.Name ) ? entry.Name : null,
 			async token => {
-				(byte[]? image, string? localPath) = await FetchPreviewBytesAsync(
+				(byte[]? image, string? localPath) = await this.FetchPreviewBytesAsync(
 					entry!.LatestId,
 					() => entry.LocalFile is { Exists: true } local
 						&& PwaPaths.IsInside( local.FullName )
@@ -101,8 +115,9 @@ public sealed partial class HackFileManagerViewModel
 						? local.FullName
 						: null,
 					token );
-				if( !token.IsCancellationRequested && ReferenceEquals( _currentDetailEntry, entry ) )
-					_previewLoadedForCurrent = true;
+				if( !token.IsCancellationRequested && ReferenceEquals( this._currentDetailEntry, entry ) ) {
+					this._previewLoadedForCurrent = true;
+				}
 				return image is { Length: > 0 }
 					? new EntryPreview( image, null )
 					: entry.Status is FileStatus.Lo ? new EntryPreview( null, localPath ) : null;
@@ -122,7 +137,7 @@ public sealed partial class HackFileManagerViewModel
 		if( bytes is { Length: > 0 } )
 			return (bytes, null);
 
-		string? localPath = await Task.Run( () => token.IsCancellationRequested ? null : resolveLocalPath() );
+		string? localPath = await Task.Run( () => token.IsCancellationRequested ? null : resolveLocalPath(), token );
 		if( token.IsCancellationRequested )
 			return (null, null);
 		if( localPath is not null )
@@ -153,70 +168,81 @@ public sealed partial class HackFileManagerViewModel
 
 	private async Task LoadPreviewCoreAsync(
 		bool hasTarget,
+		int? previewedVersionId,
+		string? displayLabel,
 		Func<CancellationToken, Task<EntryPreview?>> fetchPreview,
 		string errorContext )
 	{
-		if( IsDisposed )
-			return;
-
-		int generation = Interlocked.Increment( ref _previewVersionGeneration );
-		Preview = null;
-		if( !hasTarget || !_isPreviewPaneVisible ) {
-			CtsHelper.CancelAndDispose( ref _previewCancellation );
-			IsPreviewLoading = false;
+		if( this.IsDisposed ) {
 			return;
 		}
-		await RunSlotLoadAsync( ref _previewCancellation, async token => {
-			IsPreviewLoading = true;
+
+		int generation = Interlocked.Increment( ref this._previewVersionGeneration );
+		this._activePreviewVersionId = hasTarget ? previewedVersionId : null;
+		this.PreviewTargetLabel = hasTarget ? displayLabel : null;
+		this.Preview = null;
+		if( !hasTarget || !this._isPreviewPaneVisible ) {
+			CtsHelper.CancelAndDispose( ref this._previewCancellation );
+			this.IsPreviewLoading = false;
+			return;
+		}
+		await this.RunSlotLoadAsync( ref this._previewCancellation, async token => {
+			this.IsPreviewLoading = true;
 			try {
-				if( token.IsCancellationRequested )
+				if( token.IsCancellationRequested ) {
 					return;
+				}
 				EntryPreview? preview = await fetchPreview( token );
 				if( !token.IsCancellationRequested
-					&& !IsDisposed
-					&& generation == Volatile.Read( ref _previewVersionGeneration )
+					&& !this.IsDisposed
+					&& generation == Volatile.Read( ref this._previewVersionGeneration )
 					&& preview is not null ) {
-					Preview = preview;
+					this.Preview = preview;
 				}
 			} finally {
-				if( !IsDisposed && generation == Volatile.Read( ref _previewVersionGeneration ) )
-					IsPreviewLoading = false;
+				if( !this.IsDisposed && generation == Volatile.Read( ref this._previewVersionGeneration ) ) {
+					this.IsPreviewLoading = false;
+				}
 			}
 		}, $"Loading preview for {errorContext}" );
 	}
 
 	private Task UploadPreviewImageCoreAsync()
 	{
-		if( _pickers is null || IsDisposed )
+		if( this._pickers is null || this.IsDisposed ) {
 			return Task.CompletedTask;
+		}
 
-		return RunSerializedOperationAsync( "Upload Preview Image", async () => {
-			if( IsDisposed )
+		return this.RunSerializedOperationAsync( "Upload Preview Image", async () => {
+			if( this.IsDisposed ) {
 				return;
+			}
 
-			EntryRow? entry = SelectedEntries is [ { } single ] ? single : null;
-			int? targetVersionId = entry is null ? null
-				: SelectedHistory?.Version is int histId and > 0 ? histId
-				: entry.LatestId is int latestId and > 0 ? latestId
-				: null;
+			EntryRow? entry = this.SelectedEntries is [ { } single ] ? single : null;
+			int? historyVersionId = this.ActiveHistoryVersionIdForUpload;
+			int? targetVersionId = entry is null
+				? null
+				: historyVersionId ?? ( entry.LatestId is int latestId and > 0 ? latestId : null );
 			if( targetVersionId is not int versionId ) {
-				await Dialogs.ShowMessageAsync(
+				await this.Dialogs.ShowMessageAsync(
 					"Select a single committed file (or a version in History) to upload a preview image.",
 					"Upload Preview Image", MessageBoxButtons.OK, MessageBoxIcon.Information );
 				return;
 			}
 
-			string? filePath = await _pickers.PickOpenFileAsync( PreviewImageValidator.SupportedExtensions );
-			if( string.IsNullOrEmpty( filePath ) || IsDisposed )
+			int generationAtStart = Volatile.Read( ref this._previewVersionGeneration );
+			string? filePath = await this._pickers.PickOpenFileAsync( PreviewImageValidator.SupportedExtensions );
+			if( string.IsNullOrEmpty( filePath ) || this.IsDisposed ) {
 				return;
+			}
 
 			byte[] bytes;
 			try {
-				bytes = await File.ReadAllBytesAsync( filePath, _pageCancellation.Token );
+				bytes = await File.ReadAllBytesAsync( filePath, this._pageCancellation.Token );
 			} catch( OperationCanceledException ) {
 				return;
 			} catch( Exception ex ) {
-				await Dialogs.ShowMessageAsync(
+				await this.Dialogs.ShowMessageAsync(
 					$"Could not read the selected image: {ex.Message}",
 					"Upload Preview Image",
 					MessageBoxButtons.OK,
@@ -224,14 +250,14 @@ public sealed partial class HackFileManagerViewModel
 				return;
 			}
 
-			if( await Task.Run( () => PreviewImageValidator.Validate( bytes ), _pageCancellation.Token ) is { } validationError ) {
-				await Dialogs.ShowMessageAsync( validationError, "Invalid Image", MessageBoxButtons.OK, MessageBoxIcon.Warning );
+			if( await Task.Run( () => PreviewImageValidator.Validate( bytes ), this._pageCancellation.Token ) is { } validationError ) {
+				await this.Dialogs.ShowMessageAsync( validationError, "Invalid Image", MessageBoxButtons.OK, MessageBoxIcon.Warning );
 				return;
 			}
 
-			Result<bool> result = await _details.UploadPreviewImageAsync( versionId, bytes, CancellationToken.None );
+			Result<bool> result = await this._details.UploadPreviewImageAsync( versionId, bytes, CancellationToken.None );
 			if( !result.Ok || !result.Value ) {
-				await Dialogs.ShowMessageAsync(
+				await this.Dialogs.ShowMessageAsync(
 					result.Error ?? "Could not upload the preview image.",
 					"Upload Preview Image",
 					MessageBoxButtons.OK,
@@ -239,8 +265,19 @@ public sealed partial class HackFileManagerViewModel
 				return;
 			}
 
-			Preview = new EntryPreview( bytes, null );
-			Reporter.Log( StatusMessage.SUCCESS, $"Updated preview image for {entry?.Name ?? $"version {versionId}"} (v{versionId})." );
+			bool stillShowingTarget = !this.IsDisposed
+				&& generationAtStart == Volatile.Read( ref this._previewVersionGeneration )
+				&& ReferenceEquals( this._currentDetailEntry, entry )
+				&& this._activePreviewVersionId == versionId;
+			if( stillShowingTarget ) {
+				Interlocked.Increment( ref this._previewVersionGeneration );
+				CtsHelper.CancelAndDispose( ref this._previewCancellation );
+				this.IsPreviewLoading = false;
+				this.Preview = new EntryPreview( bytes, null );
+			}
+
+			string targetKind = historyVersionId.HasValue ? "history version" : "latest version";
+			this.Reporter.Log( StatusMessage.SUCCESS, $"Updated preview image for {entry?.Name ?? $"version {versionId}"} ({targetKind} v{versionId})." );
 		} );
 	}
 }

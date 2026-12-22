@@ -112,7 +112,7 @@ public sealed partial class HackFileManagerViewModel
 		OnPropertyChanged( nameof( CanCopySelectedPath ) );
 		NotifyAll( CopySelectedRelativePathCommand, CopySelectedAbsolutePathCommand );
 	}
-	private bool CanUploadPreview() => ActionRules.CanUploadPreview( SelectedEntries, SelectedHistory?.Version, IsOperationBusy );
+	private bool CanUploadPreview() => ActionRules.CanUploadPreview( this.SelectedEntries, this.ActiveHistoryVersionIdForUpload, this.IsOperationBusy );
 	private bool CanUseSavedDownload() => ActionRules.CanResumeSavedDownload( HasResumableDownload, IsOperationBusy );
 	private bool CanRunHistoryAction() => ActionRules.CanRunHistoryAction( SelectedHistory, IsOperationBusy );
 	public bool CanRunHistorySubmenu => CanRunHistoryAction();
