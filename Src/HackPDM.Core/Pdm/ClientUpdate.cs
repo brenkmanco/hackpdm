@@ -293,6 +293,118 @@ public static partial class ClientUpdate
 		out string? rejectionReason )
 	{
 		ArgumentNullException.ThrowIfNull( current );
+		return ResolveServerUpdateInfoCore(
+			new ParsedVersion( Normalize( current ), [] ),
+			requiredRequirement,
+			latestVersion,
+			downloadUrl,
+			rawSha256,
+			isMandatory,
+			out rejectionReason );
+	}
+
+	/// <summary>
+	/// Evaluates legacy scalar <c>hp.settings</c> update metadata against full semantic version text
+	/// <paramref name="current"/> (preserving prerelease identifiers such as <c>1.2.0-rc1</c>).
+	/// </summary>
+	public static UpdateInfo? ResolveServerUpdateInfo(
+		string current,
+		string? requiredRequirement,
+		string? latestVersion,
+		string? downloadUrl,
+		string? rawSha256,
+		bool isMandatory,
+		out string? rejectionReason )
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace( current );
+		if( !TryParseVersion( current, out ParsedVersion parsedCurrent ) ) {
+			rejectionReason = $"Invalid client version '{current}'.";
+			return null;
+		}
+		return ResolveServerUpdateInfoCore(
+			parsedCurrent,
+			requiredRequirement,
+			latestVersion,
+			downloadUrl,
+			rawSha256,
+			isMandatory,
+			out rejectionReason );
+	}
+
+	/// <summary>
+	/// Evaluates multi-platform <c>client_releases_json</c> (schema 1, per-RID package selection with edition
+	/// matching/fallback) and falls back cleanly to legacy scalar <c>hp.settings</c> keys when no manifest package applies.
+	/// </summary>
+	public static UpdateInfo? ResolveServerUpdateInfo(
+		Version current,
+		string? requiredRequirement,
+		string? clientReleasesJson,
+		string? legacyLatestVersion,
+		string? legacyDownloadUrl,
+		string? legacyRawSha256,
+		bool isMandatory,
+		out string? rejectionReason,
+		string? edition = null,
+		string? runtimeIdentifier = null )
+	{
+		ArgumentNullException.ThrowIfNull( current );
+		return ResolveServerUpdateInfoCore(
+			new ParsedVersion( Normalize( current ), [] ),
+			requiredRequirement,
+			clientReleasesJson,
+			legacyLatestVersion,
+			legacyDownloadUrl,
+			legacyRawSha256,
+			isMandatory,
+			out rejectionReason,
+			edition,
+			runtimeIdentifier );
+	}
+
+	/// <summary>
+	/// Evaluates multi-platform <c>client_releases_json</c> against full semantic version text
+	/// <paramref name="current"/> (preserving prerelease identifiers such as <c>1.2.0-rc1</c>) and falls back
+	/// cleanly to legacy scalar <c>hp.settings</c> keys when no manifest package applies.
+	/// </summary>
+	public static UpdateInfo? ResolveServerUpdateInfo(
+		string current,
+		string? requiredRequirement,
+		string? clientReleasesJson,
+		string? legacyLatestVersion,
+		string? legacyDownloadUrl,
+		string? legacyRawSha256,
+		bool isMandatory,
+		out string? rejectionReason,
+		string? edition = null,
+		string? runtimeIdentifier = null )
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace( current );
+		if( !TryParseVersion( current, out ParsedVersion parsedCurrent ) ) {
+			rejectionReason = $"Invalid client version '{current}'.";
+			return null;
+		}
+		return ResolveServerUpdateInfoCore(
+			parsedCurrent,
+			requiredRequirement,
+			clientReleasesJson,
+			legacyLatestVersion,
+			legacyDownloadUrl,
+			legacyRawSha256,
+			isMandatory,
+			out rejectionReason,
+			edition,
+			runtimeIdentifier );
+	}
+
+	private static UpdateInfo? ResolveServerUpdateInfoCore(
+		ParsedVersion current,
+		string? requiredRequirement,
+		string? latestVersion,
+		string? downloadUrl,
+		string? rawSha256,
+		bool isMandatory,
+		out string? rejectionReason )
+	{
 		rejectionReason = null;
 		string? sha = ParseSha256File( rawSha256 );
 		if( string.IsNullOrWhiteSpace( downloadUrl ) || sha is null ) {
@@ -316,7 +428,7 @@ public static partial class ClientUpdate
 			}
 		}
 
-		if( !isMandatory && !IsOutdated( current, latest ) ) {
+		if( !isMandatory && !( TryParseVersion( latest, out ParsedVersion parsedLatest ) && current.CompareTo( parsedLatest ) < 0 ) ) {
 			return null;
 		}
 
@@ -324,12 +436,8 @@ public static partial class ClientUpdate
 		return new UpdateInfo( versionLabel, downloadUrl.Trim(), sha, DefaultReleaseNotesUrl, "Odoo Server", isMandatory );
 	}
 
-	/// <summary>
-	/// Evaluates multi-platform <c>client_releases_json</c> (schema 1, per-RID package selection with edition
-	/// matching/fallback) and falls back cleanly to legacy scalar <c>hp.settings</c> keys when no manifest package applies.
-	/// </summary>
-	public static UpdateInfo? ResolveServerUpdateInfo(
-		Version current,
+	private static UpdateInfo? ResolveServerUpdateInfoCore(
+		ParsedVersion current,
 		string? requiredRequirement,
 		string? clientReleasesJson,
 		string? legacyLatestVersion,
@@ -340,7 +448,6 @@ public static partial class ClientUpdate
 		string? edition = null,
 		string? runtimeIdentifier = null )
 	{
-		ArgumentNullException.ThrowIfNull( current );
 		rejectionReason = null;
 		string effectiveRid = string.IsNullOrWhiteSpace( runtimeIdentifier )
 			? CurrentRuntimeIdentifier()
@@ -365,7 +472,7 @@ public static partial class ClientUpdate
 		string? effectiveRequired = string.IsNullOrWhiteSpace( requiredRequirement )
 			? manifestRequiredVersion
 			: requiredRequirement;
-		UpdateInfo? legacyInfo = ResolveServerUpdateInfo(
+		UpdateInfo? legacyInfo = ResolveServerUpdateInfoCore(
 			current,
 			effectiveRequired,
 			legacyLatestVersion,
@@ -530,6 +637,10 @@ public static partial class ClientUpdate
 
 		string trimmed = source.Trim();
 		if( IsSafeHttpsUrl( trimmed, out Uri? httpsUri ) ) {
+			string rawSegment = ExtractRawWebSegment( trimmed );
+			if( rawSegment is "." or ".." ) {
+				return $"the download URL points to an unsupported or unsafe installer filename '{rawSegment}'";
+			}
 			string fileName = ExtractFileNameFromUrlPath( httpsUri!.AbsolutePath );
 			if( !string.IsNullOrEmpty( fileName )
 				&& !IsSafeInstallerFileName( fileName, isWindows: true )
@@ -934,7 +1045,7 @@ public static partial class ClientUpdate
 	}
 
 	private static bool TryResolveFromManifest(
-		Version current,
+		ParsedVersion current,
 		string? requiredRequirement,
 		string? clientReleasesJson,
 		string? requestedEdition,
@@ -971,7 +1082,7 @@ public static partial class ClientUpdate
 				return false;
 			}
 
-			info = ResolveServerUpdateInfo(
+			info = ResolveServerUpdateInfoCore(
 				current,
 				effectiveRequired,
 				matched.LatestVersion,
@@ -1104,7 +1215,12 @@ public static partial class ClientUpdate
 				: new( false, $"Client version {displayCurrent} is outside the allowed server version range '{spec}'." );
 		}
 
-		foreach( string clause in TokenizeClauses( spec ) ) {
+		List<string> clauses = TokenizeClauses( spec );
+		if( clauses.Count == 0 ) {
+			return new( false, $"Invalid server client_version requirement '{spec}'." );
+		}
+
+		foreach( string clause in clauses ) {
 			(Func<ParsedVersion, ParsedVersion, bool> match, string verText) = ParseClauseOperator( clause );
 			if( !TryParseVersion( verText, out ParsedVersion bound ) ) {
 				return new( false, $"Invalid server client_version requirement '{spec}'." );
@@ -1461,6 +1577,20 @@ public static partial class ClientUpdate
 		int firstDot = segment.IndexOf( '.' );
 		ReadOnlySpan<char> baseName = ( firstDot >= 0 ? segment.AsSpan( 0, firstDot ) : segment.AsSpan() ).TrimEnd( ' ' );
 		return baseName.Length > 0 && !ReservedWindowsNames.Contains( baseName.ToString() );
+	}
+
+	private static string ExtractRawWebSegment( string rawUrl )
+	{
+		int cut = rawUrl.IndexOfAny( [ '?', '#' ] );
+		string withoutQuery = cut >= 0 ? rawUrl[ ..cut ] : rawUrl;
+		int schemeEnd = withoutQuery.IndexOf( "://", StringComparison.Ordinal );
+		int pathStart = schemeEnd >= 0 ? withoutQuery.IndexOf( '/', schemeEnd + 3 ) : -1;
+		if( pathStart < 0 ) {
+			return string.Empty;
+		}
+		string rawPath = withoutQuery[ pathStart.. ];
+		int lastSlash = rawPath.LastIndexOf( '/' );
+		return lastSlash >= 0 ? rawPath[ ( lastSlash + 1 ).. ] : rawPath;
 	}
 
 	private static string ExtractFileNameFromUrlPath( string absolutePath )

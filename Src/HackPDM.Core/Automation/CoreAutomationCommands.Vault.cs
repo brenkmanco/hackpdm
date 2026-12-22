@@ -21,7 +21,7 @@ public static partial class CoreAutomationCommands
 		("users", static o => o.HpUsers),
 		("nodes", static o => o.HpNodes),
 		("filters", static o => o.HpEntryNameFilters),
-		("settings", static o => o.HpSettings),
+		("settings", static o => FilterLookupSettings( o.HpSettings )),
 	];
 
 	private static readonly (int MinLen, int Offset, byte B0, byte B1, string Mime)[] ImageSignatures =
@@ -55,12 +55,16 @@ public static partial class CoreAutomationCommands
 	[
 		"password",
 		"passwd",
+		"passphrase",
 		"secret",
 		"token",
 		"apikey",
 		"api_key",
 		"license_key",
 		"licensekey",
+		"private_key",
+		"privatekey",
+		"credential",
 		"swdocmgr",
 	];
 
@@ -195,16 +199,9 @@ public static partial class CoreAutomationCommands
 			{
 				byte[]? bytes;
 				if( a.NonEmpty( "local_path" ) is { } local ) {
-					if( ShellLauncher.HasControlChars( local )
-						|| !Path.IsPathFullyQualified( local )
-						|| !( PwaPaths.IsInsideDirectory( local, PwaPaths.Vault, allowRoot: false )
-							|| PwaPaths.IsInsideDirectory( local, PdmConstants.TemporaryPath, allowRoot: false ) )
-						|| PwaPaths.IsReparsePointOrSymlink( local ) ) {
-						throw AutomationException.Invalid(
-							$"'{local}' must be a non-symlink file inside the vault or temporary directory" );
-					}
+					string safeLocal = ValidateLocalPreviewPath( local );
 					bytes = await services.EntryDetails
-						.GetLocalPreviewImageAsync( Path.GetFullPath( local ), token )
+						.GetLocalPreviewImageAsync( safeLocal, token )
 						.ConfigureAwait( false );
 				} else {
 					if( !ctx.Registry.IsLoggedIn() ) {
@@ -426,11 +423,16 @@ public static partial class CoreAutomationCommands
 			CommandGroup cfg = r.Group( "settings", Read );
 
 			cfg.Add( "get", "Read a setting",
-				"Reads one key from the app settings store (settings.json).",
+				"Reads one key from the app settings store (settings.json). Security-sensitive keys (Automation*, Odoo connection, vault/temp paths, profiles, secrets) cannot be read via automation.",
 				static s => s.String( "key", "Setting key", required: true ),
 				( a, _ ) =>
 				{
 					string key = a.RequiredString( "key" );
+					if( IsBlockedSettingKey( key ) ) {
+						throw new AutomationException(
+							AutomationErrorCodes.Disabled,
+							$"setting '{key}' is security-sensitive and cannot be read via automation" );
+					}
 					return new { key, exists = settings.Contains( key ), value = settings.Get<JsonElement?>( key ) };
 				} );
 
@@ -494,6 +496,48 @@ public static partial class CoreAutomationCommands
 		if( !PwaPaths.IsInside( raw ) || !PwaPaths.IsInside( fullPath ) )
 			throw AutomationException.Invalid( $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
 		return fullPath;
+	}
+
+	private static string ValidateLocalPreviewPath( string raw )
+	{
+		if( string.IsNullOrWhiteSpace( raw )
+			|| ShellLauncher.HasControlChars( raw )
+			|| !Path.IsPathFullyQualified( raw ) ) {
+			throw AutomationException.Invalid(
+				$"'{raw}' must be a non-symlink file inside the vault or temporary directory" );
+		}
+
+		string fullPath;
+		try {
+			fullPath = Path.GetFullPath( raw );
+		} catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException ) {
+			throw AutomationException.Invalid( $"'{raw}' is not a valid local preview path: {ex.Message}" );
+		}
+
+		bool insideVault = PwaPaths.IsInsideDirectory( raw, PwaPaths.Vault, allowRoot: false )
+			&& PwaPaths.IsInsideDirectory( fullPath, PwaPaths.Vault, allowRoot: false );
+		bool insideTemp = PwaPaths.IsInsideDirectory( raw, PdmConstants.TemporaryPath, allowRoot: false )
+			&& PwaPaths.IsInsideDirectory( fullPath, PdmConstants.TemporaryPath, allowRoot: false );
+		if( ( !insideVault && !insideTemp )
+			|| PwaPaths.IsReparsePointOrSymlink( raw )
+			|| PwaPaths.IsReparsePointOrSymlink( fullPath ) ) {
+			throw AutomationException.Invalid(
+				$"'{raw}' must be a non-symlink file inside the vault or temporary directory" );
+		}
+		if( Directory.Exists( fullPath ) ) {
+			throw AutomationException.Invalid( $"'{raw}' must be a regular file" );
+		}
+		return fullPath;
+	}
+
+	private static HpSetting[]? FilterLookupSettings( HpSetting[]? settings )
+	{
+		if( settings is null ) {
+			return null;
+		}
+		return settings
+			.Where( static s => !IsBlockedSettingKey( s.name ?? string.Empty ) )
+			.ToArray();
 	}
 
 	internal static bool IsBlockedSettingKey( string key )

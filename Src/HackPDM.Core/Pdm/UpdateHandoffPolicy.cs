@@ -168,7 +168,51 @@ public static class UpdateHandoffPolicy
 	}
 
 	public static UpdateInfo? ResolveServerUpdateInfo(
+		string current,
+		string? requiredRequirement,
+		string? latestVersion,
+		string? downloadUrl,
+		string? rawSha256,
+		bool isMandatory,
+		out string? rejectionReason )
+	{
+		return ClientUpdate.ResolveServerUpdateInfo(
+			current,
+			requiredRequirement,
+			latestVersion,
+			downloadUrl,
+			rawSha256,
+			isMandatory,
+			out rejectionReason );
+	}
+
+	public static UpdateInfo? ResolveServerUpdateInfo(
 		Version current,
+		string? requiredRequirement,
+		string? clientReleasesJson,
+		string? legacyLatestVersion,
+		string? legacyDownloadUrl,
+		string? legacyRawSha256,
+		bool isMandatory,
+		out string? rejectionReason,
+		string? edition = null,
+		string? runtimeIdentifier = null )
+	{
+		return ClientUpdate.ResolveServerUpdateInfo(
+			current,
+			requiredRequirement,
+			clientReleasesJson,
+			legacyLatestVersion,
+			legacyDownloadUrl,
+			legacyRawSha256,
+			isMandatory,
+			out rejectionReason,
+			edition,
+			runtimeIdentifier );
+	}
+
+	public static UpdateInfo? ResolveServerUpdateInfo(
+		string current,
 		string? requiredRequirement,
 		string? clientReleasesJson,
 		string? legacyLatestVersion,

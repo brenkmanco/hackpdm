@@ -143,11 +143,12 @@ public static class PwaPaths
 
 	internal static bool ContainsTraversalSegment( string path )
 	{
-		SegmentEnumerator e = new( path.AsSpan() );
-		while( e.MoveNext() )
-		{
-			if( e.Current is "." or ".." )
+		SegmentEnumerator e = new( path.AsSpan(), splitAllSeparators: true );
+		while( e.MoveNext() ) {
+			ReadOnlySpan<char> trimmed = e.Current.Trim();
+			if( trimmed is "." or ".." ) {
 				return true;
+			}
 		}
 		return false;
 	}
@@ -184,20 +185,22 @@ public static class PwaPaths
 
 	internal static string? ResolveInsideRoot( string rootDirectory, string relativePath, bool allowRoot = false )
 	{
-		if( string.IsNullOrWhiteSpace( rootDirectory ) || ContainsTraversalSegment( relativePath ) )
+		if( string.IsNullOrWhiteSpace( rootDirectory ) || ContainsTraversalSegment( relativePath ) ) {
 			return null;
-		try
-		{
+		}
+		if( !string.IsNullOrEmpty( relativePath ) && Path.IsPathRooted( relativePath ) ) {
+			return null;
+		}
+		try {
 			string normalizedRoot = NormalizeFull( rootDirectory );
 			string combined = string.IsNullOrEmpty( relativePath )
 				? normalizedRoot : Path.Combine( normalizedRoot, relativePath );
-			if( !IsInsideDirectory( combined, normalizedRoot, allowRoot ) )
+			if( !IsInsideDirectory( combined, normalizedRoot, allowRoot ) ) {
 				return null;
+			}
 			string normalizedTarget = NormalizeFull( combined );
 			return IsInsideDirectory( normalizedTarget, normalizedRoot, allowRoot ) ? normalizedTarget : null;
-		}
-		catch
-		{
+		} catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException or System.Security.SecurityException ) {
 			return null;
 		}
 	}
@@ -372,8 +375,7 @@ public static class PwaPaths
 				}
 				current = Path.Combine( current, seg );
 			}
-			string full = NormalizeFull( current );
-			return IsInsideDirectory( full, rootDirectory, allowRoot ) ? full : null;
+			return IsInsideDirectory( current, rootDirectory, allowRoot ) ? NormalizeFull( current ) : null;
 		}
 		catch
 		{
@@ -476,43 +478,40 @@ public static class PwaPaths
 		return false;
 	}
 
-	private ref struct SegmentEnumerator( ReadOnlySpan<char> path )
+	private ref struct SegmentEnumerator( ReadOnlySpan<char> path, bool splitAllSeparators = false )
 	{
 		private readonly bool _useDirectorySeparatorOnly =
-			path.Contains( DirectorySeparator, StringComparison.Ordinal ) && !path.Contains( '\\' );
+			!splitAllSeparators && path.Contains( DirectorySeparator, StringComparison.Ordinal ) && !path.Contains( '\\' );
 		private ReadOnlySpan<char> _remaining = path;
 		private bool _firstChecked;
 		public ReadOnlySpan<char> Current { get; private set; }
 
 		public bool MoveNext()
 		{
-			while( !_remaining.IsEmpty )
-			{
+			while( !this._remaining.IsEmpty ) {
 				int splitAt;
 				int sepLen;
-				if( _useDirectorySeparatorOnly )
-				{
-					splitAt = _remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
+				if( this._useDirectorySeparatorOnly ) {
+					splitAt = this._remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
 					sepLen = DirectorySeparator.Length;
-				}
-				else
-				{
-					int idxDir = _remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
-					int idxSlash = _remaining.IndexOfAny( '\\', '/' );
+				} else {
+					int idxDir = this._remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
+					int idxSlash = this._remaining.IndexOfAny( '\\', '/' );
 					splitAt = idxDir >= 0 && ( idxSlash < 0 || idxDir <= idxSlash ) ? idxDir : idxSlash;
 					sepLen = splitAt == idxDir && idxDir >= 0 ? DirectorySeparator.Length : 1;
 				}
-				ReadOnlySpan<char> seg = splitAt >= 0 ? _remaining[ ..splitAt ] : _remaining;
-				_remaining = splitAt >= 0 ? _remaining[ ( splitAt + sepLen ).. ] : default;
-				if( seg.IsEmpty )
+				ReadOnlySpan<char> seg = splitAt >= 0 ? this._remaining[ ..splitAt ] : this._remaining;
+				this._remaining = splitAt >= 0 ? this._remaining[ ( splitAt + sepLen ).. ] : default;
+				if( seg.IsEmpty ) {
 					continue;
-				if( !_firstChecked )
-				{
-					_firstChecked = true;
-					if( IsRootName( seg ) )
-						continue;
 				}
-				Current = seg;
+				if( !this._firstChecked ) {
+					this._firstChecked = true;
+					if( IsRootName( seg ) ) {
+						continue;
+					}
+				}
+				this.Current = seg;
 				return true;
 			}
 			return false;
