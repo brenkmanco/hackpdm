@@ -235,9 +235,9 @@ public sealed partial class ThemeEditorViewModel : ObservableObject
 			item.IsOverridden = _theme.IsOverridden( item.Key );
 		}
 		EditingThemeText = ThemePresets.Palette( _theme.Palette ).Title;
-		IsEditable = !_theme.NeedsRestart;
+		IsEditable = true;
 		string? modeNotice = _theme.NeedsRestart
-			? $"Previewing {EditingThemeText}. Restart HackPDM to finish the switch and edit its colors (menus and dialogs also follow it after the restart)."
+			? $"Previewing {EditingThemeText}. Color changes edit {EditingThemeText} now; restart HackPDM to finish switching menus and dialogs."
 			: null;
 		string? styleNotice = _theme.StyleNeedsRestart
 			? $"Panels and the dependency graph already show the {ThemePresets.Form( _theme.Form ).Title} style; restart HackPDM for buttons, lists and other controls to take its corners and spacing."

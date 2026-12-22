@@ -8,6 +8,7 @@ using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
+using HackPDM.Core.Telemetry;
 
 namespace HackPDM.Core.Automation;
 
@@ -454,6 +455,79 @@ public static partial class CoreAutomationCommands
 					.ConfigureAwait( false );
 				return new { file = ( string? )latest.FullName, lines };
 			} );
+
+		CommandGroup telemetry = r.Group( "telemetry", Read );
+
+		telemetry.Add( "status", "Telemetry and logging status",
+			"Reports local general logging opt-in state, effective error/crash telemetry policy, pending rollup/outbox counts, and delivery health.",
+			( _, _ ) => {
+				if( services.Telemetry is { } service ) {
+					TelemetryRuntimeSnapshot snap = service.GetSnapshot();
+					return (object)new {
+						generalLoggingEnabled = HackLogger.IsGeneralLoggingEnabled,
+						logLevel = HackLogger.MinimumLevel.ToString(),
+						configured = true,
+						serverMode = TelemetryPolicy.ToServerString( snap.ServerMode ),
+						localPreference = snap.LocalPreference.ToString(),
+						envDisabled = snap.EnvDisabled,
+						effectiveMode = TelemetryPolicy.ToServerString( snap.EffectiveMode ),
+						isAuthenticated = snap.IsAuthenticated,
+						pendingRollupCount = snap.PendingRollupCount,
+						pendingOutboxCount = snap.PendingOutboxCount,
+						totalAccepted = snap.TotalAccepted,
+						totalDropped = snap.TotalDropped,
+						lastFlushUtc = snap.LastFlushUtc,
+						lastError = snap.LastError,
+						rateLimited = snap.RateLimited,
+						diagnosticsUploadEnabled = snap.DiagnosticsUploadEnabled,
+						maxBundleMb = snap.MaxBundleMb,
+						retentionDays = snap.RetentionDays,
+						summary = TelemetryPolicy.FormatPolicySummary( snap ),
+					};
+				}
+
+				return new {
+					generalLoggingEnabled = HackLogger.IsGeneralLoggingEnabled,
+					logLevel = HackLogger.MinimumLevel.ToString(),
+					configured = false,
+					serverMode = TelemetryPolicy.ServerModeOff,
+					localPreference = HackDefaults.Instance.TelemetryPreference.ToString(),
+					envDisabled = TelemetryPolicy.IsEnvDisabled( Environment.GetEnvironmentVariable( TelemetryPolicy.TelemetryEnvVar ) ),
+					effectiveMode = TelemetryPolicy.ServerModeOff,
+					isAuthenticated = OdooDefaults.Instance.OdooId > 0,
+					pendingRollupCount = 0,
+					pendingOutboxCount = 0,
+					totalAccepted = 0L,
+					totalDropped = 0L,
+					lastFlushUtc = (DateTimeOffset?)null,
+					lastError = (string?)null,
+					rateLimited = false,
+					diagnosticsUploadEnabled = OdooDefaults.Instance.ClientDiagnosticsUploadEnabled,
+					maxBundleMb = OdooDefaults.Instance.TelemetryMaxBundleMb,
+					retentionDays = OdooDefaults.Instance.TelemetryRetentionDays,
+					summary = "Telemetry service not configured.",
+				};
+			}, Read );
+
+		telemetry.Add( "flush", "Flush pending telemetry",
+			"Attempts to flush pending rolled-up errors and outbox crash reports to Odoo immediately.",
+			async ( _, _, token ) => {
+				if( services.Telemetry is not { } service ) {
+					return (object)new { flushed = false, reason = "telemetry service not configured" };
+				}
+
+				bool flushed = await service.FlushAsync( token ).ConfigureAwait( false );
+				TelemetryRuntimeSnapshot snap = service.GetSnapshot();
+				return new {
+					flushed,
+					pendingRollupCount = snap.PendingRollupCount,
+					pendingOutboxCount = snap.PendingOutboxCount,
+					totalAccepted = snap.TotalAccepted,
+					totalDropped = snap.TotalDropped,
+					lastError = snap.LastError,
+					rateLimited = snap.RateLimited,
+				};
+			}, OdooWrite );
 	}
 
 	// ------------------------------------------------------------------ helpers

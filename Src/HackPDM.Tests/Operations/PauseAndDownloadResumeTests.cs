@@ -143,6 +143,7 @@ public sealed class PauseAndDownloadResumeTests
 			versions, CancellationToken.None, summary, maxBatchCount: 2, maxConcurrency: 1, pause: adaptivePause );
 		await TestKit.WaitUntilAsync( () => adaptivePause.State == OperationPauseState.Paused );
 		Assert.Equal( 1, Volatile.Read( ref readBatchCount ) );
+		Assert.Equal( 2, summary.Downloaded );
 
 		adaptivePause.Resume();
 		await adaptiveTask.Wait5s();
@@ -167,8 +168,10 @@ public sealed class PauseAndDownloadResumeTests
 		await TestKit.WaitUntilAsync( () => chunkPause.State == OperationPauseState.Paused );
 		Assert.Equal( 1, Volatile.Read( ref chunkCallCount ) );
 		Assert.Equal( 1024, Volatile.Read( ref streamedBytes ) );
-		Assert.NotEmpty( Directory.GetFiles( Path.GetTempPath(), "hackpdm-*.part" )
-			.Except( existingParts, StringComparer.OrdinalIgnoreCase ) );
+		string[] activeParts = [ .. Directory.GetFiles( Path.GetTempPath(), "hackpdm-*.part" )
+			.Except( existingParts, StringComparer.OrdinalIgnoreCase ) ];
+		string partPath = Assert.Single( activeParts );
+		Assert.Equal( 1024, new FileInfo( partPath ).Length );
 
 		chunkCts.Cancel();
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () => largeTask.Wait5s() );

@@ -11,6 +11,7 @@ using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
+using HackPDM.Core.Telemetry;
 using HackPDM.Dialogs;
 using HackPDM.FileManager;
 using HackPDM.Infrastructure;
@@ -31,8 +32,10 @@ public static class AppComposition
 {
 	private static readonly Lock WorkflowLock = new();
 	private static readonly Lock LocalFilesLock = new();
+	private static readonly Lock TelemetryLock = new();
 	private static LocalFileWatcher? _localFiles;
 	private static PdmWorkflowService? _workflow;
+	private static ErrorTelemetryService? _telemetry;
 
 	public static JsonFileSettingsProvider Settings => AppSettingsStore.GetOrOpen();
 	public static IDialogService Dialogs => field ??= new DialogService();
@@ -44,6 +47,8 @@ public static class AppComposition
 	public static IPdmWorkflowService Workflow => GetOrCreate( ref _workflow, WorkflowLock, CreateWorkflow );
 	public static IEntryFileService EntryFiles => field ??= new EntryFileService( OperationLock );
 	public static IQueryEntryDetails EntryDetails => field ??= new QueryEntryDetails( OperationLock );
+	public static IErrorTelemetryService Telemetry => GetOrCreate( ref _telemetry, TelemetryLock, CreateTelemetry );
+	public static IDiagnosticsBundleUploader DiagnosticsUploader => field ??= new DiagnosticsBundleUploader();
 	public static LoginSession Session => field ??= CreateSession();
 	public static FileManagerState FileManagerState => field ??= new();
 	public static LocalFileWatcher LocalFiles => GetOrCreate( ref _localFiles, LocalFilesLock, CreateLocalFileWatcher );
@@ -69,6 +74,26 @@ public static class AppComposition
 		watcher?.Dispose();
 	}
 
+	public static async Task DisposeTelemetryIfCreatedAsync( CancellationToken ct = default )
+	{
+		ErrorTelemetryService? telemetry;
+		lock( TelemetryLock ) {
+			telemetry = _telemetry;
+			_telemetry = null;
+		}
+		if( telemetry is null ) {
+			return;
+		}
+		HackLogger.SetTelemetrySink( null );
+		try {
+			await telemetry.FlushAsync( ct ).ConfigureAwait( false );
+		} catch( Exception ex ) when( ex is not OperationCanceledException ) {
+			HackLogger.Warn( "Telemetry", $"Telemetry flush during shutdown failed: {ex.Message}" );
+		} finally {
+			await telemetry.DisposeAsync().ConfigureAwait( false );
+		}
+	}
+
 	public static void Initialize( DispatcherQueue queue )
 		=> UiDispatcher.Current = new DispatcherQueueUiDispatcher( queue );
 
@@ -76,6 +101,8 @@ public static class AppComposition
 	{
 		_ = new HackDefaults( Settings );
 		_ = new OdooDefaults( Settings );
+		HackLogger.ApplyGeneralLoggingOptIn( HackDefaults.Instance.GeneralLoggingEnabled );
+		HackLogger.SetTelemetrySink( Telemetry );
 		if( Settings.Get<string>( nameof( PdmConstants.TemporaryPath ) ) is { Length: > 0 } tempPath )
 			PdmConstants.TemporaryPath = tempPath;
 	}
@@ -94,7 +121,7 @@ public static class AppComposition
 
 	public static ProfileManagerViewModel CreateProfileManager() => new(
 		Session, Dialogs, FilePickers, Navigation, OnVaultPathChangedAsync,
-		InspectSettingsStatus, SearchOdoo, RefreshResumableDownload, OperationLock );
+		InspectSettingsStatus, SearchOdoo, RefreshResumableDownload, OperationLock, Reporter, Telemetry );
 
 	public static HackFileManagerViewModel CreateFileManager() => new(
 		FileManagerState, Workflow, EntryFiles, EntryDetails, Dialogs, Reporter,
@@ -108,6 +135,9 @@ public static class AppComposition
 
 	public static StatusSettingsViewModel CreateStatusSettings()
 		=> new( StatusLog, Dialogs, Session, Workflow, OperationLock );
+
+	public static AboutUpdatesViewModel CreateAboutUpdates()
+		=> new( OperationLock, FilePickers, Dialogs, Session, Telemetry, DiagnosticsUploader );
 
 	public static ThemeEditorViewModel CreateThemeEditor() => new( Theme, Session );
 
@@ -140,6 +170,9 @@ public static class AppComposition
 		FileManagerState.MarkStale( FileManagerRefresh.All );
 		return scope.CompletedWithoutErrors;
 	}
+
+	private static ErrorTelemetryService CreateTelemetry()
+		=> new( operationLock: OperationLock );
 
 	private static PdmWorkflowService CreateWorkflow()
 	{

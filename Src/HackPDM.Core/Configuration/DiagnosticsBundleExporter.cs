@@ -198,6 +198,7 @@ public static class DiagnosticsBundleExporter
 			writer.WriteString( "logDirectory", LogRedactor.Redact( HackLogger.LogDirectory ) );
 			writer.WriteString( "exportedLogDirectory", LogRedactor.Redact( logDirectory ) );
 			writer.WriteString( "configDirectory", LogRedactor.Redact( configDirectory ) );
+			writer.WriteBoolean( "generalLoggingEnabled", HackLogger.IsGeneralLoggingEnabled );
 			writer.WriteNumber( "recentErrorCount", HackLogger.RecentErrorCount );
 			writer.WriteString( "singleInstanceLockPath", LogRedactor.Redact( defaultLockPath ) );
 

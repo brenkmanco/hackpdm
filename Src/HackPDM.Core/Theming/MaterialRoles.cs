@@ -115,6 +115,20 @@ public static class MaterialRoles
 	/// <summary>The Brush resource key of a role: <c>PrimaryBrush</c>, or <c>HackSurfaceContainerLowBrush</c> for the app's own roles.</summary>
 	public static string BrushKey( string role ) => IsAppRole( role ) ? $"Hack{role}Brush" : $"{role}Brush";
 
+	private static readonly FrozenDictionary<string, string> RoleByBrushKey = Names
+		.ToFrozenDictionary( BrushKey, static role => role, StringComparer.Ordinal );
+
+	/// <summary>Maps a role brush resource key (such as <c>OnSurfaceBrush</c> or <c>HackSurfaceContainerLowBrush</c>) back to its role name.</summary>
+	public static bool TryGetRoleFromBrushKey( string? brushKey, out string role )
+	{
+		if( brushKey is not null && RoleByBrushKey.TryGetValue( brushKey, out string? resolved ) ) {
+			role = resolved;
+			return true;
+		}
+		role = string.Empty;
+		return false;
+	}
+
 	/// <summary>Builds a scheme from colors listed in <see cref="Names"/> order.</summary>
 	/// <exception cref="ArgumentException">When the count does not match the number of roles.</exception>
 	public static FrozenDictionary<string, uint> Scheme( params uint[] colors )

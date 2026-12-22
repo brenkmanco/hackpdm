@@ -700,14 +700,14 @@ public static class VersionFileService
 		List<HpVersion> group, int attempt, Dictionary<int, HpVersion> pending,
 		Dictionary<int, string> lastError, BatchTransferContext ctx )
 	{
+		using OperationPauseController.WorkScope _ = await OperationPauseController
+			.EnterScopeAsync( ctx.Pause, ctx.Token ).ConfigureAwait( false );
 		long bytes = group.Sum( static v => v.file_size ?? 0L );
 		int timeout = ContentTransfer.TimeoutMs( bytes, attempt );
 		long rpcStart = Stopwatch.GetTimestamp();
 		string[] fields = group.All( HasDownloadMetadata ) ? FileContentsOnlyFields : ContentFields;
-		Result<HpVersion[]> read = await OperationPauseController.RunScopedAsync( ctx.Pause,
-			() => Repository<HpVersion>.ReadAsync(
-				group.Ids(), FieldSelection.Only( fields ), timeout, token: ctx.Token ).AsTask(),
-			ctx.Token ).ConfigureAwait( false );
+		Result<HpVersion[]> read = await Repository<HpVersion>.ReadAsync(
+			group.Ids(), FieldSelection.Only( fields ), timeout, token: ctx.Token ).ConfigureAwait( false );
 		TimeSpan rpcElapsed = Stopwatch.GetElapsedTime( rpcStart );
 
 		Dictionary<int, HpVersion> byId = new();

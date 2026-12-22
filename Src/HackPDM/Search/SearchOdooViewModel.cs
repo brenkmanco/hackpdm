@@ -74,11 +74,14 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	public IReadOnlyList<SearchRow> SelectedResults {
 		get;
 		set {
-			field = value;
-			NotifySelectionCommandsChanged();
+			field = NormalizeSelectedRows( value );
+			this.NotifySelectionCommandsChanged();
 		}
 	} = [];
-	public IReadOnlyList<SearchPropertiesRow> SelectedActiveProperties { get; set; } = [];
+	public IReadOnlyList<SearchPropertiesRow> SelectedActiveProperties {
+		get;
+		set => field = value ?? [];
+	} = [];
 
 	[ObservableProperty] public partial string FileName { get; set; } = string.Empty;
 	[ObservableProperty] public partial string MaxResults { get; set; } = DefaultMaxResults;
@@ -141,17 +144,21 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 		bool accountChanged = _loadedAccountKey is not null
 			&& !string.Equals( _loadedAccountKey, accountKey, StringComparison.OrdinalIgnoreCase );
 
-		if( SearchRules.HasSessionOrLookupsChanged( _loadedAccountKey, accountKey, _loadedLookups, currentLookups ) ) {
+		bool lookupsChanged = SearchRules.HasSessionOrLookupsChanged( _loadedAccountKey, accountKey, _loadedLookups, currentLookups );
+		if( lookupsChanged ) {
 			_loadedLookups = currentLookups;
 			_loadedAccountKey = accountKey;
-			UiDispatcher.RunOrPost( () => {
-				PropertiesSearchable.ReplaceAll( _search.GetSearchableProperties() );
-				ClearActivePropertyFilters();
-				if( accountChanged || ReferenceEquals( currentLookups, OdooLookupCache.Empty ) )
-					ClearSearchResults();
-			} );
 		}
-		EnsureDefaultOperators( overwrite: false );
+		UiDispatcher.RunOrPost( () => {
+			if( lookupsChanged ) {
+				this.ClearActivePropertyFilters();
+				this.PropertiesSearchable.ReplaceAll( this._search.GetSearchableProperties() );
+				if( accountChanged || ReferenceEquals( currentLookups, OdooLookupCache.Empty ) ) {
+					this.ClearSearchResults();
+				}
+			}
+			this.EnsureDefaultOperators( overwrite: false );
+		} );
 	}
 
 	public void ResetForSessionChange()
@@ -204,18 +211,17 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 				return;
 
 			bool hasRows = result.Ok && result.Value is not null;
+			this.SelectedResults = [];
 			if( hasRows ) {
-				_resultsAreLocalOnly = query.LocalOnly;
-				_resultsAreDeletedRemotely = query.DeletedRemotely;
-				_resultsAreCheckedOutMe = query.CheckedOutToMe;
-				SearchResultsList.ReplaceAll( result.Value! );
-				SelectedResults = [];
+				this._resultsAreLocalOnly = query.LocalOnly;
+				this._resultsAreDeletedRemotely = query.DeletedRemotely;
+				this._resultsAreCheckedOutMe = query.CheckedOutToMe;
+				this.SearchResultsList.ReplaceAll( result.Value! );
 			} else {
-				_resultsAreLocalOnly = false;
-				_resultsAreDeletedRemotely = false;
-				_resultsAreCheckedOutMe = false;
-				SearchResultsList.ClearIfNonEmpty();
-				SelectedResults = [];
+				this._resultsAreLocalOnly = false;
+				this._resultsAreDeletedRemotely = false;
+				this._resultsAreCheckedOutMe = false;
+				this.SearchResultsList.ClearIfNonEmpty();
 			}
 			SearchStatusText = SearchRules.FormatSearchStatusText( result );
 			OnPropertyChanged( nameof( QuickResultsPlaceholder ) );
@@ -477,13 +483,13 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 
 	private void ClearSearchResults()
 	{
-		_resultsAreLocalOnly = false;
-		_resultsAreDeletedRemotely = false;
-		_resultsAreCheckedOutMe = false;
-		SearchResultsList.ClearIfNonEmpty();
-		SelectedResults = [];
-		SearchStatusText = string.Empty;
-		OnPropertyChanged( nameof( QuickResultsPlaceholder ) );
+		this._resultsAreLocalOnly = false;
+		this._resultsAreDeletedRemotely = false;
+		this._resultsAreCheckedOutMe = false;
+		this.SelectedResults = [];
+		this.SearchResultsList.ClearIfNonEmpty();
+		this.SearchStatusText = string.Empty;
+		this.OnPropertyChanged( nameof( this.QuickResultsPlaceholder ) );
 	}
 
 	private void ClearActivePropertyFilters()
@@ -499,6 +505,25 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 			SelectedComparer = OperatorList.FirstOrDefault( static o => o.Operator == Operators.ILike );
 		if( overwrite || SelectedPropertyOperator is null )
 			SelectedPropertyOperator = OperatorList.FirstOrDefault( static o => o.Operator == Operators.Equal );
+	}
+
+	private static IReadOnlyList<SearchRow> NormalizeSelectedRows( IReadOnlyList<SearchRow>? rows )
+	{
+		if( rows is null || rows.Count == 0 ) {
+			return [];
+		}
+		for( int i = 0; i < rows.Count; i++ ) {
+			if( rows[ i ] is null ) {
+				List<SearchRow> filtered = new( rows.Count - 1 );
+				for( int j = 0; j < rows.Count; j++ ) {
+					if( rows[ j ] is { } valid ) {
+						filtered.Add( valid );
+					}
+				}
+				return filtered;
+			}
+		}
+		return rows;
 	}
 
 	private static string CurrentAccountKey()

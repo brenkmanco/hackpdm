@@ -60,6 +60,7 @@
 						<TextBlock Style="{StaticResource TitleSmall}" Text="Filename &amp; Scope" />
 						<Grid ColumnDefinitions="136,*,96" ColumnSpacing="8">
 							<ComboBox
+								x:Name="FullMatchCombo"
 								Grid.Column="0"
 								HorizontalAlignment="Stretch"
 								Header="Match"
@@ -330,6 +331,7 @@
 				</Grid.ColumnDefinitions>
 
 				<ComboBox
+					x:Name="MiniMatchCombo"
 					Grid.Column="0"
 					HorizontalAlignment="Stretch"
 					VerticalAlignment="Center"

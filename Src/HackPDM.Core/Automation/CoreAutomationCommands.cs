@@ -7,6 +7,7 @@ using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
+using HackPDM.Core.Telemetry;
 
 namespace HackPDM.Core.Automation;
 
@@ -24,6 +25,7 @@ public sealed class CoreAutomationServices
 	public IEntryFileService EntryFiles { get; init; } = new EntryFileService();
 	public ISettingsProvider? Settings { get; init; }
 	public LoginSession? Session { get; init; }
+	public IErrorTelemetryService? Telemetry { get; init; }
 
 	/// <summary>
 	/// Runs a workflow call inside the host's operation tracking (status window, error/cancel capture).
@@ -75,6 +77,9 @@ public static partial class CoreAutomationCommands
 		new( "hp.release.review", "Release reviews (built into hackpdm; no client UI yet)" ),
 		new( "hp.upload", "Chunked file uploads" ),
 		new( "hp.record.staged", "Staged records during a commit" ),
+		new( "hp.error.group", "Grouped client error telemetry rollups (admin CRUD; viewer ingest_batch)" ),
+		new( "hp.error.event", "Sampled client error telemetry events (admin only)" ),
+		new( "hp.diagnostics.bundle", "Chunked diagnostics bundle uploads (admin CRUD; viewer upload RPCs)" ),
 		new( "res.users", "Odoo users" ),
 		new( "ir.attachment", "Stored file contents and previews" ),
 	];

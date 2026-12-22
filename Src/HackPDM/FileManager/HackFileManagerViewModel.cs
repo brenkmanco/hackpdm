@@ -332,8 +332,14 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	}
 
 	public string? SelectedDetailTab {
-		get => _state.SelectedDetailTab;
-		set => _state.SelectedDetailTab = value;
+		get => this._state.SelectedDetailTab;
+		set {
+			if( string.Equals( this._state.SelectedDetailTab, value, StringComparison.Ordinal ) ) {
+				return;
+			}
+			this._state.SelectedDetailTab = value;
+			this.UploadPreviewImageCommand.NotifyCanExecuteChanged();
+		}
 	}
 
 	[ObservableProperty]

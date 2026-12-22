@@ -1,8 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Infrastructure;
 
 using Microsoft.UI.Input;
@@ -128,7 +132,11 @@ public sealed partial class EntryTableView : TableView
 	private readonly Dictionary<TableViewRow, int> _repairRetryCounts = [];
 	private bool _cellRepairScheduled;
 	private long _visibilityCallbackToken;
-#if !WINDOWS
+#if WINDOWS
+	private IObservableVector<object>? _subscribedCollectionGroups;
+	private VectorChangedEventHandler<object>? _tableViewGroupVectorChanged;
+	private bool _collectionGroupsRefreshQueued;
+#else
 	private EventHandler<object>? _headerShadowLayoutHandler;
 	private bool _headerShadowsDropped;
 #endif
@@ -148,6 +156,9 @@ public sealed partial class EntryTableView : TableView
 	public EntryTableView()
 	{
 		this.ForceRowOrCellSelectionOnContextRequested = false;
+#if WINDOWS
+		this.InstallSafeCollectionGroupsRefresh();
+#endif
 		this.AddHandler( PointerPressedEvent, new PointerEventHandler( this.OnRowPointerPressed ), handledEventsToo: true );
 		this.AddHandler( PointerReleasedEvent, new PointerEventHandler( this.OnRowPointerReleased ), handledEventsToo: true );
 		this.AddHandler( PointerMovedEvent, new PointerEventHandler( this.OnRowPointerMoved ), handledEventsToo: true );
@@ -174,8 +185,14 @@ public sealed partial class EntryTableView : TableView
 	internal void ForEachRealizedRow( Action<TableViewRow, object?> visitor )
 	{
 		ArgumentNullException.ThrowIfNull( visitor );
-		foreach( TableViewRow row in this._realizedRows ) {
-			visitor( row, NormalizeItem( row.Content ) );
+		if( this._realizedRows.Count == 0 ) {
+			return;
+		}
+		TableViewRow[] snapshot = [ .. this._realizedRows ];
+		foreach( TableViewRow row in snapshot ) {
+			if( this._realizedRows.Contains( row ) ) {
+				visitor( row, NormalizeItem( row.Content ) );
+			}
 		}
 	}
 
@@ -206,8 +223,9 @@ public sealed partial class EntryTableView : TableView
 	/// <summary>Invokes <paramref name="action"/> when a data row (not a header/scrollbar) is double-tapped.</summary>
 	public static void OnRowDoubleTapped( TableView table, Action action )
 		=> table.DoubleTapped += ( _, e ) => {
-			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( table ) is not null )
+			if( TryFindAncestor<TableViewRow>( e.OriginalSource as DependencyObject, table ) is not null ) {
 				action();
+			}
 		};
 
 	/// <summary>
@@ -265,10 +283,13 @@ public sealed partial class EntryTableView : TableView
 		this._lastHoverSource = null;
 		this.SetThemeSubscription( false );
 		this.SetHoveredRow( null );
-		foreach( TableViewRow row in this._realizedRows ) {
-			if( this._rowHosts.TryGetValue( row, out RowHighlightHost? host ) ) {
-				host.DeferredGeneration++;
-				ClearDeferredHooks( row, host );
+		if( this._realizedRows.Count > 0 ) {
+			TableViewRow[] snapshot = [ .. this._realizedRows ];
+			foreach( TableViewRow row in snapshot ) {
+				if( this._rowHosts.TryGetValue( row, out RowHighlightHost? host ) ) {
+					host.DeferredGeneration++;
+					ClearDeferredHooks( row, host );
+				}
 			}
 		}
 		if( this._visibilityCallbackToken != 0 ) {
@@ -333,12 +354,16 @@ public sealed partial class EntryTableView : TableView
 		}
 		if( e.AddedItems is { Count: > 0 } ) {
 			foreach( object added in e.AddedItems ) {
-				this._justAddedByTableView.Add( added );
+				if( NormalizeItem( added ) is { } validAdded ) {
+					this._justAddedByTableView.Add( validAdded );
+				}
 			}
 			this.ScheduleClearJustAdded();
-			int idx = this.Items.IndexOf( e.AddedItems[ e.AddedItems.Count - 1 ] );
-			if( idx >= 0 ) {
-				this._anchorIndex = idx;
+			if( NormalizeItem( e.AddedItems[ e.AddedItems.Count - 1 ] ) is { } lastAdded ) {
+				int idx = this.Items.IndexOf( lastAdded );
+				if( idx >= 0 ) {
+					this._anchorIndex = idx;
+				}
 			}
 		}
 		this.RefreshAllRowHighlights();
@@ -365,18 +390,20 @@ public sealed partial class EntryTableView : TableView
 			return;
 		}
 		int index = this.IndexFromContainer( row );
-		object? item = this.ItemFromContainer( row );
-		if( index < 0 || item is null )
+		object? item = NormalizeItem( this.ItemFromContainer( row ) );
+		if( index < 0 || index >= this.Items.Count || item is null || !ItemEquals( this.Items[ index ], item ) ) {
 			return;
+		}
 
-		PointerPointProperties props = e.GetCurrentPoint( this ).Properties;
+		if( !this.TryGetPointerProperties( e, out PointerPointProperties? props ) ) {
+			return;
+		}
 		if( props.IsRightButtonPressed ) {
-			if( !SelectedItems.Contains( item ) ) {
-				_hoveredRow = row;
-				_realizedRows.Add( row );
-				ApplySelection( [ item ], index, reconcileOnRelease: false, refreshIfUnchanged: true );
+			if( !this.SelectedItems.Contains( item ) ) {
+				this.SetHoveredRow( row );
+				this.ApplySelection( [ item ], index, reconcileOnRelease: false, refreshIfUnchanged: true );
 			} else {
-				SetHoveredRow( row );
+				this.SetHoveredRow( row );
 			}
 			return;
 		}
@@ -419,7 +446,8 @@ public sealed partial class EntryTableView : TableView
 	{
 		if( this._expectedSelectionPointerId is uint expectedPointerId
 			&& e.Pointer.PointerId == expectedPointerId
-			&& !e.GetCurrentPoint( this ).Properties.IsLeftButtonPressed ) {
+			&& this.TryGetPointerProperties( e, out PointerPointProperties? props )
+			&& !props.IsLeftButtonPressed ) {
 			this.ClearExpectedSelectionAfterRelease();
 		}
 		if( this.SelectionMode == ListViewSelectionMode.None ) {
@@ -505,7 +533,7 @@ public sealed partial class EntryTableView : TableView
 		}
 		if( this.XamlRoot is { } xamlRoot
 			&& FocusManager.GetFocusedElement( xamlRoot ) is DependencyObject focused
-			&& ( ReferenceEquals( focused, this ) || ReferenceEquals( focused.FindAncestor<EntryTableView>(), this ) ) ) {
+			&& ( ReferenceEquals( focused, this ) || ReferenceEquals( TryFindAncestor<EntryTableView>( focused, stopAt: null ), this ) ) ) {
 			return;
 		}
 		this.ClearExpectedSelectionAfterRelease();
@@ -636,15 +664,20 @@ public sealed partial class EntryTableView : TableView
 
 		MutateSelectionBatch( () => {
 			if( SelectionMode == ListViewSelectionMode.Single ) {
-				SelectedItem = target.Count > 0 ? target[ 0 ] : null;
+				SelectedItem = target.Count > 0 ? NormalizeItem( target[ 0 ] ) : null;
 				return;
 			}
 			SelectedItems.Clear();
-			if( target.Count == 1 )
-				SelectedItem = target[ 0 ];
-			else {
-				for( int i = 0; i < target.Count; i++ )
-					SelectedItems.Add( target[ i ] );
+			if( target.Count == 1 ) {
+				if( NormalizeItem( target[ 0 ] ) is { } singleItem ) {
+					SelectedItem = singleItem;
+				}
+			} else {
+				for( int i = 0; i < target.Count; i++ ) {
+					if( NormalizeItem( target[ i ] ) is { } validItem ) {
+						SelectedItems.Add( validItem );
+					}
+				}
 			}
 		} );
 		return true;
@@ -691,14 +724,19 @@ public sealed partial class EntryTableView : TableView
 
 	private void RefreshAllRowHighlights()
 	{
-		if( _realizedRows.Count == 0 )
+		if( this._realizedRows.Count == 0 ) {
 			return;
-		HashSet<object>? selectedSet = SelectionMode != ListViewSelectionMode.None && SelectedItems.Count > 1
-			? [ .. SelectedItems ]
+		}
+		HashSet<object>? selectedSet = this.SelectionMode != ListViewSelectionMode.None && this.SelectedItems.Count > 1
+			? [ .. this.SelectedItems ]
 			: null;
 		HighlightPalette palette = EnsureHighlightPalette( this );
-		foreach( TableViewRow row in _realizedRows )
-			UpdateRowHighlightCore( row, NormalizeItem( row.Content ), selectedSet, palette );
+		TableViewRow[] snapshot = [ .. this._realizedRows ];
+		foreach( TableViewRow row in snapshot ) {
+			if( this._realizedRows.Contains( row ) ) {
+				this.UpdateRowHighlightCore( row, NormalizeItem( row.Content ), selectedSet, palette );
+			}
+		}
 	}
 
 	private void UpdateRowHighlight( TableViewRow row, object? item, int itemIndex = -1 )
@@ -1019,14 +1057,53 @@ public sealed partial class EntryTableView : TableView
 
 	private static bool IsDescendantOf( DependencyObject child, DependencyObject ancestor )
 	{
-		for( DependencyObject? current = VisualTreeHelper.GetParent( child );
+		for( DependencyObject? current = TryGetVisualParent( child );
 			current is not null;
-			current = VisualTreeHelper.GetParent( current ) ) {
-			if( ReferenceEquals( current, ancestor ) )
+			current = TryGetVisualParent( current ) ) {
+			if( ReferenceEquals( current, ancestor ) ) {
 				return true;
+			}
 		}
 		return false;
 	}
+
+	private static DependencyObject? TryGetVisualParent( DependencyObject child )
+	{
+		try {
+			return VisualTreeHelper.GetParent( child );
+		} catch( Exception ex ) when( ex is ArgumentException or COMException ) {
+			return null;
+		}
+	}
+
+	private static T? TryFindAncestor<T>( DependencyObject? start, DependencyObject? stopAt )
+		where T : DependencyObject
+	{
+		for( DependencyObject? current = start;
+			current is not null && !ReferenceEquals( current, stopAt );
+			current = TryGetVisualParent( current ) ) {
+			if( current is T match ) {
+				return match;
+			}
+		}
+		return default;
+	}
+
+	private bool TryGetPointerProperties(
+		PointerRoutedEventArgs e,
+		[System.Diagnostics.CodeAnalysis.NotNullWhen( true )] out PointerPointProperties? properties )
+	{
+		try {
+			properties = e.GetCurrentPoint( this ).Properties;
+			return true;
+		} catch( Exception ex ) when( ex is ArgumentException or COMException ) {
+			properties = null;
+			return false;
+		}
+	}
+
+	private static bool ItemEquals( object? left, object? right )
+		=> ReferenceEquals( left, right ) || Equals( left, right );
 
 	private static TableViewRowPresenter? TryGetLeanRowPresenter( TableViewRow row )
 		=> VisualTreeHelper.GetChildrenCount( row ) == 1
@@ -1067,9 +1144,9 @@ public sealed partial class EntryTableView : TableView
 #if WINDOWS
 	private static void MuteWinUiRowChromeAncestors( DependencyObject start, TableViewRow stopAt )
 	{
-		for( DependencyObject? current = VisualTreeHelper.GetParent( start );
+		for( DependencyObject? current = TryGetVisualParent( start );
 			current is not null && !ReferenceEquals( current, stopAt );
-			current = VisualTreeHelper.GetParent( current ) ) {
+			current = TryGetVisualParent( current ) ) {
 			if( current is ListViewItemPresenter chrome ) {
 				MuteWinUiRowChrome( chrome );
 			}
@@ -1156,7 +1233,7 @@ public sealed partial class EntryTableView : TableView
 	{
 		for( DependencyObject? current = source;
 			current is not null && !ReferenceEquals( current, this );
-			current = VisualTreeHelper.GetParent( current ) ) {
+			current = TryGetVisualParent( current ) ) {
 			if( current is TableViewRow row ) {
 				return row;
 			}
@@ -1233,10 +1310,13 @@ public sealed partial class EntryTableView : TableView
 			this.DropHeaderShadows();
 			return;
 		}
-		foreach( TableViewRow row in this._realizedRows ) {
-			if( this._rowHosts.TryGetValue( row, out RowHighlightHost? host ) && host.DeferredHooked ) {
-				host.DeferredGeneration++;
-				ClearDeferredHooks( row, host );
+		if( this._realizedRows.Count > 0 ) {
+			TableViewRow[] snapshot = [ .. this._realizedRows ];
+			foreach( TableViewRow row in snapshot ) {
+				if( this._rowHosts.TryGetValue( row, out RowHighlightHost? host ) && host.DeferredHooked ) {
+					host.DeferredGeneration++;
+					ClearDeferredHooks( row, host );
+				}
 			}
 		}
 	}
@@ -1325,11 +1405,19 @@ public sealed partial class EntryTableView : TableView
 
 	private void RepairAllRowCellsSoon()
 	{
+		if( this._realizedRows.Count == 0 ) {
+			return;
+		}
 		bool added = false;
-		foreach( TableViewRow row in this._realizedRows )
-			added |= this.EnqueueCellRepair( row );
-		if( added )
+		TableViewRow[] snapshot = [ .. this._realizedRows ];
+		foreach( TableViewRow row in snapshot ) {
+			if( this._realizedRows.Contains( row ) ) {
+				added |= this.EnqueueCellRepair( row );
+			}
+		}
+		if( added ) {
 			this.ScheduleCellRepairDrain();
+		}
 	}
 
 	private void ScheduleCellRepairDrain( bool forceLowPriority = false )
@@ -1492,4 +1580,90 @@ public sealed partial class EntryTableView : TableView
 	private static extern void CallSetRowDetailsVisibility( TableViewRowPresenter presenter );
 	[UnsafeAccessor( UnsafeAccessorKind.Method, Name = "SetGroupIndent" )]
 	private static extern void CallSetGroupIndent( TableViewRowPresenter presenter );
+
+#if WINDOWS
+	/// <summary>
+	/// Replaces WinUI.TableView 1.5.1's unserialized <c>async void OnCollectionViewPropertyChanged</c> handler
+	/// with a coalescing dispatcher-queued rebind so overlapping <c>CollectionGroups</c> updates cannot crash
+	/// in <c>OnBaseItemsSourceChanged</c> with "Setting this property directly is not allowed."
+	/// </summary>
+	private void InstallSafeCollectionGroupsRefresh()
+	{
+		if( this.CollectionView is not INotifyPropertyChanged collectionView ) {
+			return;
+		}
+		const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+		MethodInfo? propChangedMethod = typeof( TableView ).GetMethod( "OnCollectionViewPropertyChanged", flags );
+		MethodInfo? groupVectorMethod = typeof( TableView ).GetMethod( "OnCollectionViewGroupDescriptionsChanged", flags );
+		if( propChangedMethod is null || groupVectorMethod is null ) {
+			HackLogger.Warn( nameof( EntryTableView ), "WinUI.TableView CollectionGroups internal handlers not found; keeping default behavior." );
+			return;
+		}
+
+		try {
+			PropertyChangedEventHandler baseHandler = propChangedMethod.CreateDelegate<PropertyChangedEventHandler>( this );
+			this._tableViewGroupVectorChanged = groupVectorMethod.CreateDelegate<VectorChangedEventHandler<object>>( this );
+			collectionView.PropertyChanged -= baseHandler;
+			collectionView.PropertyChanged += this.OnSafeCollectionViewPropertyChanged;
+		} catch( Exception ex ) {
+			HackLogger.Warn( nameof( EntryTableView ), $"Failed to install safe CollectionGroups refresh handler: {ex.Message}", ex );
+		}
+	}
+
+	private void OnSafeCollectionViewPropertyChanged( object? sender, PropertyChangedEventArgs e )
+	{
+		if( !string.Equals( e.PropertyName, "CollectionGroups", StringComparison.Ordinal )
+			|| this.CollectionView is not { } collectionView ) {
+			return;
+		}
+
+		if( this._tableViewGroupVectorChanged is { } vectorHandler ) {
+			if( this._subscribedCollectionGroups is { } previous ) {
+				previous.VectorChanged -= vectorHandler;
+			}
+			this._subscribedCollectionGroups = collectionView.CollectionGroups;
+			if( this._subscribedCollectionGroups is { } current ) {
+				current.VectorChanged -= vectorHandler;
+				current.VectorChanged += vectorHandler;
+			}
+		}
+
+		try {
+			BaseItemsSourceThrowFlag( this ) = false;
+			( (ItemsControl)this ).ItemsSource = null;
+		} catch( Exception ex ) when( ex is MissingFieldException or MissingMethodException ) {
+			HackLogger.Warn( nameof( EntryTableView ), $"TableView base ItemsSource guard field missing: {ex.Message}", ex );
+			return;
+		}
+
+		if( this._collectionGroupsRefreshQueued ) {
+			return;
+		}
+		this._collectionGroupsRefreshQueued = true;
+		if( this.DispatcherQueue is not { } queue
+			|| !queue.TryEnqueue( DispatcherQueuePriority.Normal, this.CompleteCollectionGroupsRefresh ) ) {
+			this.CompleteCollectionGroupsRefresh();
+		}
+	}
+
+	private void CompleteCollectionGroupsRefresh()
+	{
+		this._collectionGroupsRefreshQueued = false;
+		try {
+			BaseItemsSourceThrowFlag( this ) = false;
+			if( this.CollectionView is { } collectionView ) {
+				( (ItemsControl)this ).ItemsSource = collectionView;
+			}
+		} catch( Exception ex ) {
+			HackLogger.Error( nameof( EntryTableView ), $"Rebinding TableView CollectionView after CollectionGroups change failed: {ex.Message}", ex );
+		} finally {
+			try {
+				BaseItemsSourceThrowFlag( this ) = true;
+			} catch( Exception ex ) when( ex is MissingFieldException or MissingMethodException ) { }
+		}
+	}
+
+	[UnsafeAccessor( UnsafeAccessorKind.Field, Name = "_shouldThrowBaseProeprtyChangedException" )]
+	private static extern ref bool BaseItemsSourceThrowFlag( TableView table );
+#endif
 }

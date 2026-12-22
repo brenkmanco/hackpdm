@@ -57,6 +57,7 @@ internal static class AutomationHost
 				EntryFiles = AppComposition.EntryFiles,
 				Settings = AppComposition.Settings,
 				Session = AppComposition.Session,
+				Telemetry = AppComposition.Telemetry,
 				TrackOperation = TrackOperationAsync,
 				CancelOperation = static () => AppComposition.Reporter.CancelSilent(),
 				AfterStateChange = static () => UiDispatcher.RunOrPost(

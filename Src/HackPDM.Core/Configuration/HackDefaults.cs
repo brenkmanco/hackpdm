@@ -1,3 +1,5 @@
+using HackPDM.Core.Telemetry;
+
 namespace HackPDM.Core.Configuration;
 
 /// <summary>Per-user config and data folders across Windows, Linux, and macOS.</summary>
@@ -41,6 +43,8 @@ public static class AppDataPaths
 public sealed class HackDefaults
 {
 	public const string PersistDownloadResumeKey = "PersistDownloadResume";
+	public const string GeneralLoggingEnabledKey = "GeneralLoggingEnabled";
+	public const string TelemetryPreferenceKey = "TelemetryPreference";
 
 	private ISettingsProvider? _settingsProvider;
 	private string? _cachedPwaAbsolute;
@@ -75,6 +79,24 @@ public sealed class HackDefaults
 	{
 		get => _settingsProvider?.Get( PersistDownloadResumeKey, true ) ?? true;
 		set => _settingsProvider?.Set( PersistDownloadResumeKey, value );
+	}
+
+	public bool GeneralLoggingEnabled
+	{
+		get => this._settingsProvider?.Get( GeneralLoggingEnabledKey, false ) ?? false;
+		set => this._settingsProvider?.Set( GeneralLoggingEnabledKey, value );
+	}
+
+	public LocalTelemetryPreference TelemetryPreference
+	{
+		get
+		{
+			string? raw = this._settingsProvider?.Get<string>( TelemetryPreferenceKey );
+			return Enum.TryParse( raw, ignoreCase: true, out LocalTelemetryPreference parsed ) && Enum.IsDefined( parsed )
+				? parsed
+				: LocalTelemetryPreference.FollowServer;
+		}
+		set => this._settingsProvider?.Set( TelemetryPreferenceKey, value.ToString() );
 	}
 
 	internal void SetPwaPathCached( string? value ) => _cachedPwaAbsolute = value ?? "";

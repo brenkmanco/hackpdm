@@ -190,7 +190,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 			nameof( StatusDialogViewModel.WarningCount ) ),
 	};
 
-	private static Brush ThemeBrush( string key ) => ThemeResources.TryGetBrush<Brush>( key ) ?? NoBrush;
+	private static Brush ThemeBrush( string key ) => AppComposition.Theme.TryGetActiveBrush( key ) ?? NoBrush;
 
 	private Border PillFor( StatusMessage kind ) => kind switch {
 		StatusMessage.ERROR => ErrorsPill,

@@ -127,6 +127,7 @@ public sealed partial class HackFileManagerView : Page
 		if( VersionTabs is not null ) {
 			VersionTabs.TabSelectionChanged -= OnDetailTabSelectionChanged;
 			VersionTabs.TableRealized -= OnDetailTableRealized;
+			VersionTabs.RelatedEntryInvoked -= this.OnRelatedEntryInvoked;
 		}
 
 		DisposeTree();
@@ -193,6 +194,7 @@ public sealed partial class HackFileManagerView : Page
 		}
 		versionTabs.TabSelectionChanged += OnDetailTabSelectionChanged;
 		versionTabs.TableRealized += OnDetailTableRealized;
+		versionTabs.RelatedEntryInvoked += this.OnRelatedEntryInvoked;
 		WireRealizedDetailTables();
 	}
 
@@ -431,42 +433,60 @@ public sealed partial class HackFileManagerView : Page
 				table, () => ExecuteIfAllowed( ViewModel.DownloadHistoryWithDependenciesCommand ) );
 			break;
 			case PdmConstants.ParentTab:
-			WireRelatedDetailTable<ParentRow>( table, "parent", static r => (r.Version, r.BasePath, r.Name) );
+			WireRelatedDetailTable<ParentRow>( table, static r => (r.Version, r.BasePath, r.Name) );
 			break;
 			case PdmConstants.ChildTab:
-			WireRelatedDetailTable<ChildrenRow>( table, "child", static r => (r.Version, r.BasePath, r.Name) );
+			WireRelatedDetailTable<ChildrenRow>( table, static r => (r.Version, r.BasePath, r.Name) );
 			break;
 		}
 	}
 
 	private void WireRelatedDetailTable<TRow>(
 		EntryTableView table,
-		string kind,
 		Func<TRow, (int Version, string? BasePath, string? Name)> extract ) where TRow : class
 	{
 		table.WireSelection( () => {
-			if( ViewModel.IsClearingDetails )
+			if( this.ViewModel.IsClearingDetails ) {
 				return;
+			}
 			TRow? row = table.SelectedItem as TRow
 				?? ( table.SelectedItems.Count == 1 ? table.SelectedItems[ 0 ] as TRow : null );
 			if( row is null ) {
-				_ = ViewModel.PreviewVersionAsync( null );
+				_ = this.ViewModel.PreviewVersionAsync( null );
 				return;
 			}
 			(int version, string? basePath, string? rowName) = extract( row );
 			string? localPath = PwaPaths.ResolveVaultFilePath( basePath, rowName );
-			_ = ViewModel.PreviewVersionAsync( version, localPath );
+			string? label = FormatPreviewLabel( rowName, version );
+			_ = this.ViewModel.PreviewVersionAsync( version, localPath, label );
 		} );
-		EntryTableView.OnRowDoubleTapped( table, async () => {
-			try {
-				if( table.SelectedItems is [ TRow row ] ) {
-					(int _, string? basePath, string? rowName) = extract( row );
-					await OnLocateRequestedAsync( PwaPaths.Segments( basePath ?? string.Empty ), rowName ?? string.Empty );
+	}
+
+	private async void OnRelatedEntryInvoked( RelatedEntryTarget target )
+	{
+		if( this._left ) {
+			return;
+		}
+		try {
+			if( !EntryDetailTabs.TryResolveRelatedLocateTarget( target, out string[] segments, out string fileName, out string? error ) ) {
+				HackLogger.Warn( "FileManager", $"Locating {target.Kind} entry failed: {error}" );
+				if( error is not null ) {
+					await this.ViewModel.NotifyLocateFailedAsync( error );
 				}
-			} catch( Exception ex ) {
-				HackLogger.Warn( "FileManager", $"Locating {kind} entry failed: {ex.Message}", ex );
+				return;
 			}
-		} );
+			await this.OnLocateRequestedAsync( segments, fileName );
+		} catch( Exception ex ) {
+			HackLogger.Warn( "FileManager", $"Locating {target.Kind} entry failed: {ex.Message}", ex );
+		}
+	}
+
+	private static string? FormatPreviewLabel( string? name, int versionId )
+	{
+		if( !string.IsNullOrWhiteSpace( name ) ) {
+			return versionId > 0 ? $"{name} (v{versionId})" : name;
+		}
+		return versionId > 0 ? $"Version {versionId}" : null;
 	}
 
 	private void OnDetailTabSelectionChanged( string? tabName, bool hasAdded )
@@ -480,13 +500,17 @@ public sealed partial class HackFileManagerView : Page
 
 	private void SyncHistorySelection()
 	{
-		if( ViewModel.IsClearingDetails || VersionTabs?.HistoryTable is not { } history )
+		if( this.ViewModel.IsClearingDetails || this.VersionTabs?.HistoryTable is not { } history ) {
 			return;
+		}
 		HistoryRow? row = history.SelectedItem as HistoryRow;
-		if( row is null && ViewModel.SelectedHistory is null )
+		if( row is null && this.ViewModel.SelectedHistory is null ) {
 			return;
-		ViewModel.SelectedHistory = row;
-		_ = ViewModel.PreviewVersionAsync( row?.Version );
+		}
+		this.ViewModel.SelectedHistory = row;
+		string? entryName = this.ViewModel.SelectedEntries is [ EntryRow single ] ? single.Name : null;
+		string? label = row is null ? null : FormatPreviewLabel( entryName, row.Version );
+		_ = this.ViewModel.PreviewVersionAsync( row?.Version, localPath: null, displayLabel: label );
 	}
 
 	private async Task ShowPreviewAsync( EntryPreview? preview )
@@ -528,12 +552,17 @@ public sealed partial class HackFileManagerView : Page
 
 	private void SyncPipPreview()
 	{
-		if( _pipWindow is null )
+		if( this._pipWindow is null ) {
 			return;
-		string title = ViewModel.SelectedEntries is [ EntryRow single ] && !string.IsNullOrWhiteSpace( single.Name )
-			? $"Preview — {single.Name}"
-			: "Preview";
-		_pipWindow.SetPreview( OdooEntryImage?.Source, ViewModel.PreviewStatusText, title );
+		}
+		string? label = this.ViewModel.PreviewTargetLabel;
+		if( string.IsNullOrWhiteSpace( label )
+			&& this.ViewModel.SelectedEntries is [ EntryRow single ]
+			&& !string.IsNullOrWhiteSpace( single.Name ) ) {
+			label = single.Name;
+		}
+		string title = !string.IsNullOrWhiteSpace( label ) ? $"Preview — {label}" : "Preview";
+		this._pipWindow.SetPreview( this.OdooEntryImage?.Source, this.ViewModel.PreviewStatusText, title );
 	}
 
 	private void OnTogglePipClicked( object sender, RoutedEventArgs e )

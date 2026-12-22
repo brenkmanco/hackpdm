@@ -49,6 +49,7 @@ public sealed class ThemeService
 	private readonly List<WeakReference<FrameworkElement>> _roots = [];
 	private readonly ConditionalWeakTable<FrameworkElement, SolidColorBrush> _ownedBackgrounds = [];
 	private readonly Dictionary<string, ThemeDictionaryBinding[]> _themeBindingsByKey = new( StringComparer.Ordinal );
+	private readonly Dictionary<string, SolidColorBrush> _activeRoleBrushes = new( StringComparer.Ordinal );
 	private readonly bool _startupDark = StartupIsDark ?? ( Application.Current.RequestedTheme == ApplicationTheme.Dark );
 	private readonly FormName _startupForm;
 
@@ -205,30 +206,55 @@ public sealed class ThemeService
 	public IReadOnlyDictionary<string, uint> GetEffectiveScheme()
 		=> ThemeRules.EffectiveScheme( ThemePresets.Palette( this.Palette ), this._settings.OverridesFor( this.IsDarkActive ) );
 
+	public IReadOnlyDictionary<string, uint> GetDisplayScheme()
+		=> ThemeRules.DisplayScheme( ThemePresets.Palette( this.Palette ), this._settings.OverridesFor( this.IsDarkActive ), this.HighContrastText );
+
+	public Brush? TryGetActiveBrush( string key )
+	{
+		if( string.IsNullOrEmpty( key ) ) {
+			return null;
+		}
+		if( MaterialRoles.TryGetRoleFromBrushKey( key, out string role )
+			&& this.GetDisplayScheme().TryGetValue( role, out uint argb ) ) {
+			if( this._activeRoleBrushes.TryGetValue( role, out SolidColorBrush? cached ) ) {
+				SetBrushColor( cached, argb );
+				return cached;
+			}
+			SolidColorBrush brush = new( UiColors.ToUiColor( argb ) );
+			this._activeRoleBrushes[ role ] = brush;
+			return brush;
+		}
+		ResourceDictionary resources = Application.Current.Resources;
+		string targetDictKey = ThemeRules.ResolveActiveThemeDictionaryKey( this.IsDarkActive );
+		if( TryGetThemeDict( resources, targetDictKey ) is { } td
+			&& td.TryGetValue( key, out object? themed )
+			&& themed is Brush themedBrush ) {
+			return themedBrush;
+		}
+		return ThemeResources.TryGetBrush<Brush>( key );
+	}
+
 	public bool IsOverridden( string key ) => this._settings.OverridesFor( this.IsDarkActive ).ContainsKey( key );
 
 	public void SetColor( string key, ArgbColor color )
 	{
-		if( this.NeedsRestart || !MaterialRoles.IsRole( key ) ) {
+		if( !MaterialRoles.IsRole( key ) ) {
 			return;
 		}
-		this._settings.OverridesFor( this._startupDark )[ key ] = color.ToString();
+		this._settings.OverridesFor( this.IsDarkActive )[ key ] = color.ToString();
 		this.ScheduleCoalescedThemeChanged();
 	}
 
 	public void ResetColor( string key )
 	{
-		if( !this.NeedsRestart && this._settings.OverridesFor( this._startupDark ).Remove( key ) ) {
+		if( this._settings.OverridesFor( this.IsDarkActive ).Remove( key ) ) {
 			this.ApplyUpdate( recolorScheme: true, updatePanel: false, applyMode: false, deferNotify: false );
 		}
 	}
 
 	public void ResetAll()
 	{
-		if( this.NeedsRestart ) {
-			return;
-		}
-		this._settings.OverridesFor( this._startupDark ).Clear();
+		this._settings.OverridesFor( this.IsDarkActive ).Clear();
 		this.ApplyUpdate( recolorScheme: true, updatePanel: false, applyMode: false, deferNotify: false );
 	}
 
@@ -349,7 +375,7 @@ public sealed class ThemeService
 			underline.GradientStops[ ^1 ].Color = primary;
 		}
 
-		string targetDictKey = targetPalette.IsDark ? "Dark" : "Light";
+		string targetDictKey = ThemeRules.ResolveActiveThemeDictionaryKey( targetPalette.IsDark );
 		if( this.PresetApplies ) {
 			foreach( string role in MaterialRoles.Names ) {
 				RecolorIn( resources, MaterialRoles.BrushKey( role ), scheme[ role ] );
@@ -366,7 +392,17 @@ public sealed class ThemeService
 				this.RecolorThemeDictionaries( resources, dictKey, scheme, fluentBrushes );
 			}
 		}
+		this.SyncActiveRoleBrushes( scheme );
 		this._applied = scheme;
+	}
+
+	private void SyncActiveRoleBrushes( IReadOnlyDictionary<string, uint> scheme )
+	{
+		foreach( (string role, SolidColorBrush brush) in this._activeRoleBrushes ) {
+			if( scheme.TryGetValue( role, out uint argb ) ) {
+				SetBrushColor( brush, argb );
+			}
+		}
 	}
 
 	private void RecolorThemeDictionaries(

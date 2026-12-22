@@ -48,7 +48,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: moonxbears/wyrmpdm-odoo
-          ref: 6af970946ac1d92ed312c64e447762b0638c33c2 # moonxbears/wyrmpdm-odoo main as of 2026-12-15
+          ref: 84617be100374b907fcfe4ab110746f0edf4725e # moonxbears/wyrmpdm-odoo main as of 2026-12-22
           path: deps/odoo
           sparse-checkout: deploy/publish_client_release.py
           persist-credentials: false

@@ -19,9 +19,27 @@ internal readonly record struct ResolvedPresetSpec(
 	int MinWidth,
 	int MinHeight );
 
+internal readonly record struct PipPresenterSpec(
+	WindowKind Kind,
+	bool IsAlwaysOnTop,
+	bool IsResizable,
+	bool IsMaximizable,
+	bool IsMinimizable,
+	bool HasBorder,
+	bool HasTitleBar );
+
 /// <summary>Pure WinUI-free window preset resolution, DPI scaling, work-area clamping, and bounds capture.</summary>
 internal static class WindowPresetRules
 {
+	public static PipPresenterSpec PipPresenterPolicy { get; } = new(
+		Kind: WindowKind.Overlapped,
+		IsAlwaysOnTop: true,
+		IsResizable: true,
+		IsMaximizable: false,
+		IsMinimizable: false,
+		HasBorder: true,
+		HasTitleBar: true );
+
 	public static bool SupportsUnconstrainedPopups =>
 #if WINDOWS
 		true;
@@ -57,11 +75,14 @@ internal static class WindowPresetRules
 			&& saved.PositionAndSize.z >= minW
 			&& saved.PositionAndSize.w >= minH;
 		bool hasSavedPos = saved is { HasSavedPosition: true };
-		bool isMaximized = ( hasSavedSize || hasSavedPos )
+		bool isPip = string.Equals( name, WindowPresetKeys.PipWindow, StringComparison.Ordinal );
+		bool isMaximized = !isPip && ( ( hasSavedSize || hasSavedPos )
 			? saved is { IsMaximized: true }
-			: fallback is { IsMaximized: true };
+			: fallback is { IsMaximized: true } );
 		string title = !string.IsNullOrWhiteSpace( saved?.Title ) ? saved.Title : fallback?.Title ?? "Window";
-		WindowKind kind = saved?.WindowKind ?? fallback?.WindowKind ?? WindowKind.Overlapped;
+		WindowKind kind = isPip
+			? PipPresenterPolicy.Kind
+			: saved?.WindowKind ?? fallback?.WindowKind ?? WindowKind.Overlapped;
 
 		return new ResolvedPresetSpec(
 			Title: title,

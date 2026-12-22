@@ -142,36 +142,40 @@
 				</ListView>
 			</Border>
 
-			<StackPanel
+			<ScrollViewer
 				Grid.RowSpan="2"
 				Grid.Column="1"
-				Spacing="8">
-				<TextBlock
-					Margin="0,6,0,0"
-					Style="{StaticResource TitleMedium}"
-					Text="{x:Bind ViewModel.SelectedColor.Label, Mode=OneWay, FallbackValue=''}" />
-				<TextBlock
-					Style="{StaticResource HackCaptionStyle}"
-					Text="{x:Bind ViewModel.SelectedColor.Description, Mode=OneWay, FallbackValue=''}"
-					TextWrapping="Wrap" />
-				<ColorPicker
-					x:Name="Picker"
-					x:Load="{x:Bind ViewModel.IsPickerLoaded, Mode=OneWay}"
-					ColorChanged="Picker_ColorChanged"
-					ColorSpectrumShape="Box"
-					IsAlphaEnabled="True"
-					IsAlphaSliderVisible="True"
-					IsColorChannelTextInputVisible="False"
-					IsColorPreviewVisible="True"
-					IsEnabled="{x:Bind ViewModel.IsEditable, Mode=OneWay}"
-					IsHexInputVisible="False"
-					IsMoreButtonVisible="False" />
-				<TextBox
-					Header="Hex (#AARRGGBB or #RRGGBB)"
-					IsEnabled="{x:Bind ViewModel.IsEditable, Mode=OneWay}"
-					Style="{StaticResource OutlinedTextBoxStyle}"
-					Text="{x:Bind ViewModel.HexInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-			</StackPanel>
+				HorizontalScrollBarVisibility="Disabled"
+				VerticalScrollBarVisibility="Auto">
+				<StackPanel Padding="0,0,8,0" Spacing="8">
+					<TextBlock
+						Margin="0,6,0,0"
+						Style="{StaticResource TitleMedium}"
+						Text="{x:Bind ViewModel.SelectedColor.Label, Mode=OneWay, FallbackValue=''}" />
+					<TextBlock
+						Style="{StaticResource HackCaptionStyle}"
+						Text="{x:Bind ViewModel.SelectedColor.Description, Mode=OneWay, FallbackValue=''}"
+						TextWrapping="Wrap" />
+					<ColorPicker
+						x:Name="Picker"
+						x:Load="{x:Bind ViewModel.IsPickerLoaded, Mode=OneWay}"
+						ColorChanged="Picker_ColorChanged"
+						ColorSpectrumShape="Box"
+						IsAlphaEnabled="True"
+						IsAlphaSliderVisible="True"
+						IsColorChannelTextInputVisible="False"
+						IsColorPreviewVisible="True"
+						IsEnabled="{x:Bind ViewModel.IsEditable, Mode=OneWay}"
+						IsHexInputVisible="False"
+						IsMoreButtonVisible="False"
+						Loaded="Picker_Loaded" />
+					<TextBox
+						Header="Hex (#AARRGGBB or #RRGGBB)"
+						IsEnabled="{x:Bind ViewModel.IsEditable, Mode=OneWay}"
+						Style="{StaticResource OutlinedTextBoxStyle}"
+						Text="{x:Bind ViewModel.HexInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+				</StackPanel>
+			</ScrollViewer>
 
 			<StackPanel
 				Grid.Row="2"

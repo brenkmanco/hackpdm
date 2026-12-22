@@ -102,39 +102,42 @@ public static class ContentTransfer
 			int failures = 0;
 			while( offset < size )
 			{
-				int chunkLimit = controller is null
-					? ChunkBytes
-					: controller.GetChunkBytes( ChunkBytes < DefaultChunkBytes ? ChunkBytes : null );
-				int wanted = (int)Math.Min( Math.Max( 1, chunkLimit ), size - offset );
-				long rpcStart = Stopwatch.GetTimestamp();
-				Result<(byte[]?, int, string?)> reply = await OperationPauseController.RunScopedAsync( pause,
-					() => OdooRpc.ExecuteAndParseAsync(
+				int retryDelayMs = 0;
+				using( OperationPauseController.WorkScope _ = await OperationPauseController
+					.EnterScopeAsync( pause, token ).ConfigureAwait( false ) ) {
+					int chunkLimit = controller is null
+						? ChunkBytes
+						: controller.GetChunkBytes( ChunkBytes < DefaultChunkBytes ? ChunkBytes : null );
+					int wanted = (int)Math.Min( Math.Max( 1, chunkLimit ), size - offset );
+					long rpcStart = Stopwatch.GetTimestamp();
+					Result<(byte[]?, int, string?)> reply = await OdooRpc.ExecuteAndParseAsync(
 						HpVersion.ModelName, "read_contents", [ versionId, offset, wanted ],
 						el => DecodeReadContents( el, ref scratch[ 0 ] ),
-						TimeoutMs( wanted, failures + 1 ), token ),
-					token ).ConfigureAwait( false );
-				TimeSpan rpcElapsed = Stopwatch.GetElapsedTime( rpcStart );
-				if( !reply.Ok ) {
-					if( ++failures >= MaxAttempts )
-						return Result<string>.Fail( $"download failed at byte {offset} of {size}: {reply.Error}" );
-					int delayMs = RetryDelayBaseMs > 0 ? ( failures == 1 ? RetryDelayBaseMs : RetryDelayBaseMs * 3 ) : 0;
-					if( delayMs > 0 )
-						await Task.Delay( delayMs, token ).ConfigureAwait( false );
-					continue;
+						TimeoutMs( wanted, failures + 1 ), token ).ConfigureAwait( false );
+					TimeSpan rpcElapsed = Stopwatch.GetElapsedTime( rpcStart );
+					if( !reply.Ok ) {
+						if( ++failures >= MaxAttempts )
+							return Result<string>.Fail( $"download failed at byte {offset} of {size}: {reply.Error}" );
+						retryDelayMs = RetryDelayBaseMs > 0 ? ( failures == 1 ? RetryDelayBaseMs : RetryDelayBaseMs * 3 ) : 0;
+					} else {
+						(byte[]? chunkBytes, int written, string? decodeError) = reply.Value;
+						if( decodeError is not null )
+							return Result<string>.Fail( decodeError );
+						if( written == 0 || chunkBytes is null )
+							return Result<string>.Fail( $"the server's file ended at byte {offset} of {size}" );
+
+						controller?.RecordRpcSample( written, fileCount: 1, rpcElapsed );
+						await destination.WriteAsync( chunkBytes.AsMemory( 0, written ), token ).ConfigureAwait( false );
+						if( pause is { State: OperationPauseState.Pausing } )
+							await destination.FlushAsync( token ).ConfigureAwait( false );
+						sha1.AppendData( chunkBytes.AsSpan( 0, written ) );
+						offset += written;
+						failures = 0;
+						onBytes?.Invoke( written );
+					}
 				}
-
-				(byte[]? chunkBytes, int written, string? decodeError) = reply.Value;
-				if( decodeError is not null )
-					return Result<string>.Fail( decodeError );
-				if( written == 0 || chunkBytes is null )
-					return Result<string>.Fail( $"the server's file ended at byte {offset} of {size}" );
-
-				controller?.RecordRpcSample( written, fileCount: 1, rpcElapsed );
-				await destination.WriteAsync( chunkBytes.AsMemory( 0, written ), token ).ConfigureAwait( false );
-				sha1.AppendData( chunkBytes.AsSpan( 0, written ) );
-				offset += written;
-				failures = 0;
-				onBytes?.Invoke( written );
+				if( retryDelayMs > 0 )
+					await Task.Delay( retryDelayMs, token ).ConfigureAwait( false );
 			}
 			return Result<string>.Success( Convert.ToHexStringLower( sha1.GetHashAndReset() ) );
 		}

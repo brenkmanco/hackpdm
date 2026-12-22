@@ -78,12 +78,24 @@ internal static class EntryListGrouping
 			return;
 		}
 
-		grid.GroupDescriptions.Clear();
-		grid.GroupDescriptions.Add(
-			new SelectorGroupDescription(
-				groupKey,
-				groupField,
-				item => item is EntryRow row ? FormatGroupKey( groupKey( row ), groupField ) : EntryListRules.EmptyGroupLabel ) );
+		SelectorGroupDescription nextDescription = new(
+			groupKey,
+			groupField,
+			item => item is EntryRow row ? FormatGroupKey( groupKey( row ), groupField ) : EntryListRules.EmptyGroupLabel );
+		if( grid.GroupDescriptions.Count == 1 ) {
+			// Replace in-place so WinUI.TableView.CollectionView raises CollectionGroups changed once
+			// instead of twice back-to-back (Clear + Add triggers overlapping async void rebinds).
+			grid.GroupDescriptions[ 0 ] = nextDescription;
+			return;
+		}
+		while( grid.GroupDescriptions.Count > 1 ) {
+			grid.GroupDescriptions.RemoveAt( grid.GroupDescriptions.Count - 1 );
+		}
+		if( grid.GroupDescriptions.Count == 1 ) {
+			grid.GroupDescriptions[ 0 ] = nextDescription;
+		} else {
+			grid.GroupDescriptions.Add( nextDescription );
+		}
 #endif
 	}
 

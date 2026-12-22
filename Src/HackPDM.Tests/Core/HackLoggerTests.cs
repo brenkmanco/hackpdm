@@ -188,4 +188,92 @@ public sealed class HackLoggerTests : IDisposable
 		Assert.Contains( "entry-after-throw", combined );
 		Assert.Contains( "entry-second-flush", combined );
 	}
+
+	[Fact]
+	public void DefaultPolicy_GeneralLoggingDisabled_DefaultsToErrorOnly()
+	{
+		string? previousEnv = Environment.GetEnvironmentVariable( HackLogger.LogLevelEnvVar );
+		try {
+			Environment.SetEnvironmentVariable( HackLogger.LogLevelEnvVar, null );
+			HackLogger.ResetToDefaults();
+
+			Assert.Equal( HackLogLevel.Error, HackLogger.MinimumLevel );
+			Assert.False( HackLogger.IsGeneralLoggingEnabled );
+
+			HackDefaults defaults = new();
+			Assert.False( defaults.GeneralLoggingEnabled );
+		} finally {
+			Environment.SetEnvironmentVariable( HackLogger.LogLevelEnvVar, previousEnv );
+		}
+	}
+
+	[Fact]
+	public async Task OptInDisabled_SuppressesGeneralLogs_ButAlwaysLogsErrorsCriticalAndCrashDump()
+	{
+		string? previousEnv = Environment.GetEnvironmentVariable( HackLogger.LogLevelEnvVar );
+		try {
+			Environment.SetEnvironmentVariable( HackLogger.LogLevelEnvVar, null );
+			HackLogger.Configure( this._tempDir.Path, HackLogLevel.None, maxFileBytes: 1024 * 1024, maxRetainedFiles: 3 );
+			Assert.False( HackLogger.IsGeneralLoggingEnabled );
+
+			HackLogger.Debug( "General", "debug-suppressed" );
+			HackLogger.Info( "General", "info-suppressed" );
+			HackLogger.Warn( "General", "warn-suppressed" );
+			HackLogger.Error( "AlwaysOn", "error-always-written" );
+			HackLogger.Critical( "AlwaysOn", "critical-always-written" );
+			string? dumpPath = HackLogger.WriteCrashDump( "CrashAlwaysOn", new InvalidOperationException( "crash-always-body" ), appVersion: "1.2.3" );
+			await HackLogger.FlushAsync();
+
+			Assert.NotNull( dumpPath );
+			Assert.True( File.Exists( dumpPath ) );
+
+			string combined = this.ReadAllLogs( out _ );
+			Assert.DoesNotContain( "debug-suppressed", combined );
+			Assert.DoesNotContain( "info-suppressed", combined );
+			Assert.DoesNotContain( "warn-suppressed", combined );
+			Assert.Contains( "error-always-written", combined );
+			Assert.Contains( "critical-always-written", combined );
+			Assert.Contains( "crash-always-body", combined );
+		} finally {
+			Environment.SetEnvironmentVariable( HackLogger.LogLevelEnvVar, previousEnv );
+		}
+	}
+
+	[Fact]
+	public void ApplyGeneralLoggingOptIn_HonorsEnvOverrideAndTogglesInformationWhenUnset()
+	{
+		string? previousEnv = Environment.GetEnvironmentVariable( HackLogger.LogLevelEnvVar );
+		try {
+			Environment.SetEnvironmentVariable( HackLogger.LogLevelEnvVar, null );
+			HackLogger.ApplyGeneralLoggingOptIn( enabled: false );
+			Assert.Equal( HackLogLevel.Error, HackLogger.MinimumLevel );
+			Assert.False( HackLogger.IsGeneralLoggingEnabled );
+
+			HackLogger.ApplyGeneralLoggingOptIn( enabled: true );
+			Assert.Equal( HackLogLevel.Information, HackLogger.MinimumLevel );
+			Assert.True( HackLogger.IsGeneralLoggingEnabled );
+
+			Environment.SetEnvironmentVariable( HackLogger.LogLevelEnvVar, "Warning" );
+			HackLogger.ApplyGeneralLoggingOptIn( enabled: true );
+			Assert.Equal( HackLogLevel.Warning, HackLogger.MinimumLevel );
+
+			Environment.SetEnvironmentVariable( HackLogger.LogLevelEnvVar, "Debug" );
+			HackLogger.ApplyGeneralLoggingOptIn( enabled: false );
+			Assert.Equal( HackLogLevel.Debug, HackLogger.MinimumLevel );
+		} finally {
+			Environment.SetEnvironmentVariable( HackLogger.LogLevelEnvVar, previousEnv );
+		}
+	}
+
+	[Fact]
+	public void BuildDiagnosticSummary_IncludesGeneralLoggingState()
+	{
+		HackLogger.Configure( this._tempDir.Path, HackLogLevel.Error );
+		string disabledSummary = HackLogger.BuildDiagnosticSummary( clientVersion: "1.0.0" );
+		Assert.Contains( "General Logging: Disabled", disabledSummary );
+
+		HackLogger.Configure( this._tempDir.Path, HackLogLevel.Information );
+		string enabledSummary = HackLogger.BuildDiagnosticSummary( clientVersion: "1.0.0" );
+		Assert.Contains( "General Logging: Enabled", enabledSummary );
+	}
 }

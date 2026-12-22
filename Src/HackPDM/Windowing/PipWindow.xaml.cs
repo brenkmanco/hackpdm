@@ -1,5 +1,6 @@
 using System;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Infrastructure;
 
 using Microsoft.UI.Windowing;
@@ -12,7 +13,7 @@ using Windows.ApplicationModel.DataTransfer;
 
 namespace HackPDM.Windowing;
 
-/// <summary>Compact always-on-top Picture-in-Picture window for the file manager's image preview.</summary>
+/// <summary>Resizable always-on-top Picture-in-Picture window for the file manager's image preview.</summary>
 public sealed partial class PipWindow : Window, IUiLockableWindow
 {
 	private bool _isUiLocked;
@@ -29,44 +30,60 @@ public sealed partial class PipWindow : Window, IUiLockableWindow
 	private void ConfigureWindow()
 	{
 		X11WindowInterop.KeepRenderChildInSync( this );
-		bool compactOverlay = false;
-#if WINDOWS
-		if( this.SetWindowType( AppWindowPresenterKind.CompactOverlay ) ) {
-			compactOverlay = true;
-			this.ExtendsContentIntoTitleBar = true;
-			this.PipTitleBar.Visibility = Visibility.Visible;
-			this.SetTitleBar( this.PipTitleBar );
-		}
-#endif
 		try {
 			WindowStateTracker.TrackWindow( this, WindowHelper.Presets.PipWindow );
 			WindowPreset preset = WindowHelper.Preset( WindowHelper.Presets.PipWindow );
 			WindowPreset effective = preset with
 			{
 				Title = string.IsNullOrWhiteSpace( this.Title ) ? preset.Title : this.Title,
-				Kind = compactOverlay ? AppWindowPresenterKind.CompactOverlay : AppWindowPresenterKind.Overlapped,
+				Kind = AppWindowPresenterKind.Overlapped,
 				IsMaximized = false,
 			};
 			this._startupPreset = effective;
 			WindowHelper.ApplyPreset( this, effective );
-		} catch { }
-
-		if( !compactOverlay ) {
-			try {
-				if( this.AppWindow?.Presenter?.Kind != AppWindowPresenterKind.Overlapped )
-					this.SetWindowType( AppWindowPresenterKind.Overlapped );
-				if( this.AppWindow?.Presenter is OverlappedPresenter presenter ) {
-					presenter.IsAlwaysOnTop = true;
-					presenter.IsMaximizable = false;
-					presenter.IsMinimizable = false;
-				}
-			} catch { }
+		} catch( Exception ex ) {
+			HackLogger.Debug( nameof( PipWindow ), $"Failed to apply PiP preset: {ex.Message}" );
 		}
+
+		this.ApplyPipPresenter();
 		WindowHelper.ApplyAppIcon( this );
 		AppComposition.Theme.Attach( this );
 		UiLockCoordinator.TrackWindow( this, WindowHelper.Presets.PipWindow );
 		Automation.AutomationWindows.Track( this );
 		this.Activated += this.OnFirstActivated;
+	}
+
+	private void ApplyPipPresenter()
+	{
+		if( this.AppWindow is not { } appWindow ) {
+			return;
+		}
+		if( appWindow.Presenter?.Kind != AppWindowPresenterKind.Overlapped ) {
+			this.SetWindowType( AppWindowPresenterKind.Overlapped );
+		}
+		if( appWindow.Presenter is not OverlappedPresenter presenter ) {
+			return;
+		}
+
+		PipPresenterSpec policy = WindowPresetRules.PipPresenterPolicy;
+		TryApplyPresenterFlag( nameof( presenter.SetBorderAndTitleBar ), () => {
+			if( presenter.HasBorder != policy.HasBorder || presenter.HasTitleBar != policy.HasTitleBar ) {
+				presenter.SetBorderAndTitleBar( policy.HasBorder, policy.HasTitleBar );
+			}
+		} );
+		TryApplyPresenterFlag( nameof( presenter.IsResizable ), () => presenter.IsResizable = policy.IsResizable );
+		TryApplyPresenterFlag( nameof( presenter.IsAlwaysOnTop ), () => presenter.IsAlwaysOnTop = policy.IsAlwaysOnTop );
+		TryApplyPresenterFlag( nameof( presenter.IsMaximizable ), () => presenter.IsMaximizable = policy.IsMaximizable );
+		TryApplyPresenterFlag( nameof( presenter.IsMinimizable ), () => presenter.IsMinimizable = policy.IsMinimizable );
+	}
+
+	private static void TryApplyPresenterFlag( string settingName, Action apply )
+	{
+		try {
+			apply();
+		} catch( Exception ex ) {
+			HackLogger.Debug( nameof( PipWindow ), $"Could not apply PiP presenter setting {settingName}: {ex.Message}" );
+		}
 	}
 
 	private void OnFirstActivated( object sender, WindowActivatedEventArgs args )

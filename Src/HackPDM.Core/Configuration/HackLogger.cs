@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 
+using HackPDM.Core.Telemetry;
+
 namespace HackPDM.Core.Configuration;
 
 public enum HackLogLevel
@@ -97,6 +99,7 @@ public static class HackLogger
 		} );
 	private static readonly Task WriterTask = StartWriterLoop();
 	private static TaskCompletionSource? s_testPauseTcs;
+	private static ITelemetrySink? s_telemetrySink;
 	private static string? _logDirectoryOverride;
 	private static string? _cachedLogDir;
 	private static int _cachedDayKey;
@@ -111,9 +114,23 @@ public static class HackLogger
 	private static bool _prunedOnStart;
 
 	public static HackLogLevel MinimumLevel { get; set; } = ResolveDefaultLevel();
+	public static bool IsGeneralLoggingEnabled => MinimumLevel < HackLogLevel.Error;
 	public static string LogDirectory => _logDirectoryOverride ?? Path.Combine( AppDataPaths.Data, "logs" );
 	public static int RecentErrorCount => Volatile.Read( ref _recentErrorCount );
 	public static long DroppedEntryCount => Volatile.Read( ref _droppedEntryCount );
+
+	public static void SetTelemetrySink( ITelemetrySink? sink )
+		=> Volatile.Write( ref s_telemetrySink, sink );
+
+	public static void ApplyGeneralLoggingOptIn( bool enabled )
+	{
+		if( TryParseEnvLogLevel( out HackLogLevel envLevel ) ) {
+			MinimumLevel = envLevel;
+			return;
+		}
+
+		MinimumLevel = enabled ? HackLogLevel.Information : HackLogLevel.Error;
+	}
 
 	public static void Configure(
 		string? logDirectory = null,
@@ -133,6 +150,7 @@ public static class HackLogger
 			Volatile.Write( ref _recentErrorCount, 0 );
 			Interlocked.Exchange( ref _droppedEntryCount, 0 );
 			Interlocked.Exchange( ref _pendingDroppedCount, 0 );
+			Volatile.Write( ref s_telemetrySink, null );
 		}
 	}
 
@@ -218,8 +236,7 @@ public static class HackLogger
 	{
 		if( level >= HackLogLevel.Error ) {
 			Interlocked.Increment( ref _recentErrorCount );
-		}
-		if( level < MinimumLevel || MinimumLevel == HackLogLevel.None ) {
+		} else if( level < MinimumLevel || MinimumLevel == HackLogLevel.None ) {
 			return;
 		}
 
@@ -234,6 +251,15 @@ public static class HackLogger
 		if( !LogChannel.Writer.TryWrite( entry ) ) {
 			Interlocked.Increment( ref _droppedEntryCount );
 			Interlocked.Increment( ref _pendingDroppedCount );
+		}
+
+		if( level >= HackLogLevel.Error
+			&& !string.Equals( category, ErrorTelemetryService.TelemetryCategory, StringComparison.OrdinalIgnoreCase )
+			&& Volatile.Read( ref s_telemetrySink ) is { } sink ) {
+			try {
+				sink.RecordLog( level, category, message, ex, correlationId );
+			} catch {
+			}
 		}
 	}
 
@@ -254,42 +280,47 @@ public static class HackLogger
 		sb.AppendLine( FormatExceptionForCrashDump( exception ) );
 
 		Interlocked.Increment( ref _recentErrorCount );
-		string? criticalPayload = null;
-		long criticalPayloadBytes = 0;
-		if( HackLogLevel.Critical >= MinimumLevel && MinimumLevel != HackLogLevel.None ) {
-			string crashMessage = $"Unhandled exception: {exception?.Message ?? "unknown"}";
-			string line;
-			try {
-				line = FormatLine( now, HackLogLevel.Critical, source, crashMessage, exception, null );
-			} catch( Exception formatEx ) {
-				PendingLogEntry fallbackEntry = new(
-					Volatile.Read( ref _configEpoch ),
-					now,
-					HackLogLevel.Critical,
-					source,
-					crashMessage,
-					exception );
-				line = FormatFallbackLine( fallbackEntry, formatEx );
-			}
-			criticalPayload = line + Environment.NewLine;
-			criticalPayloadBytes = Encoding.UTF8.GetByteCount( criticalPayload );
+		string crashMessage = $"Unhandled exception: {exception?.Message ?? "unknown"}";
+		string line;
+		try {
+			line = FormatLine( now, HackLogLevel.Critical, source, crashMessage, exception, null );
+		} catch( Exception formatEx ) {
+			PendingLogEntry fallbackEntry = new(
+				Volatile.Read( ref _configEpoch ),
+				now,
+				HackLogLevel.Critical,
+				source,
+				crashMessage,
+				exception );
+			line = FormatFallbackLine( fallbackEntry, formatEx );
 		}
+		string criticalPayload = line + Environment.NewLine;
+		long criticalPayloadBytes = Encoding.UTF8.GetByteCount( criticalPayload );
 
+		string? writtenPath = null;
 		lock( s_gate ) {
-			if( criticalPayload is not null ) {
-				AppendPayloadLocked( now, Volatile.Read( ref _configEpoch ), criticalPayload, criticalPayloadBytes );
-			}
+			AppendPayloadLocked( now, Volatile.Read( ref _configEpoch ), criticalPayload, criticalPayloadBytes );
 			try {
 				string dir = LogDirectory;
 				Directory.CreateDirectory( dir );
 				string path = Path.Combine( dir, $"crash-{now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid().ToString( "N" )[ ..8 ]}.log" );
 				File.WriteAllText( path, sb.ToString(), Encoding.UTF8 );
 				PruneCrashDumps( dir );
-				return path;
+				writtenPath = path;
 			} catch {
-				return null;
+				writtenPath = null;
 			}
 		}
+
+		if( !string.Equals( source, ErrorTelemetryService.TelemetryCategory, StringComparison.OrdinalIgnoreCase )
+			&& Volatile.Read( ref s_telemetrySink ) is { } sink ) {
+			try {
+				sink.RecordCrash( source, exception, appVersion, context );
+			} catch {
+			}
+		}
+
+		return writtenPath;
 	}
 
 	private static string FormatExceptionForCrashDump( Exception? exception )
@@ -317,6 +348,7 @@ public static class HackLogger
 		sb.AppendLine( $"OS: {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})" );
 		sb.AppendLine( $"Runtime: {RuntimeInformation.FrameworkDescription}" );
 		sb.AppendLine( $"Log Level: {MinimumLevel}" );
+		sb.AppendLine( $"General Logging: {( IsGeneralLoggingEnabled ? "Enabled" : "Disabled (errors/crashes only)" )}" );
 		sb.AppendLine( $"Logs Directory: {LogDirectory}" );
 		sb.AppendLine( $"Session Errors Logged: {RecentErrorCount}" );
 		long dropped = DroppedEntryCount;
@@ -631,16 +663,17 @@ public static class HackLogger
 		return (0, 0);
 	}
 
-	private static HackLogLevel ResolveDefaultLevel()
+	private static bool TryParseEnvLogLevel( out HackLogLevel parsed )
 	{
 		if( Environment.GetEnvironmentVariable( LogLevelEnvVar ) is { Length: > 0 } env
-			&& Enum.TryParse<HackLogLevel>( env, ignoreCase: true, out HackLogLevel parsed ) ) {
-			return parsed;
+			&& Enum.TryParse( env.Trim(), ignoreCase: true, out parsed )
+			&& Enum.IsDefined( parsed ) ) {
+			return true;
 		}
-#if DEBUG
-		return HackLogLevel.Debug;
-#else
-		return HackLogLevel.Information;
-#endif
+		parsed = HackLogLevel.Error;
+		return false;
 	}
+
+	private static HackLogLevel ResolveDefaultLevel()
+		=> TryParseEnvLogLevel( out HackLogLevel parsed ) ? parsed : HackLogLevel.Error;
 }

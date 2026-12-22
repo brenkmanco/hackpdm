@@ -15,6 +15,7 @@ using HackPDM.Core.Credentials;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Core.Telemetry;
 using HackPDM.Dialogs;
 using HackPDM.Infrastructure;
 using HackPDM.Search;
@@ -57,6 +58,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	private readonly SearchOdooViewModel _search;
 	private readonly Action? _onAuthStateChanged;
 	private readonly IOperationReporter _reporter;
+	private readonly IErrorTelemetryService? _telemetry;
 
 	private CancellationTokenSource? _operationCts;
 	private CancellationTokenSource? _inspectCts;
@@ -74,7 +76,8 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		SearchOdooViewModel search,
 		Action? onAuthStateChanged = null,
 		IPdmOperationLock? operationLock = null,
-		IOperationReporter? reporter = null )
+		IOperationReporter? reporter = null,
+		IErrorTelemetryService? telemetry = null )
 		: base( operationLock )
 	{
 		this._session = session;
@@ -86,6 +89,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		this._search = search;
 		this._onAuthStateChanged = onAuthStateChanged;
 		this._reporter = reporter ?? AppComposition.Reporter;
+		this._telemetry = telemetry;
 		this.IsLoggedIn = session.IsLoggedIn;
 		this.Attach();
 	}
@@ -508,6 +512,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 				$"Switched active account to '{odoo.OdooUser}' on '{odoo.OdooDb}'; cached workspace cleared." );
 		}
 		_onAuthStateChanged?.Invoke();
+		this._telemetry?.OnSessionAuthenticated();
 		_search.LoadLookups();
 
 		bool savedCredentials = await Task.Run( () => odoo.SaveCredentials(), token );
@@ -881,6 +886,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		if( clearVersionMismatch )
 			_session.VersionMismatchMessage = null;
 		ClearCachedOdooAuth();
+		this._telemetry?.OnSessionSignedOut();
 		_onAuthStateChanged?.Invoke();
 		_search.ResetForSessionChange();
 	}
