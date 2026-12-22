@@ -70,8 +70,10 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 	private readonly Lock _lifecycleGate = new();
 	private readonly Lock _discoveryGate = new();
 	private Task? _acceptLoop;
+	private Task? _disposeTask;
+	private Task? _deferredResourceCleanup;
 	private int _connectionIds;
-	private int _started;
+	private bool _started;
 	private int _disposed;
 
 	public AutomationBridgeServer( AutomationRegistry registry, AutomationOptions options )
@@ -121,25 +123,31 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 	/// <summary>Starts accepting connections in the background and writes the discovery file.</summary>
 	public void Start()
 	{
-		CancellationToken shutdownToken;
-		lock( _lifecycleGate )
-		{
-			ObjectDisposedException.ThrowIf( _disposed != 0, this );
-			if( _started != 0 )
+		lock( this._lifecycleGate ) {
+			ObjectDisposedException.ThrowIf( Volatile.Read( ref this._disposed ) != 0, this );
+			if( this._started ) {
 				return;
-			_started = 1;
-			shutdownToken = _shutdown.Token;
+			}
+			this._started = true;
+			CancellationToken shutdownToken = this._shutdown.Token;
+			this._acceptLoop = Task.Run( () => this.AcceptLoopAsync( shutdownToken ) );
 		}
-		CleanStaleDiscoveryFiles( _discoveryDirectory );
-		WriteDiscoveryFile();
-		lock( _lifecycleGate )
-		{
-			if( _disposed != 0 )
-				return;
-			_acceptLoop = Task.Run( () => AcceptLoopAsync( shutdownToken ) );
+
+		if( Volatile.Read( ref this._disposed ) != 0 ) {
+			this.DeleteDiscoveryFile();
+			return;
 		}
-		HackLogger.Info( "Automation", $"Automation bridge listening on pipe '{PipeName}' (discovery: {DiscoveryFile})" );
-		_registry.Events.Publish( "bridge.started", new { pipe = PipeName, protocolVersion = ProtocolVersion } );
+
+		CleanStaleDiscoveryFiles( this._discoveryDirectory );
+		this.WriteDiscoveryFile();
+
+		if( Volatile.Read( ref this._disposed ) != 0 ) {
+			this.DeleteDiscoveryFile();
+			return;
+		}
+
+		HackLogger.Info( "Automation", $"Automation bridge listening on pipe '{this.PipeName}' (discovery: {this.DiscoveryFile})" );
+		this._registry.Events.Publish( "bridge.started", new { pipe = this.PipeName, protocolVersion = ProtocolVersion } );
 	}
 
 	private async Task AcceptLoopAsync( CancellationToken token )
@@ -206,31 +214,61 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		}
 	}
 
-	public async ValueTask DisposeAsync()
+	public ValueTask DisposeAsync()
 	{
-		Task? acceptLoop;
-		Task[] connectionTasks;
-		lock( this._lifecycleGate )
-		{
-			if( this._disposed != 0 )
-				return;
-			this._disposed = 1;
-			acceptLoop = this._acceptLoop;
-			connectionTasks = [ .. this._connections.Values ];
-			AutomationSafe.RunQuiet( this._shutdown.Cancel );
+		Task? existingDisposeTask;
+		Task? acceptLoop = null;
+		TaskCompletionSource? disposeTcs = null;
+		lock( this._lifecycleGate ) {
+			if( this._disposeTask is not null ) {
+				existingDisposeTask = this._disposeTask;
+			} else {
+				Volatile.Write( ref this._disposed, 1 );
+				acceptLoop = this._acceptLoop;
+				disposeTcs = new TaskCompletionSource( TaskCreationOptions.RunContinuationsAsynchronously );
+				this._disposeTask = disposeTcs.Task;
+				existingDisposeTask = null;
+			}
 		}
-		this.DeleteDiscoveryFile();
-		await AutomationSafe.WaitQuietAsync( acceptLoop, 2 ).ConfigureAwait( false );
-		await AutomationSafe.WaitQuietAsync( Task.WhenAll( connectionTasks ), 2 ).ConfigureAwait( false );
-		this.DeleteDiscoveryFile();
 
-		bool allExited = ( acceptLoop is null || acceptLoop.IsCompleted )
-			&& connectionTasks.All( static t => t.IsCompleted );
-		if( allExited )
-		{
-			this._connectionSlots.Dispose();
-			this._globalInvokeSlots.Dispose();
-			this._shutdown.Dispose();
+		if( existingDisposeTask is not null ) {
+			return new ValueTask( existingDisposeTask );
+		}
+
+		return new ValueTask( this.DisposeCoreAsync( acceptLoop, disposeTcs! ) );
+	}
+
+	private async Task DisposeCoreAsync( Task? acceptLoop, TaskCompletionSource disposeTcs )
+	{
+		try {
+			this.DeleteDiscoveryFile();
+			AutomationSafe.RunQuiet( this._shutdown.Cancel );
+			await AutomationSafe.WaitQuietAsync( acceptLoop, 2 ).ConfigureAwait( false );
+			Task connectionsTask = Task.WhenAll( this._connections.Values );
+			await AutomationSafe.WaitQuietAsync( connectionsTask, 2 ).ConfigureAwait( false );
+			this.DeleteDiscoveryFile();
+			if( ( acceptLoop is null || acceptLoop.IsCompleted ) && connectionsTask.IsCompleted ) {
+				this._connectionSlots.Dispose();
+				this._globalInvokeSlots.Dispose();
+				this._shutdown.Dispose();
+			} else {
+				Task drainTask = acceptLoop is null
+					? connectionsTask
+					: Task.WhenAll( acceptLoop, connectionsTask );
+				this._deferredResourceCleanup = drainTask.ContinueWith(
+					static ( _, state ) => {
+						AutomationBridgeServer self = (AutomationBridgeServer)state!;
+						AutomationSafe.RunQuiet( self._connectionSlots.Dispose );
+						AutomationSafe.RunQuiet( self._globalInvokeSlots.Dispose );
+						AutomationSafe.RunQuiet( self._shutdown.Dispose );
+					},
+					this,
+					CancellationToken.None,
+					TaskContinuationOptions.ExecuteSynchronously,
+					TaskScheduler.Default );
+			}
+		} finally {
+			disposeTcs.TrySetResult();
 		}
 	}
 

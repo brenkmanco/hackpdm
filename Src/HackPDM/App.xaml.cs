@@ -34,6 +34,8 @@ public sealed partial class HackApp : Application
 	private static readonly Lock s_instanceGuardLock = new();
 	private static SingleInstanceGuard? s_instanceGuard;
 	private static int _terminating;
+	private static int s_exitingForUpdate;
+	private static Task? s_updatePrepareTask;
 
 	private bool _closeSaveCompleted;
 	private bool _closeSaveInProgress;
@@ -82,8 +84,7 @@ public sealed partial class HackApp : Application
 			$"IsTerminating={e.IsTerminating}",
 			logDumpPath: false );
 
-		TaskScheduler.UnobservedTaskException += ( _, e ) =>
-		{
+		TaskScheduler.UnobservedTaskException += ( _, e ) => {
 			HackLogger.Error( "TaskScheduler", "Unobserved task exception", e.Exception );
 			e.SetObserved();
 		};
@@ -95,15 +96,13 @@ public sealed partial class HackApp : Application
 		string? context = null,
 		bool logDumpPath = false )
 	{
-		try
-		{
+		try {
 			string? dump = HackLogger.WriteCrashDump( source, ex, ClientUpdate.CurrentText, context: context );
 			if( logDumpPath )
 				HackLogger.Critical( "App", $"Fatal UI unhandled exception; crash dump: {dump ?? "(unavailable)"}" );
 			else if( ex is not null )
 				HackLogger.Critical( "App", $"Fatal error in {source}: {ex.Message}", ex );
-		}
-		catch { }
+		} catch { }
 		TerminateProcess();
 	}
 
@@ -138,23 +137,65 @@ public sealed partial class HackApp : Application
 		Environment.Exit( 1 );
 	}
 
-	internal static async Task ShutdownForUpdateAsync( CancellationToken ct = default )
+	internal static bool IsExitingForUpdate => Volatile.Read( ref s_exitingForUpdate ) != 0;
+
+	internal static Task PrepareForUpdateExitAsync( CancellationToken ct = default )
 	{
-		await RunSafeAsync( "capture layout state before update exit", async () =>
-		{
-			if( UiDispatcher.Current.HasThreadAccess )
-				WindowStateTracker.CaptureAllTrackedLayouts();
-			else
-				await UiDispatcher.Current.RunAsync( WindowStateTracker.CaptureAllTrackedLayouts, ct ).ConfigureAwait( false );
-		} );
+		Volatile.Write( ref s_exitingForUpdate, 1 );
+		Task prepareTask = PrepareForUpdateExitCoreAsync( ct );
+		Volatile.Write( ref s_updatePrepareTask, prepareTask );
+		return prepareTask;
+	}
+
+	private static async Task PrepareForUpdateExitCoreAsync( CancellationToken ct )
+	{
+		await RunSafeAsync( "capture layout state before update exit", async () => {
+			if( UiDispatcher.Current.HasThreadAccess ) {
+				CaptureAllStateSafe( logErrors: true );
+			} else {
+				await UiDispatcher.Current.RunAsync( static () => CaptureAllStateSafe( logErrors: true ), ct ).ConfigureAwait( false );
+			}
+		} ).ConfigureAwait( false );
 		await FlushAndStopServicesAsync( "before update exit", disposeLocalFiles: true, ct ).ConfigureAwait( false );
 		RunQuiet( ReleaseInstanceGuard );
 	}
 
+	internal static void AbortUpdateExit()
+	{
+		Volatile.Write( ref s_exitingForUpdate, 0 );
+		Volatile.Write( ref s_updatePrepareTask, null );
+		if( !TryEnsureSingleInstance() ) {
+			HackLogger.Warn( "App", "Could not re-acquire single-instance guard after failed installer launch." );
+		}
+	}
+
+	internal static async Task CompleteUpdateExitAsync( CancellationToken ct = default )
+	{
+		await RunSafeAsync( "flush logs before update exit", static () => HackLogger.FlushAsync() )
+			.ConfigureAwait( false );
+		await RunSafeAsync( "close windows before update exit", async () => {
+			if( UiDispatcher.Current.HasThreadAccess ) {
+				CloseAllWindowsForUpdateExit();
+			} else {
+				await UiDispatcher.Current
+					.RunAsync( CloseAllWindowsForUpdateExit, ct )
+					.WaitAsync( TimeSpan.FromSeconds( 1 ), ct )
+					.ConfigureAwait( false );
+			}
+		} ).ConfigureAwait( false );
+	}
+
+	private static void CloseAllWindowsForUpdateExit()
+	{
+		RunQuiet( CloseSecondaryWindows );
+		if( Window is { } mainWindow ) {
+			RunQuiet( mainWindow.Close );
+		}
+	}
+
 	protected override async void OnLaunched( LaunchActivatedEventArgs args )
 	{
-		try
-		{
+		try {
 			if( !TryEnsureSingleInstance() ) {
 				await HandleDuplicateInstanceAsync();
 				return;
@@ -188,9 +229,7 @@ public sealed partial class HackApp : Application
 				+ $"(UI config loaded={UIStorage.GlobalData.IsLoadedFromFile}, logs={HackLogger.LogDirectory})" );
 
 			Automation.AutomationHost.Initialize( Window );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			WriteCrashAndTerminate( "App.OnLaunched", ex );
 		}
 	}
@@ -218,14 +257,10 @@ public sealed partial class HackApp : Application
 		if( string.IsNullOrEmpty( PdmConstants.TemporaryPath ) )
 			return;
 		string tempPath = PdmConstants.TemporaryPath;
-		_ = Task.Run( () =>
-		{
-			try
-			{
+		_ = Task.Run( () => {
+			try {
 				Directory.CreateDirectory( tempPath );
-			}
-			catch( Exception ex )
-			{
+			} catch( Exception ex ) {
 				HackLogger.Warn( "App", $"Could not create temp dir '{tempPath}': {ex.Message}", ex );
 			}
 		} );
@@ -233,7 +268,7 @@ public sealed partial class HackApp : Application
 
 	private async void MainWindow_Closing( AppWindow sender, AppWindowClosingEventArgs args )
 	{
-		if( this._closeSaveCompleted ) {
+		if( this._closeSaveCompleted || IsExitingForUpdate ) {
 			return;
 		}
 
@@ -293,26 +328,30 @@ public sealed partial class HackApp : Application
 			return;
 		}
 
-		bool wasCompleted = this._closeSaveCompleted;
+		bool exitingForUpdate = IsExitingForUpdate;
+		bool wasCompleted = this._closeSaveCompleted || exitingForUpdate;
 		Task? inProgressSave = this._closeSaveTask;
+		Task? updatePrepareTask = Volatile.Read( ref s_updatePrepareTask );
 		this._closeSaveInProgress = true;
 		this._closeSaveCompleted = true;
 
 		RunQuiet( CloseSecondaryWindows );
-		CaptureAllStateSafe( logErrors: !wasCompleted );
-		Task flushTask = RunQuiet( () => UIStorage.BeginFlushFromUiThread(), Task.CompletedTask );
+		if( !exitingForUpdate ) {
+			CaptureAllStateSafe( logErrors: !wasCompleted );
+		}
+		Task flushTask = exitingForUpdate
+			? Task.CompletedTask
+			: RunQuiet( () => UIStorage.BeginFlushFromUiThread(), Task.CompletedTask );
 		Task stopAutomationTask = RunQuiet( () => Automation.AutomationHost.StopAsync(), Task.CompletedTask );
-		new Thread( () =>
-		{
+		new Thread( () => {
 			try {
-				this.RunShutdownFlushAsync( inProgressSave, flushTask, stopAutomationTask )
+				this.RunShutdownFlushAsync( inProgressSave, updatePrepareTask, flushTask, stopAutomationTask, exitingForUpdate )
 					.GetAwaiter().GetResult();
 			} catch { }
 			RunQuiet( AppComposition.DisposeLocalFilesIfCreated );
 			RunQuiet( ReleaseInstanceGuard );
 			Environment.Exit( 0 );
-		} )
-		{
+		} ) {
 			IsBackground = false,
 			Name = "UIStorageShutdownSave",
 		}.Start();
@@ -327,15 +366,26 @@ public sealed partial class HackApp : Application
 		}
 	}
 
-	private async Task RunShutdownFlushAsync( Task? inProgressSave, Task flushTask, Task stopAutomationTask )
+	private async Task RunShutdownFlushAsync(
+		Task? inProgressSave,
+		Task? updatePrepareTask,
+		Task flushTask,
+		Task stopAutomationTask,
+		bool skipWorkflowShutdown )
 	{
 		if( inProgressSave is not null ) {
 			try {
 				await inProgressSave.WaitAsync( TimeSpan.FromSeconds( 4 ) ).ConfigureAwait( false );
 			} catch { }
 		}
+		if( updatePrepareTask is not null ) {
+			try {
+				await updatePrepareTask.WaitAsync( TimeSpan.FromSeconds( 4 ) ).ConfigureAwait( false );
+			} catch { }
+		}
 		try {
-			if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow )
+			if( !skipWorkflowShutdown
+				&& AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow )
 				&& workflow is not null
 				&& Interlocked.Exchange( ref this._workflowShutdownStarted, 1 ) == 0 ) {
 				await PrepareWorkflowShutdownAsync( workflow, runOffThread: false ).ConfigureAwait( false );
@@ -360,22 +410,17 @@ public sealed partial class HackApp : Application
 			.ConfigureAwait( false );
 		if( disposeLocalFiles )
 			RunQuiet( AppComposition.DisposeLocalFilesIfCreated );
-		try
-		{
+		try {
 			await HackLogger.FlushAsync().ConfigureAwait( false );
-		}
-		catch { }
+		} catch { }
 	}
 
 	private static void CaptureAllStateSafe( bool logErrors )
 	{
-		try
-		{
+		try {
 			HomePage?.CaptureLayoutState();
 			WindowStateTracker.CaptureAllTrackedLayouts();
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			if( logErrors )
 				HackLogger.Warn( "App", $"Could not capture window/layout state on close: {ex.Message}", ex );
 		}
@@ -393,23 +438,18 @@ public sealed partial class HackApp : Application
 
 	private static async Task RunSafeAsync( string what, Func<Task> action )
 	{
-		try
-		{
+		try {
 			await action().ConfigureAwait( false );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "App", $"Could not {what}: {ex.Message}", ex );
 		}
 	}
 
 	private static void RunQuiet( Action action )
 	{
-		try
-		{
+		try {
 			action();
-		}
-		catch { }
+		} catch { }
 	}
 
 	private static async Task HandleDuplicateInstanceAsync()
@@ -434,7 +474,7 @@ public sealed partial class HackApp : Application
 		try {
 			using ManualResetEventSlim flushed = new( false );
 			_ = HackLogger.FlushAsync().ContinueWith(
-				static ( _, state ) => ( (ManualResetEventSlim)state! ).Set(),
+				static ( _, state ) => ( ( ManualResetEventSlim )state! ).Set(),
 				flushed,
 				CancellationToken.None,
 				TaskContinuationOptions.ExecuteSynchronously,
@@ -496,12 +536,9 @@ public sealed partial class HackApp : Application
 
 	private static T RunQuiet<T>( Func<T> action, T fallback )
 	{
-		try
-		{
+		try {
 			return action();
-		}
-		catch
-		{
+		} catch {
 			return fallback;
 		}
 	}

@@ -112,9 +112,14 @@ internal static class HackUpdater
 		UpdateDownloadAction action = UpdateRules.GetDownloadAction( installerPath );
 
 		if( action == UpdateDownloadAction.LaunchWindowsInstaller ) {
+			token.ThrowIfCancellationRequested();
+			HackLogger.Info( LogCategory, $"Preparing shutdown before launching verified installer '{installerPath}'." );
+			await HackApp.PrepareForUpdateExitAsync( CancellationToken.None );
+
 			(bool started, string? launchError, bool deleteFile) = await Task.Run(
-				() => LaunchWindowsInstaller( installerPath, update.Sha256 ), token );
+				() => LaunchWindowsInstaller( installerPath, update.Sha256 ), CancellationToken.None );
 			if( !started ) {
+				HackApp.AbortUpdateExit();
 				if( deleteFile ) {
 					FileOps.TryDelete( installerPath );
 				}
@@ -128,7 +133,7 @@ internal static class HackUpdater
 			}
 
 			HackLogger.Info( LogCategory, "Installer launched; exiting HackPDM for upgrade." );
-			await HackApp.ShutdownForUpdateAsync( CancellationToken.None );
+			await HackApp.CompleteUpdateExitAsync( CancellationToken.None );
 			Environment.Exit( 0 );
 			return true;
 		}

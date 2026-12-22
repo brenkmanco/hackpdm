@@ -644,7 +644,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 				CancellationTokenSource iterCts = CtsHelper.Replace( ref this._treeLoadCancellation );
 				await this.RunLinkedLoadAsync( iterCts.Token, async token => {
-					IProgress<string> progress = new UiThreadProgress<string>( status => {
+					using UiThreadProgress<string> progress = new( status => {
 						if( !this.IsDisposed && this.IsTreeLoading )
 							this.TreeLoadingStatus = status;
 					} );
@@ -777,7 +777,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 #endif
 		this.BeginEntriesLoadingBanner( $"Fetching {directory.Name}…", resetPercent: false );
 
-		IProgress<EntryLoadProgress> progress = new UiThreadProgress<EntryLoadProgress>( p => {
+		using UiThreadProgress<EntryLoadProgress> progress = new( p => {
 			if( !this.IsLoadCurrent( generation ) ) {
 				return;
 			}
