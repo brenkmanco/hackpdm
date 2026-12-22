@@ -38,6 +38,7 @@ public sealed class SwStreamStore
 	private readonly long _length;
 	private readonly long _maxTotalDecodedBytes;
 	private readonly int _maxStreamDecodedBytes;
+	private long _retainedStructuralBytes;
 	private long _decodedBytes;
 	// candidate locations per stream name, in file order (the modern format can hold stale copies)
 	private readonly Dictionary<string, List<StreamSource>> _sources = new( StringComparer.Ordinal );
@@ -96,16 +97,22 @@ public sealed class SwStreamStore
 	/// <summary>Indexes a SolidWorks file's streams for lazy decompression, streaming large files from disk without copying them whole into RAM.</summary>
 	public static SwStreamStore Open( string path ) => Open( path, DefaultInMemoryThresholdBytes );
 
-	internal static SwStreamStore Open( string path, long inMemoryThresholdBytes )
+	internal static SwStreamStore Open(
+		string path,
+		long inMemoryThresholdBytes,
+		long maxTotalDecodedBytes = DefaultMaxTotalDecodedBytes,
+		int maxStreamDecodedBytes = DefaultMaxStreamDecodedBytes )
 	{
 		using FileStream stream = OpenReadStream( path );
-		if( stream.CanSeek && stream.Length > inMemoryThresholdBytes )
-			return new( path, stream );
-		if( stream.CanSeek && stream.Length > int.MaxValue )
-			return new( path, stream );
+		if( stream.CanSeek && stream.Length > inMemoryThresholdBytes ) {
+			return new( path, stream, maxTotalDecodedBytes, maxStreamDecodedBytes );
+		}
+		if( stream.CanSeek && stream.Length > int.MaxValue ) {
+			return new( path, stream, maxTotalDecodedBytes, maxStreamDecodedBytes );
+		}
 		using MemoryStream copy = new( stream.CanSeek ? (int)stream.Length : 0 );
 		stream.CopyTo( copy );
-		return new( copy.ToByteArrayZeroCopy() );
+		return new( copy.ToByteArrayZeroCopy(), maxTotalDecodedBytes, maxStreamDecodedBytes );
 	}
 
 	/// <summary>Indexes the streams of a SolidWorks file already in memory.</summary>
@@ -128,7 +135,7 @@ public sealed class SwStreamStore
 		if( this._decoded.TryGetValue( name, out byte[]? cached ) ) {
 			return cached;
 		}
-		long remainingBudget = Math.Max( 0L, this._maxTotalDecodedBytes - this._decodedBytes );
+		long remainingBudget = Math.Max( 0L, this._maxTotalDecodedBytes - this._retainedStructuralBytes - this._decodedBytes );
 		long maxStreamBytes = Math.Min( this._maxStreamDecodedBytes, remainingBudget );
 		byte[]? result = null;
 		if( this._sources.TryGetValue( name, out List<StreamSource>? candidates ) ) {
@@ -475,16 +482,22 @@ public sealed class SwStreamStore
 
 		byte[]? sectorBuf = this._data is null ? new byte[ this._sectorSize ] : null;
 		this.LoadFat( header, U32( header, 0x2C ), U32( header, 0x44 ), U32( header, 0x48 ), stream, sectorBuf );
-		if( U32( header, 0x40 ) > 0 )
-			this._miniFat = ReadUInt32Array( this.Chain( U32( header, 0x3C ), stream, sectorBuf ) );
+		long structuralBytesUsed = 0;
+		if( U32( header, 0x40 ) > 0 ) {
+			this._miniFat = ReadUInt32Array( this.Chain( U32( header, 0x3C ), stream, sectorBuf, ref structuralBytesUsed ) );
+		}
 
-		List<DirEntry> entries = ParseDirectory( this.Chain( U32( header, 0x30 ), stream, sectorBuf ) );
-		if( entries.Count == 0 )
+		List<DirEntry> entries = ParseDirectory( this.Chain( U32( header, 0x30 ), stream, sectorBuf, ref structuralBytesUsed ) );
+		if( entries.Count == 0 ) {
+			this._retainedStructuralBytes = (long)this._miniFat.Length * sizeof( uint );
 			return;
+		}
 
 		DirEntry root = entries[ 0 ];
-		if( root.Start < EndOfChain )
-			this._miniStream = this.Chain( root.Start, stream, sectorBuf, root.Size );
+		if( root.Start < EndOfChain ) {
+			this._miniStream = this.Chain( root.Start, stream, sectorBuf, ref structuralBytesUsed, root.Size );
+		}
+		this._retainedStructuralBytes = (long)this._miniFat.Length * sizeof( uint ) + this._miniStream.Length;
 
 		// Walk the red-black tree of each storage iteratively to build "Storage/Stream" paths without recursion overflow.
 		HashSet<uint> visited = [];
@@ -654,25 +667,35 @@ public sealed class SwStreamStore
 		return scratch.AsSpan( 0, length );
 	}
 
-	private byte[] Chain( uint start, FileStream? stream, byte[]? sectorBuf, long maxBytes = -1 )
+	private byte[] Chain( uint start, FileStream? stream, byte[]? sectorBuf, ref long structuralBytesUsed, long maxBytes = -1 )
 	{
-		long boundedMax = maxBytes >= 0 ? Math.Min( maxBytes, this._length ) : this._length;
+		long remainingTotal = Math.Max( 0L, this._maxTotalDecodedBytes - structuralBytesUsed );
+		long allowedBytes = Math.Min( this._maxStreamDecodedBytes, remainingTotal );
+		long targetLimit = maxBytes >= 0 ? Math.Min( maxBytes, this._length ) : this._length;
+		long boundedMax = Math.Min( targetLimit, allowedBytes );
 		int initialCapacity = maxBytes > 0
 			? (int)Math.Min( boundedMax, 16 * 1024 * 1024 )
-			: (int)Math.Min( this._sectorSize * 4L, Math.Max( this._length, 0 ) );
+			: (int)Math.Min( Math.Min( this._sectorSize * 4L, boundedMax ), Math.Max( this._length, 0 ) );
 		using MemoryStream output = new( initialCapacity );
 		uint sector = start;
 		HashSet<uint> visited = [];
 		for( int guard = 0; sector < EndOfChain && guard <= this._fat.Length; guard++ ) {
-			if( !visited.Add( sector ) )
+			if( !visited.Add( sector ) ) {
 				throw new InvalidDataException( "cyclic FAT chain in OLE file" );
-			ReadOnlySpan<byte> bytes = this.Sector( sector, stream, sectorBuf );
-			long remaining = boundedMax - output.Length;
-			if( remaining <= 0 )
+			}
+			long targetRemaining = targetLimit - output.Length;
+			if( targetRemaining <= 0 ) {
 				break;
-			output.Write( bytes.Length > remaining ? bytes[ ..(int)remaining ] : bytes );
+			}
+			ReadOnlySpan<byte> bytes = this.Sector( sector, stream, sectorBuf );
+			int take = (int)Math.Min( bytes.Length, targetRemaining );
+			if( output.Length + take > allowedBytes ) {
+				throw new InvalidDataException( "OLE structural stream exceeds decoded byte budget" );
+			}
+			output.Write( take == bytes.Length ? bytes : bytes[ ..take ] );
 			sector = sector < this._fat.Length ? this._fat[ sector ] : EndOfChain;
 		}
+		structuralBytesUsed += output.Length;
 		return output.ToByteArrayZeroCopy();
 	}
 

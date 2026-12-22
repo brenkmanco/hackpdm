@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 
 using HackPDM.Core.Pdm;
@@ -12,7 +13,7 @@ namespace HackPDM.Core.SolidWorks;
 /// <list type="number">
 /// <item>the part of the stored path after the vault folder's name, under the local vault;</item>
 /// <item>the same file name next to the referencing document (where SolidWorks also looks);</item>
-/// <item>the stored path itself, when it exists here;</item>
+/// <item>the stored path itself, when it is a safe local non-UNC, non-symlink path (and inside the vault when a vault root is configured);</item>
 /// <item>a file of that name anywhere in the vault, requiring a unique best match sharing at least
 /// one parent folder with the stored path (otherwise flagged as ambiguous / unconfirmed).</item>
 /// </list>
@@ -21,6 +22,7 @@ namespace HackPDM.Core.SolidWorks;
 /// <param name="vaultRoot">The local working folder (vault root); null or empty disables the vault-based steps 1 and 4.</param>
 public sealed class SwReferenceResolver( string? vaultRoot )
 {
+	private static readonly SearchValues<char> s_invalidSegmentChars = SearchValues.Create( "*?\0:" );
 	private static readonly EnumerationOptions CaseInsensitiveSimple = new()
 	{
 		MatchCasing = MatchCasing.CaseInsensitive,
@@ -88,10 +90,8 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 			&& Find( siblingDir, MemoryMarshal.CreateReadOnlySpan( ref name, 1 ) ) is { } sibling )
 			return new SwReferenceResolution( sibling, ResolutionTier.Sibling );
 
-		try {
-			if( Path.IsPathFullyQualified( storedPath ) && File.Exists( storedPath ) )
-				return new SwReferenceResolution( Path.GetFullPath( storedPath ), ResolutionTier.DirectPath );
-		} catch( Exception e ) when( e is ArgumentException or NotSupportedException or UnauthorizedAccessException or IOException ) {
+		if( this.TryResolveDirectPath( storedPath ) is { } directPath ) {
+			return new SwReferenceResolution( directPath, ResolutionTier.DirectPath );
 		}
 
 		return this.SearchVaultDetailed( name, segments, token );
@@ -101,7 +101,9 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 	/// <param name="storedPath">The path as stored in a SolidWorks document.</param>
 	/// <returns>The non-empty path segments, drive (e.g. <c>C:</c>) included.</returns>
 	public static string[] Segments( string storedPath )
-		=> storedPath.Split( PwaPaths.AnySeparator, StringSplitOptions.RemoveEmptyEntries );
+	{
+		return storedPath.Split( PwaPaths.AnySeparator, StringSplitOptions.RemoveEmptyEntries );
+	}
 
 	/// <summary>Gets the file name of a stored Windows path on any OS (where <see cref="Path.GetFileName(string)"/> wouldn't split on backslashes).</summary>
 	/// <param name="storedPath">The path as stored in a SolidWorks document.</param>
@@ -117,28 +119,126 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 
 	// File-system resolution & vault index steps
 
+	private string? TryResolveDirectPath( string storedPath )
+	{
+		if( IsUncOrDevicePath( storedPath ) ) {
+			return null;
+		}
+		try {
+			if( !Path.IsPathFullyQualified( storedPath ) ) {
+				return null;
+			}
+			if( this._vaultRoot is not null ) {
+				if( !PwaPaths.IsInsideDirectory( storedPath, this._vaultRoot, allowRoot: false ) ) {
+					return null;
+				}
+				string vaultFullPath = Path.GetFullPath( storedPath );
+				return !PwaPaths.IsReparsePointOrSymlink( vaultFullPath ) && File.Exists( vaultFullPath )
+					? vaultFullPath
+					: null;
+			}
+
+			if( HasSymlinkInUncollapsedPath( storedPath ) ) {
+				return null;
+			}
+			string fullPath = Path.GetFullPath( storedPath );
+			return !PwaPaths.IsReparsePointOrSymlink( fullPath )
+				&& !HasSymlinkInAncestors( fullPath )
+				&& File.Exists( fullPath )
+				? fullPath
+				: null;
+		} catch( Exception e ) when( e is ArgumentException or NotSupportedException or UnauthorizedAccessException or IOException ) {
+			return null;
+		}
+	}
+
+	private static bool IsUncOrDevicePath( string path )
+	{
+		ReadOnlySpan<char> span = path.AsSpan().TrimStart();
+		if( span.Length < 2 || span[ 0 ] is not ( '\\' or '/' ) ) {
+			return false;
+		}
+		return span[ 1 ] is '\\' or '/'
+			|| span.StartsWith( @"\??\", StringComparison.Ordinal )
+			|| span.StartsWith( "/??/", StringComparison.Ordinal );
+	}
+
+	private static bool HasSymlinkInUncollapsedPath( string path )
+	{
+		string? root = Path.GetPathRoot( path );
+		if( string.IsNullOrEmpty( root ) ) {
+			return false;
+		}
+		string remainder = path[ root.Length.. ];
+		List<string> stack = [];
+		foreach( string seg in remainder.Split( PwaPaths.AnySeparator, StringSplitOptions.RemoveEmptyEntries ) ) {
+			if( seg == "." ) {
+				continue;
+			}
+			if( seg == ".." ) {
+				if( stack.Count > 0 ) {
+					stack.RemoveAt( stack.Count - 1 );
+				}
+				continue;
+			}
+			string current = Path.Combine( stack.Count == 0 ? root : stack[ ^1 ], seg );
+			stack.Add( current );
+			if( !IsMacOsStandardSystemSymlink( current )
+				&& Path.Exists( current )
+				&& PwaPaths.IsReparsePointOrSymlink( current ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static bool HasSymlinkInAncestors( string fullPath )
+	{
+		string? root = Path.GetPathRoot( fullPath );
+		string? current = Path.GetDirectoryName( fullPath );
+		while( !string.IsNullOrEmpty( current ) ) {
+			if( !string.IsNullOrEmpty( root )
+				&& string.Equals( current, root, PwaPaths.PathComparison ) ) {
+				break;
+			}
+			if( !IsMacOsStandardSystemSymlink( current )
+				&& Path.Exists( current )
+				&& PwaPaths.IsReparsePointOrSymlink( current ) ) {
+				return true;
+			}
+			string? parent = Path.GetDirectoryName( current );
+			if( string.Equals( parent, current, PwaPaths.PathComparison ) ) {
+				break;
+			}
+			current = parent;
+		}
+		return false;
+	}
+
+	private static bool IsMacOsStandardSystemSymlink( string path )
+	{
+		return OperatingSystem.IsMacOS()
+			&& path is "/var" or "/tmp" or "/etc";
+	}
+
 	private static string? Find( string root, ReadOnlySpan<string> segments )
 	{
 		if( segments.IsEmpty )
 			return null;
-		for( int i = 0; i < segments.Length; i++ )
-		{
+		for( int i = 0; i < segments.Length; i++ ) {
 			if( IsInvalidLookupSegment( segments[ i ] ) )
 				return null;
 		}
-		if( OperatingSystem.IsWindows() )
-		{
+		if( OperatingSystem.IsWindows() ) {
 			string direct = root;
 			for( int i = 0; i < segments.Length; i++ )
 				direct = Path.Combine( direct, segments[ i ] );
 			if( !File.Exists( direct ) )
 				return null;
 		}
-		try
-		{
+		try {
 			string current = root;
-			for( int i = 0; i < segments.Length; i++ )
-			{
+			for( int i = 0; i < segments.Length; i++ ) {
 				string segment = segments[ i ];
 				bool last = i == segments.Length - 1;
 				if( !Directory.Exists( current ) )
@@ -153,9 +253,7 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 				current = match;
 			}
 			return current;
-		}
-		catch( Exception e ) when( e is UnauthorizedAccessException or IOException or ArgumentException )
-		{
+		} catch( Exception e ) when( e is UnauthorizedAccessException or IOException or ArgumentException ) {
 			return null;
 		}
 	}
@@ -198,12 +296,11 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 
 	private Dictionary<string, List<string>> GetOrBuildIndex( string root, CancellationToken token )
 	{
-		lock( _indexGate )
-		{
-			if( _byName is { } existing )
+		lock( this._indexGate ) {
+			if( this._byName is { } existing )
 				return existing;
 			Dictionary<string, List<string>> built = IndexVault( root, token );
-			Volatile.Write( ref _byName, built );
+			Volatile.Write( ref this._byName, built );
 			return built;
 		}
 	}
@@ -211,19 +308,15 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 	private static Dictionary<string, List<string>> IndexVault( string root, CancellationToken token )
 	{
 		Dictionary<string, List<string>> index = new( StringComparer.OrdinalIgnoreCase );
-		try
-		{
-			foreach( string file in Directory.EnumerateFiles( root, "*.sld*", Recursive ) )
-			{
+		try {
+			foreach( string file in Directory.EnumerateFiles( root, "*.sld*", Recursive ) ) {
 				token.ThrowIfCancellationRequested();
 				string name = Path.GetFileName( file );
 				if( !index.TryGetValue( name, out List<string>? list ) )
 					index[ name ] = list = [];
 				list.Add( file );
 			}
-		}
-		catch( Exception e ) when( e is UnauthorizedAccessException or IOException or ArgumentException )
-		{
+		} catch( Exception e ) when( e is UnauthorizedAccessException or IOException or ArgumentException ) {
 		}
 		return index;
 	}
@@ -237,12 +330,10 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 		bool hasDrivePrefix = rawSegments[ 0 ].Length == 2 && rawSegments[ 0 ][ 1 ] == ':';
 		int minPopDepth = hasDrivePrefix ? 1 : 0;
 		List<string> normalized = new( rawSegments.Length );
-		foreach( string seg in rawSegments )
-		{
+		foreach( string seg in rawSegments ) {
 			if( seg == "." )
 				continue;
-			if( seg == ".." )
-			{
+			if( seg == ".." ) {
 				if( normalized.Count > minPopDepth && normalized[ ^1 ] != ".." )
 					normalized.RemoveAt( normalized.Count - 1 );
 				else if( !hasDrivePrefix )
@@ -255,9 +346,11 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 	}
 
 	private static bool IsInvalidLookupSegment( string segment )
-		=> string.IsNullOrEmpty( segment )
+	{
+		return string.IsNullOrEmpty( segment )
 			|| segment is "." or ".."
-			|| segment.IndexOfAny( [ '*', '?', '\0' ] ) >= 0;
+			|| segment.AsSpan().ContainsAny( s_invalidSegmentChars );
+	}
 
 	private static int SharedParentFolders( string[] a, string[] b )
 	{
