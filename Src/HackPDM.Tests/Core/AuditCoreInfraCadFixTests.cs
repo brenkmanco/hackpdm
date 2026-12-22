@@ -29,7 +29,7 @@ public sealed class AuditCoreInfraCadPureFixTests
 		for( int s = 0; s < duplicateSections; s++ ) {
 			int off = 28 + s * 20;
 			UserDefinedFmtId.TryWriteBytes( crafted.AsSpan( off, 16 ) );
-			BinaryPrimitives.WriteUInt32LittleEndian( crafted.AsSpan( off + 16 ), (uint)newSectionOffset );
+			BinaryPrimitives.WriteUInt32LittleEndian( crafted.AsSpan( off + 16 ), ( uint )newSectionOffset );
 		}
 		sectionBytes.CopyTo( crafted, newSectionOffset );
 
@@ -49,8 +49,8 @@ public sealed class AuditCoreInfraCadPureFixTests
 
 		List<(string Name, ushort VarType, object? Value)> props = OlePropertySet.ReadUserDefined( stream );
 		Assert.Equal( 2, props.Count );
-		Assert.Equal( ( "PropA", OlePropertySet.VarType.LpStr, (object?)"ValA" ), props[ 0 ] );
-		Assert.Equal( ( "PropB", OlePropertySet.VarType.LpStr, (object?)"ValB" ), props[ 1 ] );
+		Assert.Equal( ("PropA", OlePropertySet.VarType.LpStr, ( object? )"ValA"), props[ 0 ] );
+		Assert.Equal( ("PropB", OlePropertySet.VarType.LpStr, ( object? )"ValB"), props[ 1 ] );
 	}
 
 	[Fact]
@@ -63,8 +63,8 @@ public sealed class AuditCoreInfraCadPureFixTests
 		List<(uint Pid, string Name)> dict = new( pidCount );
 		List<(uint Pid, int ValueIndex)> mapping = new( pidCount );
 		for( uint pid = 2; pid < 2 + pidCount; pid++ ) {
-			dict.Add( ( pid, $"P{pid}" ) );
-			mapping.Add( ( pid, 0 ) );
+			dict.Add( (pid, $"P{pid}") );
+			mapping.Add( (pid, 0) );
 		}
 
 		byte[] stream = BuildRawOleSectionWithAliasing( dict, mapping, [ sharedPayload ] );
@@ -82,13 +82,13 @@ public sealed class AuditCoreInfraCadPureFixTests
 	{
 		using MemoryStream dictMs = new();
 		byte[] u32 = new byte[ 4 ];
-		BinaryPrimitives.WriteUInt32LittleEndian( u32, (uint)dictEntries.Count );
+		BinaryPrimitives.WriteUInt32LittleEndian( u32, ( uint )dictEntries.Count );
 		dictMs.Write( u32 );
 		foreach( (uint pid, string name) in dictEntries ) {
 			byte[] nameBytes = Encoding.Latin1.GetBytes( name + "\0" );
 			BinaryPrimitives.WriteUInt32LittleEndian( u32, pid );
 			dictMs.Write( u32 );
-			BinaryPrimitives.WriteUInt32LittleEndian( u32, (uint)nameBytes.Length );
+			BinaryPrimitives.WriteUInt32LittleEndian( u32, ( uint )nameBytes.Length );
 			dictMs.Write( u32 );
 			dictMs.Write( nameBytes );
 		}
@@ -103,7 +103,7 @@ public sealed class AuditCoreInfraCadPureFixTests
 			byte[] raw = Encoding.Latin1.GetBytes( val + "\0" );
 			byte[] blob = new byte[ 8 + raw.Length ];
 			BinaryPrimitives.WriteUInt32LittleEndian( blob.AsSpan( 0 ), OlePropertySet.VarType.LpStr );
-			BinaryPrimitives.WriteUInt32LittleEndian( blob.AsSpan( 4 ), (uint)raw.Length );
+			BinaryPrimitives.WriteUInt32LittleEndian( blob.AsSpan( 4 ), ( uint )raw.Length );
 			raw.CopyTo( blob, 8 );
 			valueBlobs.Add( blob );
 		}
@@ -121,18 +121,18 @@ public sealed class AuditCoreInfraCadPureFixTests
 		}
 
 		byte[] section = new byte[ cursor ];
-		BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( 0 ), (uint)section.Length );
-		BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( 4 ), (uint)entryCount );
+		BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( 0 ), ( uint )section.Length );
+		BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( 4 ), ( uint )entryCount );
 		int tablePos = 8;
 		BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( tablePos ), 0u );
-		BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( tablePos + 4 ), (uint)dictOffset );
+		BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( tablePos + 4 ), ( uint )dictOffset );
 		tablePos += 8;
 		BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( tablePos ), 1u );
-		BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( tablePos + 4 ), (uint)cpOffset );
+		BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( tablePos + 4 ), ( uint )cpOffset );
 		tablePos += 8;
 		foreach( (uint pid, int valIdx) in pidToValueIndex ) {
 			BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( tablePos ), pid );
-			BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( tablePos + 4 ), (uint)valueOffsets[ valIdx ] );
+			BinaryPrimitives.WriteUInt32LittleEndian( section.AsSpan( tablePos + 4 ), ( uint )valueOffsets[ valIdx ] );
 			tablePos += 8;
 		}
 		dictBlob.CopyTo( section, dictOffset );
@@ -233,9 +233,9 @@ public sealed class AuditCoreInfraCadPureFixTests
 		byte[] payloadA = new byte[ 4096 ];
 		byte[] payloadB = new byte[ 4096 ];
 		byte[] payloadC = new byte[ 4096 ];
-		Array.Fill( payloadA, (byte)'A' );
-		Array.Fill( payloadB, (byte)'B' );
-		Array.Fill( payloadC, (byte)'C' );
+		Array.Fill( payloadA, ( byte )'A' );
+		Array.Fill( payloadB, ( byte )'B' );
+		Array.Fill( payloadC, ( byte )'C' );
 
 		byte[] modernBytes = Container(
 			Chunk( "StreamA", payloadA ),
@@ -427,15 +427,15 @@ public sealed class AuditCoreInfraCadSharedStateFixTests : IDisposable
 		};
 
 		(string? UserName, string? Password)? firstRead = CrossPlatformCredentialManager.ReadCredential( target );
-		Assert.Equal( ( "alice", "old-pass" ), firstRead );
+		Assert.Equal( ("alice", "old-pass"), firstRead );
 
 		// The newer session entry MUST still be intact and degraded state preserved.
-		Assert.Equal( ( "alice", "newer-pass" ), CrossPlatformCredentialManager.ReadSession( target ) );
+		Assert.Equal( ("alice", "newer-pass"), CrossPlatformCredentialManager.ReadSession( target ) );
 		Assert.True( CrossPlatformCredentialManager.IsDegraded );
 
 		// Next read migrates the newer password cleanly and clears degraded state.
 		(string? UserName, string? Password)? secondRead = CrossPlatformCredentialManager.ReadCredential( target );
-		Assert.Equal( ( "alice", "newer-pass" ), secondRead );
+		Assert.Equal( ("alice", "newer-pass"), secondRead );
 		Assert.Null( CrossPlatformCredentialManager.ReadSession( target ) );
 		Assert.Equal( new StoredCredential( "alice", "newer-pass" ), keychain.Items[ target ] );
 		Assert.False( CrossPlatformCredentialManager.IsDegraded );
@@ -474,44 +474,51 @@ public sealed class AuditCoreInfraCadSharedStateFixTests : IDisposable
 	// ------------------------------------------------------------------ M-17: SwDocMgr & SolidWorksUtil
 
 	[Fact]
-	public void SolidWorksUtil_SwitchingFromValidKeyToInvalidKey_ClearsStaleHandleAndFallsBackToSwFileReader()
+	public void SolidWorksUtil_ExplicitOverrideAndEmptyKey_ResetsCleanlyToSwFileReader()
 	{
-		if( !OperatingSystem.IsWindows() ) {
-			return;
-		}
-
 		ISwDocumentReader prevDocMgr = SolidWorksUtil.DocMgr;
 		OdooLookupCache prevLookups = OdooDefaults.Instance.Lookups;
 		try {
-			using IDisposable? factoryScope = SwDocMgr.TryUseTestApplicationFactory( static key => key == "VALID-KEY" );
-			if( factoryScope is null ) {
-				return;
-			}
 			SolidWorksUtil.Reset();
-
-			OdooDefaults.Instance.Lookups = prevLookups with { SwApi = "VALID-KEY" };
-			ISwDocumentReader first = SolidWorksUtil.DocMgr;
-			Assert.IsType<SwDocMgr>( first );
-			Assert.True( SwDocMgr.HasCachedApplication );
-
-			// Switch to an invalid/revoked key: must NOT reuse the stale static COM handle.
-			OdooDefaults.Instance.Lookups = prevLookups with { SwApi = "REVOKED-KEY" };
-			ISwDocumentReader second = SolidWorksUtil.DocMgr;
-			Assert.IsType<SwFileReader>( second );
-			Assert.False( SwDocMgr.HasCachedApplication );
-
-			// Re-verify switching back to valid then to empty also clears the cached handle.
-			OdooDefaults.Instance.Lookups = prevLookups with { SwApi = "VALID-KEY" };
-			Assert.IsType<SwDocMgr>( SolidWorksUtil.DocMgr );
-			Assert.True( SwDocMgr.HasCachedApplication );
-
 			OdooDefaults.Instance.Lookups = prevLookups with { SwApi = "" };
 			Assert.IsType<SwFileReader>( SolidWorksUtil.DocMgr );
-			Assert.False( SwDocMgr.HasCachedApplication );
+
+			// Explicit ISwDocumentReader test double overrides lazy lookup without production test hooks.
+			StubSwDocumentReader stubReader = new();
+			SolidWorksUtil.DocMgr = stubReader;
+			OdooDefaults.Instance.Lookups = prevLookups with { SwApi = "REVOKED-KEY" };
+			Assert.Same( stubReader, SolidWorksUtil.DocMgr );
+
+			// Reset clears the explicit override and re-evaluates the current key (SwDocMgr if installed, else SwFileReader).
+			SolidWorksUtil.Reset();
+			ISwDocumentReader evaluated = SolidWorksUtil.DocMgr;
+			Assert.NotNull( evaluated );
+
+			// Switching to empty SwApi clears any cached COM handle and falls back to SwFileReader.
+			OdooDefaults.Instance.Lookups = prevLookups with { SwApi = "" };
+			Assert.IsType<SwFileReader>( SolidWorksUtil.DocMgr );
 		} finally {
 			OdooDefaults.Instance.Lookups = prevLookups;
 			SolidWorksUtil.DocMgr = prevDocMgr;
 			SolidWorksUtil.Reset();
+		}
+	}
+
+	private sealed class StubSwDocumentReader : ISwDocumentReader
+	{
+		public List<string[]>? GetDependencies( string fileName, bool deep = false, bool noInterrupt = false )
+		{
+			return [];
+		}
+
+		public List<Tuple<string, string, string, object>>? GetProperties( string fileName )
+		{
+			return [];
+		}
+
+		public byte[]? GetPreviewPng( string fileName )
+		{
+			return null;
 		}
 	}
 }

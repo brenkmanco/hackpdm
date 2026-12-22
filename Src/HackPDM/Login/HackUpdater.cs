@@ -51,7 +51,7 @@ internal static class HackUpdater
 			return false;
 		}
 
-		VersionCheckResult check = ClientUpdate.CheckVersion( ClientUpdate.Current, RequiredVersionRequirement );
+		VersionCheckResult check = ClientUpdate.CheckVersion( ClientUpdate.CurrentText, RequiredVersionRequirement );
 		if( !check.IsAllowed ) {
 			HackLogger.Warn( LogCategory, $"Client version check denied access: {check.Reason}" );
 			if( showOutdatedUpdater ) {
@@ -78,7 +78,7 @@ internal static class HackUpdater
 	public static async Task<Result<UpdateInfo?>> CheckForUpdateAsync( bool allowGitHubFallback = true, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
-		VersionCheckResult serverCheck = ClientUpdate.CheckVersion( ClientUpdate.Current, RequiredVersionRequirement );
+		VersionCheckResult serverCheck = ClientUpdate.CheckVersion( ClientUpdate.CurrentText, RequiredVersionRequirement );
 		if( GetServerUpdateInfo( isMandatory: !serverCheck.IsAllowed ) is { } serverUpdate ) {
 			return Result<UpdateInfo?>.Success( serverUpdate );
 		}
@@ -112,9 +112,14 @@ internal static class HackUpdater
 		UpdateDownloadAction action = UpdateRules.GetDownloadAction( installerPath );
 
 		if( action == UpdateDownloadAction.LaunchWindowsInstaller ) {
+			token.ThrowIfCancellationRequested();
+			HackLogger.Info( LogCategory, $"Preparing shutdown before launching verified installer '{installerPath}'." );
+			await HackApp.PrepareForUpdateExitAsync( CancellationToken.None );
+
 			(bool started, string? launchError, bool deleteFile) = await Task.Run(
-				() => LaunchWindowsInstaller( installerPath, update.Sha256 ), token );
+				() => LaunchWindowsInstaller( installerPath, update.Sha256 ), CancellationToken.None );
 			if( !started ) {
+				HackApp.AbortUpdateExit();
 				if( deleteFile ) {
 					FileOps.TryDelete( installerPath );
 				}
@@ -128,7 +133,7 @@ internal static class HackUpdater
 			}
 
 			HackLogger.Info( LogCategory, "Installer launched; exiting HackPDM for upgrade." );
-			await HackApp.ShutdownForUpdateAsync( CancellationToken.None );
+			await HackApp.CompleteUpdateExitAsync( CancellationToken.None );
 			Environment.Exit( 0 );
 			return true;
 		}
@@ -179,7 +184,7 @@ internal static class HackUpdater
 	private static UpdateInfo? GetServerUpdateInfo( bool isMandatory )
 	{
 		UpdateInfo? info = UpdateRules.ResolveServerUpdateInfo(
-			ClientUpdate.Current,
+			ClientUpdate.CurrentText,
 			Setting( PdmConstants.ClientVersionKey ),
 			ClientReleasesJson,
 			Setting( PdmConstants.ClientLatestVersionKey ),
@@ -332,9 +337,8 @@ internal static class HackUpdater
 			fileInfoPtr = Marshal.AllocCoTaskMem( Marshal.SizeOf<WintrustFileInfo>() );
 			Marshal.StructureToPtr( fileInfo, fileInfoPtr, fDeleteOld: false );
 
-			data = new WintrustData
-			{
-				cbStruct = (uint)Marshal.SizeOf<WintrustData>(),
+			data = new WintrustData {
+				cbStruct = ( uint )Marshal.SizeOf<WintrustData>(),
 				dwUIChoice = WtdUiNone,
 				fdwRevocationChecks = WtdRevokeWholeChain,
 				dwUnionChoice = WtdChoiceFile,

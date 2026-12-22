@@ -19,8 +19,8 @@ public class SwDocMgr
 #if HAS_SWDOCMGR
 	private static readonly Lock s_appGate = new();
 	private static SwDMApplication? s_swDocMgr;
-	private static Func<string, SwDMApplication?> s_applicationFactory = CreateComApplication;
 	private static readonly SwFileReader s_previewReader = new();
+	private readonly Lock _comGate = new();
 	private readonly SwDMApplication? _swDocMgr;
 
 	/// <summary>Starts the SolidWorks Document Manager with a licence key and stores it for this instance and <see cref="GetApplication"/>.</summary>
@@ -32,7 +32,7 @@ public class SwDocMgr
 				if( !OperatingSystem.IsWindows() || string.IsNullOrEmpty( strLicenseKey ) ) {
 					return;
 				}
-				SwDMApplication? app = s_applicationFactory( strLicenseKey );
+				SwDMApplication? app = CreateComApplication( strLicenseKey );
 				this._swDocMgr = app;
 				s_swDocMgr = app;
 			} catch( Exception ex ) {
@@ -62,91 +62,77 @@ public class SwDocMgr
 
 	private static SwDMApplication? CreateComApplication( string strLicenseKey )
 	{
-		SwDMClassFactory swClassFact = new();
-		return swClassFact.GetApplication( strLicenseKey );
-	}
-
-	internal static IDisposable? TryUseTestApplicationFactory( Func<string, bool> shouldSucceed )
-	{
-		ArgumentNullException.ThrowIfNull( shouldSucceed );
-		lock( s_appGate ) {
-			Func<string, SwDMApplication?> previousFactory = s_applicationFactory;
-			SwDMApplication? previousApp = s_swDocMgr;
-			s_applicationFactory = key => shouldSucceed( key )
-				? System.Reflection.DispatchProxy.Create<SwDMApplication, TestSwDmAppProxy>()
-				: throw new COMException( "Invalid SolidWorks Document Manager license key." );
-			return new TestFactoryScope( previousFactory, previousApp );
-		}
-	}
-
-	internal static bool HasCachedApplication => GetApplication() is not null;
-
-	private sealed class TestFactoryScope( Func<string, SwDMApplication?> previousFactory, SwDMApplication? previousApp ) : IDisposable
-	{
-		public void Dispose()
-		{
-			lock( s_appGate ) {
-				s_applicationFactory = previousFactory;
-				s_swDocMgr = previousApp;
-			}
-		}
-	}
-
-	public class TestSwDmAppProxy : System.Reflection.DispatchProxy
-	{
-		protected override object? Invoke( System.Reflection.MethodInfo? targetMethod, object?[]? args )
-		{
-			return null;
+		SwDMClassFactory? swClassFact = null;
+		try {
+			swClassFact = new SwDMClassFactory();
+			return swClassFact.GetApplication( strLicenseKey );
+		} finally {
+			ReleaseComObject( swClassFact );
 		}
 	}
 
 	/// <summary>Lists the non-virtual external references of a document through the Document Manager (<c>GetAllExternalReferences4</c>).</summary>
 	public List<string[]>? GetDependencies( string fileName, bool deep = false, bool noInterrupt = false )
 	{
-		SwDMDocument? rawDoc = null;
-		try {
-			if( !this.TryOpenDocument( fileName, noInterrupt, out _, out rawDoc ) ) {
-				return null;
-			}
-			if( rawDoc is not SwDMDocument19 swDoc ) {
-				return !noInterrupt ? throw new Exception( "Failed to open solidworks file: " + fileName ) : null;
-			}
+		lock( this._comGate ) {
+			SwDMDocument? rawDoc = null;
+			SwDMSearchOption? swSearchOpt = null;
+			try {
+				if( !this.TryOpenDocument( fileName, noInterrupt, out _, out rawDoc ) ) {
+					return null;
+				}
+				if( rawDoc is not SwDMDocument19 swDoc ) {
+					return !noInterrupt ? throw new InvalidOperationException( "Failed to open solidworks file: " + fileName ) : null;
+				}
 
-			SwDMSearchOption swSearchOpt = this.Started.GetSearchOptionObject();
-			object? rawDepends = swDoc.GetAllExternalReferences4( swSearchOpt, out _, out object? oIsVirtual, out _ );
-			return ExtractDependencies( rawDepends, oIsVirtual );
-		} catch( Exception ex ) when( noInterrupt && ex is COMException or InvalidCastException ) {
-			HackLogger.Debug( nameof( SwDocMgr ), $"Could not read SolidWorks dependencies for '{fileName}': {ex.Message}", ex );
-			return null;
-		} finally {
-			rawDoc?.CloseDoc();
+				swSearchOpt = this.Started.GetSearchOptionObject();
+				object? rawDepends = swDoc.GetAllExternalReferences4( swSearchOpt, out _, out object? oIsVirtual, out _ );
+				return ExtractDependencies( rawDepends, oIsVirtual );
+			} catch( Exception ex ) when( noInterrupt && ex is COMException or InvalidCastException ) {
+				HackLogger.Debug( nameof( SwDocMgr ), $"Could not read SolidWorks dependencies for '{fileName}': {ex.Message}", ex );
+				return null;
+			} finally {
+				ReleaseComObject( swSearchOpt );
+				CloseAndReleaseDocument( rawDoc, fileName );
+			}
 		}
 	}
 
 	/// <summary>Reads file-level and per-configuration custom properties through the Document Manager.</summary>
 	public List<Tuple<string, string, string, object>>? GetProperties( string fileName )
 	{
-		if( !this.TryOpenDocument( fileName, noInterrupt: false, out SwDmDocumentType swDocType, out SwDMDocument? swDoc ) ) {
-			return null;
-		}
-
-		List<Tuple<string, string, string, object>> lstProps = [];
-		try {
-			AddCustomProperties( lstProps, "", swDoc!.GetCustomPropertyNames(), swDoc.GetCustomProperty );
-			if( swDocType == SwDmDocumentType.swDmDocumentDrawing ) {
-				return lstProps;
+		lock( this._comGate ) {
+			if( !this.TryOpenDocument( fileName, noInterrupt: false, out SwDmDocumentType swDocType, out SwDMDocument? swDoc ) ) {
+				return null;
 			}
 
-			if( swDoc.ConfigurationManager is { } swCfgMgr ) {
-				foreach( string strConfigName in AsStrings( swCfgMgr.GetConfigurationNames() ) ) {
-					if( swCfgMgr.GetConfigurationByName( strConfigName ) is SwDMConfiguration swCfg ) {
-						AddCustomProperties( lstProps, strConfigName, swCfg.GetCustomPropertyNames(), swCfg.GetCustomProperty );
+			List<Tuple<string, string, string, object>> lstProps = [];
+			SwDMConfigurationMgr? swCfgMgr = null;
+			try {
+				AddCustomProperties( lstProps, "", swDoc!.GetCustomPropertyNames(), swDoc.GetCustomProperty );
+				if( swDocType == SwDmDocumentType.swDmDocumentDrawing ) {
+					return lstProps;
+				}
+
+				swCfgMgr = swDoc.ConfigurationManager;
+				if( swCfgMgr is not null ) {
+					foreach( string strConfigName in AsStrings( swCfgMgr.GetConfigurationNames() ) ) {
+						SwDMConfiguration? swCfg = null;
+						try {
+							swCfg = swCfgMgr.GetConfigurationByName( strConfigName ) as SwDMConfiguration;
+							if( swCfg is not null ) {
+								AddCustomProperties( lstProps, strConfigName, swCfg.GetCustomPropertyNames(), swCfg.GetCustomProperty );
+							}
+						} finally {
+							ReleaseComObject( swCfg );
+						}
 					}
 				}
+				return lstProps;
+			} finally {
+				ReleaseComObject( swCfgMgr );
+				CloseAndReleaseDocument( swDoc, fileName );
 			}
-			return lstProps;
-		} finally {
-			swDoc?.CloseDoc();
 		}
 	}
 
@@ -158,7 +144,7 @@ public class SwDocMgr
 		return s_previewReader.GetPreviewPng( fileName );
 	}
 
-	// Open helper
+	// Open & COM cleanup helpers
 
 	private SwDMApplication Started
 		=> this._swDocMgr ?? throw new InvalidOperationException( "The SolidWorks Document Manager was not started." );
@@ -173,15 +159,41 @@ public class SwDocMgr
 
 		SwDMDocument? rawDoc = this.Started.GetDocument( fileName, docType, true, out SwDmDocumentOpenError nRetVal );
 		if( SwDmDocumentOpenError.swDmDocumentOpenErrorNone != nRetVal || rawDoc is null ) {
-			rawDoc?.CloseDoc();
+			CloseAndReleaseDocument( rawDoc, fileName );
 			if( !noInterrupt ) {
-				throw new Exception( "Failed to open solidworks file: " + fileName );
+				throw new InvalidOperationException( "Failed to open solidworks file: " + fileName );
 			}
 			return false;
 		}
 
 		doc = rawDoc;
 		return true;
+	}
+
+	private static void CloseAndReleaseDocument( SwDMDocument? doc, string fileName )
+	{
+		if( doc is null ) {
+			return;
+		}
+		try {
+			doc.CloseDoc();
+		} catch( Exception ex ) when( ex is COMException or InvalidComObjectException ) {
+			HackLogger.Warn( nameof( SwDocMgr ), $"Could not close SolidWorks document '{fileName}': {ex.Message}", ex );
+		} finally {
+			ReleaseComObject( doc );
+		}
+	}
+
+	private static void ReleaseComObject<T>( T? comObject ) where T : class
+	{
+		if( comObject is null || !OperatingSystem.IsWindows() || !Marshal.IsComObject( comObject ) ) {
+			return;
+		}
+		try {
+			_ = Marshal.ReleaseComObject( comObject );
+		} catch( Exception ex ) when( ex is COMException or InvalidComObjectException or ArgumentException ) {
+			HackLogger.Debug( nameof( SwDocMgr ), $"Could not release COM object '{typeof( T ).Name}': {ex.Message}", ex );
+		}
 	}
 
 	private delegate object PropertyGetter( string name, out SwDmCustomInfoType type );
@@ -202,33 +214,25 @@ public class SwDocMgr
 	private static (string Type, object Value) MapProperty( SwDmCustomInfoType type, object? value )
 	{
 		if( value is null ) {
-			return ( "", "" );
+			return ("", "");
 		}
 		string? text = Convert.ToString( value, CultureInfo.InvariantCulture );
 		return type switch {
 			SwDmCustomInfoType.swDmCustomInfoDate => value is DateTime dt
-				? ( "date", dt )
+				? ("date", dt)
 				: DateTime.TryParse( text, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsed )
-					? ( "date", parsed )
-					: ( "", value ),
+					? ("date", parsed)
+					: ("", value),
 			SwDmCustomInfoType.swDmCustomInfoNumber => decimal.TryParse(
 				text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal dec )
-				? ( "number", dec )
-				: ( "", value ),
-			SwDmCustomInfoType.swDmCustomInfoText => ( "text", text ?? "" ),
+				? ("number", dec)
+				: ("", value),
+			SwDmCustomInfoType.swDmCustomInfoText => ("text", text ?? ""),
 			SwDmCustomInfoType.swDmCustomInfoYesOrNo => (
 				"yesno",
-				value is bool b ? b : string.Equals( text, "Yes", StringComparison.OrdinalIgnoreCase ) ),
-			_ => ( "", value ),
+				value is bool b ? b : string.Equals( text, "Yes", StringComparison.OrdinalIgnoreCase )),
+			_ => ("", value),
 		};
-	}
-#else
-	internal static bool HasCachedApplication => false;
-
-	internal static IDisposable? TryUseTestApplicationFactory( Func<string, bool> shouldSucceed )
-	{
-		ArgumentNullException.ThrowIfNull( shouldSucceed );
-		return null;
 	}
 #endif
 
@@ -288,7 +292,7 @@ public class SwDocMgr
 	{
 		try {
 			return conv.ToBoolean( CultureInfo.InvariantCulture );
-		} catch {
+		} catch( Exception ex ) when( ex is FormatException or InvalidCastException or OverflowException ) {
 			return false;
 		}
 	}

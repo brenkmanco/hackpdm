@@ -98,7 +98,13 @@ public sealed class SwReferenceResolverTests : IDisposable
 		Assert.True( tier2.IsConfirmed );
 		Assert.False( tier2.IsAmbiguous );
 
-		SwReferenceResolution tier3 = resolver.ResolveDetailed( outsidePart, assembly );
+		SwReferenceResolution tier3Blocked = resolver.ResolveDetailed( outsidePart, assembly );
+		Assert.Equal( ResolutionTier.Unresolved, tier3Blocked.Tier );
+		Assert.Null( tier3Blocked.LocalPath );
+		Assert.False( tier3Blocked.IsConfirmed );
+
+		SwReferenceResolver noVaultResolver = new( null );
+		SwReferenceResolution tier3 = noVaultResolver.ResolveDetailed( outsidePart, assembly );
 		Assert.Equal( ResolutionTier.DirectPath, tier3.Tier );
 		Assert.Equal( Path.GetFullPath( outsidePart ), tier3.LocalPath );
 		Assert.True( tier3.IsConfirmed );
