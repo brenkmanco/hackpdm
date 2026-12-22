@@ -99,10 +99,6 @@ public static class EnumPresets
 			&& Enum.TryParse( text, ignoreCase, out value )
 			&& Enum.IsDefined( value );
 	}
-
-	/// <summary>Parses a saved enum name strictly (rejecting numeric values); unknown or missing names give <paramref name="fallback"/>.</summary>
-	public static TEnum Parse<TEnum>( string? text, TEnum fallback ) where TEnum : struct, Enum
-		=> TryParseName( text, ignoreCase: false, out TEnum value ) ? value : fallback;
 }
 
 /// <summary>Which base theme the app uses.</summary>

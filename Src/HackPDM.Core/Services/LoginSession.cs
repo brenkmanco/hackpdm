@@ -87,8 +87,6 @@ public sealed class LoginSession
 	}
 
 	public BasicStatusMessage LogInfo( string category, string message ) => AddStatus( StatusMessage.INFO, category, message );
-	public BasicStatusMessage LogSuccess( string category, string message )
-		=> AddStatus( StatusMessage.SUCCESS, category, message );
 	public BasicStatusMessage LogWarning( string category, string message )
 		=> AddStatus( StatusMessage.WARNING, category, message );
 	public BasicStatusMessage LogError( string category, string message ) => AddStatus( StatusMessage.ERROR, category, message );
@@ -110,15 +108,6 @@ public sealed class LoginSession
 			_account = account;
 			_lastAccount = account;
 			return changed;
-		}
-	}
-
-	public void LoggedOut()
-	{
-		lock( _gate )
-		{
-			_isLoggedIn = false;
-			_account = null;
 		}
 	}
 }

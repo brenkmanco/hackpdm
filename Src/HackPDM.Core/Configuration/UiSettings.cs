@@ -529,10 +529,6 @@ public sealed class AccessibilitySettings
 		_ => 1.0,
 	};
 
-	public static double ListFontDeltaFor( TextSize size ) => PresetFor( size ).ListFont - DefaultListFont;
-
-	public static double RowScaleFor( TextSize size ) => PresetFor( size ).RowHeight / DefaultRowHeight;
-
 	public void ApplyPreset( TextSize size )
 	{
 		TextSize = size;

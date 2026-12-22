@@ -179,9 +179,6 @@ public static class OpCheckout
 		return [ .. hits.OfType<string>() ];
 	}
 
-	public static List<HpEntry> FilterUnCheckoutEntries( IEnumerable<HpEntry> entries, int currentUserId )
-		=> [ .. entries.Where( entry => entry.CanUnCheckOut( currentUserId ) ) ];
-
 	public static async Task<bool> CheckOutEntryAsync( HpEntry? entry, CancellationToken token = default )
 	{
 		if( entry is null )

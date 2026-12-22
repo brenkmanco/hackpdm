@@ -40,9 +40,6 @@ public sealed class DownloadResumeState
 	[JsonIgnore]
 	public bool HasRemainingWork => RemainingVersionIds.Length > 0 || PendingEntryIds.Length > 0;
 
-	[JsonIgnore]
-	public int RemainingCount => RemainingVersionIds.Length > 0 ? RemainingVersionIds.Length : PendingEntryIds.Length;
-
 	public string FormatSummary()
 	{
 		string title = string.IsNullOrWhiteSpace( this.Label ) ? "Download" : this.Label;

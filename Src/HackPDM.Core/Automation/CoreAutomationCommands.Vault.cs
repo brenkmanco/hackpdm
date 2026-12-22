@@ -535,9 +535,6 @@ public static partial class CoreAutomationCommands
 		return false;
 	}
 
-	internal static bool IsBlockedOpenExtension( string path )
-		=> SafeOpenPolicy.IsBlockedExtension( path );
-
 	private static async Task<byte[]> ReadPreviewBytesAsync( AutomationArgs a, CancellationToken token )
 	{
 		if( a.NonEmpty( "file" ) is { } rawFile ) {

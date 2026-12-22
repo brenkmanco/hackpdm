@@ -691,34 +691,4 @@ public sealed partial class HackFileManagerView : Page
 		};
 		this.KeyboardAccelerators.Add( navigateUp );
 	}
-
-	#region Accessors used by the smoke tests
-
-	public TreeView GetOdooDirectoryTree() => OdooDirectoryTree;
-	public TableView GetOdooEntryList() => OdooEntryList;
-	internal void SelectEntriesForTest( params EntryRow[] rows ) => SelectEntryRows( rows );
-	internal void ShowTopTab( bool changes ) => ListTabs.SelectedItem = changes ? ChangesTab : RootEntryList;
-
-	internal void ApplyLayoutPresetForTest( WorkspaceLayoutPreset preset )
-	{
-		LayoutSettings.ApplyPreset( preset );
-		ApplyWorkspaceLayout();
-	}
-
-	internal TabViewItem HistoryTabItem {
-		get {
-			EnsureInspectorLoaded();
-			return VersionTabs!.HistoryTabItem;
-		}
-	}
-
-	internal TabViewItem? LowerTabIndex {
-		get => VersionTabs?.SelectedTabItem;
-		set {
-			EnsureInspectorLoaded();
-			VersionTabs?.SelectTab( value );
-		}
-	}
-
-	#endregion
 }

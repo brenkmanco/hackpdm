@@ -9,16 +9,9 @@ namespace HackPDM.Login;
 /// <summary>Client facade over <see cref="ProfileStatusPolicy"/> for status ring-buffer, filtering, formatting, and classification.</summary>
 internal static class ProfileStatusRules
 {
-	public const int MaxStatusMessages = ProfileStatusPolicy.MaxStatusMessages;
-
 	public static StatusCounts Increment( StatusCounts counts, StatusMessage status )
 	{
 		return ProfileStatusPolicy.Increment( counts, status );
-	}
-
-	public static StatusCounts Decrement( StatusCounts counts, StatusMessage status )
-	{
-		return ProfileStatusPolicy.Decrement( counts, status );
 	}
 
 	public static void AppendCapped(

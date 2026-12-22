@@ -137,7 +137,6 @@ public sealed partial class HomeView : Page
 	internal SearchOdooView? SearchPage => DockedSearchHost.Content as SearchOdooView;
 	internal bool IsStatusDrawerOpen => DockedStatusDrawer.Visibility == Visibility.Visible;
 	internal bool IsSearchDrawerOpen => DockedSearchDrawer.Visibility == Visibility.Visible;
-	internal bool IsMainUiLocked => _isUiLocked;
 
 	private static bool IsSessionActive => AppComposition.Session.IsLoggedIn && !AppComposition.Session.IsVersionMismatch;
 

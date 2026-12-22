@@ -147,13 +147,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	public bool IsEntriesStale => ( this._state.Stale & FileManagerRefresh.Entries ) != 0;
 	internal bool IsFullTreeLoaded => Volatile.Read( ref this._isFullTreeLoaded );
 
-	internal DirectoryNode? CurrentTreeRoot {
-		get {
-			lock( this._treeLock )
-				return this._state.Tree;
-		}
-	}
-
 	[ObservableProperty] public partial bool IsTreeLoaded { get; set; }
 	partial void OnIsTreeLoadedChanged( bool value ) => UpdateLoadedTcs( value, ref _treeLoadedTcs );
 

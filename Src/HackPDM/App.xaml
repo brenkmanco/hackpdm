@@ -38,9 +38,6 @@
 				<ResourceDictionary x:Key="Default">
 					<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
 					<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
-					<Color x:Key="HackSurfaceContainerColor">#1E1F25</Color>
-					<Color x:Key="HackSurfaceContainerLowColor">#1A1B21</Color>
-					<Color x:Key="HackSurfaceContainerHighColor">#282A2F</Color>
 					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#1E1F25" />
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#1A1B21" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#282A2F" />
@@ -55,9 +52,6 @@
 				<ResourceDictionary x:Key="Dark">
 					<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
 					<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
-					<Color x:Key="HackSurfaceContainerColor">#1E1F25</Color>
-					<Color x:Key="HackSurfaceContainerLowColor">#1A1B21</Color>
-					<Color x:Key="HackSurfaceContainerHighColor">#282A2F</Color>
 					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#1E1F25" />
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#1A1B21" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#282A2F" />
@@ -72,9 +66,6 @@
 				<ResourceDictionary x:Key="Light">
 					<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
 					<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
-					<Color x:Key="HackSurfaceContainerColor">#EEEDF4</Color>
-					<Color x:Key="HackSurfaceContainerLowColor">#F4F3FA</Color>
-					<Color x:Key="HackSurfaceContainerHighColor">#E8E7EF</Color>
 					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#EEEDF4" />
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#F4F3FA" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#E8E7EF" />

@@ -61,9 +61,7 @@ internal sealed class AppSettingsBackend(
 	private int _corruptBackupCreated;
 
 	public string FilePath => settingsFilePath;
-	public bool IsPreloaded => Volatile.Read( ref this._settings ) is not null && Volatile.Read( ref this._globalData ) is not null;
 	public bool IsUiConfigLoaded => Volatile.Read( ref this._globalData ) is not null;
-	public bool IsUnreadableFileProtected => this._unreadableFileProtected;
 
 	public AppUiConfig GlobalData
 	{

@@ -104,11 +104,6 @@ public sealed class ThemeService
 	public static ThemeSettings ReadSavedSettings()
 		=> ReadSavedSection( static cfg => cfg.Theme, "saved theme; falling back to defaults" );
 
-	public static (PaletteName Palette, FormName Form) ReadSavedTheme() => StartupTheme( ReadSavedSettings() );
-
-	public static AccessibilitySettings ReadSavedAccessibility()
-		=> ReadSavedSection( static cfg => cfg.Accessibility, "accessibility settings" );
-
 	public static (PaletteName Palette, FormName Form) StartupTheme( ThemeSettings saved )
 	{
 		return ( saved.ResolvePalette( SystemIsDark ), saved.Form );
@@ -116,8 +111,6 @@ public sealed class ThemeService
 
 	public static IReadOnlyDictionary<string, uint> EffectiveScheme( AppPalette palette, IReadOnlyDictionary<string, string>? overrides )
 		=> ThemeRules.EffectiveScheme( palette, overrides );
-
-	public static bool IsCompactDensity( ResourceDictionary resources ) => FindCompactDictionary( resources ) is not null;
 
 	public static void ApplyStartupResources(
 		ResourceDictionary resources,
@@ -211,9 +204,6 @@ public sealed class ThemeService
 
 	public IReadOnlyDictionary<string, uint> GetEffectiveScheme()
 		=> ThemeRules.EffectiveScheme( ThemePresets.Palette( this.Palette ), this._settings.OverridesFor( this.IsDarkActive ) );
-
-	public ArgbColor? GetColor( string key )
-		=> MaterialRoles.IsRole( key ) ? ArgbColor.FromPacked( this.GetEffectiveScheme()[ key ] ) : null;
 
 	public bool IsOverridden( string key ) => this._settings.OverridesFor( this.IsDarkActive ).ContainsKey( key );
 

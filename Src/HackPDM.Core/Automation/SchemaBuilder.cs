@@ -10,7 +10,6 @@ public sealed class SchemaBuilder
 {
 	private readonly JsonObject _properties = [];
 	private readonly JsonArray _required = [];
-	private bool _additionalProperties;
 
 	public SchemaBuilder String(
 		string name, string description, bool required = false, string? @default = null, IEnumerable<string>? @enum = null )
@@ -67,13 +66,6 @@ public sealed class SchemaBuilder
 	public SchemaBuilder Any( string name, string description, bool required = false )
 		=> Add( name, new JsonObject { [ "description" ] = description }, required );
 
-	/// <summary>Allows keys not declared in the schema.</summary>
-	public SchemaBuilder AllowAdditional()
-	{
-		_additionalProperties = true;
-		return this;
-	}
-
 	public SchemaBuilder Add( string name, JsonObject propertySchema, bool required = false )
 	{
 		_properties[ name ] = propertySchema;
@@ -88,7 +80,7 @@ public sealed class SchemaBuilder
 		{
 			[ "type" ] = "object",
 			[ "properties" ] = _properties.DeepClone(),
-			[ "additionalProperties" ] = _additionalProperties,
+			[ "additionalProperties" ] = false,
 		};
 		if( _required.Count > 0 )
 			schema[ "required" ] = _required.DeepClone();

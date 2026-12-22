@@ -324,7 +324,6 @@ public sealed partial class DependencyGraphViewModel : OperationLockedViewModelB
 	// ------------------------------------------------------------------ state & configuration
 
 	public void SetCurrentTheme( GraphTheme theme ) => _currentTheme = theme;
-	public void SetCurrentForm( GraphForm form ) => _currentTheme = _currentTheme with { Form = form };
 
 	public long BeginThemeUpdate( GraphTheme next )
 	{

@@ -9,21 +9,6 @@ internal static class UpdateRules
 {
 	public const string DefaultReleaseNotesUrl = UpdateHandoffPolicy.DefaultReleaseNotesUrl;
 
-	public static bool TryNormalizeHttpUrl( string? raw, out string? safeUrl )
-	{
-		return UpdateHandoffPolicy.TryNormalizeHttpUrl( raw, out safeUrl );
-	}
-
-	public static string CurrentRuntimeIdentifier()
-	{
-		return UpdateHandoffPolicy.CurrentRuntimeIdentifier();
-	}
-
-	public static bool IsArchivePackage( string? packagePathOrUrl )
-	{
-		return UpdateHandoffPolicy.IsArchivePackage( packagePathOrUrl );
-	}
-
 	public static bool IsAllowedWindowsInstallerExtension( string? pathOrUrl )
 	{
 		return UpdateHandoffPolicy.IsAllowedWindowsInstallerExtension( pathOrUrl );
@@ -62,69 +47,6 @@ internal static class UpdateRules
 	public static string FormatLaunchFailedMessage( string packagePath, bool? isWindows = null )
 	{
 		return UpdateHandoffPolicy.FormatLaunchFailedMessage( packagePath, isWindows );
-	}
-
-	public static UpdateInfo? ResolveServerUpdateInfo(
-		Version current,
-		string? requiredRequirement,
-		string? latestVersion,
-		string? downloadUrl,
-		string? rawSha256,
-		bool isMandatory,
-		out string? rejectionReason )
-	{
-		return UpdateHandoffPolicy.ResolveServerUpdateInfo(
-			current,
-			requiredRequirement,
-			latestVersion,
-			downloadUrl,
-			rawSha256,
-			isMandatory,
-			out rejectionReason );
-	}
-
-	public static UpdateInfo? ResolveServerUpdateInfo(
-		string current,
-		string? requiredRequirement,
-		string? latestVersion,
-		string? downloadUrl,
-		string? rawSha256,
-		bool isMandatory,
-		out string? rejectionReason )
-	{
-		return UpdateHandoffPolicy.ResolveServerUpdateInfo(
-			current,
-			requiredRequirement,
-			latestVersion,
-			downloadUrl,
-			rawSha256,
-			isMandatory,
-			out rejectionReason );
-	}
-
-	public static UpdateInfo? ResolveServerUpdateInfo(
-		Version current,
-		string? requiredRequirement,
-		string? clientReleasesJson,
-		string? legacyLatestVersion,
-		string? legacyDownloadUrl,
-		string? legacyRawSha256,
-		bool isMandatory,
-		out string? rejectionReason,
-		string? edition = null,
-		string? runtimeIdentifier = null )
-	{
-		return UpdateHandoffPolicy.ResolveServerUpdateInfo(
-			current,
-			requiredRequirement,
-			clientReleasesJson,
-			legacyLatestVersion,
-			legacyDownloadUrl,
-			legacyRawSha256,
-			isMandatory,
-			out rejectionReason,
-			edition,
-			runtimeIdentifier );
 	}
 
 	public static UpdateInfo? ResolveServerUpdateInfo(

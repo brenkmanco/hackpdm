@@ -12,12 +12,6 @@ public sealed record BrokenDependency( string? FullPath, HackResult Reason );
 public static class DependencyScanner
 {
 	public static Task<(bool Success, List<HackFile> Files, List<BrokenDependency> Broken)> GetFileWithDependenciesAsync(
-		EntryRow entry, CancellationToken token = default )
-	{
-		return Task.Run( () => ScanSingle( new HackFile( entry ), sharedResolver: null, token: token ), token );
-	}
-
-	public static Task<(bool Success, List<HackFile> Files, List<BrokenDependency> Broken)> GetFileWithDependenciesAsync(
 		HackFile file, CancellationToken token = default )
 	{
 		return Task.Run( () => ScanSingle( file, sharedResolver: null, token: token ), token );
