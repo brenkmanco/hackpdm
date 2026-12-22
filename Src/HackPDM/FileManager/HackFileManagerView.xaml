@@ -39,24 +39,30 @@
 				Style="{StaticResource EntryCellTextBlockStyle}"
 				FontWeight="SemiBold"
 				Foreground="{x:Bind Status, Converter={StaticResource StatusTextBrush}}"
-				Text="{x:Bind StatusText}"
+				Text="{x:Bind Status, Converter={StaticResource EntryStatusFormatter}}"
 				ToolTipService.ToolTip="{x:Bind Status, Converter={StaticResource StatusDescription}}" />
 		</DataTemplate>
 		<DataTemplate x:Key="SizeCellTemplate" x:DataType="rep:EntryRow">
 			<TextBlock
 				Style="{StaticResource EntryCellTextBlockStyle}"
-				HorizontalAlignment="Right"
+				HorizontalAlignment="Stretch"
 				Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}"
 				TextAlignment="Right" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryNameCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind DisplayName}" />
+			<TextBlock
+				Style="{StaticResource EntryCellTextBlockStyle}"
+				Text="{x:Bind DisplayName}"
+				ToolTipService.ToolTip="{x:Bind Name}" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryTypeCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Type}" />
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Type, Converter={StaticResource EntryTypeFormatter}}" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryCheckoutCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind CheckoutText}" />
+			<TextBlock
+				Style="{StaticResource EntryCellTextBlockStyle}"
+				Text="{x:Bind CheckoutText}"
+				ToolTipService.ToolTip="{x:Bind CheckoutText}" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryLocalDateCellTemplate" x:DataType="rep:EntryRow">
 			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind LocalDate, Converter={StaticResource LocalDateFormatter}}" />
@@ -65,20 +71,27 @@
 			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}" />
 		</DataTemplate>
 		<DataTemplate x:Key="ChangesNameCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Name}" />
+			<TextBlock
+				Style="{StaticResource EntryCellTextBlockStyle}"
+				Text="{x:Bind Name}"
+				ToolTipService.ToolTip="{x:Bind Name}" />
 		</DataTemplate>
 		<DataTemplate x:Key="ChangesStatusCellTemplate" x:DataType="rep:EntryRow">
 			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Status, Converter={StaticResource StatusDescription}}" />
 		</DataTemplate>
 		<DataTemplate x:Key="ChangesSizeCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}" />
+			<TextBlock
+				Style="{StaticResource EntryCellTextBlockStyle}"
+				HorizontalAlignment="Stretch"
+				Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}"
+				TextAlignment="Right" />
 		</DataTemplate>
 
 		<!--  Grouped Entry List Templates  -->
 		<controls:GroupedEntryColumnWidths x:Key="GroupedColWidths" />
 		<DataTemplate x:Key="GroupHeaderTemplate" x:DataType="controls:EntryGroupHeader">
 			<Border
-				Margin="0,4,0,2"
+				Margin="6,4,6,2"
 				Padding="10,6"
 				Background="{ThemeResource HackSurfaceContainerHighBrush}"
 				BorderBrush="{ThemeResource OutlineVariantBrush}"
@@ -112,8 +125,7 @@
 		</DataTemplate>
 		<DataTemplate x:Key="GroupedEntryRowTemplate" x:DataType="rep:EntryRow">
 			<Grid
-				MinHeight="26"
-				Padding="14,0,6,0"
+				Padding="12,0,12,0"
 				Background="{x:Bind Status, Converter={StaticResource StatusRowBackground}}"
 				ColumnSpacing="8">
 				<Grid.ColumnDefinitions>
@@ -127,29 +139,40 @@
 					<ColumnDefinition Width="{Binding RemoteDate, Source={StaticResource GroupedColWidths}}" />
 				</Grid.ColumnDefinitions>
 				<ContentPresenter Grid.Column="0" Content="{x:Bind}" ContentTemplate="{StaticResource IconCellTemplate}" />
-				<TextBlock Grid.Column="1" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind DisplayName}" />
-				<TextBlock Grid.Column="2" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Type}" />
+				<TextBlock
+					Grid.Column="1"
+					Style="{StaticResource EntryCellTextBlockStyle}"
+					Text="{x:Bind DisplayName}"
+					ToolTipService.ToolTip="{x:Bind Name}" />
+				<TextBlock
+					Grid.Column="2"
+					Style="{StaticResource EntryCellTextBlockStyle}"
+					Text="{x:Bind Type, Converter={StaticResource EntryTypeFormatter}}" />
 				<TextBlock
 					Grid.Column="3"
-					HorizontalAlignment="Right"
-					Style="{StaticResource DetailCellTextBlockStyle}"
+					HorizontalAlignment="Stretch"
+					Style="{StaticResource EntryCellTextBlockStyle}"
 					Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}"
 					TextAlignment="Right" />
 				<TextBlock
 					Grid.Column="4"
-					Style="{StaticResource CompactCellTextBlockStyle}"
+					Style="{StaticResource EntryCellTextBlockStyle}"
 					FontWeight="SemiBold"
 					Foreground="{x:Bind Status, Converter={StaticResource StatusTextBrush}}"
-					Text="{x:Bind StatusText}"
+					Text="{x:Bind Status, Converter={StaticResource EntryStatusFormatter}}"
 					ToolTipService.ToolTip="{x:Bind Status, Converter={StaticResource StatusDescription}}" />
-				<TextBlock Grid.Column="5" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind CheckoutText}" />
+				<TextBlock
+					Grid.Column="5"
+					Style="{StaticResource EntryCellTextBlockStyle}"
+					Text="{x:Bind CheckoutText}"
+					ToolTipService.ToolTip="{x:Bind CheckoutText}" />
 				<TextBlock
 					Grid.Column="6"
-					Style="{StaticResource CompactCellTextBlockStyle}"
+					Style="{StaticResource EntryCellTextBlockStyle}"
 					Text="{x:Bind LocalDate, Converter={StaticResource LocalDateFormatter}}" />
 				<TextBlock
 					Grid.Column="7"
-					Style="{StaticResource CompactCellTextBlockStyle}"
+					Style="{StaticResource EntryCellTextBlockStyle}"
 					Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}" />
 			</Grid>
 		</DataTemplate>
@@ -160,10 +183,10 @@
 		<Style x:Key="GroupedListItemContainerStyle" TargetType="ListViewItem">
 			<Setter Property="HorizontalContentAlignment" Value="Stretch" />
 			<Setter Property="VerticalContentAlignment" Value="Stretch" />
-			<Setter Property="Padding" Value="4,0" />
+			<Setter Property="Padding" Value="0" />
 			<Setter Property="Background" Value="Transparent" />
-			<Setter Property="MinHeight" Value="26" />
-			<Setter Property="controls:RowSizing.BaseHeight" Value="26" />
+			<Setter Property="MinHeight" Value="36" />
+			<Setter Property="controls:RowSizing.BaseHeight" Value="36" />
 			<Setter Property="controls:RowSizing.BaseFontSize" Value="14" />
 			<Setter Property="Template">
 				<Setter.Value>
@@ -642,7 +665,10 @@
 											CellTemplate="{StaticResource IconCellTemplate}" />
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource EntryNameCellTemplate}" SortMemberPath="Name" />
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource EntryTypeCellTemplate}" SortMemberPath="Type" />
-										<tv:TableViewTemplateColumn CellTemplate="{StaticResource SizeCellTemplate}" SortMemberPath="Size" />
+										<tv:TableViewTemplateColumn
+											CellTemplate="{StaticResource SizeCellTemplate}"
+											HeaderStyle="{StaticResource RightAlignedTableViewColumnHeaderStyle}"
+											SortMemberPath="Size" />
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource StatusCellTemplate}" SortMemberPath="Status" />
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource EntryCheckoutCellTemplate}" SortMemberPath="Checkout" />
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource EntryLocalDateCellTemplate}" SortMemberPath="LocalDate" />
@@ -743,7 +769,7 @@
 									</Border>
 									<Border
 										Grid.Row="1"
-										Padding="14,3,6,3"
+										Padding="12,4,12,4"
 										BorderBrush="{ThemeResource OutlineVariantBrush}"
 										BorderThickness="0,0,0,1">
 										<Grid x:Name="GroupedSortHeaderGrid" ColumnSpacing="8">

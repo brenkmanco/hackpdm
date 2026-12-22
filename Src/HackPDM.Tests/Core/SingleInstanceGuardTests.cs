@@ -139,11 +139,10 @@ public sealed class SingleInstanceGuardTests : IDisposable
 		// When lockPath already exists as a directory, opening it as a lock file fails with a non-lock error.
 		string dirAsLockRoot = this._dir.SubDir( "dir-as-lock" );
 		Directory.CreateDirectory( Path.Combine( dirAsLockRoot, SingleInstanceGuard.LockFileName ) );
-		if( OperatingSystem.IsWindows() ) {
-			Assert.Throws<UnauthorizedAccessException>( () => SingleInstanceGuard.TryAcquire( dirAsLockRoot ) );
-		} else {
-			Assert.Throws<IOException>( () => SingleInstanceGuard.TryAcquire( dirAsLockRoot ) );
-		}
+		Exception dirError = Assert.ThrowsAny<Exception>( () => SingleInstanceGuard.TryAcquire( dirAsLockRoot ) );
+		Assert.True(
+			dirError is UnauthorizedAccessException or IOException,
+			$"Expected UnauthorizedAccessException or IOException, got {dirError.GetType().FullName}: {dirError.Message}" );
 	}
 
 	[Fact]

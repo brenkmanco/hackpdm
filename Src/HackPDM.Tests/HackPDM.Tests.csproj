@@ -7,6 +7,10 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(EnableSwDocMgr)' == 'true' and Exists('..\HackPDM.Core\lib\SolidWorks.Interop.swdocumentmgr.dll')">
+    <DefineConstants>$(DefineConstants);HAS_SWDOCMGR</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />

@@ -76,7 +76,6 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 	public bool HasDiagnosticsStatus => !string.IsNullOrWhiteSpace( this.DiagnosticsStatusText );
 
 	public void RefreshServerPolicy() => this.ServerPolicyText = FormatServerPolicy();
-	public void CancelPendingUpdates() => CtsHelper.CancelAndDispose( ref s_updateCts );
 
 	protected override void OnAttached()
 	{

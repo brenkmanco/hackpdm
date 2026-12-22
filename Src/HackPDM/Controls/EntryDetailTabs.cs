@@ -118,7 +118,6 @@ public sealed partial class EntryDetailTabs : TabView
 	public event Action<string?, bool>? TabSelectionChanged;
 	public event Action<string, EntryTableView>? TableRealized;
 
-	public TabViewItem HistoryTabItem => (TabViewItem)TabItems[ 0 ];
 	public TabViewItem? SelectedTabItem => SelectedItem as TabViewItem;
 	public string? SelectedTabName => SelectedTabItem?.Name;
 	public EntryTableView? HistoryTable => _tables.GetValueOrDefault( PdmConstants.HistoryTab );
@@ -224,9 +223,6 @@ public sealed partial class EntryDetailTabs : TabView
 
 	public bool SelectTabByName( string? tabName, bool notify = false )
 		=> SelectMatching( t => t.Name == tabName, notify );
-
-	public bool SelectTabByHeader( string header, bool notify = true )
-		=> SelectMatching( t => t.Header as string == header, notify );
 
 	public bool SelectTabByIndex( int index, bool notify = false )
 	{

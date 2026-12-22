@@ -90,11 +90,11 @@ Client lookup keys are defined in [`PdmConstants`](../Src/HackPDM.Core/Pdm/PdmEn
 | `client_releases_json` | `char` | *(unset)* | Schema-1 multi-platform release manifest (`schema: 1`, `required_version`, `editions.lite` / `editions.full`, per-RID `packages` with `url` and `sha256`, plus `release_notes_url`). Evaluated by [`ClientUpdate.ResolveServerUpdateInfo`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs). |
 | `client_version` | `char` | `>=1.1.0, <2.0.0` | Legacy/scalar hard client version compatibility rule (`1.2.0`, `>=1.2.0`, `<=1.3.0`, `>=1.2.0, <2.0.0`, or `1.1.0 - 1.3.0`). Takes precedence over `client_releases_json.required_version` when set; clients outside range are denied login. |
 | `client_latest_version` | `char` | *(unset)* | Legacy/scalar recommended client version (e.g., `1.2.0`). Used as fallback when no matching edition/RID package is present in `client_releases_json`. |
-| `client_download_url` | `char` | *(unset)* | Legacy/scalar `https://` URL or UNC network share (`\\server\share\...`) fallback for the client installer. |
+| `client_download_url` | `char` | *(unset)* | Legacy/scalar `https://` URL (or UNC network share `\\server\share\...` when `HACKPDM_ALLOW_UNC_UPDATES=1` / `true` is enabled) fallback for the client installer. |
 | `client_download_sha256` | `char` | *(unset)* | Legacy/scalar required 64-character lowercase SHA-256 hex digest for `client_download_url`. |
 | `protocol_version` | `char` | *(optional)* | Server protocol version string read into `OdooLookupCache.ProtocolVersion` and enforced at login by `ClientUpdate.CheckProtocolVersion` (`SupportedProtocolVersion = 1`). Allowed when unset/blank (legacy servers) or when the parsed major version matches `1` (accepting integers such as `"1"` or `"major.minor"` such as `"1.0"` / `"1.2"`); clients deny login when the major version differs or the string is invalid. |
 | `swdocmgr_key` | `char` | *(unset)* | Optional SolidWorks Document Manager license key used on Windows when `SWDocMgr` COM interop is available; otherwise the cross-platform `SwFileReader` is used. |
-| `max_batch_size` / `max_concurrency` | `int` | `50` / `2` | Optional transfer tuning limits read into `OdooLookupCache.DownloadBatchSize` and `ConcurrencySize`. |
+| `max_batch_size` / `max_concurrency` | `int` | `50` / `2` | Optional transfer tuning limits read in `OdooLookupCache.FromOdoo` into `OdooLookupCache.DownloadBatchSize` and `ConcurrencySize`. |
 
 ### File Types, Categories, Custom Properties & Name Filters
 Manage these in the Odoo Web UI as a **HackPDM Administrator** (note that the client's **Odoo File Type Manager** view is read-only):
@@ -107,7 +107,7 @@ Manage these in the Odoo Web UI as a **HackPDM Administrator** (note that the cl
 
 ## 4. Publishing Releases & Rolling Out Client Updates
 
-1. Tag and push a release (`git tag v1.2.0 && git push origin v1.2.0`)—this builds Windows (`net10.0-windows10.0.26100.0`), Linux, and macOS (`net10.0-desktop`) packages with `.sha256` checksums on GitHub Releases and (if `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, and `ODOO_PASSWORD` secrets are set) automatically updates `hp.settings` (`client_releases_json` and legacy scalars) via `rollout-odoo`.
+1. Tag and push a release (`git tag v1.2.0 && git push origin v1.2.0`)—[`.github/workflows/release.yml`](../.github/workflows/release.yml) runs `odoo-integration.yml`, Windows (`net10.0-windows10.0.26100.0`), and Linux/macOS (`net10.0-desktop`, packaging `HackPDM.app` on macOS) builds in parallel, verifies all 10 release artifacts and `.sha256` checksums on GitHub Releases, and (for stable tags when `ODOO_*` secrets are set, using the `production` environment) automatically updates `hp.settings` (`client_releases_json` and legacy scalars) via `rollout-odoo`.
 2. For manual rollout or rollback, run **Actions -> Roll out client update to Odoo** ([`.github/workflows/rollout-update.yml`](../.github/workflows/rollout-update.yml)) or invoke [`deploy/publish_client_release.py`](https://github.com/moonxbears/wyrmpdm-odoo/blob/main/deploy/publish_client_release.py) from a `moonxbears/wyrmpdm-odoo` checkout (such as `deps/odoo/`):
 
 ```bash
@@ -218,7 +218,7 @@ Checks:
 - **Log Files & Redaction:**
   - `hackpdm-YYYYMMDD.log` (rotates at `10 MiB` to `hackpdm-YYYYMMDD.<n>.log`; retains up to 10 files).
   - `crash-YYYYMMDD-HHmmss-fff-<8hex>.log` (retains up to 10 crash dumps).
-  - `LogRedactor` automatically scrubs passwords, API keys, tokens, `Basic`/`Bearer` headers, URL credentials, `swdocmgr_key`, and base64 blobs >= 256 characters.
+  - `LogRedactor` automatically scrubs passwords (`password`, `passwd`, `pass`, `pwd`, `odoo_pass`, `admin_passwd`), API keys, secrets, tokens, `authorization`, `cookie`, `session_id`, `Basic`/`Bearer` headers, URL credentials, `swdocmgr_key`, `sw_license_key`, and base64 blobs >= 256 characters.
   - Users can click **Copy Diagnostics** or **Logs Folder** in the **Status Dialog**, or **Open Logs Folder** under **Settings (`Ctrl+5`) -> About & Updates**.
 - **Client Settings & Credentials:**
   - Settings file: `settings.json` in `AppDataPaths.Config` (`%APPDATA%\HackPDM` on Windows, `${XDG_CONFIG_HOME:-~/.config}/HackPDM` on Linux, `~/Library/Application Support/HackPDM` on macOS; override via `HACKPDM_CONFIG_DIR`).

@@ -16,7 +16,7 @@
 ## Key Features
 
 - **Vault File Manager:** Shallow, on-demand merged local + remote folder tree (`GetDirectSubdirectoriesAsync` / `HasUnrealizedChildren` with full-tree load on filter), flat and grouped entry table views with theme-aware alternating row tinting, dockable/detachable panes, customizable Material themes, real-time local `FileSystemWatcher` updates, and status color coding.
-- **SolidWorks & CAD Dependency Tracking:** Scans SolidWorks references, previews, and custom properties via the cross-platform pure-C# `SwFileReader` / `SwStreamStore` (supporting OLE pre-2015 and 2015+ chunked formats with on-demand file-backed streaming above 4 MiB, plus optional `SWDocMgr` COM interop on Windows), supports batched **Check Out** and atomic multi-file commits (`hp.pdm.commit` / `hp.upload`), and resolves recursive dependencies on **Get Latest** and **Check Out**.
+- **SolidWorks & CAD Dependency Tracking:** Scans SolidWorks references, previews, and custom properties via the cross-platform pure-C# `SwFileReader` / `SwStreamStore` (supporting OLE pre-2015 and 2015+ chunked formats with on-demand file-backed streaming above 4 MiB; optional opt-in `SWDocMgr` COM interop on Windows is disabled by default), supports batched **Check Out** and atomic multi-file commits (`hp.pdm.commit` / `hp.upload`), and resolves recursive dependencies on **Get Latest** and **Check Out**.
 - **Interactive Dependency Graph:** Inspect **Where Used** (parents) and **Dependents** (children) with Sugiyama layered graph layout and off-thread rasterized link rendering before modifying shared parts.
 - **Previews & Custom Thumbnails:** Inline image previews, detachable Picture-in-Picture (`PipWindow`) preview, and custom preview uploads (PNG/JPEG/BMP/GIF/WebP up to 4 MiB).
 - **Verified Automatic Updates:** Evaluates Schema-1 multi-platform `hp.settings.client_releases_json` (`DefaultEdition = "lite"`, per-RID packages) with legacy scalar fallbacks (`client_version`, `client_latest_version`, `client_download_url`, `client_download_sha256`) and GitHub Releases fallback, performing streaming SHA-256 verification before launching any Windows installer or opening cross-platform `.tar.gz` update archives.
@@ -31,7 +31,7 @@
 | **Client Build / Runtime** | [.NET 10 SDK](https://dotnet.microsoft.com/download) (`10.0.103`, `Uno.Sdk` `6.7.30`) | Pinned in [`global.json`](global.json); single version source in [`Directory.Build.props`](Directory.Build.props) (`HackPdmVersion = 1.1.0`). Self-contained releases require no preinstalled .NET runtime. |
 | **Server** | **Odoo 16.0** + **PostgreSQL 15** | Runs [`moonxbears/wyrmpdm-odoo`](https://github.com/moonxbears/wyrmpdm-odoo) (`addons/hackpdm`, `16.0.1.2.0`) behind a TLS reverse proxy (Caddy or nginx). |
 | **Containers** | **Docker** & Docker Compose | Used for production Odoo deployment and live integration tests via [`moonxbears/wyrmpdm-odoo`](https://github.com/moonxbears/wyrmpdm-odoo). |
-| **SolidWorks (Optional)** | SolidWorks Document Manager (`SWDocMgr`) | Optional on Windows via `Src/HackPDM.Core/lib/SolidWorks.Interop.swdocumentmgr.dll`; cross-platform `SwFileReader` works without SolidWorks installed. |
+| **SolidWorks (Optional)** | SolidWorks Document Manager (`SWDocMgr`) | Not bundled; disabled by default (`EnableSwDocMgr=false`). Cross-platform `SwFileReader` works without SolidWorks installed. Developers with a licensed PIA may opt in locally by supplying `Src/HackPDM.Core/lib/SolidWorks.Interop.swdocumentmgr.dll` and passing `-p:EnableSwDocMgr=true`. |
 
 ---
 
@@ -43,7 +43,7 @@ Download the latest release from [GitHub Releases](https://github.com/moonxbears
 
 - **Windows (`x64`):** Run `HackPDM-<version>-win-x64-setup.exe` (installs per-user under `%LOCALAPPDATA%\Programs\HackPDM`; no local Administrator rights required).
 - **Linux (`x64`):** Extract `HackPDM-<version>-linux-x64.tar.gz`, then run `./install-desktop-entry.sh` from the extracted `HackPDM/` directory to add HackPDM to your application menu.
-- **macOS (`arm64` / `x64`):** Extract `HackPDM-<version>-osx-<arch>.tar.gz` and launch `HackPDM`.
+- **macOS (`arm64` / `x64`):** Extract `HackPDM-<version>-osx-<arch>.tar.gz` and launch `HackPDM.app`.
 
 See the [Engineer Quick-Start Guide](docs/ENGINEER_QUICKSTART.md) for first-time setup, Odoo API keys, and daily CAD workflows.
 
@@ -86,8 +86,8 @@ dotnet build Src/HackPDM/HackPDM.csproj -f net10.0-desktop
 # Run cross-platform Uno Skia Desktop from source
 dotnet run --project Src/HackPDM/HackPDM.csproj -f net10.0-desktop
 
-# Run offline unit tests (excludes live-Odoo integration tests)
-dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj --filter "FullyQualifiedName!~Integration"
+# Run offline unit tests (74 test files; excludes live-Odoo integration tests)
+dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release --filter "FullyQualifiedName!~Integration"
 ```
 
 To run the Odoo 16.0 server addon tests or build the Odoo CI container, see [`moonxbears/wyrmpdm-odoo`](https://github.com/moonxbears/wyrmpdm-odoo).
@@ -114,7 +114,7 @@ To run the Odoo 16.0 server addon tests or build the Odoo CI container, see [`mo
 
 ## Automatic Releases & Update Rollouts
 
-Pushing a version tag (`vX.Y.Z`) or dispatching [`.github/workflows/release.yml`](.github/workflows/release.yml) runs [`.github/workflows/odoo-integration.yml`](.github/workflows/odoo-integration.yml) (live Odoo 16.0 integration tests against `moonxbears/wyrmpdm-odoo` pinned to commit `6af970946ac1d92ed312c64e447762b0638c33c2`), [`.github/workflows/windows-release.yml`](.github/workflows/windows-release.yml) (`net10.0-windows10.0.26100.0` self-contained `win-x64` zip + Inno Setup 6.4.3 installer, optionally signed and enforceable via `REQUIRE_WINDOWS_SIGNING=true`), and [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) (`net10.0-desktop` self-contained `.tar.gz` archives for `linux-x64`, `osx-arm64`, and `osx-x64`, with optional macOS Developer ID signing and notarization) in parallel. Only after all three succeed does `release.yml` publish a single GitHub Release with all `.sha256` checksums; for stable tags (when `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, and `ODOO_PASSWORD` secrets are configured), the `rollout-odoo` job sparse-checks out `deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo` (`6af970946ac1d92ed312c64e447762b0638c33c2`) into `deps/odoo/` and updates Odoo's `hp.settings` (`client_releases_json` and legacy scalars) automatically. Maintainers can also push or roll back any published release manually via [`.github/workflows/rollout-update.yml`](.github/workflows/rollout-update.yml).
+Pushing a version tag (`vX.Y.Z`) or dispatching [`.github/workflows/release.yml`](.github/workflows/release.yml) runs [`.github/workflows/odoo-integration.yml`](.github/workflows/odoo-integration.yml) (live Odoo 16.0 integration tests against `moonxbears/wyrmpdm-odoo` pinned to commit `6af970946ac1d92ed312c64e447762b0638c33c2`), [`.github/workflows/windows-release.yml`](.github/workflows/windows-release.yml) (`net10.0-windows10.0.26100.0` self-contained `win-x64` zip + Inno Setup 6.4.3 installer, optionally signed and enforceable via `REQUIRE_WINDOWS_SIGNING=true`), and [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) (`net10.0-desktop` self-contained `.tar.gz` archives for `linux-x64`, `osx-arm64`, and `osx-x64`, with optional macOS Developer ID signing and notarization) in parallel. Only after all three succeed does `release.yml` publish a single GitHub Release with all `.sha256` checksums; for stable tags (when `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, and `ODOO_PASSWORD` secrets are configured), the `rollout-odoo` job sparse-checks out `deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo` (`6af970946ac1d92ed312c64e447762b0638c33c2`) into `deps/odoo/` and updates Odoo's `hp.settings` (`win-x64` with `--update-legacy-scalars`, plus `linux-x64`, `osx-arm64`, and `osx-x64` in `client_releases_json`) automatically. Maintainers can also push or roll back any published release manually via [`.github/workflows/rollout-update.yml`](.github/workflows/rollout-update.yml).
 
 See the [Release & Update Rollout Guide](docs/RELEASING.md) for signing, rollout modes, and rollback details.
 

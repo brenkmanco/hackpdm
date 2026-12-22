@@ -1,8 +1,10 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 
@@ -23,15 +25,146 @@ internal sealed record PreparedEntriesPresentation(
 	List<EntryRow> RemotePending,
 	int ModifiedCount );
 
-/// <summary>Pure-C# sorting, change-bucket partitioning, label formatting, and selection-restoration rules.</summary>
+/// <summary>Pure-C# sorting, grouping, row formatting, change-bucket partitioning, label formatting, and selection-restoration rules.</summary>
 internal static class EntryListRules
 {
+	public const string EmptyGroupLabel = "(None)";
+
+	public static (bool GroupingEnabled, string GroupField) ResolveInitialGrouping(
+		OdooEntryColumns? savedColumns,
+		bool? sessionGroupingEnabled,
+		string? sessionGroupField )
+	{
+		if( !string.IsNullOrWhiteSpace( sessionGroupField ) && EntryRowKeys.TryGetGroupKey( sessionGroupField, out _ ) ) {
+			return (sessionGroupingEnabled ?? false, sessionGroupField);
+		}
+
+		bool enabled = savedColumns?.GroupingEnabled ?? false;
+		string? configuredField = savedColumns?.GroupBy?.FieldName;
+		string field = !string.IsNullOrWhiteSpace( configuredField ) && EntryRowKeys.TryGetGroupKey( configuredField, out _ )
+			? configuredField
+			: nameof( EntryRow.Status );
+		return (enabled, field);
+	}
+
+	public static string FormatGroupFieldLabel( string? fieldName ) => fieldName switch {
+		nameof( EntryRow.LocalDate ) => "Local Date",
+		nameof( EntryRow.RemoteDate ) => "Remote Date",
+		nameof( EntryRow.LatestId ) => "Latest Version",
+		{ Length: > 0 } name => name,
+		_ => nameof( EntryRow.Status ),
+	};
+
+	public static string FormatType( string? type )
+	{
+		if( string.IsNullOrWhiteSpace( type ) ) {
+			return string.Empty;
+		}
+		ReadOnlySpan<char> trimmed = type.AsSpan().Trim().TrimStart( '.' );
+		return trimmed.IsEmpty ? string.Empty : trimmed.ToString().ToLowerInvariant();
+	}
+
+	public static string FormatStatusCode( FileStatus status ) => status switch {
+		FileStatus.NoVersions => "No Ver",
+		_ => Enum.GetName( status ) ?? status.ToString(),
+	};
+
+	public static string DescribeStatus( FileStatus status ) => status switch {
+		FileStatus.Lo => "Lo — Local Only",
+		FileStatus.Ro => "Ro — Remote Only",
+		FileStatus.Ok => "Ok — Latest (In Sync)",
+		FileStatus.Nv => "Nv — Newer on Server",
+		FileStatus.Lm => "Lm — Modified Locally",
+		FileStatus.Dt => "Dt — Deleted on Server",
+		FileStatus.Ds => "Ds — Destroyed",
+		FileStatus.If => "If — Ignored by Filter",
+		FileStatus.Ft => "Ft — Unregistered Type",
+		FileStatus.Cm => "Cm — Checked Out (Me)",
+		FileStatus.Co => "Co — Checked Out (Other)",
+		FileStatus.NoVersions => "No Versions",
+		_ => status.ToString(),
+	};
+
+	public static string FormatFileSize( long? bytes )
+	{
+		return bytes is long value and >= 0 ? ByteSize.Format( value, " " ) : string.Empty;
+	}
+
+	public static DateTime ToLocalDateTime( DateTime value ) => value.Kind switch {
+		DateTimeKind.Local => value,
+		DateTimeKind.Utc => value.ToLocalTime(),
+		_ => DateTime.SpecifyKind( value, DateTimeKind.Utc ).ToLocalTime(),
+	};
+
+	public static string FormatLocalDate( DateTime? value, CultureInfo? culture = null )
+	{
+		if( value is not DateTime dt || dt.Year <= 1 ) {
+			return string.Empty;
+		}
+		return ToLocalDateTime( dt ).ToString( "g", culture ?? CultureInfo.CurrentCulture );
+	}
+
+	public static Func<EntryRow, IComparable?>? ResolveSortKeySelector( string? fieldName )
+	{
+		if( string.Equals( fieldName, nameof( EntryRow.Type ), StringComparison.Ordinal ) ) {
+			return static e => FormatType( e.Type );
+		}
+		return EntryRowKeys.TryGetSortKey( fieldName, out Func<EntryRow, IComparable?>? key ) ? key : null;
+	}
+
+	public static Func<EntryRow, IComparable?>? ResolveGroupKeySelector( string? fieldName )
+	{
+		if( string.Equals( fieldName, nameof( EntryRow.LocalDate ), StringComparison.Ordinal ) ) {
+			return static e => e.LocalDate is DateTime dt && dt.Year > 1 ? ToLocalDateTime( dt ).Date : null;
+		}
+		if( string.Equals( fieldName, nameof( EntryRow.RemoteDate ), StringComparison.Ordinal ) ) {
+			return static e => e.RemoteDate is DateTime dt && dt.Year > 1 ? ToLocalDateTime( dt ).Date : null;
+		}
+		if( string.Equals( fieldName, nameof( EntryRow.Type ), StringComparison.Ordinal ) ) {
+			return static e => FormatType( e.Type );
+		}
+		return EntryRowKeys.TryGetGroupKey( fieldName, out Func<EntryRow, IComparable?>? key ) ? key : null;
+	}
+
+	public static string FormatGroupKey( object? value, string? groupField = null )
+	{
+		if( value is null ) {
+			return EmptyGroupLabel;
+		}
+		if( value is FileStatus status ) {
+			return DescribeStatus( status );
+		}
+		if( string.Equals( groupField, nameof( EntryRow.Status ), StringComparison.Ordinal )
+			&& value is string statusName
+			&& Enum.TryParse( statusName, ignoreCase: false, out FileStatus parsedStatus ) ) {
+			return DescribeStatus( parsedStatus );
+		}
+		if( string.Equals( groupField, nameof( EntryRow.Size ), StringComparison.Ordinal ) ) {
+			if( value is long sizeLong ) {
+				return sizeLong >= 0 ? ByteSize.Format( sizeLong, " " ) : EmptyGroupLabel;
+			}
+			if( value is int sizeInt ) {
+				return sizeInt >= 0 ? ByteSize.Format( sizeInt, " " ) : EmptyGroupLabel;
+			}
+		}
+		if( string.Equals( groupField, nameof( EntryRow.Type ), StringComparison.Ordinal ) && value is string typeStr ) {
+			string normalized = FormatType( typeStr );
+			return normalized.Length > 0 ? normalized : EmptyGroupLabel;
+		}
+		return value switch {
+			string s when string.IsNullOrWhiteSpace( s ) => EmptyGroupLabel,
+			DateTime dt when dt.Year <= 1 => EmptyGroupLabel,
+			DateTime dt => ToLocalDateTime( dt ).ToString( "yyyy-MM-dd", CultureInfo.InvariantCulture ),
+			_ => value.ToString() is { Length: > 0 } text ? text : EmptyGroupLabel,
+		};
+	}
+
 	public static PreparedEntriesPresentation PreparePresentation( EntryListResult result, (string Field, bool Descending)? sort )
 	{
 		ArgumentNullException.ThrowIfNull( result );
 		List<EntryRow> rows = sort is (string field, bool descending)
-			&& EntryRowKeys.TryGetSortKey( field, out Func<EntryRow, IComparable?>? sortKey )
-			? SortRows( result.Rows, sortKey!, descending )
+			&& ResolveSortKeySelector( field ) is { } sortKey
+			? SortRows( result.Rows, sortKey, descending )
 			: result.Rows;
 
 		(List<EntryRow> localPending, List<EntryRow> remotePending, int modifiedCount) = CollectChangeBuckets( rows );
@@ -45,21 +178,19 @@ internal static class EntryListRules
 		List<EntryRow> remotePending = [];
 		int modifiedCount = 0;
 
-		for( int i = 0; i < rows.Count; i++ )
-		{
+		for( int i = 0; i < rows.Count; i++ ) {
 			EntryRow r = rows[ i ];
-			switch( r.Status )
-			{
+			switch( r.Status ) {
 				case FileStatus.Lo:
-					localPending.Add( r );
-					break;
+				localPending.Add( r );
+				break;
 				case FileStatus.Lm or FileStatus.Cm:
-					localPending.Add( r );
-					modifiedCount++;
-					break;
+				localPending.Add( r );
+				modifiedCount++;
+				break;
 				case FileStatus.Ro or FileStatus.Nv or FileStatus.Co or FileStatus.Dt:
-					remotePending.Add( r );
-					break;
+				remotePending.Add( r );
+				break;
 			}
 		}
 		return (localPending, remotePending, modifiedCount);
@@ -219,5 +350,5 @@ internal sealed class SafeComparableComparer : IComparer, IComparer<IComparable?
 			: string.CompareOrdinal( x.ToString(), y.ToString() );
 	}
 
-	public int Compare( IComparable? x, IComparable? y ) => Compare( (object?)x, (object?)y );
+	public int Compare( IComparable? x, IComparable? y ) => Compare( ( object? )x, ( object? )y );
 }

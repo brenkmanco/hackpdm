@@ -36,8 +36,6 @@ public sealed partial class DependencyGraphView : Page
 	private const double MaxPaneWidth = 480;
 	private const string LogCategory = nameof( NavigatePageMenu.DependencyGraph );
 
-	private static readonly string[] DetailTabHeaders = [ "History", "Where Used", "Dependents", "Properties", "Info" ];
-
 	public DependencyGraphViewModel ViewModel { get; } =
 		new( AppComposition.EntryDetails, new PreviewImageLoader(), AppComposition.FileManagerState, AppComposition.OperationLock );
 
@@ -94,46 +92,6 @@ public sealed partial class DependencyGraphView : Page
 			this.ViewModel.CloseDetails();
 		};
 		this.KeyboardAccelerators.Add( escape );
-	}
-
-	// ------------------------------------------------------------------ smoke test / public surface
-
-	public GraphDirection Direction => ViewModel.Direction;
-	internal NodeGraphView GraphView => Graph;
-	internal IReadOnlyList<GraphEntryItem> Entries => ViewModel.Entries;
-	internal TreeView Folders => FolderTree;
-	internal IReadOnlyList<int> Roots => ViewModel.Roots;
-	internal Task? PendingLoad => ViewModel.PendingLoad;
-	internal bool DetailsOpen => ViewModel.IsDetailsOpen;
-	internal Task? DetailsLoad => ViewModel.DetailsLoad;
-	internal string DetailsText => ViewModel.DetailsText;
-	internal RangeObservableCollection<HistoryRow> HistoryRows => ViewModel.HistoryRows;
-	internal RangeObservableCollection<ParentRow> ParentRows => ViewModel.ParentRows;
-	internal RangeObservableCollection<ChildrenRow> ChildRows => ViewModel.ChildRows;
-
-	internal Task OpenFolderAsync( TreeViewNode node )
-		=> SelectFolderAndLoadAsync( node, ensureVisible: true, syncTreeSelection: true, debounce: false );
-
-	internal void SelectEntries( params string[] names )
-	{
-		EntryList.SelectedItems.Clear();
-		foreach( object item in EntryList.Items ) {
-			if( item is GraphEntryItem e && names.Contains( e.Name, StringComparer.OrdinalIgnoreCase ) )
-				EntryList.SelectedItems.Add( item );
-		}
-	}
-
-	internal void SetSelectAll( bool selected ) => SelectAll.IsChecked = selected;
-	internal void SetDirection( GraphDirection direction ) => ViewModel.Direction = direction;
-	internal void CloseDetailsForTest() => ViewModel.CloseDetails();
-
-	internal void ShowDetailTab( string header )
-	{
-		GraphDetailTab tab = ResolveDetailTab( header: header );
-		_selectedDetailTab = tab;
-		if( DetailTabs is { IsLoaded: true } tabs && tabs.SelectTabByHeader( header ) )
-			return;
-		ViewModel.SetSelectedDetailTab( tab, reloadIfOpen: ViewModel.IsDetailsOpen );
 	}
 
 	// ------------------------------------------------------------------ lifecycle
@@ -722,11 +680,9 @@ public sealed partial class DependencyGraphView : Page
 
 	private void GraphSplitter_DragCompleted() => UIStorage.SaveSafe();
 
-	private static GraphDetailTab ResolveDetailTab( string? header = null, string? name = null )
+	private static GraphDetailTab ResolveDetailTab( string? name )
 	{
-		int index = header is not null
-			? Array.IndexOf( DetailTabHeaders, header )
-			: name is not null ? Array.IndexOf( EntryDetailStore.TabNames, name ) : -1;
+		int index = name is not null ? Array.IndexOf( EntryDetailStore.TabNames, name ) : -1;
 		return index >= 0 ? ( GraphDetailTab )index : GraphDetailTab.History;
 	}
 }

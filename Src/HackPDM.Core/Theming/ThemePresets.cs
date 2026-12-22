@@ -33,17 +33,11 @@ public enum FormName
 [Bindable( true )]
 public sealed record AppPalette( PaletteName Name, string Title, bool IsDark, IReadOnlyDictionary<string, uint> Scheme ) : INamedPreset<PaletteName>
 {
-	/// <summary>The Windows (Fluent) brushes derived from <see cref="Scheme"/>, for controls without a Material style.</summary>
-	public IReadOnlyDictionary<string, uint> Brushes => field ??= MaterialRoles.FluentBrushes( Scheme );
-
 	/// <summary>The border of the app's panels (folder tree, lists, graph).</summary>
 	public uint PanelStroke => Scheme[ MaterialRoles.OutlineVariant ];
 
 	/// <summary>The panel border in the Fancy style: the accent, softened.</summary>
 	public uint FancyPanelStroke => MaterialRoles.WithAlpha( Scheme[ MaterialRoles.Primary ], 0xC0 );
-
-	/// <summary>The page background (for contrast checks).</summary>
-	public uint PageBackground => Scheme[ MaterialRoles.Background ];
 
 	/// <summary>The main text color (for contrast checks).</summary>
 	public uint Text => Scheme[ MaterialRoles.OnSurface ];
@@ -127,12 +121,6 @@ public static class ThemePresets
 	/// <param name="isDark">Whether the scheme is a dark theme.</param>
 	public static uint AlternateRowTint( IReadOnlyDictionary<string, uint> scheme, bool isDark )
 		=> MaterialRoles.WithAlpha( scheme[ MaterialRoles.OnSurface ], isDark ? (byte)0x0B : (byte)0x09 );
-
-	/// <summary>Reads a saved palette name; unknown, numeric or missing names give <paramref name="fallback"/>.</summary>
-	public static PaletteName ParsePalette( string? text, PaletteName fallback = PaletteName.Dark ) => EnumPresets.Parse( text, fallback );
-
-	/// <summary>Reads a saved form name; unknown, numeric or missing names give <paramref name="fallback"/>.</summary>
-	public static FormName ParseForm( string? text, FormName fallback = FormName.Default ) => EnumPresets.Parse( text, fallback );
 
 	/// <summary>The WCAG contrast ratio of two colors (1 to 21); a translucent <paramref name="front"/> is blended over <paramref name="back"/>.</summary>
 	public static double Contrast( uint front, uint back )

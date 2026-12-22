@@ -12,12 +12,6 @@ public sealed record BrokenDependency( string? FullPath, HackResult Reason );
 public static class DependencyScanner
 {
 	public static Task<(bool Success, List<HackFile> Files, List<BrokenDependency> Broken)> GetFileWithDependenciesAsync(
-		EntryRow entry, CancellationToken token = default )
-	{
-		return Task.Run( () => ScanSingle( new HackFile( entry ), sharedResolver: null, token: token ), token );
-	}
-
-	public static Task<(bool Success, List<HackFile> Files, List<BrokenDependency> Broken)> GetFileWithDependenciesAsync(
 		HackFile file, CancellationToken token = default )
 	{
 		return Task.Run( () => ScanSingle( file, sharedResolver: null, token: token ), token );
@@ -314,8 +308,13 @@ public static class DependencyScanner
 
 	private static string UnresolvedPath( string stored, string referencing )
 	{
-		return OperatingSystem.IsWindows() || Path.GetDirectoryName( referencing ) is not { Length: > 0 } dir
-			? stored : Path.Combine( dir, SwReferenceResolver.FileName( stored ) );
+		if( OperatingSystem.IsWindows() || Path.GetDirectoryName( referencing ) is not { Length: > 0 } dir ) {
+			return stored;
+		}
+		if( Path.IsPathFullyQualified( stored ) && !SwReferenceResolver.IsUncOrDevicePath( stored ) ) {
+			return stored;
+		}
+		return Path.Combine( dir, SwReferenceResolver.FileName( stored ) );
 	}
 
 	private sealed class BrokenKeyComparer : IEqualityComparer<(string? Path, HackResult Reason)>

@@ -5,6 +5,7 @@ using System.Globalization;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Theming;
+using HackPDM.FileManager;
 using HackPDM.Storage;
 
 using Microsoft.UI.Xaml;
@@ -32,10 +33,9 @@ public sealed partial class ValueTextConverter : OneWayConverter
 
 public sealed partial class FileSizeConverter : OneWayConverter
 {
-	public override object? Convert( object? value, Type targetType, object? parameter, string language ) => value switch
-	{
-		long bytes => ByteSize.Format( bytes, " " ),
-		int bytes => ByteSize.Format( bytes, " " ),
+	public override object? Convert( object? value, Type targetType, object? parameter, string language ) => value switch {
+		long bytes => EntryListRules.FormatFileSize( bytes ),
+		int bytes => EntryListRules.FormatFileSize( bytes ),
 		null => string.Empty,
 		_ => value,
 	};
@@ -44,17 +44,19 @@ public sealed partial class FileSizeConverter : OneWayConverter
 public sealed partial class LocalDateTimeConverter : OneWayConverter
 {
 	public override object? Convert( object? value, Type targetType, object? parameter, string language )
-	{
-		if( value is not DateTime dt || dt.Year <= 1 )
-			return string.Empty;
-		DateTime local = dt.Kind switch
-		{
-			DateTimeKind.Local => dt,
-			DateTimeKind.Utc => dt.ToLocalTime(),
-			_ => DateTime.SpecifyKind( dt, DateTimeKind.Utc ).ToLocalTime(),
-		};
-		return local.ToString( "g", CultureInfo.CurrentCulture );
-	}
+		=> value is DateTime dt ? EntryListRules.FormatLocalDate( dt, CultureInfo.CurrentCulture ) : string.Empty;
+}
+
+public sealed partial class EntryTypeConverter : OneWayConverter
+{
+	public override object? Convert( object? value, Type targetType, object? parameter, string language )
+		=> EntryListRules.FormatType( value as string );
+}
+
+public sealed partial class EntryStatusConverter : OneWayConverter
+{
+	public override object? Convert( object? value, Type targetType, object? parameter, string language )
+		=> value is FileStatus status ? EntryListRules.FormatStatusCode( status ) : string.Empty;
 }
 
 public sealed partial class OperatorConverter : OneWayConverter
@@ -153,19 +155,17 @@ public static class StatusBrushes
 
 	private static bool TryStatusIndex( FileStatus status, out int idx )
 	{
-		if( !_themeSubscribed )
-		{
+		if( !_themeSubscribed ) {
 			_themeSubscribed = true;
 			AppComposition.Theme.ThemeChanged += InvalidateCache;
 		}
 		bool dark = AppComposition.Theme.IsDarkActive;
-		if( dark != _cachedDark )
-		{
+		if( dark != _cachedDark ) {
 			_cachedDark = dark;
 			InvalidateCache();
 		}
-		idx = (int)status;
-		return (uint)idx < StatusCount;
+		idx = ( int )status;
+		return ( uint )idx < StatusCount;
 	}
 
 	private static Brush? GetRowGradient( FileStatus status, bool doublePainted )
@@ -191,7 +191,7 @@ public static class StatusBrushes
 			return null;
 
 		LinearGradientBrush brush = new() { StartPoint = new Point( 0, 0.5 ), EndPoint = new Point( 1, 0.5 ) };
-		foreach( (byte alpha, double offset) in ((byte, double)[])[ ( startAlpha, 0.0 ), ( midAlpha, 0.55 ), ( 0, 1.0 ) ] )
+		foreach( (byte alpha, double offset) in ( (byte, double)[] )[ (startAlpha, 0.0), (midAlpha, 0.55), (0, 1.0) ] )
 			brush.GradientStops.Add( new GradientStop { Color = Color.FromArgb( alpha, c.R, c.G, c.B ), Offset = offset } );
 		return cache[ idx ] = brush;
 

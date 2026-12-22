@@ -70,8 +70,7 @@ public sealed partial class EntryTableView : TableView
 		public bool? AppliedAlternate;
 		public HighlightPalette? AppliedPalette;
 
-		public RowHighlightHost() => Overlay = new()
-		{
+		public RowHighlightHost() => Overlay = new() {
 			IsHitTestVisible = false,
 			CornerRadius = new( 3 ),
 			Margin = new( 2, 1, 2, 1 ),
@@ -135,9 +134,8 @@ public sealed partial class EntryTableView : TableView
 #endif
 
 	/// <summary>When true, odd rows receive a subtle theme-derived background tint.</summary>
-	public bool UseAlternatingRowColors
-	{
-		get => (bool)GetValue( UseAlternatingRowColorsProperty );
+	public bool UseAlternatingRowColors {
+		get => ( bool )GetValue( UseAlternatingRowColorsProperty );
 		set => SetValue( UseAlternatingRowColorsProperty, value );
 	}
 
@@ -172,11 +170,19 @@ public sealed partial class EntryTableView : TableView
 	internal static SolidColorBrush GetAlternateRowBrush( FrameworkElement? fallback = null )
 		=> EnsureHighlightPalette( fallback ).Alternate;
 
+	/// <summary>Invokes <paramref name="visitor"/> for every currently realized row and its normalized data item.</summary>
+	internal void ForEachRealizedRow( Action<TableViewRow, object?> visitor )
+	{
+		ArgumentNullException.ThrowIfNull( visitor );
+		foreach( TableViewRow row in this._realizedRows ) {
+			visitor( row, NormalizeItem( row.Content ) );
+		}
+	}
+
 	/// <summary>Wires selection sync across both single-item and batched selection events.</summary>
 	public void WireSelection( Action sync )
 	{
-		SelectionChanged += ( _, _ ) =>
-		{
+		SelectionChanged += ( _, _ ) => {
 			if( !IsUpdatingSelection )
 				sync();
 		};
@@ -199,8 +205,7 @@ public sealed partial class EntryTableView : TableView
 
 	/// <summary>Invokes <paramref name="action"/> when a data row (not a header/scrollbar) is double-tapped.</summary>
 	public static void OnRowDoubleTapped( TableView table, Action action )
-		=> table.DoubleTapped += ( _, e ) =>
-		{
+		=> table.DoubleTapped += ( _, e ) => {
 			if( ( e.OriginalSource as DependencyObject ).FindAncestor<TableViewRow>( table ) is not null )
 				action();
 		};
@@ -300,7 +305,7 @@ public sealed partial class EntryTableView : TableView
 			this._anchorIndex = -1;
 		}
 		if( !this.UseAlternatingRowColors || this._realizedRows.Count == 0 || e.CollectionChange == CollectionChange.ItemChanged
-			|| ( e.CollectionChange == CollectionChange.ItemInserted && e.Index >= (uint)Math.Max( 0, this.Items.Count - 1 ) ) ) {
+			|| ( e.CollectionChange == CollectionChange.ItemInserted && e.Index >= ( uint )Math.Max( 0, this.Items.Count - 1 ) ) ) {
 			return;
 		}
 		this.ScheduleAlternateRowRefresh();
@@ -365,16 +370,12 @@ public sealed partial class EntryTableView : TableView
 			return;
 
 		PointerPointProperties props = e.GetCurrentPoint( this ).Properties;
-		if( props.IsRightButtonPressed )
-		{
-			if( !SelectedItems.Contains( item ) )
-			{
+		if( props.IsRightButtonPressed ) {
+			if( !SelectedItems.Contains( item ) ) {
 				_hoveredRow = row;
 				_realizedRows.Add( row );
 				ApplySelection( [ item ], index, reconcileOnRelease: false, refreshIfUnchanged: true );
-			}
-			else
-			{
+			} else {
 				SetHoveredRow( row );
 			}
 			return;
@@ -403,8 +404,7 @@ public sealed partial class EntryTableView : TableView
 			ListViewSelectionMode.Extended => this.ApplyExtendedSelection( item, index, ctrl, shift, pointerId ),
 			_ => false,
 		};
-		if( !refreshedAll )
-		{
+		if( !refreshedAll ) {
 			if( previousHover is not null && !ReferenceEquals( previousHover, row ) && _realizedRows.Contains( previousHover ) )
 				UpdateRowHighlight( previousHover, previousHover.Content );
 			UpdateRowHighlight( row, item );
@@ -628,25 +628,21 @@ public sealed partial class EntryTableView : TableView
 		this._expectedSelectionAfterRelease = reconcileOnRelease ? target : null;
 		this._expectedSelectionPointerId = reconcileOnRelease ? pointerId : null;
 
-		if( EntrySelectionRules.SelectionMatches( SelectedItems, target ) )
-		{
+		if( EntrySelectionRules.SelectionMatches( SelectedItems, target ) ) {
 			if( refreshIfUnchanged )
 				RefreshAllRowHighlights();
 			return refreshIfUnchanged;
 		}
 
-		MutateSelectionBatch( () =>
-		{
-			if( SelectionMode == ListViewSelectionMode.Single )
-			{
+		MutateSelectionBatch( () => {
+			if( SelectionMode == ListViewSelectionMode.Single ) {
 				SelectedItem = target.Count > 0 ? target[ 0 ] : null;
 				return;
 			}
 			SelectedItems.Clear();
 			if( target.Count == 1 )
 				SelectedItem = target[ 0 ];
-			else
-			{
+			else {
 				for( int i = 0; i < target.Count; i++ )
 					SelectedItems.Add( target[ i ] );
 			}
@@ -658,8 +654,7 @@ public sealed partial class EntryTableView : TableView
 	{
 		UiGuards.RunSuppressed( ref _isUpdatingSelection, mutate );
 
-		if( notify is null || notify() )
-		{
+		if( notify is null || notify() ) {
 			RefreshAllRowHighlights();
 			SelectionBatchCompleted?.Invoke( this, EventArgs.Empty );
 		}
@@ -674,8 +669,7 @@ public sealed partial class EntryTableView : TableView
 
 		if( previous is not null && _realizedRows.Contains( previous ) )
 			UpdateHoveredRowHighlight( previous, hovered: false );
-		if( next is not null )
-		{
+		if( next is not null ) {
 			_realizedRows.Add( next );
 			UpdateHoveredRowHighlight( next, hovered: true );
 		}
@@ -688,8 +682,7 @@ public sealed partial class EntryTableView : TableView
 			&& IsHostAttachedToRow( row, host )
 			&& host.AppliedSelected is bool selected
 			&& host.AppliedAlternate is bool alternate
-			&& ReferenceEquals( host.AppliedPalette, palette ) )
-		{
+			&& ReferenceEquals( host.AppliedPalette, palette ) ) {
 			ApplyOverlayVisuals( host, selected, hovered && SelectionMode != ListViewSelectionMode.None, alternate, palette );
 			return;
 		}
@@ -728,13 +721,11 @@ public sealed partial class EntryTableView : TableView
 		if( itemIndex >= 0 )
 			host.PendingItemIndex = itemIndex;
 
-		if( !TryEnsureHostAttached( row, host ) )
-		{
+		if( !TryEnsureHostAttached( row, host ) ) {
 			ScheduleDeferredHighlightAttach( row, host );
 			return;
 		}
-		if( host.DeferredHooked )
-		{
+		if( host.DeferredHooked ) {
 			host.DeferredGeneration++;
 			ClearDeferredHooks( row, host );
 		}
@@ -777,18 +768,15 @@ public sealed partial class EntryTableView : TableView
 	private static void ClearDeferredHooks( TableViewRow row, RowHighlightHost host )
 	{
 		host.DeferredHooked = false;
-		if( host.LoadedHandler is { } loadedHandler )
-		{
+		if( host.LoadedHandler is { } loadedHandler ) {
 			row.Loaded -= loadedHandler;
 			host.LoadedHandler = null;
 		}
-		if( host.SizeChangedHandler is { } sizeChangedHandler )
-		{
+		if( host.SizeChangedHandler is { } sizeChangedHandler ) {
 			row.SizeChanged -= sizeChangedHandler;
 			host.SizeChangedHandler = null;
 		}
-		if( host.LayoutHandler is { } layoutHandler )
-		{
+		if( host.LayoutHandler is { } layoutHandler ) {
 			row.LayoutUpdated -= layoutHandler;
 			host.LayoutHandler = null;
 		}
@@ -820,8 +808,7 @@ public sealed partial class EntryTableView : TableView
 		if( host.AppliedSelected == selected
 			&& host.AppliedHovered == hovered
 			&& host.AppliedAlternate == alternate
-			&& ReferenceEquals( host.AppliedPalette, palette ) )
-		{
+			&& ReferenceEquals( host.AppliedPalette, palette ) ) {
 			return;
 		}
 		host.AppliedSelected = selected;
@@ -829,19 +816,15 @@ public sealed partial class EntryTableView : TableView
 		host.AppliedAlternate = alternate;
 		host.AppliedPalette = palette;
 
-		if( alternate && palette is not null )
-		{
+		if( alternate && palette is not null ) {
 			host.AlternateStripe.Background = palette.Alternate;
 			host.AlternateStripe.Visibility = Visibility.Visible;
-		}
-		else
-		{
+		} else {
 			host.AlternateStripe.Background = null;
 			host.AlternateStripe.Visibility = Visibility.Collapsed;
 		}
 
-		if( ( selected || hovered ) && palette is not null )
-		{
+		if( ( selected || hovered ) && palette is not null ) {
 			host.Overlay.Background = selected ? ( hovered ? palette.SelectedHover : palette.Selected ) : palette.Hover;
 			host.Overlay.Visibility = Visibility.Visible;
 			if( selected )
@@ -857,8 +840,7 @@ public sealed partial class EntryTableView : TableView
 
 	private void ScheduleDeferredHighlightAttach( TableViewRow row, RowHighlightHost host )
 	{
-		if( host.DeferredHooked )
-		{
+		if( host.DeferredHooked ) {
 			if( !row.IsLoaded || host.LayoutHandler is not null )
 				return;
 			ClearDeferredHooks( row, host );
@@ -870,8 +852,7 @@ public sealed partial class EntryTableView : TableView
 		{
 			if( generation != host.DeferredGeneration )
 				return true;
-			if( !_realizedRows.Contains( row ) )
-			{
+			if( !_realizedRows.Contains( row ) ) {
 				ClearDeferredHooks( row, host );
 				return true;
 			}
@@ -892,8 +873,7 @@ public sealed partial class EntryTableView : TableView
 		{
 			if( DispatcherQueue is not { } queue )
 				return;
-			queue.TryEnqueue( DispatcherQueuePriority.Low, () =>
-			{
+			queue.TryEnqueue( DispatcherQueuePriority.Low, () => {
 				if( generation != host.DeferredGeneration || !_realizedRows.Contains( row ) )
 					return;
 				if( TryReapply() )
@@ -909,11 +889,9 @@ public sealed partial class EntryTableView : TableView
 		{
 			if( generation != host.DeferredGeneration || !_realizedRows.Contains( row ) )
 				return;
-			if( host.SizeChangedHandler is null )
-			{
+			if( host.SizeChangedHandler is null ) {
 				SizeChangedEventHandler? onSizeChanged = null;
-				onSizeChanged = ( _, _ ) =>
-				{
+				onSizeChanged = ( _, _ ) => {
 					if( TryReapply() )
 						ClearDeferredHooks( row, host );
 				};
@@ -943,11 +921,9 @@ public sealed partial class EntryTableView : TableView
 			ScheduleLowRetry();
 		}
 
-		if( !row.IsLoaded )
-		{
+		if( !row.IsLoaded ) {
 			RoutedEventHandler? handler = null;
-			handler = ( _, _ ) =>
-			{
+			handler = ( _, _ ) => {
 				row.Loaded -= handler;
 				if( ReferenceEquals( host.LoadedHandler, handler ) )
 					host.LoadedHandler = null;
@@ -956,9 +932,7 @@ public sealed partial class EntryTableView : TableView
 			};
 			host.LoadedHandler = handler;
 			row.Loaded += handler;
-		}
-		else
-		{
+		} else {
 			HookLayoutAndRetry();
 		}
 	}
@@ -978,8 +952,7 @@ public sealed partial class EntryTableView : TableView
 		if( row.TableView is null || VisualTreeHelper.GetChildrenCount( row ) == 0 )
 			return false;
 
-		if( host.IsAttached )
-		{
+		if( host.IsAttached ) {
 			if( IsHostAttachedToRow( row, host ) )
 				return true;
 			DetachHostElements( host );
@@ -990,8 +963,7 @@ public sealed partial class EntryTableView : TableView
 			return false;
 
 		if( VisualTreeHelper.GetChildrenCount( rowPresenter ) == 0
-			|| VisualTreeHelper.GetChild( rowPresenter, 0 ) is not Grid rootGrid )
-		{
+			|| VisualTreeHelper.GetChild( rowPresenter, 0 ) is not Grid rootGrid ) {
 			return false;
 		}
 
@@ -1003,13 +975,11 @@ public sealed partial class EntryTableView : TableView
 			oldStripeParent.Children.Remove( host.AlternateStripe );
 		if( host.Overlay.Parent is Panel oldParent && !ReferenceEquals( oldParent, rootGrid ) )
 			oldParent.Children.Remove( host.Overlay );
-		if( !rootGrid.Children.Contains( host.AlternateStripe ) )
-		{
+		if( !rootGrid.Children.Contains( host.AlternateStripe ) ) {
 			Grid.SetRow( host.AlternateStripe, 0 );
 			rootGrid.Children.Insert( 0, host.AlternateStripe );
 		}
-		if( !rootGrid.Children.Contains( host.Overlay ) )
-		{
+		if( !rootGrid.Children.Contains( host.Overlay ) ) {
 			Grid.SetRow( host.Overlay, 0 );
 			rootGrid.Children.Insert( rootGrid.Children.IndexOf( host.AlternateStripe ) + 1, host.Overlay );
 		}
@@ -1018,8 +988,7 @@ public sealed partial class EntryTableView : TableView
 		host.IsAttached = true;
 
 		RoutedEventHandler? onPresenterUnloaded = null;
-		onPresenterUnloaded = ( _, _ ) =>
-		{
+		onPresenterUnloaded = ( _, _ ) => {
 			rowPresenter.Unloaded -= onPresenterUnloaded;
 			if( ReferenceEquals( host.PresenterUnloadedHandler, onPresenterUnloaded ) )
 				host.PresenterUnloadedHandler = null;
@@ -1038,24 +1007,21 @@ public sealed partial class EntryTableView : TableView
 	{
 		if( row.TableView is not { } owner || ReferenceEquals( presenter.TableView, owner ) )
 			return;
-		try
-		{
+		try {
 			if( !ReferenceEquals( presenter.TableViewRow, row ) )
 				SetPresenterTableViewRow( presenter, row );
 			SetPresenterTableView( presenter, owner );
 			CallSetRowHeaderVisibility( presenter );
 			CallSetRowDetailsVisibility( presenter );
 			CallSetGroupIndent( presenter );
-		}
-		catch( Exception ex ) when( ex is MissingMethodException or MissingFieldException ) { }
+		} catch( Exception ex ) when( ex is MissingMethodException or MissingFieldException ) { }
 	}
 
 	private static bool IsDescendantOf( DependencyObject child, DependencyObject ancestor )
 	{
 		for( DependencyObject? current = VisualTreeHelper.GetParent( child );
 			current is not null;
-			current = VisualTreeHelper.GetParent( current ) )
-		{
+			current = VisualTreeHelper.GetParent( current ) ) {
 			if( ReferenceEquals( current, ancestor ) )
 				return true;
 		}
@@ -1130,8 +1096,7 @@ public sealed partial class EntryTableView : TableView
 			return row.IsSelected;
 		if( SelectionMode == ListViewSelectionMode.Single )
 			return SelectedItem is { } single && ( ReferenceEquals( single, item ) || Equals( single, item ) );
-		return SelectedItems.Count switch
-		{
+		return SelectedItems.Count switch {
 			0 => false,
 			1 => ReferenceEquals( SelectedItems[ 0 ], item ) || Equals( SelectedItems[ 0 ], item ),
 			_ => SelectedItems.Contains( item ),
@@ -1143,10 +1108,8 @@ public sealed partial class EntryTableView : TableView
 
 	private static HighlightPalette EnsureHighlightPalette( FrameworkElement? fallback )
 	{
-		if( Application.Current is not null )
-		{
-			if( !s_staticThemeSubscribed )
-			{
+		if( Application.Current is not null ) {
+			if( !s_staticThemeSubscribed ) {
 				s_staticThemeSubscribed = true;
 				AppComposition.Theme.ThemeChanged += InvalidateHighlightBrushes;
 			}
@@ -1168,8 +1131,7 @@ public sealed partial class EntryTableView : TableView
 				? Color.FromArgb( 0x0B, 0xE2, 0xE2, 0xE9 )
 				: Color.FromArgb( 0x09, 0x1A, 0x1B, 0x21 );
 
-		if( s_highlightCacheDirty || s_cachedDark != isDark || s_cachedAccent != accent || s_cachedAlternate != alternate || s_cachedPalette is null )
-		{
+		if( s_highlightCacheDirty || s_cachedDark != isDark || s_cachedAccent != accent || s_cachedAlternate != alternate || s_cachedPalette is null ) {
 			s_cachedDark = isDark;
 			s_cachedAccent = accent;
 			s_cachedAlternate = alternate;
@@ -1180,8 +1142,8 @@ public sealed partial class EntryTableView : TableView
 			s_cachedPalette = new HighlightPalette(
 				Alternate: new SolidColorBrush( alternate ),
 				Hover: new SolidColorBrush( hoverColor ),
-				Selected: new SolidColorBrush( Color.FromArgb( isDark ? (byte)0x3D : (byte)0x2E, accent.R, accent.G, accent.B ) ),
-				SelectedHover: new SolidColorBrush( Color.FromArgb( isDark ? (byte)0x54 : (byte)0x40, accent.R, accent.G, accent.B ) ),
+				Selected: new SolidColorBrush( Color.FromArgb( isDark ? ( byte )0x3D : ( byte )0x2E, accent.R, accent.G, accent.B ) ),
+				SelectedHover: new SolidColorBrush( Color.FromArgb( isDark ? ( byte )0x54 : ( byte )0x40, accent.R, accent.G, accent.B ) ),
 				Indicator: new SolidColorBrush( Color.FromArgb( 0xFF, accent.R, accent.G, accent.B ) ) );
 		}
 		return s_cachedPalette;
@@ -1214,8 +1176,7 @@ public sealed partial class EntryTableView : TableView
 	{
 		Queue<DependencyObject> queue = new();
 		queue.Enqueue( root );
-		while( queue.Count > 0 )
-		{
+		while( queue.Count > 0 ) {
 			DependencyObject current = queue.Dequeue();
 			if( !visitAndDescend( current ) )
 				continue;

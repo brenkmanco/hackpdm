@@ -50,6 +50,29 @@ permissions:
   contents: read
 
 jobs:
+  resolve-macos-runner:
+    if: "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || inputs.is_release"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos_os: ${{ steps.pick.outputs.macos_os }}
+      macos_r2r: ${{ steps.pick.outputs.macos_r2r }}
+    steps:
+      - name: Select macOS runner
+        id: pick
+        env:
+          HAS_MACOS_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
+        shell: bash
+        run: |
+          if [ "$HAS_MACOS_CERT" = "true" ]; then
+            echo "macos_os=macos-15" >> "$GITHUB_OUTPUT"
+            echo "macos_r2r=true" >> "$GITHUB_OUTPUT"
+          else
+            # Cross-publish avoids macOS runner capacity outages for unsigned builds; signing/notarization still runs on macos-15.
+            echo "macos_os=ubuntu-latest" >> "$GITHUB_OUTPUT"
+            echo "macos_r2r=false" >> "$GITHUB_OUTPUT"
+          fi
+
   desktop-ci:
     if: "!startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch' && !inputs.is_release"
     runs-on: ubuntu-latest
@@ -67,14 +90,51 @@ jobs:
           global-json-file: global.json
 
       - name: Build cross-platform desktop head (net10.0-desktop)
-        run: dotnet build Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
+        run: dotnet build Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop -p:EnableSwDocMgr=false
 
       - name: Unit tests (Linux)
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
-          --logger "console;verbosity=minimal"
+          -p:EnableSwDocMgr=false
+          --logger "console;verbosity=normal"
+          --logger "trx;LogFileName=desktop-tests.trx"
+          --results-directory TestResults
+
+      - name: Report failed tests
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+
+          path = "TestResults/desktop-tests.trx"
+          if not os.path.isfile(path):
+              print(f"::warning::Test results file not found: {path}")
+              raise SystemExit(0)
+
+          root = ET.parse(path).getroot()
+          for result in root.findall(".//{*}UnitTestResult"):
+              if result.attrib.get("outcome") != "Failed":
+                  continue
+              name = result.attrib.get("testName", "<unknown>")
+              msg_el = result.find(".//{*}ErrorInfo/{*}Message")
+              msg = (msg_el.text or "").strip() if msg_el is not None else ""
+              first_line = next((ln.strip() for ln in msg.splitlines() if ln.strip()), "(no error message)")
+              detail = f"{name} :: {first_line}"[:500]
+              detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error::{detail}")
+          PY
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-test-results
+          path: TestResults
+          if-no-files-found: ignore
 
   build:
+    needs: resolve-macos-runner
     if: "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || inputs.is_release"
     strategy:
       fail-fast: false
@@ -83,12 +143,16 @@ jobs:
           - os: ubuntu-latest
             rid: linux-x64
             platform: x64
-          - os: macos-14
+            r2r: "true"
+          # Unsigned macOS builds cross-publish on ubuntu-latest (R2R off); signed builds run on macos-15 (R2R on).
+          - os: ${{ needs.resolve-macos-runner.outputs.macos_os }}
             rid: osx-arm64
             platform: ARM64
-          - os: macos-15-intel
+            r2r: ${{ needs.resolve-macos-runner.outputs.macos_r2r }}
+          - os: ${{ needs.resolve-macos-runner.outputs.macos_os }}
             rid: osx-x64
             platform: x64
+            r2r: ${{ needs.resolve-macos-runner.outputs.macos_r2r }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -145,19 +209,70 @@ jobs:
           echo "Building HackPDM $VERSION (numeric=$NUMERIC_VERSION, prerelease=$IS_PRERELEASE) for $MATRIX_RID"
 
       - name: Unit tests
+        if: matrix.rid == 'linux-x64' || (matrix.rid == 'osx-arm64' && runner.os == 'macOS')
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          -p:EnableSwDocMgr=false
           -p:HackPdmVersion="$HACKPDM_VERSION"
           -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"
-          --logger "console;verbosity=minimal"
+          --logger "console;verbosity=normal"
+          --logger "trx;LogFileName=desktop-build-tests.trx"
+          --results-directory TestResults
 
-      - name: Publish (Release, self-contained ${{ matrix.rid }})
+      - name: Report failed tests
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+
+          path = "TestResults/desktop-build-tests.trx"
+          if not os.path.isfile(path):
+              print(f"::warning::Test results file not found: {path}")
+              raise SystemExit(0)
+
+          root = ET.parse(path).getroot()
+          for result in root.findall(".//{*}UnitTestResult"):
+              if result.attrib.get("outcome") != "Failed":
+                  continue
+              name = result.attrib.get("testName", "<unknown>")
+              msg_el = result.find(".//{*}ErrorInfo/{*}Message")
+              msg = (msg_el.text or "").strip() if msg_el is not None else ""
+              first_line = next((ln.strip() for ln in msg.splitlines() if ln.strip()), "(no error message)")
+              detail = f"{name} :: {first_line}"[:500]
+              detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error::{detail}")
+          PY
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-build-test-results-${{ matrix.rid }}
+          path: TestResults
+          if-no-files-found: ignore
+
+      - name: Publish (Release, self-contained single-file ${{ matrix.rid }})
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
+          -p:EnableSwDocMgr=false
           -p:Platform="$MATRIX_PLATFORM" -r "$MATRIX_RID" --self-contained true
+          -p:PublishSingleFile=true
+          -p:PublishReadyToRun="${{ matrix.r2r }}"
           -p:HackPdmVersion="$HACKPDM_VERSION"
           -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"
           -o publish/HackPDM
+
+      - name: Verify Linux single-executable output
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find publish/HackPDM -type f | sort)
+          if [ "${#files[@]}" -ne 1 ] || [ "${files[0]}" != "publish/HackPDM/HackPDM" ]; then
+            echo "::error::Expected single-executable publish containing only publish/HackPDM/HackPDM, found: ${files[*]}"
+            exit 1
+          fi
 
       - name: Add Linux desktop entry
         if: matrix.rid == 'linux-x64'
@@ -165,6 +280,8 @@ jobs:
         run: |
           cp packaging/linux/hackpdm.desktop publish/HackPDM/
           cp packaging/linux/install-desktop-entry.sh publish/HackPDM/
+          mkdir -p publish/HackPDM/Assets
+          cp Src/HackPDM/Assets/Square150x150Logo.scale-200.png publish/HackPDM/Assets/
           chmod +x publish/HackPDM/install-desktop-entry.sh
 
       - name: Package macOS .app bundle
@@ -178,6 +295,20 @@ jobs:
           mv publish/HackPDM/* "${APP_BUNDLE}/Contents/MacOS/"
           rmdir publish/HackPDM
           chmod +x "${APP_BUNDLE}/Contents/MacOS/HackPDM"
+          MAIN_ARCH="$(file -b "${APP_BUNDLE}/Contents/MacOS/HackPDM")"
+          case "$MATRIX_RID" in
+            osx-arm64) EXPECTED_ARCH="arm64" ;;
+            osx-x64) EXPECTED_ARCH="x86_64" ;;
+            *)
+              echo "::error::Unexpected macOS RID '${MATRIX_RID}'."
+              exit 1
+              ;;
+          esac
+          if [[ "$MAIN_ARCH" != *"Mach-O"* || "$MAIN_ARCH" != *"$EXPECTED_ARCH"* ]]; then
+            echo "::error::Expected Mach-O architecture '${EXPECTED_ARCH}' for ${MATRIX_RID}, got: ${MAIN_ARCH}"
+            exit 1
+          fi
+          echo "Verified ${MATRIX_RID} binary architecture: ${MAIN_ARCH}"
           cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

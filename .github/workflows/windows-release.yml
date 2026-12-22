@@ -1,7 +1,8 @@
 name: Windows build
 
 # Builds the Windows client (the main platform) in Release, runs the unit tests on Windows, and
-# packages a self-contained win-x64 build as a zip and a per-user installer, each with its SHA-256.
+# packages a self-contained single-executable win-x64 build as a standalone exe, zip, and per-user
+# installer, each with its SHA-256.
 # Called via workflow_call from .github/workflows/release.yml for v* tag releases and Odoo rollouts,
 # and runs independently on branch pushes, PRs, and manual workflow_dispatch.
 #
@@ -88,21 +89,52 @@ jobs:
       - name: Unit tests (Windows)
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          -p:EnableSwDocMgr=false
           "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
 
-      - name: Publish (Release, self-contained win-x64)
+      - name: Report failed tests
+        if: failure()
+        shell: pwsh
+        run: |
+          $path = "TestResults/windows-tests.trx"
+          if (-not (Test-Path $path -PathType Leaf)) {
+            Write-Host "::warning::Test results file not found: $path"
+            exit 0
+          }
+          [xml]$trx = Get-Content -Path $path -Raw -Encoding UTF8
+          $failed = $trx.SelectNodes("//*[local-name()='UnitTestResult' and @outcome='Failed']")
+          foreach ($result in $failed) {
+            $name = $result.GetAttribute("testName")
+            if ([string]::IsNullOrWhiteSpace($name)) { $name = "<unknown>" }
+            $msgNode = $result.SelectSingleNode("./*[local-name()='Output']/*[local-name()='ErrorInfo']/*[local-name()='Message']")
+            $rawMsg = if ($null -ne $msgNode) { [string]$msgNode.InnerText } else { "" }
+            $firstLine = ($rawMsg -split "\r\n|\r|\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" } | Select-Object -First 1)
+            if ([string]::IsNullOrEmpty($firstLine)) { $firstLine = "(no error message)" }
+            if ($firstLine.Length -gt 500) { $firstLine = $firstLine.Substring(0, 500) }
+            $escapedName = $name.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            $escapedMsg = $firstLine.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            Write-Host "::error::$escapedName :: $escapedMsg"
+          }
+
+      - name: Publish (Release, self-contained single-file win-x64)
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
+          -p:EnableSwDocMgr=false
           -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true
-          -p:WindowsPackageType=None "-p:HackPdmVersion=$env:HACKPDM_VERSION"
+          -p:PublishSingleFile=true -p:WindowsPackageType=None
+          "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           -o publish/HackPDM
 
-      - name: Check the built version
+      - name: Check the built version and single-file output
         shell: pwsh
         run: |
+          $published = @(Get-ChildItem publish/HackPDM -Recurse -File)
+          if ($published.Count -ne 1 -or $published[0].Name -ne 'HackPDM.exe') {
+            throw "Expected single-executable publish containing only HackPDM.exe, found: $($published.Name -join ', ')"
+          }
           $exe = Get-Item publish/HackPDM/HackPDM.exe
           $file = $exe.VersionInfo.FileVersion
           $product = $exe.VersionInfo.ProductVersion
@@ -186,21 +218,52 @@ jobs:
       - name: Unit tests (Windows)
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          -p:EnableSwDocMgr=false
           "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
 
-      - name: Publish (Release, self-contained win-x64)
+      - name: Report failed tests
+        if: failure()
+        shell: pwsh
+        run: |
+          $path = "TestResults/windows-tests.trx"
+          if (-not (Test-Path $path -PathType Leaf)) {
+            Write-Host "::warning::Test results file not found: $path"
+            exit 0
+          }
+          [xml]$trx = Get-Content -Path $path -Raw -Encoding UTF8
+          $failed = $trx.SelectNodes("//*[local-name()='UnitTestResult' and @outcome='Failed']")
+          foreach ($result in $failed) {
+            $name = $result.GetAttribute("testName")
+            if ([string]::IsNullOrWhiteSpace($name)) { $name = "<unknown>" }
+            $msgNode = $result.SelectSingleNode("./*[local-name()='Output']/*[local-name()='ErrorInfo']/*[local-name()='Message']")
+            $rawMsg = if ($null -ne $msgNode) { [string]$msgNode.InnerText } else { "" }
+            $firstLine = ($rawMsg -split "\r\n|\r|\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" } | Select-Object -First 1)
+            if ([string]::IsNullOrEmpty($firstLine)) { $firstLine = "(no error message)" }
+            if ($firstLine.Length -gt 500) { $firstLine = $firstLine.Substring(0, 500) }
+            $escapedName = $name.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            $escapedMsg = $firstLine.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            Write-Host "::error::$escapedName :: $escapedMsg"
+          }
+
+      - name: Publish (Release, self-contained single-file win-x64)
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
+          -p:EnableSwDocMgr=false
           -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true
-          -p:WindowsPackageType=None "-p:HackPdmVersion=$env:HACKPDM_VERSION"
+          -p:PublishSingleFile=true -p:WindowsPackageType=None
+          "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           -o publish/HackPDM
 
-      - name: Check the built version
+      - name: Check the built version and single-file output
         shell: pwsh
         run: |
+          $published = @(Get-ChildItem publish/HackPDM -Recurse -File)
+          if ($published.Count -ne 1 -or $published[0].Name -ne 'HackPDM.exe') {
+            throw "Expected single-executable publish containing only HackPDM.exe, found: $($published.Name -join ', ')"
+          }
           $exe = Get-Item publish/HackPDM/HackPDM.exe
           $file = $exe.VersionInfo.FileVersion
           $product = $exe.VersionInfo.ProductVersion
@@ -229,7 +292,8 @@ jobs:
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT))
             $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
             if (-not $signtool) { throw "signtool.exe not found" }
-            $files = Get-ChildItem publish/HackPDM -Include HackPDM.exe,HackPDM*.dll -Recurse
+            $files = @(Get-ChildItem publish/HackPDM -Include HackPDM.exe,HackPDM*.dll -Recurse)
+            if ($files.Count -eq 0) { throw "No HackPDM binaries found to sign" }
             $signArgs = @('sign', '/fd', 'sha256', '/tr', 'http://timestamp.digicert.com', '/td', 'sha256', '/f', $pfx)
             if (-not [string]::IsNullOrEmpty($env:CERT_PASSWORD)) {
               $signArgs += @('/p', $env:CERT_PASSWORD)
@@ -279,10 +343,11 @@ jobs:
             Remove-Item $pfx -ErrorAction SilentlyContinue
           }
 
-      - name: Zip and checksums
+      - name: Package standalone exe, zip, and checksums
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force artifacts | Out-Null
+          Copy-Item publish/HackPDM/HackPDM.exe "artifacts/HackPDM-$env:HACKPDM_VERSION-win-x64.exe"
           Compress-Archive -Path publish/HackPDM/* -DestinationPath "artifacts/HackPDM-$env:HACKPDM_VERSION-win-x64.zip"
           Get-ChildItem artifacts -File | Where-Object Extension -ne '.sha256' | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()

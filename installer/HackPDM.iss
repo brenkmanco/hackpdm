@@ -2,14 +2,19 @@
 ;   iscc /DAppVersion=1.2.0 /DSourceDir=..\publish\HackPDM /DOutputDir=..\artifacts installer\HackPDM.iss
 ; Installs for the current user only (no administrator rights), so the in-app updater can run it.
 #ifndef AppVersion
-  #define AppVersion "0.0.0"
+  #define AppVersion "1.1.0"
 #endif
 #ifndef AppNumericVersion
-  #define _DashPos Pos("-", AppVersion)
+  #define _BaseVersion AppVersion
+  #define _PlusPos Pos("+", _BaseVersion)
+  #if _PlusPos > 0
+    #define _BaseVersion Copy(_BaseVersion, 1, _PlusPos - 1)
+  #endif
+  #define _DashPos Pos("-", _BaseVersion)
   #if _DashPos > 0
-    #define AppNumericVersion Copy(AppVersion, 1, _DashPos - 1)
+    #define AppNumericVersion Copy(_BaseVersion, 1, _DashPos - 1)
   #else
-    #define AppNumericVersion AppVersion
+    #define AppNumericVersion _BaseVersion
   #endif
 #endif
 #ifndef SourceDir

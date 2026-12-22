@@ -75,9 +75,6 @@ public sealed class DialogService : IDialogService
 		static () => new SearchOdooView(),
 		static () => !AppComposition.Session.IsVersionMismatch ) );
 
-	internal StatusDialogView? CurrentStatusPage => _status.CurrentPage;
-	internal SearchOdooView? CurrentSearchPage => _search.CurrentPage;
-
 	public Task<DialogResult> ShowMessageAsync(
 		string message,
 		string? caption = null,

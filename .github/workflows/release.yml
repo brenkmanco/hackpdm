@@ -96,6 +96,8 @@ jobs:
           for expected in \
             "artifacts/HackPDM-${SEMVER}-win-x64-setup.exe" \
             "artifacts/HackPDM-${SEMVER}-win-x64-setup.exe.sha256" \
+            "artifacts/HackPDM-${SEMVER}-win-x64.exe" \
+            "artifacts/HackPDM-${SEMVER}-win-x64.exe.sha256" \
             "artifacts/HackPDM-${SEMVER}-win-x64.zip" \
             "artifacts/HackPDM-${SEMVER}-win-x64.zip.sha256" \
             "artifacts/HackPDM-${SEMVER}-linux-x64.tar.gz" \

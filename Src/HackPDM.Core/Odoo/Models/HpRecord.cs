@@ -285,16 +285,6 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 		CancellationToken token = default )
 		=> OdooRpc.CreateManyAsync( T.ModelName, records.Select( r => r.ComputeValues( withEmpty ) ), OdooRpc.BulkTimeout, token );
 
-	public static Task<Result<IReadOnlyList<int>>> MultiStageAsync(
-		IEnumerable<HpRecord<T>> records,
-		bool withEmpty = false,
-		CancellationToken token = default )
-		=> OdooRpc.CreateManyAsync(
-			HpRecordStaged.ModelName,
-			records.Select( r => r.PreStageRec( withEmpty )?.ComputeValues( false ) ).OfType<Dictionary<string, object?>>(),
-			OdooRpc.BulkTimeout,
-			token );
-
 	private static TResult[]? NullIfEmpty<TResult>( Result<TResult[]> result )
 		=> result.Value is { Length: > 0 } records ? records : null;
 

@@ -117,15 +117,6 @@ internal sealed class TransferProgressModel
 		}
 	}
 
-	public long ActiveToken
-	{
-		get
-		{
-			lock( _gate )
-				return _activeToken;
-		}
-	}
-
 	public OperationOutcome LastOutcome
 	{
 		get

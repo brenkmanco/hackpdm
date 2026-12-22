@@ -22,7 +22,6 @@ public static class OpDownload
 		nameof( HpVersion.file_modify_stamp ),
 	];
 
-	public static long MaxBatchBytes { get; set; } = TransferThrottle.MaxAdaptiveBatchBytes;
 	public static long MinThroughputBytesPerSecond
 	{
 		get => ContentTransfer.MinThroughputBytesPerSecond;
@@ -165,10 +164,6 @@ public static class OpDownload
 		string method, IReadOnlyList<int> ids, CancellationToken token = default )
 		=> OdooRpc.ExecuteAsync<IReadOnlyList<int>>( HpVersion.ModelName, method, [ ids ], DependencyTimeoutMs, token );
 
-	public static Task<Result<IReadOnlyList<int>>> GetAllEntriesAndDependenciesListAsync(
-		IReadOnlyList<int> versionIds, CancellationToken token = default )
-		=> QueryRecursiveDependenciesAsync( "get_recursive_dependency_entries", versionIds, token );
-
 	public static Task<Result<IReadOnlyList<int>>> GetAllEntriesAndDependenciesByEntriesAsync(
 		IReadOnlyList<int> entryIds, CancellationToken token = default )
 		=> QueryRecursiveDependenciesAsync( "get_recursive_dependency_entries_by_entries", entryIds, token );
@@ -176,9 +171,6 @@ public static class OpDownload
 	public static Task<Result<IReadOnlyList<int>>> GetVersionListAsync(
 		IReadOnlyList<int> versionIds, CancellationToken token = default )
 		=> QueryRecursiveDependenciesAsync( "get_recursive_dependency_versions", versionIds, token );
-
-	public static int ContentsTimeoutMs( long fileBytes, int attempt = 1 )
-		=> ContentTransfer.TimeoutMs( fileBytes, attempt );
 
 	public static async Task<HpVersion[]?> GetLatestVersionsAsync(
 		IReadOnlyList<int> entryIDs, string[]? excludedFields = null, CancellationToken token = default,
