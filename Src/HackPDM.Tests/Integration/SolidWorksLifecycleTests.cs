@@ -95,11 +95,10 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		return ( Show( entry, entryFields ), Show( version, versionFields ) );
 	}
 
-	[OdooFact]
+	[KitBotOdooFact]
 	public async Task Assembly_WithParts_GoesThroughTheWholeLifeCycle()
 	{
-		if( !SwSamples.HasKitBot )
-			return;
+		Assert.True( SwSamples.HasKitBot );
 		string asm = Path.Combine( Folder, Assembly );
 
 		Step( "1. local-only assembly and parts in the working folder" );

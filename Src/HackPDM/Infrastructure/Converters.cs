@@ -101,6 +101,8 @@ public static class StatusBrushes
 	private static readonly Brush?[] TableRowCache = new Brush?[ StatusCount ];
 	private static readonly Brush?[] GroupedRowCache = new Brush?[ StatusCount ];
 	private static readonly SolidColorBrush?[] TextCache = new SolidColorBrush?[ StatusCount ];
+	private static SolidColorBrush? s_fallbackDarkText;
+	private static SolidColorBrush? s_fallbackLightText;
 	private static bool _cachedDark;
 	private static bool _themeSubscribed;
 
@@ -113,6 +115,18 @@ public static class StatusBrushes
 
 	public static Brush? ForTableRow( FileStatus status ) => GetRowGradient( status, doublePainted: true );
 	public static Brush? ForGroupedRow( FileStatus status ) => GetRowGradient( status, doublePainted: false );
+
+	public static Brush DefaultTextBrush()
+	{
+		bool dark = AppComposition.Theme.IsDarkActive;
+		SolidColorBrush fallback = dark
+			? ( s_fallbackDarkText ??= new SolidColorBrush( Color.FromArgb( 0xFF, 0xE6, 0xE6, 0xEA ) ) )
+			: ( s_fallbackLightText ??= new SolidColorBrush( Color.FromArgb( 0xFF, 0x1A, 0x1B, 0x21 ) ) );
+		return ThemeResources.GetBrush(
+			"OnSurfaceBrush",
+			fallback,
+			"TextFillColorPrimaryBrush" );
+	}
 
 	public static SolidColorBrush? TextBrush( FileStatus status )
 	{
@@ -196,5 +210,5 @@ public sealed partial class StatusTextBrushConverter : OneWayConverter
 	public override object? Convert( object? value, Type targetType, object? parameter, string language )
 		=> value is FileStatus status && StatusBrushes.TextBrush( status ) is { } brush
 			? brush
-			: DependencyProperty.UnsetValue;
+			: StatusBrushes.DefaultTextBrush();
 }

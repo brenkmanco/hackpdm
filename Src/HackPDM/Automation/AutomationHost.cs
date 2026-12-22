@@ -240,7 +240,13 @@ internal static class AutomationHost
 		}
 
 		Sub<Action<IReadOnlyList<LocalFileChange>>>(
-			static h => AppComposition.LocalFiles.Changed += h, static h => AppComposition.LocalFiles.Changed -= h,
+			static h => AppComposition.LocalFiles.Changed += h,
+			static h =>
+			{
+				if( AppComposition.TryGetLocalFiles( out LocalFileWatcher? localFiles ) ) {
+					localFiles.Changed -= h;
+				}
+			},
 			batch => events.Publish( "vault.changed", new
 			{
 				count = batch.Count,

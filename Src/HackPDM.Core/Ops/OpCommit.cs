@@ -17,7 +17,8 @@ public static class OpCommit
 	private static readonly string[] EntryLookupFields =
 	[
 		nameof( HpEntry.id ), nameof( HpEntry.name ), nameof( HpEntry.dir_id ), nameof( HpEntry.deleted ),
-		nameof( HpEntry.checkout_user ), nameof( HpEntry.latest_version_id ), nameof( HpEntry.windows_complete_name ),
+		nameof( HpEntry.checkout_user ), nameof( HpEntry.checkout_node ), nameof( HpEntry.latest_version_id ),
+		nameof( HpEntry.windows_complete_name ),
 	];
 	private static readonly string[] ChecksumOnlyFields = [ nameof( HpVersion.checksum ), nameof( HpVersion.file_size ) ];
 
@@ -63,10 +64,15 @@ public static class OpCommit
 
 		(HackFile File, bool InOdoo)[] staged =
 			[ .. localOnly.Select( static f => ( f, false ) ), .. remoteExisting.Select( static f => ( f, true ) ) ];
-		try
-		{
-			HpPDMCommit commit = new() { node_by = OdooDefaults.Instance.Lookups.MyNode?.id };
-			await context.RunScopedAsync( () => commit.CreateCommitAsync( context.Token ) ).ConfigureAwait( false );
+		HpPDMCommit commit = new() { node_by = OdooDefaults.Instance.Lookups.MyNode?.id };
+		bool committed = false;
+		bool cleared = false;
+		try {
+			int commitId = await context.RunScopedAsync( () => commit.CreateCommitAsync( context.Token ) ).ConfigureAwait( false );
+			if( commitId <= 0 ) {
+				string msg = $"Commit failed: {commit.LastError ?? "could not create server commit record."}";
+				return await FailAsync( msg, msg ).ConfigureAwait( false );
+			}
 
 			context.Reporter.SetTotal( staged.Length );
 			context.Log( StatusMessage.PROCESSING, "--- Preparing to stage records ---" );
@@ -74,28 +80,41 @@ public static class OpCommit
 			await PreResolveDirectoriesAsync( localOnly, directoryCache, context.Token, context.Pause ).ConfigureAwait( false );
 
 			if( await StageBatchAsync( staged, commit, directoryCache, remoteByServerName, context )
-				.ConfigureAwait( false ) is { } stageError )
+				.ConfigureAwait( false ) is { } stageError ) {
+				cleared = true;
 				return await FailAsync( stageError ).ConfigureAwait( false );
-
-			try
-			{
-				await context.WaitIfPausedAsync().ConfigureAwait( false );
 			}
-			catch( OperationCanceledException )
-			{
-				await commit.ServerClear().ConfigureAwait( false );
+
+			try {
+				await context.WaitIfPausedAsync().ConfigureAwait( false );
+			} catch( OperationCanceledException ) {
+				cleared = true;
+				await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 				throw;
 			}
 
-			(bool committed, string? error) serverCommit = await context
-				.RunScopedAsync( () => commit.ServerCommit( context.Token ) ).ConfigureAwait( false );
-			if( !serverCommit.committed )
+			(bool ok, string? error, bool outcomeUnknown) serverCommit = await context
+				.RunScopedAsync( () => commit.ServerCommitDetailedAsync( context.Token ) ).ConfigureAwait( false );
+			if( !serverCommit.ok ) {
+				cleared = true;
+				if( !serverCommit.outcomeUnknown )
+					await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 				return await FailAsync(
 					$"Commit failed: {serverCommit.error}", $"Commit failed on the server: {serverCommit.error}" )
 					.ConfigureAwait( false );
-		}
-		catch( Exception ex ) when( ex is not OperationCanceledException )
-		{
+			}
+			committed = true;
+		} catch( OperationCanceledException ) {
+			if( !committed && !cleared ) {
+				cleared = true;
+				await SafeClearCommitAsync( commit ).ConfigureAwait( false );
+			}
+			throw;
+		} catch( Exception ex ) {
+			if( !committed && !cleared ) {
+				cleared = true;
+				await SafeClearCommitAsync( commit ).ConfigureAwait( false );
+			}
 			return await FailAsync( $"Commit failed: {ex.Message}", $"Commit failed: {ex.Message}" ).ConfigureAwait( false );
 		}
 
@@ -110,6 +129,9 @@ public static class OpCommit
 		CancellationToken token = default, OperationPauseController? pause = null )
 	{
 		List<(HackFile Hack, string FilePath, string ServerName)> allowed = [];
+		HashSet<HackFile> seenExact = [];
+		Dictionary<string, HackFile> byServerNameCI = new( StringComparer.OrdinalIgnoreCase );
+		HashSet<string> collidingNames = new( StringComparer.OrdinalIgnoreCase );
 		OdooDefaults defaults = OdooDefaults.Instance;
 		OdooLookupCache lookups = defaults.Lookups;
 		bool restrictTypes = lookups.RestrictTypes is true;
@@ -122,13 +144,38 @@ public static class OpCommit
 				log?.Invoke( StatusMessage.SKIP, $"not a file type the vault accepts, not committed: {hack.Name}" );
 				continue;
 			}
-			string dirPath = PwaPaths.ToServerDirectory( hack.DirectoryName ) ?? hack.DirectoryName ?? "";
-			allowed.Add( ( hack, dirPath, PwaPaths.ServerWindowsName( hack ) ) );
+			if( !seenExact.Add( hack ) )
+				continue;
+			string[] segments = PwaPaths.DirectorySegments( hack );
+			string filePath = segments.Length == 0
+				? PwaPaths.Root
+				: string.Concat( PwaPaths.Root, PwaPaths.DirectorySeparator, string.Join( PwaPaths.DirectorySeparator, segments ) );
+			string serverName = PwaPaths.ToServerName( [ .. segments, hack.Name ?? "" ] );
+			if( byServerNameCI.TryGetValue( serverName, out HackFile? first ) )
+			{
+				if( collidingNames.Add( serverName ) )
+				{
+					log?.Invoke(
+						StatusMessage.ERROR,
+						$"case collision detected for '{serverName}': '{first.Name ?? first.FullPath}' and '{hack.Name ?? hack.FullPath}' map to the same server entry; skipping both" );
+				}
+				else
+				{
+					log?.Invoke(
+						StatusMessage.ERROR,
+						$"case collision detected for '{serverName}': '{hack.Name ?? hack.FullPath}' also maps to the same server entry; skipping" );
+				}
+				continue;
+			}
+			byServerNameCI[ serverName ] = hack;
+			allowed.Add( ( hack, filePath, serverName ) );
 		}
+		if( collidingNames.Count > 0 )
+			allowed.RemoveAll( item => collidingNames.Contains( item.ServerName ) );
 		if( allowed.Count == 0 )
 			return ( [], [], [], new( StringComparer.OrdinalIgnoreCase ) );
 
-		Dictionary<string, HpEntry> entryByServerName = await FetchRemoteEntriesByNameAsync( allowed, pause, token )
+		var (entryByServerName, ambiguousRemote) = await FetchRemoteEntriesByNameAsync( allowed, pause, log, token )
 			.ConfigureAwait( false );
 		int[] latestIds = [ .. entryByServerName.Values
 			.Where( static e => e.deleted is not true && e.latest_version_id?.id is not ( null or 0 ) )
@@ -138,28 +185,44 @@ public static class OpCommit
 			latestIds, ChecksumOnlyFields, VersionChunkSize, pause, OdooRpc.ChunkParallelism,
 			"Could not look up latest version checksums", token ).ConfigureAwait( false );
 
+		List<HackFile> toHash = [ .. allowed
+			.Where( a => a.Hack.Checksum is null
+				&& !ambiguousRemote.Contains( a.ServerName )
+				&& !( entryByServerName.TryGetValue( a.ServerName, out HpEntry? e ) && e.deleted is true ) )
+			.Select( static a => a.Hack )
+			.Distinct() ];
+		if( toHash.Count > 1 )
+			Parallel.ForEach( toHash, AsyncHelper.ParallelOptions( FileOps.DiskParallelism, token ),
+				static h => _ = h.GetChecksum() );
+
 		List<HackFile> localOnly = [];
 		List<HackFile> remoteExisting = [];
 		List<HpEntry> unchanged = [];
 		int myId = defaults.OdooId;
+		int? myNodeId = lookups.MyNode?.id;
 
-		foreach( var (hack, filePath, serverName) in allowed )
-		{
+		foreach( (HackFile hack, string filePath, string serverName) in allowed ) {
+			if( ambiguousRemote.Contains( serverName ) )
+				continue;
 			if( entryByServerName.TryGetValue( serverName, out HpEntry? entry )
-				&& string.Equals( entry.name, hack.Name, StringComparison.OrdinalIgnoreCase ) )
-			{
-				if( entry.deleted is true )
-				{
+				&& string.Equals( entry.name, hack.Name, StringComparison.OrdinalIgnoreCase ) ) {
+				if( entry.deleted is true ) {
 					log?.Invoke( StatusMessage.ERROR,
 						$"entry '{filePath}' already exists on the server as deleted (Dt); restore or permanently delete it before committing" );
 					continue;
 				}
 				bool mine = entry.checkout_user?.id == myId;
+				if( mine && myNodeId is int nodeId and > 0
+					&& entry.checkout_node?.id is int checkoutNodeId and > 0 && checkoutNodeId != nodeId ) {
+					string otherNodeName = entry.checkout_node.name ?? $"workstation #{checkoutNodeId}";
+					log?.Invoke( StatusMessage.ERROR,
+						$"entry '{filePath}' is checked out by you on another workstation ({otherNodeName}); commit from that workstation or force undo checkout first" );
+					continue;
+				}
 				string? latest = entry.latest_version_id?.id is int vid and not 0
 					&& versionsById.TryGetValue( vid, out HpVersion? ver )
 					? VersionFileService.ExpectedChecksum( ver ) : null;
-				if( latest is { Length: > 0 } && string.Equals( latest, hack.GetChecksum(), StringComparison.OrdinalIgnoreCase ) )
-				{
+				if( latest is { Length: > 0 } && string.Equals( latest, hack.GetChecksum(), StringComparison.OrdinalIgnoreCase ) ) {
 					log?.Invoke( StatusMessage.SKIP, mine
 						? $"unchanged since the latest version, checked in without a new version: {filePath}"
 						: $"unchanged since the latest version, nothing to commit: {filePath}" );
@@ -167,13 +230,10 @@ public static class OpCommit
 						unchanged.Add( entry );
 					continue;
 				}
-				if( mine )
-				{
+				if( mine ) {
 					log?.Invoke( StatusMessage.FOUND, $"entry found remotely for: {filePath}" );
 					remoteExisting.Add( hack );
-				}
-				else
-				{
+				} else {
 					log?.Invoke( StatusMessage.ERROR,
 						$"entry found remotely but is not checked out to current user: {filePath}" );
 				}
@@ -191,12 +251,13 @@ public static class OpCommit
 		HackFile? hack, HpPDMCommit commit, bool inOdoo, Action<StatusMessage, string>? log,
 		Action? onRecordStaged, Action<long>? onBytesUploaded,
 		Dictionary<string, HpDirectory>? directoryCache, IReadOnlyDictionary<string, HpEntry>? remoteEntryCache,
-		bool clearOnFailure, CancellationToken token, OperationPauseController? pause = null )
+		bool clearOnFailure, CancellationToken token, OperationPauseController? pause = null,
+		SwReferenceResolver? sharedResolver = null )
 	{
 		async Task<bool> FailStageAsync( string message )
 		{
 			if( clearOnFailure )
-				await commit.ServerClear().ConfigureAwait( false );
+				await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 			log?.Invoke( StatusMessage.ERROR, message );
 			return false;
 		}
@@ -250,22 +311,18 @@ public static class OpCommit
 			await OperationPauseController.RunScopedAsync( pause, async () =>
 			{
 				object? stagedName = versionStaged.payload?.GetValueOrDefault( nameof( HpVersion.name ) );
-				if( !await OpCommitStaging.StageRelationshipsAsync( versionStaged, dependencies, token )
-					.ConfigureAwait( false ) )
-					throw new ArgumentException( $"Failed to stage version relationships for {stagedName}" );
-				if( !await OpCommitStaging.StagePropertiesAsync( versionStaged, swMeta.Properties, token )
-					.ConfigureAwait( false ) )
-					throw new ArgumentException( $"Failed to stage version properties for {stagedName}" );
+				if( !await OpCommitStaging.StageMetadataAsync(
+					versionStaged, dependencies, swMeta.Properties, sharedResolver, token ).ConfigureAwait( false ) )
+					throw new ArgumentException( $"Failed to stage version relationships/properties for {stagedName}" );
 			}, token ).ConfigureAwait( false );
 			onRecordStaged?.Invoke();
 			return true;
 		}
 		catch( Exception e )
 		{
-			if( e is OperationCanceledException )
-			{
+			if( e is OperationCanceledException ) {
 				if( clearOnFailure )
-					await commit.ServerClear().ConfigureAwait( false );
+					await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 				throw;
 			}
 			HackLogger.Error( "PdmCommit", $"Staging failed for commit {commit.id}: {e.Message}", e );
@@ -301,6 +358,7 @@ public static class OpCommit
 		int stageFailed = 0;
 		using DisposeAction _ = context.TrackTransfer( upload: true );
 		using CancellationTokenSource batchCts = CancellationTokenSource.CreateLinkedTokenSource( context.Token );
+		SwReferenceResolver sharedResolver = new( HackDefaults.Instance?.PwaPathAbsolute );
 		try
 		{
 			ParallelOptions parallelOptions = AsyncHelper.ParallelOptions(
@@ -311,7 +369,7 @@ public static class OpCommit
 				bool ok = await CommitRecordInternalAsync(
 					item.File, commit, item.InOdoo, LogWithStageError,
 					() => context.Reporter.Advance( 1 ), bytes => context.Reporter.AddUploadedBytes( bytes ),
-					directoryCache, remoteByServerName, clearOnFailure: false, ct, context.Pause )
+					directoryCache, remoteByServerName, clearOnFailure: false, ct, context.Pause, sharedResolver )
 					.ConfigureAwait( false );
 				if( !ok )
 				{
@@ -319,23 +377,29 @@ public static class OpCommit
 					batchCts.Cancel();
 				}
 			} ).ConfigureAwait( false );
-		}
-		catch( OperationCanceledException ) when(
-			!context.Token.IsCancellationRequested && Volatile.Read( ref stageFailed ) != 0 )
-		{
-		}
-		catch( OperationCanceledException )
-		{
-			await commit.ServerClear().ConfigureAwait( false );
+		} catch( OperationCanceledException ) when(
+			!context.Token.IsCancellationRequested && Volatile.Read( ref stageFailed ) != 0 ) {
+		} catch( OperationCanceledException ) {
+			await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 			throw;
 		}
 
-		if( Volatile.Read( ref stageFailed ) != 0 )
-		{
-			await commit.ServerClear( context.Token ).ConfigureAwait( false );
+		if( Volatile.Read( ref stageFailed ) != 0 ) {
+			await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 			return $"Commit failed: {Volatile.Read( ref lastStageError ) ?? "staging failed; changes rolled back."}";
 		}
 		return null;
+	}
+
+	private static async Task SafeClearCommitAsync( HpPDMCommit commit )
+	{
+		if( commit.id is not int commitId || commitId <= 0 )
+			return;
+		try {
+			await commit.ServerClear( CancellationToken.None ).ConfigureAwait( false );
+		} catch( Exception ex ) {
+			HackLogger.Warn( "PdmCommit", $"Best-effort rollback (ServerClear) for commit {commitId} failed: {ex.Message}", ex );
+		}
 	}
 
 	private static async Task FinalizeCommittedFilesAsync(
@@ -365,9 +429,9 @@ public static class OpCommit
 		await context.Reporter.NotifyAsync( "Completed!" ).ConfigureAwait( false );
 	}
 
-	private static async Task<Dictionary<string, HpEntry>> FetchRemoteEntriesByNameAsync(
+	private static async Task<(Dictionary<string, HpEntry> Map, HashSet<string> AmbiguousRemote)> FetchRemoteEntriesByNameAsync(
 		List<(HackFile Hack, string FilePath, string ServerName)> allowed,
-		OperationPauseController? pause, CancellationToken token )
+		OperationPauseController? pause, Action<StatusMessage, string>? log, CancellationToken token )
 	{
 		List<string> distinctNames =
 			[ .. allowed.Select( static a => a.ServerName ).Distinct( StringComparer.OrdinalIgnoreCase ) ];
@@ -379,21 +443,37 @@ public static class OpCommit
 			pause: pause, parallelism: OdooRpc.ChunkParallelism, token: token ).ConfigureAwait( false );
 
 		Dictionary<string, HpEntry> map = new( StringComparer.OrdinalIgnoreCase );
+		HashSet<string> ambiguousRemote = new( StringComparer.OrdinalIgnoreCase );
 		foreach( HpEntry found in foundEntries )
 		{
-			if( found.id is not null and not 0 && found.windows_complete_name is { Length: > 0 } wcn
-				&& ( !map.TryGetValue( wcn, out HpEntry? existing )
-					|| ( existing.deleted is true && found.deleted is not true ) ) )
-				map[ wcn ] = found;
+			if( found.id is not null and not 0 && found.windows_complete_name is { Length: > 0 } wcn )
+			{
+				if( ambiguousRemote.Contains( wcn ) )
+					continue;
+				if( !map.TryGetValue( wcn, out HpEntry? existing )
+					|| ( existing.deleted is true && found.deleted is not true ) )
+				{
+					map[ wcn ] = found;
+				}
+				else if( existing.deleted is not true && found.deleted is not true && existing.id != found.id )
+				{
+					map.Remove( wcn );
+					ambiguousRemote.Add( wcn );
+					log?.Invoke(
+						StatusMessage.ERROR,
+						$"ambiguous remote entries match '{wcn}' case-insensitively (ids {existing.id} and {found.id}); skipping commit" );
+				}
+			}
 		}
-		return map;
+		return ( map, ambiguousRemote );
 	}
 
 	private static async Task<(HpEntry Entry, HpRecordStaged? Staged)> ResolveAndStageEntryAsync(
 		HackFile hack, HpPDMCommit commit, bool inOdoo, Dictionary<string, HpDirectory>? directoryCache,
 		IReadOnlyDictionary<string, HpEntry>? remoteEntryCache, CancellationToken token, OperationPauseController? pause )
 	{
-		using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
+		using OperationPauseController.WorkScope _ = await OperationPauseController
+			.EnterScopeAsync( pause, token ).ConfigureAwait( false );
 		HpEntry? entry;
 		if( inOdoo )
 		{
@@ -401,10 +481,22 @@ public static class OpCommit
 			if( remoteEntryCache is not null && remoteEntryCache.TryGetValue( serverName, out HpEntry? cached )
 				&& cached.id is not null and not 0 )
 			{
-				cached.returnType = EntryReturnType.GotExisting;
-				cached.commit_id = new Many2One { id = commit.id };
-				cached.LocalFile = hack;
-				entry = cached;
+				entry = new HpEntry
+				{
+					id = cached.id,
+					name = cached.name,
+					dir_id = cached.dir_id,
+					deleted = cached.deleted,
+					is_checked_out = cached.is_checked_out,
+					checkout_user = cached.checkout_user,
+					checkout_node = cached.checkout_node,
+					latest_version_id = cached.latest_version_id,
+					windows_complete_name = cached.windows_complete_name ?? serverName,
+					IsRecord = cached.IsRecord,
+					returnType = EntryReturnType.GotExisting,
+					commit_id = new Many2One { id = commit.id },
+					LocalFile = hack,
+				};
 			}
 			else
 			{

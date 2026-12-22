@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 
 namespace HackPDM.Core.Graph;
@@ -60,27 +61,11 @@ public static class LinkRaster
 	{
 		LinkRasterRequest q = request;
 		int w = PixelSize( q.Width, q.Scale ), h = PixelSize( q.Height, q.Scale );
-		byte[] line = new byte[ w * h ];
-		Rasterizer lines = new( line, w, h, q.X, q.Y, q.Scale, q.Thickness * q.Scale );
-		byte[]? glow = null;
-		Rasterizer? glows = null;
-		if( q.Style == LinkStyle.GlowCurve )
-		{
-			glow = new byte[ w * h ];
-			glows = new Rasterizer( glow, w, h, q.X, q.Y, q.Scale, q.Thickness * 4 * q.Scale );
-		}
-
-		for( int i = 0; i < q.Routes.Count; i++ )
-		{
-			if( ( i & 511 ) == 0 )
-				token.ThrowIfCancellationRequested();
-			EdgeRoute r = q.Routes[ i ];
-			LinkPath.Write( r, q.Style, lines );
-			if( glows is not null )
-				LinkPath.Write( r, q.Style, glows );
-		}
+		int pixelCount = w * h;
 		token.ThrowIfCancellationRequested();
-		byte[] bgra = Compose( line, glow, q.LineColor, q.GlowColor );
+		byte[] bgra = q.Routes.Count == 0
+			? new byte[ pixelCount * 4 ]
+			: RasterizeLinks( q, w, h, pixelCount, token );
 		if( q.GridSpacing > 0 && q.GridSpacing * q.Scale >= 6 && q.GridColor >> 24 != 0 )
 			GridUnder( bgra, w, h, q );
 		if( q.Boxes is { Count: > 0 } boxes )
@@ -103,17 +88,66 @@ public static class LinkRaster
 		return new LinkRasterImage( w, h, bgra );
 	}
 
-	/// <summary>Colors the coverage: the glow first, the lines over it.</summary>
-	private static byte[] Compose( byte[] line, byte[]? glow, uint lineColor, uint glowColor )
+	private static byte[] RasterizeLinks( LinkRasterRequest q, int w, int h, int pixelCount, CancellationToken token )
 	{
-		byte[] bgra = new byte[ line.Length * 4 ];
+		byte[] line = ArrayPool<byte>.Shared.Rent( pixelCount );
+		byte[]? glow = null;
+		try
+		{
+			Array.Clear( line, 0, pixelCount );
+			double lineWidthPx = q.Thickness * q.Scale;
+			Rasterizer lines = new( line, w, h, q.X, q.Y, q.Scale, lineWidthPx );
+			Rasterizer? glows = null;
+			double maxWidthPx = lineWidthPx;
+			if( q.Style == LinkStyle.GlowCurve )
+			{
+				glow = ArrayPool<byte>.Shared.Rent( pixelCount );
+				Array.Clear( glow, 0, pixelCount );
+				maxWidthPx = lineWidthPx * 4;
+				glows = new Rasterizer( glow, w, h, q.X, q.Y, q.Scale, maxWidthPx );
+			}
+			double padY = q.Scale > 0 ? ( maxWidthPx + 2 ) / q.Scale : double.PositiveInfinity;
+			double minLayoutY = q.Y - padY;
+			double maxLayoutY = q.Y + q.Height + padY;
+
+			for( int i = 0; i < q.Routes.Count; i++ )
+			{
+				if( ( i & 511 ) == 0 )
+					token.ThrowIfCancellationRequested();
+				EdgeRoute r = q.Routes[ i ];
+				if( r.BendPoints.Count == 0
+					&& ( Math.Max( r.FromY, r.ToY ) < minLayoutY || Math.Min( r.FromY, r.ToY ) > maxLayoutY ) )
+					continue;
+				LinkPath.Write( r, q.Style, lines );
+				if( glows is not null )
+					LinkPath.Write( r, q.Style, glows );
+			}
+			token.ThrowIfCancellationRequested();
+			return Compose( line, glow, pixelCount, q.LineColor, q.GlowColor );
+		}
+		finally
+		{
+			ArrayPool<byte>.Shared.Return( line );
+			if( glow is not null )
+				ArrayPool<byte>.Shared.Return( glow );
+		}
+	}
+
+	/// <summary>Colors the coverage: the glow first, the lines over it.</summary>
+	private static byte[] Compose( byte[] line, byte[]? glow, int pixelCount, uint lineColor, uint glowColor )
+	{
+		byte[] bgra = new byte[ pixelCount * 4 ];
 		(int la, int lr, int lg, int lb) = Unpack( lineColor );
 		(int ga, int gr, int gg, int gb) = Unpack( glowColor );
-		for( int i = 0, o = 0; i < line.Length; i++, o += 4 )
+		for( int i = 0, o = 0; i < pixelCount; i++, o += 4 )
 		{
-			int al = line[ i ] * la / 255;
-			int ag = glow is null ? 0 : glow[ i ] * ga / 255;
-			if( al == 0 && ag == 0 )
+			byte lv = line[ i ];
+			byte gv = glow is null ? (byte)0 : glow[ i ];
+			if( ( lv | gv ) == 0 )
+				continue;
+			int al = lv * la / 255;
+			int ag = gv * ga / 255;
+			if( ( al | ag ) == 0 )
 				continue;
 			// premultiplied: glow, then the line over it
 			int keep = 255 - al;
@@ -249,6 +283,8 @@ public static class LinkRaster
 			(double cx, double cy) = ToPx( x2, y2 );
 			_x = cx;
 			_y = cy;
+			if( OutsideTogether( ax, ay, bx, by, cx, cy, cx, cy ) )
+				return;
 			double length = Dist( ax, ay, bx, by ) + Dist( bx, by, cx, cy );
 			int steps = (int)Math.Clamp( Math.Ceiling( length / 6 ), 1, 16 );
 			double px = ax;

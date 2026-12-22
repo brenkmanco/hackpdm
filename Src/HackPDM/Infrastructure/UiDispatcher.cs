@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Services;
 
 using Microsoft.UI.Dispatching;
 
@@ -91,6 +92,36 @@ public static class UiDispatcher
 #endif
 	}
 
+	/// <summary>
+	/// Yields to the UI dispatcher queue without throwing on cancellation, returning
+	/// <see langword="false"/> if <paramref name="token"/> was canceled.
+	/// </summary>
+	public static Task<bool> TryYieldAsync(
+		DispatcherQueuePriority priority = DispatcherQueuePriority.Low,
+		CancellationToken token = default )
+	{
+		if( token.IsCancellationRequested )
+			return Task.FromResult( false );
+		return DispatcherQueue.GetForCurrentThread() is { } queue
+			? TryEnqueueYieldAsync( queue, priority, token )
+			: TryYieldFallbackAsync( token );
+	}
+
+	/// <summary>
+	/// Yields one UI frame/slice without throwing on cancellation, returning
+	/// <see langword="false"/> if <paramref name="token"/> was canceled.
+	/// </summary>
+	public static async Task<bool> TryYieldSliceAsync( CancellationToken token = default )
+	{
+		if( !await TryYieldAsync( DispatcherQueuePriority.Low, token ) )
+			return false;
+#if !WINDOWS
+		if( !await AsyncDelay.WaitAsync( 1, token ) )
+			return false;
+#endif
+		return !token.IsCancellationRequested;
+	}
+
 	internal static Task EnqueueAsync(
 		DispatcherQueue queue,
 		DispatcherQueuePriority priority,
@@ -135,10 +166,45 @@ public static class UiDispatcher
 		return tcs.Task;
 	}
 
+	private static Task<bool> TryEnqueueYieldAsync(
+		DispatcherQueue queue,
+		DispatcherQueuePriority priority,
+		CancellationToken token )
+	{
+		TaskCompletionSource<bool> tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		CancellationTokenRegistration reg = token.CanBeCanceled
+			? token.UnsafeRegister( static s => ( (TaskCompletionSource<bool>)s! ).TrySetResult( false ), tcs )
+			: default;
+
+		if( token.IsCancellationRequested )
+		{
+			reg.Unregister();
+			tcs.TrySetResult( false );
+			return tcs.Task;
+		}
+
+		if( !queue.TryEnqueue( priority, () =>
+		{
+			reg.Unregister();
+			tcs.TrySetResult( !token.IsCancellationRequested );
+		} ) )
+		{
+			reg.Unregister();
+			tcs.TrySetResult( !token.IsCancellationRequested );
+		}
+		return tcs.Task;
+	}
+
 	private static async Task YieldFallbackAsync( CancellationToken token )
 	{
 		await Task.Yield();
 		token.ThrowIfCancellationRequested();
+	}
+
+	private static async Task<bool> TryYieldFallbackAsync( CancellationToken token )
+	{
+		await Task.Yield();
+		return !token.IsCancellationRequested;
 	}
 }
 

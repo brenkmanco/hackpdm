@@ -58,9 +58,10 @@ public sealed partial class ProfileManagerView : Page
 			this, CtsHelper.Replace( ref _loadCts ).Token, nameof( ProfileManagerView ), "Deferred profile manager init",
 			async token =>
 			{
-				ViewModel.Attach();
-				ViewModel.RefreshConnectionSummary();
-				UpdateBannerLook();
+				this.ViewModel.Attach();
+				this.ViewModel.RefreshKeyringWarning();
+				this.ViewModel.RefreshConnectionSummary();
+				this.UpdateBannerLook();
 
 				if( !await PageHelpers.WaitPhaseAsync( this, 0, token, DispatcherQueuePriority.Normal ) )
 					return;

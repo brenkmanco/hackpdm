@@ -109,9 +109,8 @@ public static class GraphFilter
 		HashSet<int> keep,
 		HashSet<GraphEdge> allowed )
 	{
-		var (depth, treeChildren, order) = BuildSpanningTree( roots, outward, forward, limits, byId, allowed );
-		if( limits.MaxBranchDepth <= 0 )
-		{
+		(Dictionary<int, int> depth, Dictionary<int, List<int>> treeChildren, List<int> order) = BuildSpanningTree( roots, outward, forward, limits, byId, allowed );
+		if( limits.MaxBranchDepth <= 0 ) {
 			keep.UnionWith( order );
 			return;
 		}
@@ -184,22 +183,27 @@ public static class GraphFilter
 		// the trunk follows the tallest child from each root (ties: first by name); everything else is a
 		// branch, kept while it is no more than maxBranchDepth steps off the trunk
 		Stack<(int Id, int OffTrunk)> stack = new();
-		foreach( int root in roots )
-		{
-			if( depth.TryGetValue( root, out int d ) && d == 0 )
+		HashSet<int> visited = [];
+		foreach( int root in roots ) {
+			if( depth.TryGetValue( root, out int d ) && d == 0 ) {
 				stack.Push( ( root, 0 ) );
+			}
 		}
-		while( stack.TryPop( out var item ) )
-		{
+		while( stack.TryPop( out (int Id, int OffTrunk) item ) ) {
 			(int id, int off) = item;
-			if( ( !keep.Add( id ) && off > 0 ) || !treeChildren.TryGetValue( id, out List<int>? kids ) || kids.Count == 0 )
+			if( !visited.Add( id ) ) {
 				continue;
+			}
+			keep.Add( id );
+			if( !treeChildren.TryGetValue( id, out List<int>? kids ) || kids.Count == 0 ) {
+				continue;
+			}
 			int trunkChild = off == 0 ? kids.MaxBy( k => height[ k ] ) : -1;
-			foreach( int k in kids )
-			{
+			foreach( int k in kids ) {
 				int kOff = k == trunkChild ? 0 : off + 1;
-				if( kOff <= maxBranchDepth )
+				if( kOff <= maxBranchDepth ) {
 					stack.Push( ( k, kOff ) );
+				}
 			}
 		}
 	}

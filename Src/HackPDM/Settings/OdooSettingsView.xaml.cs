@@ -7,14 +7,7 @@ namespace HackPDM.Settings;
 
 public sealed partial class OdooSettingsView : Page
 {
-	public OdooSettingsViewModel ViewModel { get; } = new(
-		AppComposition.Dialogs,
-		AppComposition.Session,
-		AppComposition.FileManagerState,
-		AppComposition.SearchOdoo,
-		AppComposition.OnVaultPathChangedAsync,
-		() => UiDispatcher.RunOrPost( () => AppComposition.StatusLog.RefreshResumableDownloadState() ),
-		AppComposition.OperationLock );
+	public OdooSettingsViewModel ViewModel { get; } = AppComposition.CreateOdooSettings();
 
 	public OdooSettingsView()
 	{

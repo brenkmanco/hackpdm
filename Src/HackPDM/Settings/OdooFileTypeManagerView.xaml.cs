@@ -78,7 +78,7 @@ public sealed partial class OdooFileTypeManagerView : Page
 
 	private void OnPageKeyDown( object sender, KeyRoutedEventArgs e )
 	{
-		if( e.Key != VirtualKey.Escape )
+		if( e.Key != VirtualKey.Escape || ViewModel.IsOperationLocked )
 			return;
 		e.Handled = true;
 		CloseHostWindow();

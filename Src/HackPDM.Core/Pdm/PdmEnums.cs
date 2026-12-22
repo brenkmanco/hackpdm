@@ -51,6 +51,7 @@ public enum HackResult : ushort
 	CorruptDepFile = 8,
 	MissingFile = 16,
 	MissingDepFile = 32,
+	SandboxedDependency = 64,
 }
 
 public enum PropertyType
@@ -141,9 +142,12 @@ public static class PdmConstants
 	public const string ClientLatestVersionKey = "client_latest_version";
 	public const string ClientDownloadUrlKey = "client_download_url";
 	public const string ClientDownloadSha256Key = "client_download_sha256";
+	public const string ClientReleasesJsonKey = "client_releases_json";
+	public const string ProtocolVersionKey = "protocol_version";
 	public const string SwKeyName = "swdocmgr_key";
 	public const string RestrictPropKey = "restrict_properties";
 	public const string RestrictTypesKey = "restrict_types";
+	public const string EnforceSandboxIsolationKey = "enforce_sandbox_isolation";
 
 	public static string TemporaryPath
 	{

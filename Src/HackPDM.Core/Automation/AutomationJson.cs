@@ -20,6 +20,8 @@ namespace HackPDM.Core.Automation;
 /// </remarks>
 public static class AutomationJson
 {
+	public const string RedactedValue = "[REDACTED]";
+
 	public static JsonSerializerOptions Options { get; } = CreateOptions();
 
 	/// <summary>Limits for <see cref="ToNode(object?, SnapshotLimits?)"/>.</summary>
@@ -47,6 +49,57 @@ public static class AutomationJson
 		"Microsoft.UI", "Windows.", "Uno.", "SkiaSharp",
 		"System.Threading", "System.Reflection", "System.Text.RegularExpressions",
 	];
+	private static readonly HashSet<string> s_sensitiveTokens = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"pass",
+		"password",
+		"passwd",
+		"pwd",
+		"passphrase",
+		"secret",
+		"token",
+		"apikey",
+		"swdocmgrkey",
+		"licensekey",
+		"privatekey",
+		"secretkey",
+		"accesskey",
+		"authkey",
+		"signingkey",
+		"encryptionkey",
+		"masterkey",
+		"sessionkey",
+		"authorization",
+		"cookie",
+		"odoopass",
+		"adminpasswd",
+	};
+	private static readonly HashSet<string> s_sensitiveKeyPrefixes = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"api",
+		"license",
+		"sw",
+		"doc",
+		"mgr",
+		"docmgr",
+		"swdocmgr",
+		"private",
+		"secret",
+		"access",
+		"auth",
+		"signing",
+		"encrypt",
+		"encryption",
+		"master",
+		"session",
+		"client",
+		"bearer",
+		"token",
+		"pass",
+		"password",
+		"credential",
+		"odoo",
+	};
 
 	private static JsonSerializerOptions CreateOptions()
 	{
@@ -195,6 +248,11 @@ public static class AutomationJson
 		{
 			if( IsOpaque( prop.PropertyType ) )
 				continue;
+			if( IsSensitive( prop ) )
+			{
+				result[ prop.Name ] = RedactedValue;
+				continue;
+			}
 			object? propValue;
 			try
 			{
@@ -208,6 +266,69 @@ public static class AutomationJson
 			result[ prop.Name ] = Walk( propValue, nextDepth, limits, visiting );
 		}
 		return result.Count == 0 ? SafeToString( value ) : result;
+	}
+
+	/// <summary>Whether <paramref name="prop"/> is sensitive and must never have its value read or exposed by automation.</summary>
+	public static bool IsSensitive( PropertyInfo prop )
+	{
+		ArgumentNullException.ThrowIfNull( prop );
+		if( prop.IsDefined( typeof( AutomationSensitiveAttribute ), inherit: true )
+			|| prop.GetCustomAttribute<JsonIgnoreAttribute>( inherit: true ) is { Condition: JsonIgnoreCondition.Always } )
+			return true;
+		Type underlying = Nullable.GetUnderlyingType( prop.PropertyType ) ?? prop.PropertyType;
+		return underlying != typeof( bool ) && IsSensitivePropertyName( prop.Name );
+	}
+
+	/// <summary>Whether a property name contains sensitive secret/credential tokens.</summary>
+	public static bool IsSensitivePropertyName( string? propertyName )
+	{
+		if( string.IsNullOrWhiteSpace( propertyName ) )
+			return false;
+
+		HashSet<string>.AlternateLookup<ReadOnlySpan<char>> tokenLookup =
+			s_sensitiveTokens.GetAlternateLookup<ReadOnlySpan<char>>();
+		HashSet<string>.AlternateLookup<ReadOnlySpan<char>> keyPrefixLookup =
+			s_sensitiveKeyPrefixes.GetAlternateLookup<ReadOnlySpan<char>>();
+		ReadOnlySpan<char> span = propertyName.AsSpan();
+		ReadOnlySpan<char> prev = default;
+		int index = 0;
+
+		while( index < span.Length )
+		{
+			while( index < span.Length && !char.IsLetterOrDigit( span[ index ] ) )
+				index++;
+			if( index >= span.Length )
+				break;
+
+			int start = index++;
+			while( index < span.Length && char.IsLetterOrDigit( span[ index ] ) && !IsTokenBoundary( span, index ) )
+				index++;
+
+			ReadOnlySpan<char> token = span[ start..index ];
+			if( tokenLookup.Contains( token ) )
+				return true;
+			if( token.Equals( "key", StringComparison.OrdinalIgnoreCase )
+				&& !prev.IsEmpty
+				&& keyPrefixLookup.Contains( prev ) )
+				return true;
+
+			prev = token;
+		}
+		return false;
+	}
+
+	private static bool IsTokenBoundary( ReadOnlySpan<char> text, int index )
+	{
+		char prev = text[ index - 1 ];
+		char curr = text[ index ];
+		if( ( char.IsLower( prev ) && char.IsUpper( curr ) )
+			|| ( char.IsDigit( prev ) && char.IsLetter( curr ) )
+			|| ( char.IsLetter( prev ) && char.IsDigit( curr ) ) )
+			return true;
+		return char.IsUpper( prev )
+			&& char.IsUpper( curr )
+			&& index + 1 < text.Length
+			&& char.IsLower( text[ index + 1 ] );
 	}
 
 	/// <summary>Public, readable, non-indexer instance properties, honoring <see cref="JsonIgnoreAttribute"/>.</summary>

@@ -20,11 +20,70 @@ namespace HackPDM.Automation;
 internal static partial class UiAutomationCommands
 {
 	private const string ProfileBusyMessage = "ProfileManagerViewModel is busy (login or connection test already in progress)";
-	private static readonly SemaphoreSlim SessionGate = new( 1, 1 );
+	private const long MaxProfileBytes = 64 * 1024;
+	private static readonly SemaphoreSlim s_sessionGate = new( 1, 1 );
 
-	private static readonly string[] FileManagerActions = ViewModelAutomation
+	private static readonly Dictionary<string, string[]> FileManagerActionPolicyMap = new( StringComparer.OrdinalIgnoreCase )
+	{
+		[ "RetryLoad" ] = [],
+		[ "GroupBy" ] = [],
+		[ "ShowSelectedInGraph" ] = [],
+		[ "CopySelectedRelativePath" ] = [],
+		[ "CopySelectedAbsolutePath" ] = [],
+		[ "GetLatestDirectory" ] = [ "pdm.get_latest" ],
+		[ "GetLatestDirectoryTop" ] = [ "pdm.get_latest" ],
+		[ "GetLatestSelected" ] = [ "pdm.get_latest" ],
+		[ "CheckoutDirectory" ] = [ "pdm.checkout" ],
+		[ "CheckoutSelected" ] = [ "pdm.checkout" ],
+		[ "UndoCheckoutDirectory" ] = [ "pdm.undo_checkout" ],
+		[ "UndoCheckoutSelected" ] = [ "pdm.undo_checkout" ],
+		[ "LogicalDeleteDirectory" ] = [ "pdm.delete" ],
+		[ "LogicalDeleteSelected" ] = [ "pdm.delete" ],
+		[ "LocalDeleteDirectory" ] = [ "pdm.delete", "files.delete" ],
+		[ "LocalDeleteSelected" ] = [ "pdm.delete", "files.delete" ],
+		[ "PermanentDeleteSelected" ] = [ "pdm.permanent_delete" ],
+		[ "RestoreDirectory" ] = [ "pdm.restore" ],
+		[ "RestoreDirectoryRecursive" ] = [ "pdm.restore" ],
+		[ "CommitDirectory" ] = [ "pdm.commit" ],
+		[ "CommitSelected" ] = [ "pdm.commit" ],
+		[ "OpenDirectory" ] = [ "files.open_folder" ],
+		[ "OpenSelectedFolders" ] = [ "files.open_folder" ],
+		[ "OpenSelected" ] = [ "files.open" ],
+		[ "OpenSelectedLatestRemote" ] = [ "files.open" ],
+		[ "OpenSelectedLatestLocal" ] = [ "files.open" ],
+		[ "ResumeSavedDownload" ] = [ "pdm.resume_download" ],
+		[ "ClearSavedDownload" ] = [ "pdm.clear_resumable_download" ],
+		[ "UploadPreviewImage" ] = [ "entries.upload_preview" ],
+		[ "DownloadHistory" ] = [ "pdm.download_versions" ],
+		[ "DownloadHistoryToTemp" ] = [ "pdm.download_versions" ],
+		[ "DownloadHistoryOverwrite" ] = [ "pdm.download_versions" ],
+		[ "DownloadHistoryWithDependencies" ] = [ "pdm.download_versions" ],
+		[ "OpenHistoryFromTemp" ] = [ "pdm.download_versions", "files.open" ],
+		[ "OpenHistoryOverwrite" ] = [ "pdm.download_versions", "files.open" ],
+		[ "MoveHistoryToTemp" ] = [ "pdm.download_versions" ],
+		[ "MoveHistoryToWorking" ] = [ "pdm.download_versions" ],
+	};
+
+	private static void CheckFileManagerActionPolicy( AutomationContext ctx, string action )
+	{
+		string normalized = NormalizeCommandName( action );
+		if( !FileManagerActionPolicyMap.TryGetValue( normalized, out string[]? canonicalCommands ) )
+			throw new AutomationException(
+				AutomationErrorCodes.Disabled,
+				$"file manager action '{action}' is not in the automation policy map" );
+		if( IsDestructiveVmCommand( normalized ) ) {
+			ctx.Registry.Policy.ThrowIfRefused(
+				$"{nameof( HackFileManagerViewModel )}.{normalized}",
+				isReadOnly: false,
+				isDestructive: true,
+				normalized );
+		}
+		CheckSemanticPolicy( ctx, canonicalCommands );
+	}
+
+	private static readonly string[] s_fileManagerActions = ViewModelAutomation
 		.CommandProperties( typeof( HackFileManagerViewModel ) )
-		.Select( static p => p.Name.EndsWith( "Command", StringComparison.Ordinal ) ? p.Name[ ..^"Command".Length ] : p.Name )
+		.Select( static p => ViewModelAutomation.TrimCommandSuffix( p.Name ) )
 		.ToArray();
 
 	// ------------------------------------------------------------------ file manager
@@ -93,16 +152,20 @@ internal static partial class UiAutomationCommands
 
 		fm.Add( "action", "Run a file manager action",
 			"Runs one of the file manager's commands (toolbar, folder and file context menus) on the current folder/selection, through the same code path as the UI. Actions ending in 'Selected' act on the selected rows (see file_manager.select_entries); 'Directory' ones on the selected folder; 'History' ones on the selected history row. Returns the outcome with status log lines and dialogs.",
-			static s => s.String( "action", "Command name", required: true, @enum: FileManagerActions )
+			static s => s.String( "action", "Command name", required: true, @enum: s_fileManagerActions )
 				.Any( "parameter", "Command parameter, if it takes one" )
 				.UiDialogs(),
-			static ( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
-			{
-				RequireFileManager();
-				return ViewModelAutomation.InvokeCommandAsync(
-					ViewModelAutomation.Get( nameof( HackFileManagerViewModel ) ),
-					a.RequiredString( "action" ), a.OptionalJson( "parameter" ), wait: true );
-			} ), UiAct | AutomationHints.RequiresLogin | AutomationHints.OpenWorld );
+			static ( a, ctx, token ) => {
+				string action = a.RequiredString( "action" );
+				CheckFileManagerActionPolicy( ctx, action );
+				return RunVmMemberInScopeAsync( a, ctx, token, "file_manager.action", nameof( HackFileManagerViewModel ), action,
+					vm => {
+						RequireFileManager();
+						return ViewModelAutomation.InvokeCommandAsync(
+							vm, action, a.OptionalJson( "parameter" ), wait: true,
+							ctx.Registry.Policy, a, "file_manager.action" );
+					} );
+			}, UiAct | AutomationHints.RequiresLogin | AutomationHints.OpenWorld );
 
 		fm.AddUi( "refresh", "Refresh the file manager",
 			"Reloads the folder tree and the current folder's list from the server (the Refresh button).",
@@ -130,12 +193,12 @@ internal static partial class UiAutomationCommands
 			static v => v.ViewModel.IsTreeLoaded && !v.ViewModel.IsTreeLoading, Remaining(),
 			$"timed out waiting for file manager tree to load ({timeout.TotalMilliseconds:0} ms)", token );
 
-		Task located = await UiThread.RunAsync( () =>
+		await UiThread.RunAsync( async () =>
 		{
 			using IDisposable _ = AutomationDialogScope.Begin( AutomationDialogMode.AutoOk );
-			return AppComposition.LocateInFileManagerAsync( segments, fileName, notifyOnFailure: false );
+			await AppComposition.LocateInFileManagerAsync( segments, fileName, notifyOnFailure: false )
+				.WaitAsync( Remaining(), token );
 		}, token );
-		await located.WaitAsync( Remaining(), token );
 
 		await WaitFileManagerOrThrowAsync(
 			IsEntriesReady, Remaining(),
@@ -174,7 +237,7 @@ internal static partial class UiAutomationCommands
 	{
 		IReadOnlyList<int> ids = a.IntList( "ids" );
 		HashSet<string> names = new( a.StringList( "names" ), StringComparer.OrdinalIgnoreCase );
-		Task? pendingSelection = await UiThread.RunAsync( () => RequireFileManager().TreeSelectionTask, token );
+		Task? pendingSelection = await UiThread.RunAsync<Task?>( () => RequireFileManager().TreeSelectionTask, token );
 		if( pendingSelection is { IsCompleted: false } )
 			await pendingSelection.WaitAsync( TimeSpan.FromSeconds( 10 ), token );
 		await UiThread.WaitUntilAsync(
@@ -240,108 +303,330 @@ internal static partial class UiAutomationCommands
 					("password", "Odoo password or API key"),
 					("vault_path", "Absolute local working folder") )
 				.TimeoutMs( 120_000, "Maximum wait", 1000, 600_000 )
-				.UiDialogs( withEnum: false ),
-			static ( a, ctx, token ) => RunWithSessionGateAsync( "Sign In", token, () => LoginSessionAsync( a, ctx, token ) ),
+				.UiDialogs( withEnum: true ),
+			static ( a, ctx, token ) =>
+			{
+				EnforceSessionVmPolicy( ctx.Registry.Policy, a, "session.login", "Login" );
+				return LoginSessionWithGateAsync( a, ctx, token );
+			},
 			AutomationHints.RequiresUi | AutomationHints.OpenWorld );
 
 		session.Add( "logout", "Sign out",
 			"Signs out of the Odoo session (Profile Manager's Sign out).",
-			static ( a, ctx, token ) => RunWithSessionGateAsync( "Sign Out", token, async () =>
+			static s => s.UiDialogs(),
+			static ( a, ctx, token ) =>
 			{
-				await EnsureProfileManagerIdleAsync( navigate: true, "ProfileManagerViewModel is busy", token );
-				object? outcome = await InvokeVmCommandInScopeAsync( a, ctx, token, nameof( ProfileManagerViewModel ), "Logout" );
-				ctx.Emit( "session.changed", new { loggedIn = AppComposition.Session.IsLoggedIn } );
-				return (object)new { loggedIn = AppComposition.Session.IsLoggedIn, outcome };
-			} ), UiChange );
+				EnforceSessionVmPolicy( ctx.Registry.Policy, a, "session.logout", "Logout" );
+				return RunWithSessionGateAsync( "Sign Out", token, async () =>
+				{
+					await EnsureProfileManagerIdleAsync( navigate: true, "ProfileManagerViewModel is busy", token );
+					object? outcome = await InvokeVmCommandInScopeAsync(
+						a, ctx, token, "session.logout", nameof( ProfileManagerViewModel ), "Logout" );
+					ctx.Emit( "session.changed", new { loggedIn = AppComposition.Session.IsLoggedIn } );
+					return (object)new { loggedIn = AppComposition.Session.IsLoggedIn, outcome };
+				} );
+			}, UiChange | AutomationHints.Destructive );
 
 		session.Add( "apply_profile", "Load a connection profile",
-			"Applies a saved HackPDM profile JSON file (server, database, user, vault path, optionally password) like Profile Manager's Load. Call session.login afterwards.",
-			static s => s.Path( "Absolute path of the profile .json", required: true ),
+			"Applies a saved HackPDM profile JSON file from the allowed profile directory (server, database, user, vault path, optionally password) like Profile Manager's Load. Call session.login afterwards.",
+			static s => s.Path( "Absolute path of the profile .json inside the allowed profile directory", required: true ),
 			static ( a, _, token ) => RunWithSessionGateAsync(
-				"Load Profile", token, () => ApplyProfileAsync( a.RequiredString( "path" ), token ) ) );
+				"Load Profile", token, () => ApplyProfileAsync( a.RequiredString( "path" ), token ) ),
+			AutomationHints.RequiresUi | AutomationHints.Destructive );
 	}
 
-	private static async Task<object?> LoginSessionAsync( AutomationArgs a, AutomationContext ctx, CancellationToken token )
+	private static void EnforceSessionVmPolicy(
+		AutomationPolicy policy, AutomationArgs a, string outerCommand, string member )
 	{
-		await EnsureProfileManagerIdleAsync( navigate: true, ProfileBusyMessage, token );
-		using( AppComposition.OperationLock.AcquireOrThrow( "Sign In" ) )
-		{
-			bool vaultChanged = await Task.Run( () => ApplyLoginOverrides( a ), token );
-			await ResetSessionUiStateAsync( clearSearch: false, token );
-			if( vaultChanged )
-				await AppComposition.OnVaultPathChangedAsync().WaitAsync( token );
-		}
-
-		TimeSpan timeout = a.TimeSpanMs( "timeout_ms", 120_000 );
-		object? outcome = await InvokeVmCommandInScopeAsync(
-			a, ctx, token, nameof( ProfileManagerViewModel ), "Login" ).WaitAsync( timeout, token );
-
-		bool loggedIn = AppComposition.Session.IsLoggedIn && OdooDefaults.Instance.OdooId > 0;
-		if( loggedIn )
-		{
-			await UiThread.WaitUntilAsync(
-				() => HackApp.HomePage?.ContentFrame.Content is HackFileManagerView { IsLoaded: true } fm
-					&& fm.ViewModel.IsTreeLoaded
-					&& !fm.ViewModel.IsEntriesLoading
-					&& fm.TreeSelectionTask is not { IsCompleted: false },
-				TimeSpan.FromSeconds( 15 ), token, pollMs: 25 );
-		}
-		ctx.Emit( "session.changed", new { loggedIn } );
-		return new
-		{
-			loggedIn,
-			loginError = OdooDefaults.Instance.LoginError,
-			versionMismatch = AppComposition.Session.VersionMismatchMessage,
-			messages = AppComposition.Session.LastErrors.TakeLast( 15 )
-				.Select( static m => new { status = m.Status.ToString(), m.Category, m.Message } )
-				.ToList(),
-			outcome,
-		};
+		bool isAutoAccept = AutomationPolicy.IsAutoAcceptDialogs( a );
+		policy.ThrowIfVmMemberRefused(
+			outerCommand, nameof( ProfileManagerViewModel ), member, isAutoAccept,
+			outerCommand, isAutoAccept ? "dialogs.auto_accept" : null );
 	}
 
-	private static bool ApplyLoginOverrides( AutomationArgs a )
+	private static async Task<object?> LoginSessionWithGateAsync( AutomationArgs a, AutomationContext ctx, CancellationToken token )
 	{
-		OdooDefaults odoo = OdooDefaults.Instance;
-		void Set( string key, Action<string> assign )
-		{
-			if( a.String( key ) is { } val )
-				assign( val );
-		}
-
-		Set( "address", v => odoo.OdooAddress = v );
-		Set( "port", v => odoo.OdooPort = v );
-		if( a.Bool( "https" ) is bool useHttps )
-			odoo.OdooUseHttps = useHttps;
-		Set( "database", v => odoo.OdooDb = v );
-		Set( "user", v => odoo.OdooUser = v );
-		Set( "password", v => odoo.OdooPass = v );
-		if( a.Has( "address" ) || a.Has( "port" ) || a.Has( "https" ) )
-		{
-			odoo.OdooUrl = OdooEndpoint.BuildUrl(
-				odoo.OdooAddress?.Trim() ?? "", odoo.OdooPort?.Trim() ?? "", odoo.OdooUseHttps );
-		}
-
+		AppComposition.OperationLock.ThrowIfLockedByOther( "Sign In" );
+		await s_sessionGate.WaitAsync( token );
+		bool releaseInFinally = true;
+		bool stateMutated = false;
+		bool loggedIn = false;
 		bool vaultChanged = false;
-		if( a.NonEmpty( "vault_path" ) is { } vault )
+		Task<object?>? loginTask = null;
+		List<KeyValuePair<string, object?>> persistBatch = new( 5 );
+		string? prevAddress = null, prevPort = null, prevDb = null, prevUrl = null, prevUser = null, prevPass = null;
+		bool prevUseHttps = true;
+		string prevVault = "";
+		string? effectiveVault = null;
+
+		async Task RestoreIfNotLoggedInAsync()
 		{
-			Directory.CreateDirectory( vault );
-			vaultChanged = !string.Equals( HackDefaults.Instance.PwaPathAbsolute, vault, PwaPaths.PathComparison );
-			HackDefaults.Instance.PwaPathAbsolute = vault;
+			bool nowLoggedIn = AppComposition.Session.IsLoggedIn && OdooDefaults.Instance.OdooId > 0;
+			if( nowLoggedIn || !stateMutated )
+				return;
+			await Task.Run( () =>
+			{
+				OdooDefaults odoo = OdooDefaults.Instance;
+				odoo.Connection.ApplyConnectionAndCredentials(
+					prevAddress ?? "",
+					prevPort ?? "",
+					prevDb ?? "",
+					prevUseHttps,
+					credentialTarget: null,
+					hasExplicitDedicatedTarget: false,
+					username: prevUser,
+					password: prevPass,
+					persistBatch: null );
+				if( string.IsNullOrEmpty( prevUser ) )
+					odoo.OdooUser = prevUser;
+				if( string.IsNullOrEmpty( prevPass ) )
+					odoo.OdooPass = prevPass;
+				odoo.OdooUrl = prevUrl;
+				if( vaultChanged )
+					HackDefaults.Instance.SetPwaPathCached( prevVault );
+			} );
+			if( vaultChanged )
+				await AppComposition.OnVaultPathChangedAsync();
 		}
-		odoo.OdooId = 0;
-		odoo.Lookups = OdooLookupCache.Empty;
-		return vaultChanged;
+
+		try
+		{
+			AppComposition.OperationLock.ThrowIfLockedByOther( "Sign In" );
+			EnforceSessionVmPolicy( ctx.Registry.Policy, a, "session.login", "Login" );
+
+			string? address = a.String( "address" );
+			string? port = a.String( "port" );
+			bool? https = a.Bool( "https" );
+			string? db = a.String( "database" );
+			string? user = a.String( "user" );
+			string? pass = a.String( "password" );
+			string? vault = a.String( "vault_path" );
+			bool hasEndpoint = a.Has( "address" ) || a.Has( "port" ) || a.Has( "https" );
+			bool hasDb = a.Has( "database" );
+			bool hasUser = a.Has( "user" );
+			bool hasPass = a.Has( "password" );
+			bool hasVault = a.Has( "vault_path" );
+			bool hasAnyOverride = hasEndpoint || hasDb || hasUser || hasPass || hasVault;
+
+			if( ( hasEndpoint || hasDb || hasVault ) && !ctx.Registry.Policy.AllowDestructive ) {
+				throw new AutomationException(
+					AutomationErrorCodes.Disabled,
+					"overriding address, port, https, database, or vault_path in session.login is disabled when destructive commands are disabled" );
+			}
+
+			EndpointValidationResult? validatedEndpoint = null;
+			await Task.Run( () =>
+			{
+				OdooDefaults odoo = OdooDefaults.Instance;
+				prevAddress = odoo.OdooAddress;
+				prevPort = odoo.OdooPort;
+				prevDb = odoo.OdooDb;
+				prevUseHttps = odoo.OdooUseHttps;
+				prevUrl = odoo.OdooUrl;
+				prevUser = odoo.OdooUser;
+				prevPass = odoo.OdooPass;
+				prevVault = HackDefaults.Instance.PwaPathAbsolute;
+
+				if( hasEndpoint ) {
+					string effAddress = address ?? prevAddress ?? "";
+					string effPort = port ?? prevPort ?? "";
+					bool effHttps = https ?? prevUseHttps;
+					validatedEndpoint = OdooSettingsPolicy.ValidateAndNormalizeEndpoint( effAddress, effPort, effHttps );
+					if( !validatedEndpoint.IsValid ) {
+						throw AutomationException.Invalid(
+							$"{validatedEndpoint.ErrorTitle}: {validatedEndpoint.ErrorMessage}" );
+					}
+				}
+
+				string? nextUrl = validatedEndpoint?.BuiltUrl ?? prevUrl;
+				string nextDb = hasDb ? db?.Trim() ?? "" : prevDb ?? "";
+				string nextUser = hasUser ? user ?? "" : prevUser ?? "";
+				bool identityChanged = !string.Equals( prevUrl, nextUrl, StringComparison.OrdinalIgnoreCase )
+					|| !string.Equals( prevDb ?? "", nextDb, StringComparison.Ordinal )
+					|| !string.Equals( prevUser ?? "", nextUser, StringComparison.Ordinal );
+				if( identityChanged && string.IsNullOrEmpty( pass ) ) {
+					throw AutomationException.Invalid(
+						"changing server, database, or user in session.login requires 'password'" );
+				}
+
+				if( hasVault ) {
+					if( string.IsNullOrWhiteSpace( vault )
+						|| ShellLauncher.HasControlChars( vault )
+						|| !HackSettingsPolicy.IsValidDirectoryPath( vault ) ) {
+						throw AutomationException.Invalid( "invalid vault_path directory path" );
+					}
+					if( File.Exists( vault ) || PwaPaths.IsReparsePointOrSymlink( vault ) ) {
+						throw AutomationException.Invalid( "vault_path cannot be a file, symlink, or reparse point" );
+					}
+					if( HackSettingsPolicy.ArePathsOverlapping( vault, PdmConstants.TemporaryPath ) ) {
+						throw AutomationException.Invalid( "vault_path cannot overlap with TemporaryPath" );
+					}
+					if( HackSettingsPolicy.ArePathsOverlapping( vault, AppDataPaths.Config ) ) {
+						throw AutomationException.Invalid( "vault_path cannot overlap with config directory" );
+					}
+					if( HackSettingsPolicy.ArePathsOverlapping( vault, AppDataPaths.Data ) ) {
+						throw AutomationException.Invalid( "vault_path cannot overlap with data directory" );
+					}
+					effectiveVault = Path.GetFullPath( vault );
+				}
+			}, token );
+
+			await EnsureProfileManagerIdleAsync( navigate: true, ProfileBusyMessage, token );
+			using( AppComposition.OperationLock.AcquireOrThrow( "Sign In" ) ) {
+				vaultChanged = await Task.Run( () =>
+				{
+					OdooDefaults odoo = OdooDefaults.Instance;
+					if( hasAnyOverride ) {
+						stateMutated = true;
+						string? nextAddr = validatedEndpoint?.NormalizedAddress;
+						string? nextPort = validatedEndpoint?.EffectivePort;
+						bool? nextHttps = validatedEndpoint?.EffectiveUseHttps;
+						string? nextDb = hasDb ? db?.Trim() ?? "" : null;
+
+						if( nextAddr is not null )
+							persistBatch.Add( new( nameof( OdooDefaults.OdooAddress ), nextAddr ) );
+						if( nextPort is not null )
+							persistBatch.Add( new( nameof( OdooDefaults.OdooPort ), nextPort ) );
+						if( nextHttps is bool h )
+							persistBatch.Add( new( nameof( OdooDefaults.OdooUseHttps ), h ) );
+						if( nextDb is not null )
+							persistBatch.Add( new( nameof( OdooDefaults.OdooDb ), nextDb ) );
+
+						odoo.Connection.ApplyConnectionAndCredentials(
+							nextAddr,
+							nextPort,
+							nextDb,
+							nextHttps,
+							credentialTarget: null,
+							hasExplicitDedicatedTarget: false,
+							username: user,
+							password: pass,
+							persistBatch: null );
+						if( validatedEndpoint is not null )
+							odoo.OdooUrl = validatedEndpoint.BuiltUrl;
+					}
+
+					bool changed = false;
+					if( effectiveVault is not null ) {
+						Directory.CreateDirectory( effectiveVault );
+						if( PwaPaths.IsReparsePointOrSymlink( effectiveVault ) ) {
+							throw AutomationException.Invalid( "vault_path cannot be a symlink or reparse point" );
+						}
+						changed = !string.Equals( prevVault, effectiveVault, PwaPaths.PathComparison );
+						if( changed ) {
+							stateMutated = true;
+							HackDefaults.Instance.SetPwaPathCached( effectiveVault );
+						}
+					}
+
+					odoo.OdooId = 0;
+					odoo.Lookups = OdooLookupCache.Empty;
+					return changed;
+				}, token );
+
+				await ResetSessionUiStateAsync( clearSearch: false, token );
+				if( vaultChanged )
+					await AppComposition.OnVaultPathChangedAsync().WaitAsync( token );
+			}
+
+			token.ThrowIfCancellationRequested();
+			TimeSpan timeout = a.TimeSpanMs( "timeout_ms", 120_000 );
+			loginTask = InvokeVmCommandInScopeAsync(
+				a, ctx, CancellationToken.None, "session.login", nameof( ProfileManagerViewModel ), "Login" );
+			object? outcome;
+			try {
+				outcome = await loginTask.WaitAsync( timeout, token );
+			} catch when( !loginTask.IsCompleted ) {
+				releaseInFinally = false;
+				_ = ObserveTimedOutLoginAsync( loginTask, RestoreIfNotLoggedInAsync, s_sessionGate );
+				throw;
+			}
+
+			loggedIn = AppComposition.Session.IsLoggedIn && OdooDefaults.Instance.OdooId > 0;
+			if( loggedIn ) {
+				await Task.Run( () =>
+				{
+					OdooDefaults odoo = OdooDefaults.Instance;
+					ISettingsProvider? odooSettings = odoo.Settings;
+					ISettingsProvider? hackSettings = HackDefaults.Instance.SettingsProvider;
+					if( vaultChanged && effectiveVault is not null ) {
+						if( ReferenceEquals( odooSettings, hackSettings ) )
+							persistBatch.Add( new( nameof( SavedProfileData.PWAPathAbsolute ), effectiveVault ) );
+						else
+							hackSettings?.Set( nameof( SavedProfileData.PWAPathAbsolute ), effectiveVault );
+					}
+					if( persistBatch.Count > 0 )
+						odooSettings?.SetMany( persistBatch );
+				}, token );
+
+				await UiThread.WaitUntilAsync(
+					() => HackApp.HomePage?.ContentFrame.Content is HackFileManagerView { IsLoaded: true } fm
+						&& fm.ViewModel.IsTreeLoaded
+						&& !fm.ViewModel.IsEntriesLoading
+						&& fm.TreeSelectionTask is not { IsCompleted: false },
+					TimeSpan.FromSeconds( 15 ), token, pollMs: 25 );
+			}
+			ctx.Emit( "session.changed", new { loggedIn } );
+			return new
+			{
+				loggedIn,
+				loginError = OdooDefaults.Instance.LoginError,
+				versionMismatch = AppComposition.Session.VersionMismatchMessage,
+				messages = AppComposition.Session.LastErrors.TakeLast( 15 )
+					.Select( static m => new { status = m.Status.ToString(), m.Category, m.Message } )
+					.ToList(),
+				outcome,
+			};
+		}
+		finally {
+			if( releaseInFinally ) {
+				try {
+					if( !loggedIn && stateMutated )
+						await RestoreIfNotLoggedInAsync();
+				} finally {
+					s_sessionGate.Release();
+				}
+			}
+		}
+	}
+
+	private static async Task ObserveTimedOutLoginAsync(
+		Task<object?> loginTask, Func<Task> restoreAsync, SemaphoreSlim gate )
+	{
+		try {
+			await loginTask;
+		} catch {
+		} finally {
+			try {
+				await restoreAsync();
+			} catch {
+			} finally {
+				gate.Release();
+			}
+		}
 	}
 
 	private static async Task<object?> ApplyProfileAsync( string path, CancellationToken token )
 	{
-		if( !File.Exists( path ) )
-			throw AutomationException.NotFound( $"profile file '{path}' does not exist" );
+		string allowedDir = AutomationOptions.ProfileDir;
+		if( ShellLauncher.HasControlChars( path )
+			|| !Path.IsPathFullyQualified( path )
+			|| Path.EndsInDirectorySeparator( path )
+			|| !string.Equals( Path.GetExtension( path ), ".json", StringComparison.OrdinalIgnoreCase )
+			|| !PwaPaths.IsInsideDirectory( path, allowedDir, allowRoot: false ) ) {
+			throw AutomationException.Invalid(
+				$"'path' must be a .json file inside the allowed profile directory '{allowedDir}' and must not traverse symlinks" );
+		}
+		string fullPath = Path.GetFullPath( path );
+		if( PwaPaths.IsReparsePointOrSymlink( fullPath ) ) {
+			throw AutomationException.Invalid( "'path' cannot be a symlink or reparse point" );
+		}
+		if( !File.Exists( fullPath ) )
+			throw AutomationException.NotFound( $"profile file '{Path.GetFileName( fullPath )}' does not exist" );
 		SavedProfileData profile;
 		try
 		{
-			profile = await ProfileStore.ReadAsync( path ).WaitAsync( token )
-				?? throw AutomationException.Invalid( "the file is not a HackPDM profile" );
+			profile = await ReadProfileCappedAsync( fullPath, token );
 		}
 		catch( Exception ex ) when( ex is FileNotFoundException or DirectoryNotFoundException )
 		{
@@ -351,9 +636,13 @@ internal static partial class UiAutomationCommands
 		{
 			throw AutomationException.Invalid( $"invalid profile JSON: {ex.Message}" );
 		}
+		catch( AutomationException )
+		{
+			throw;
+		}
 		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
 		{
-			throw AutomationException.Invalid( $"unable to read profile '{path}': {ex.Message}" );
+			throw AutomationException.Invalid( $"unable to read profile '{Path.GetFileName( fullPath )}': {ex.Message}" );
 		}
 
 		await EnsureProfileManagerIdleAsync( navigate: false, ProfileBusyMessage, token );
@@ -375,19 +664,46 @@ internal static partial class UiAutomationCommands
 		};
 	}
 
+	private static async Task<SavedProfileData> ReadProfileCappedAsync( string fullPath, CancellationToken token )
+	{
+		FileStream stream = new( fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true );
+		await using( stream.ConfigureAwait( false ) ) {
+			if( PwaPaths.IsReparsePointOrSymlink( fullPath ) ) {
+				throw AutomationException.Invalid( "'path' cannot be a symlink or reparse point" );
+			}
+			if( stream.Length > MaxProfileBytes ) {
+				throw AutomationException.Invalid( $"profile file exceeds {MaxProfileBytes / 1024} KiB limit" );
+			}
+			using MemoryStream buffer = new( (int)Math.Min( stream.Length, MaxProfileBytes ) );
+			byte[] chunk = new byte[ 4096 ];
+			long total = 0;
+			while( true ) {
+				int read = await stream.ReadAsync( chunk, token ).ConfigureAwait( false );
+				if( read == 0 )
+					break;
+				total += read;
+				if( total > MaxProfileBytes ) {
+					throw AutomationException.Invalid( $"profile file exceeds {MaxProfileBytes / 1024} KiB limit" );
+				}
+				buffer.Write( chunk, 0, read );
+			}
+			return JsonSerializer.Deserialize(
+				buffer.GetBuffer().AsSpan( 0, (int)buffer.Length ),
+				ProfileJsonContext.Default.SavedProfileData )
+				?? throw AutomationException.Invalid( "the file is not a HackPDM profile" );
+		}
+	}
+
 	private static async Task<object?> RunWithSessionGateAsync(
 		string operationName, CancellationToken token, Func<Task<object?>> action )
 	{
 		AppComposition.OperationLock.ThrowIfLockedByOther( operationName );
-		await SessionGate.WaitAsync( token );
-		try
-		{
+		await s_sessionGate.WaitAsync( token );
+		try {
 			AppComposition.OperationLock.ThrowIfLockedByOther( operationName );
 			return await action();
-		}
-		finally
-		{
-			SessionGate.Release();
+		} finally {
+			s_sessionGate.Release();
 		}
 	}
 

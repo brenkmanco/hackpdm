@@ -33,6 +33,37 @@ public static partial class CoreAutomationCommands
 		(12, 8, 0x57, 0x45, "image/webp"),
 	];
 
+	private static readonly HashSet<string> s_blockedSettingKeys = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"OdooAddress",
+		"OdooPort",
+		"OdooUseHttps",
+		"OdooDb",
+		"OdooUrl",
+		"OdooCredentialTarget",
+		"OdooCredentialScope",
+		"OdooUser",
+		"OdooPass",
+		nameof( SavedProfileData.PWAPathAbsolute ),
+		nameof( PdmConstants.TemporaryPath ),
+		"SavedProfiles",
+		"SwLicenseKey",
+		PdmConstants.SwKeyName,
+	};
+
+	private static readonly string[] s_blockedSettingTokens =
+	[
+		"password",
+		"passwd",
+		"secret",
+		"token",
+		"apikey",
+		"api_key",
+		"license_key",
+		"licensekey",
+		"swdocmgr",
+	];
+
 	// ------------------------------------------------------------------ session
 
 	private static void RegisterSession( AutomationRegistry r, CoreAutomationServices services )
@@ -160,13 +191,29 @@ public static partial class CoreAutomationCommands
 		entries.Add( "preview", "Preview image",
 			"The preview image stored for a version (or extracted from a local file), base64-encoded, or null when there is none.",
 			static s => s.VersionId().String( "local_path", "Instead: an absolute local file path" ),
-			async ( a, _, token ) =>
+			async ( a, ctx, token ) =>
 			{
-				byte[]? bytes = a.NonEmpty( "local_path" ) is { } local
-					? await services.EntryDetails.GetLocalPreviewImageAsync( local, token ).ConfigureAwait( false )
-					: await services.EntryDetails
+				byte[]? bytes;
+				if( a.NonEmpty( "local_path" ) is { } local ) {
+					if( ShellLauncher.HasControlChars( local )
+						|| !Path.IsPathFullyQualified( local )
+						|| !( PwaPaths.IsInsideDirectory( local, PwaPaths.Vault, allowRoot: false )
+							|| PwaPaths.IsInsideDirectory( local, PdmConstants.TemporaryPath, allowRoot: false ) )
+						|| PwaPaths.IsReparsePointOrSymlink( local ) ) {
+						throw AutomationException.Invalid(
+							$"'{local}' must be a non-symlink file inside the vault or temporary directory" );
+					}
+					bytes = await services.EntryDetails
+						.GetLocalPreviewImageAsync( Path.GetFullPath( local ), token )
+						.ConfigureAwait( false );
+				} else {
+					if( !ctx.Registry.IsLoggedIn() ) {
+						throw AutomationException.NotLoggedIn( "not signed in to Odoo; call session.login first" );
+					}
+					bytes = await services.EntryDetails
 						.GetPreviewImageAsync( a.RequiredInt( "version_id" ), token )
 						.ConfigureAwait( false );
+				}
 				return bytes is null ? null : new { mimeType = SniffImageType( bytes ), size = bytes.Length, base64 = Convert.ToBase64String( bytes ) };
 			}, Read | AutomationHints.OpenWorld );
 
@@ -194,43 +241,78 @@ public static partial class CoreAutomationCommands
 		CommandGroup files = r.Group( "files", AutomationHints.OpenWorld );
 
 		files.Add( "open", "Open a file",
-			"Opens a local file with the desktop's default application (e.g. SolidWorks for .sldprt), or the latest remote version of an entry.",
-			static s => s.Path( "Absolute local file path" ).Integer( "entry_id", "Instead: hp.entry id to open the latest remote version of" ),
-			async ( a, _, token ) =>
+			"Opens a local file inside the vault with the desktop's default application (e.g. SolidWorks for .sldprt), or the latest remote version of an entry. Executable and script extensions are refused.",
+			static s => s.Path( "Absolute local file path inside the vault" ).Integer( "entry_id", "Instead: hp.entry id to open the latest remote version of" ),
+			async ( a, ctx, token ) =>
 			{
 				token.ThrowIfCancellationRequested();
 				int? entryId = a.Int( "entry_id" );
-				LockWorkflow( services, entryId is not null ? "Preview Latest Remote" : "Open File" );
-				if( entryId is int id )
-				{
-					await services.EntryFiles.OpenLatestRemoteAsync( id, token ).ConfigureAwait( false );
-					return new { opened = true };
+				if( entryId is int id ) {
+					if( !ctx.Registry.IsLoggedIn() ) {
+						throw AutomationException.NotLoggedIn( "not signed in to Odoo; call session.login first" );
+					}
+					LockWorkflow( services, "Preview Latest Remote" );
+					List<VersionRow> versions = await services.EntryDetails
+						.GetVersionInfoAsync( new EntryRow { Id = id }, token )
+						.ConfigureAwait( false );
+					string? remoteName = versions.FirstOrDefault()?.Name;
+					if( string.IsNullOrWhiteSpace( remoteName ) ) {
+						throw AutomationException.NotFound( $"hp.entry {id} has no latest version to open" );
+					}
+					if( !LocalFileWriter.IsSingleSafeFileName( remoteName ) ) {
+						throw AutomationException.Invalid( $"remote file name '{remoteName}' is not a safe file name" );
+					}
+					if( SafeOpenPolicy.IsBlockedExtension( remoteName ) ) {
+						throw new AutomationException(
+							AutomationErrorCodes.Disabled,
+							$"opening executable or script file '{remoteName}' is not allowed via automation" );
+					}
+					Result<bool> res = await services.EntryFiles.OpenLatestRemoteAsync( id, token ).ConfigureAwait( false );
+					return res.Ok && res.Value
+						? (object)new { opened = true, error = (string?)null }
+						: new { opened = false, error = (string?)( res.Error ?? $"could not open entry {id}" ) };
 				}
-				string path = a.RequiredString( "path" );
+				string rawPath = a.RequiredString( "path" );
+				string path = ValidateVaultPath( rawPath );
+				if( SafeOpenPolicy.IsBlockedExtension( rawPath ) || SafeOpenPolicy.IsBlockedExtension( path ) ) {
+					throw new AutomationException(
+						AutomationErrorCodes.Disabled,
+						$"opening executable or script file '{Path.GetFileName( path )}' is not allowed via automation" );
+				}
+				if( File.Exists( path ) && SafeOpenPolicy.HasDisallowedUnixExecuteBit( path ) ) {
+					throw new AutomationException(
+						AutomationErrorCodes.Disabled,
+						$"opening file '{Path.GetFileName( path )}' with Unix execute permission is not allowed via automation" );
+				}
+				LockWorkflow( services, "Open File" );
 				token.ThrowIfCancellationRequested();
-				return new { opened = services.EntryFiles.OpenFile( path ) };
-			} );
+				return (object)new { opened = services.EntryFiles.OpenFile( path ) };
+			}, AutomationHints.OpenWorld | AutomationHints.Destructive );
 
 		files.Add( "open_folder", "Open a folder",
-			"Opens a local folder in the desktop's file manager.",
-			static s => s.Path( "Absolute local folder path", required: true ),
+			"Opens a local folder inside the vault in the desktop's file manager.",
+			static s => s.Path( "Absolute local folder path inside the vault", required: true ),
 			( a, _ ) =>
 			{
+				string path = ValidateVaultPath( a.RequiredString( "path" ) );
 				LockWorkflow( services, "Open Folder" );
-				return new { opened = services.EntryFiles.OpenFolder( a.RequiredString( "path" ) ) };
-			} );
+				return new { opened = services.EntryFiles.OpenFolder( path ) };
+			}, AutomationHints.OpenWorld | AutomationHints.Destructive );
 
 		files.Add( "list_local", "List local folder",
-			"Files and subfolders physically present in a local folder (no server call).",
-			static s => s.Path( "Absolute local folder path (default: vault root)" ).Limit( 1000, "Maximum items", min: null ),
+			"Files and subfolders physically present in a local folder inside the vault (no server call).",
+			static s => s.Path( "Absolute local folder path inside the vault (default: vault root)" ).Limit( 1000, "Maximum items", max: 10_000, min: 1 ),
 			static ( a, _ ) =>
 			{
-				string path = a.NonEmpty( "path" ) ?? PwaPaths.Vault;
+				string path = ValidateVaultPath( a.NonEmpty( "path" ) ?? PwaPaths.Vault );
 				DirectoryInfo dir = new( path );
-				if( !dir.Exists )
+				if( !dir.Exists ) {
 					throw AutomationException.NotFound( $"'{path}' does not exist" );
-				return dir.EnumerateFileSystemInfos()
-					.Take( a.Int( "limit", 1000 ) )
+				}
+				int limit = Math.Clamp( a.Int( "limit", 1000 ), 1, 10_000 );
+				return dir.EnumerateFileSystemInfos( "*", FileOps.ShallowEnumOptions )
+					.Where( static i => !PwaPaths.IsReparsePointOrSymlink( i.FullName ) )
+					.Take( limit )
 					.Select( static i => new
 					{
 						name = i.Name,
@@ -353,17 +435,23 @@ public static partial class CoreAutomationCommands
 				} );
 
 			cfg.Add( "set", "Write a setting",
-				"Writes one key to the app settings store. Some settings only take effect after a restart or re-login.",
+				"Writes one key to the app settings store. Security-sensitive keys (Automation*, Odoo connection, vault/temp paths, profiles, secrets) cannot be modified via automation. Some settings only take effect after a restart or re-login.",
 				static s => s.String( "key", "Setting key", required: true )
 					.Any( "value", "New value (any JSON)", required: true ),
-				( a, _ ) =>
+				( a, ctx ) =>
 				{
 					string key = a.RequiredString( "key" );
 					JsonElement value = a.Required( "value" );
+					if( IsBlockedSettingKey( key ) ) {
+						throw new AutomationException(
+							AutomationErrorCodes.Disabled,
+							$"setting '{key}' is security-sensitive and cannot be modified via automation" );
+					}
+					ctx.Registry.Policy.ThrowIfRefused( $"settings.set.{key}", isReadOnly: false, isDestructive: true, "settings.set" );
 					using IDisposable lease = services.Workflow().OperationLock.AcquireOrThrow( "Save Settings" );
 					settings.Set( key, value );
 					return new { key, written = true };
-				}, AutomationHints.Idempotent );
+				}, AutomationHints.Idempotent | AutomationHints.Destructive );
 		}
 
 		r.Group( "logs", Read ).Add( "tail", "Read the client log",
@@ -388,23 +476,122 @@ public static partial class CoreAutomationCommands
 
 	// ------------------------------------------------------------------ helpers
 
-	private static async Task<byte[]> ReadPreviewBytesAsync( AutomationArgs a, CancellationToken token )
+	private static string ValidateVaultPath( string raw )
 	{
-		if( a.NonEmpty( "file" ) is { } file )
-		{
-			if( !File.Exists( file ) )
-				throw AutomationException.NotFound( $"'{file}' does not exist" );
-			return await File.ReadAllBytesAsync( file, token ).ConfigureAwait( false );
-		}
-		string b64 = a.RequiredString( "base64" );
+		if( string.IsNullOrWhiteSpace( raw ) || !Path.IsPathFullyQualified( raw ) )
+			throw AutomationException.Invalid( $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
+
+		string fullPath;
 		try
 		{
-			return Convert.FromBase64String( b64 );
+			fullPath = Path.GetFullPath( raw );
 		}
-		catch( FormatException )
+		catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException )
 		{
+			throw AutomationException.Invalid( $"'{raw}' is not a valid vault path: {ex.Message}" );
+		}
+
+		if( !PwaPaths.IsInside( raw ) || !PwaPaths.IsInside( fullPath ) )
+			throw AutomationException.Invalid( $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
+		return fullPath;
+	}
+
+	internal static bool IsBlockedSettingKey( string key )
+	{
+		if( string.IsNullOrWhiteSpace( key ) ) {
+			return true;
+		}
+		string trimmed = key.Trim();
+		if( trimmed.StartsWith( "Automation", StringComparison.OrdinalIgnoreCase )
+			|| s_blockedSettingKeys.Contains( trimmed ) ) {
+			return true;
+		}
+		foreach( string token in s_blockedSettingTokens ) {
+			if( trimmed.Contains( token, StringComparison.OrdinalIgnoreCase ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	internal static bool IsBlockedOpenExtension( string path )
+		=> SafeOpenPolicy.IsBlockedExtension( path );
+
+	private static async Task<byte[]> ReadPreviewBytesAsync( AutomationArgs a, CancellationToken token )
+	{
+		if( a.NonEmpty( "file" ) is { } rawFile ) {
+			string file = ValidateVaultPath( rawFile );
+			if( PwaPaths.IsReparsePointOrSymlink( file ) ) {
+				throw AutomationException.Invalid( $"'{rawFile}' must not be a symbolic link or reparse point" );
+			}
+			if( Directory.Exists( file ) ) {
+				throw AutomationException.Invalid( $"'{rawFile}' must be a regular file" );
+			}
+			FileInfo info = new( file );
+			if( !info.Exists ) {
+				throw AutomationException.NotFound( $"'{file}' does not exist" );
+			}
+			FileAttributes attrs = info.Attributes;
+			if( ( attrs & ( FileAttributes.Directory | FileAttributes.Device | FileAttributes.ReparsePoint ) ) != 0 ) {
+				throw AutomationException.Invalid( $"'{rawFile}' must be a regular file" );
+			}
+			if( info.Length <= 0 ) {
+				throw AutomationException.Invalid( $"'{rawFile}' is empty" );
+			}
+			if( info.Length > PreviewImageValidator.MaxBytes ) {
+				throw AutomationException.Invalid(
+					$"'{rawFile}' exceeds maximum preview size of {PreviewImageValidator.MaxBytes} bytes" );
+			}
+			return await ReadBoundedRegularFileAsync( file, PreviewImageValidator.MaxBytes, token ).ConfigureAwait( false );
+		}
+
+		string b64 = a.RequiredString( "base64" );
+		int maxBase64Chars = ( ( PreviewImageValidator.MaxBytes + 2 ) / 3 * 4 ) + 4096;
+		if( b64.Length > maxBase64Chars ) {
+			throw AutomationException.Invalid(
+				$"base64 preview payload exceeds maximum size of {PreviewImageValidator.MaxBytes} bytes" );
+		}
+		try {
+			byte[] bytes = Convert.FromBase64String( b64 );
+			if( bytes.Length > PreviewImageValidator.MaxBytes ) {
+				throw AutomationException.Invalid(
+					$"preview image exceeds maximum size of {PreviewImageValidator.MaxBytes} bytes" );
+			}
+			return bytes;
+		} catch( FormatException ) {
 			throw AutomationArgs.Invalid( "base64", "valid base64-encoded image bytes" );
 		}
+	}
+
+	private static async Task<byte[]> ReadBoundedRegularFileAsync( string filePath, int maxBytes, CancellationToken token )
+	{
+		await using FileStream stream = new(
+			filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 16 * 1024, useAsync: true );
+		if( !stream.CanSeek ) {
+			throw AutomationException.Invalid( $"'{filePath}' must be a regular seekable file" );
+		}
+		long length = stream.Length;
+		if( length <= 0 || length > maxBytes ) {
+			throw AutomationException.Invalid(
+				$"'{filePath}' must be between 1 and {maxBytes} bytes" );
+		}
+
+		using MemoryStream buffer = new( (int)length );
+		byte[] chunk = new byte[ Math.Min( 16 * 1024, maxBytes ) ];
+		long totalRead = 0;
+		while( true ) {
+			int read = await stream.ReadAsync( chunk.AsMemory(), token ).ConfigureAwait( false );
+			if( read == 0 ) {
+				break;
+			}
+			totalRead += read;
+			if( totalRead > maxBytes ) {
+				throw AutomationException.Invalid(
+					$"'{filePath}' exceeds maximum preview size of {maxBytes} bytes" );
+			}
+			buffer.Write( chunk, 0, read );
+		}
+		return buffer.ToArray();
 	}
 
 	private static async Task<string[]> ReadTailLinesAsync( string path, int keep, string? contains, CancellationToken token )

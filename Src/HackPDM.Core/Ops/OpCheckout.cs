@@ -12,6 +12,7 @@ public readonly record struct UnCheckoutSummary( int ReleasedCount, int KeptModi
 /// <summary>Checks entries out to this user/node and releases checkouts, toggling local read-only state.</summary>
 public static class OpCheckout
 {
+	private const int CheckoutBatchSize = 500;
 	internal static readonly string[] HeavyEntryFields = [ nameof( HpEntry.type_id ), nameof( HpEntry.cat_id ) ];
 
 	internal static async Task<UnCheckoutSummary> RunWorkflowAsync(
@@ -26,30 +27,27 @@ public static class OpCheckout
 				: entryIds );
 
 		Result<List<HpEntry>> entriesResult = await QueryDependencies.SearchEntriesByIdChunksAsync(
-			ids, checkout ? null : OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.Equal, me ),
+			ids, checkout ? null : OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.NotEqual, false ),
 			new( Excluded: HeavyEntryFields ), context.Token ).ConfigureAwait( false );
 		if( !entriesResult.Ok )
 			return await FailWorkflowAsync(
 				$"Could not fetch entries to {( checkout ? "check out" : "undo check out of" )}: {entriesResult.Error}",
 				title, context ).ConfigureAwait( false );
 
+		List<HpEntry> entries = entriesResult.Value ?? [];
 		if( !checkout )
 		{
-			OdooDomain othersFilter = OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.NotEqual, me )
-				.And( nameof( HpEntry.checkout_user ), Operators.NotEqual, false );
-			Result<List<HpEntry>> othersResult = await QueryDependencies.SearchEntriesByIdChunksAsync(
-				ids, othersFilter,
-				FieldSelection.Only( nameof( HpEntry.id ), nameof( HpEntry.name ), nameof( HpEntry.checkout_user ) ),
-				context.Token ).ConfigureAwait( false );
-			if( !othersResult.Ok )
-				return await FailWorkflowAsync(
-					$"Could not check who has entries checked out: {othersResult.Error}", title, context ).ConfigureAwait( false );
-			foreach( HpEntry other in othersResult.Value! )
-				context.Log( StatusMessage.ERROR,
-					$"Cannot undo the check out of {other.name}: it is checked out to {other.checkout_user?.name ?? "another user"}" );
+			List<HpEntry> mine = new( entries.Count );
+			foreach( HpEntry entry in entries )
+			{
+				if( entry.checkout_user?.id == me )
+					mine.Add( entry );
+				else if( entry.checkout_user?.id is not ( null or 0 ) )
+					context.Log( StatusMessage.ERROR,
+						$"Cannot undo the check out of {entry.name}: it is checked out to {entry.checkout_user.name ?? "another user"}" );
+			}
+			entries = mine;
 		}
-
-		List<HpEntry> entries = entriesResult.Value ?? [];
 		if( entries.Count == 0 )
 			return default;
 
@@ -82,36 +80,82 @@ public static class OpCheckout
 	{
 		int me = OdooDefaults.Instance.OdooId;
 		List<HpEntry> eligible = new( entries.Length );
-		foreach( HpEntry entry in entries )
-		{
-			if( entry.CanCheckOut() )
+		foreach( HpEntry entry in entries ) {
+			if( entry.CanCheckOut() ) {
 				eligible.Add( entry );
-			else if( CheckOutBlockedReason( entry, me, includeSelf: false ) is { } reason )
+			} else if( CheckOutBlockedReason( entry, me, includeSelf: false ) is { } reason ) {
+				entry.LastError = reason;
 				log?.Invoke( StatusMessage.ERROR, $"Cannot check out {entry.name}: {reason}" );
+			}
 		}
 
 		log?.Invoke( StatusMessage.INFO, $"{eligible.Count} check outs" );
 		if( eligible.Count == 0 )
 			return;
 
-		int processed = 0;
-		long lastProgressTick = 0;
-		long lastLogTick = 0;
-		ParallelOptions opts = AsyncHelper.ParallelOptions( OdooRpc.ChunkParallelism, token );
-		await Parallel.ForEachAsync( eligible, opts, async ( entry, ct ) =>
+		(List<HpEntry> remaining, int processed) = eligible.Count > 1
+			&& OdooDefaults.Instance.Lookups.MyNode?.id is int nodeId and > 0
+			? await TryBatchCheckOutAsync( eligible, me, nodeId, log, progress, token ).ConfigureAwait( false )
+			: ( eligible, 0 );
+
+		if( remaining.Count > 0 )
 		{
-			ct.ThrowIfCancellationRequested();
-			if( VersionFileService.TryThrottleTick( ref lastLogTick, 100 ) )
-				log?.Invoke( StatusMessage.PROCESSING, $"Checking out {entry.name} ({entry.id})" );
-			if( !await CheckOutEntryAsync( entry, ct ).ConfigureAwait( false ) )
-				log?.Invoke( StatusMessage.ERROR,
-					$"Could not check out {entry.name}: {entry.LastError ?? "refused by the server"}" );
-			int current = Interlocked.Increment( ref processed );
-			if( current == eligible.Count || current % 16 == 0
-				|| VersionFileService.TryThrottleTick( ref lastProgressTick, 80 ) )
-				progress?.Invoke( current, eligible.Count );
-		} ).ConfigureAwait( false );
+			long lastProgressTick = 0;
+			long lastLogTick = 0;
+			ParallelOptions opts = AsyncHelper.ParallelOptions( OdooRpc.ChunkParallelism, token );
+			await Parallel.ForEachAsync( remaining, opts, async ( entry, ct ) =>
+			{
+				ct.ThrowIfCancellationRequested();
+				if( VersionFileService.TryThrottleTick( ref lastLogTick, 100 ) )
+					log?.Invoke( StatusMessage.PROCESSING, $"Checking out {entry.name} ({entry.id})" );
+				if( !await CheckOutEntryAsync( entry, ct ).ConfigureAwait( false ) )
+					log?.Invoke( StatusMessage.ERROR,
+						$"Could not check out {entry.name}: {entry.LastError ?? "refused by the server"}" );
+				int current = Interlocked.Increment( ref processed );
+				if( current == eligible.Count || current % 16 == 0
+					|| VersionFileService.TryThrottleTick( ref lastProgressTick, 80 ) )
+					progress?.Invoke( current, eligible.Count );
+			} ).ConfigureAwait( false );
+		}
 		progress?.Invoke( processed, eligible.Count );
+	}
+
+	private static async Task<(List<HpEntry> Remaining, int Processed)> TryBatchCheckOutAsync(
+		List<HpEntry> eligible, int userId, int nodeId, Action<StatusMessage, string>? log,
+		Action<int, int>? progress, CancellationToken token )
+	{
+		List<HpEntry> remaining = [];
+		int processed = 0;
+		for( int offset = 0; offset < eligible.Count; offset += CheckoutBatchSize )
+		{
+			token.ThrowIfCancellationRequested();
+			HpEntry[] chunk = OdooRpc.SliceChunk( eligible, offset, CheckoutBatchSize );
+			List<HpEntry> withVersion = new( chunk.Length );
+			foreach( HpEntry entry in chunk )
+				( entry.latest_version_id?.id is > 0 ? withVersion : remaining ).Add( entry );
+
+			if( withVersion.Count > 1 )
+			{
+				int[] versionIds = [ .. withVersion.Select( static e => e.latest_version_id!.id!.Value ) ];
+				log?.Invoke( StatusMessage.PROCESSING, $"Checking out {versionIds.Length} entry(ies)..." );
+				Result<bool> batch = await OdooRpc.ExecuteAsync<bool>(
+					HpVersion.ModelName, "checkout_entry", [ versionIds, nodeId ], OdooRpc.BulkTimeout, token )
+					.ConfigureAwait( false );
+				if( batch.ValueOr( false ) )
+				{
+					foreach( HpEntry entry in withVersion )
+					{
+						entry.LastError = null;
+						ApplyLocalCheckOutState( entry, userId, nodeId );
+					}
+					processed += withVersion.Count;
+					progress?.Invoke( processed, eligible.Count );
+					continue;
+				}
+			}
+			remaining.AddRange( withVersion );
+		}
+		return ( remaining, processed );
 	}
 
 	public static Task UnCheckOutEntriesAsync(
@@ -123,18 +167,16 @@ public static class OpCheckout
 	internal static async Task<List<string>> FindModifiedLocalPathsAsync(
 		IReadOnlyList<HpEntry> entries, CancellationToken token = default )
 	{
+		if( entries.Count == 0 )
+			return [];
 		Dictionary<int, HpVersion> byVid = await VersionFileService
 			.FetchLatestVersionsForExistingLocalsAsync( entries, token ).ConfigureAwait( false );
-		if( byVid.Count == 0 )
-			return [];
-		List<string> modifiedPaths = [];
-		foreach( HpEntry entry in entries )
-		{
-			if( VersionFileService.IsLocalFileModified( entry, byVid, out string? localPath, out _ )
-				&& localPath is not null )
-				modifiedPaths.Add( localPath );
-		}
-		return modifiedPaths;
+		string?[] hits = new string?[ entries.Count ];
+		Parallel.For( 0, entries.Count, AsyncHelper.ParallelOptions( FileOps.DiskParallelism, token ), i => {
+			if( VersionFileService.IsLocalFileModified( entries[ i ], byVid, out string? localPath, out _ ) )
+				hits[ i ] = localPath;
+		} );
+		return [ .. hits.OfType<string>() ];
 	}
 
 	public static List<HpEntry> FilterUnCheckoutEntries( IEnumerable<HpEntry> entries, int currentUserId )
@@ -168,12 +210,17 @@ public static class OpCheckout
 		if( !checkedOut.ValueOr( false ) )
 			return false;
 
-		entry.checkout_user = OdooDefaults.Instance.OdooId;
+		ApplyLocalCheckOutState( entry, OdooDefaults.Instance.OdooId, nodeId );
+		return true;
+	}
+
+	private static void ApplyLocalCheckOutState( HpEntry entry, int userId, int nodeId )
+	{
+		entry.checkout_user = userId;
 		entry.checkout_date = DateTime.UtcNow;
 		entry.checkout_node = nodeId;
 		entry.is_checked_out = true;
 		FileOps.SetReadOnly( VersionFileService.ResolveEntryLocalPath( entry ), false );
-		return true;
 	}
 
 	private static string? CheckOutBlockedReason( HpEntry entry, int currentUserId, bool includeSelf )

@@ -7,20 +7,36 @@ using HackPDM.Core.Odoo.Models;
 
 namespace HackPDM.Core.Odoo;
 
+/// <summary>Classifies why an RPC or transfer result failed.</summary>
+public enum RpcFailureKind : byte
+{
+	None = 0,
+	/// <summary>Definitive error returned by the server (e.g. JSON-RPC error payload) or client-side rejection.</summary>
+	ServerError = 1,
+	/// <summary>Network, HTTP, or timeout failure where the server execution outcome is unknown.</summary>
+	TransportUnknown = 2,
+}
+
 /// <summary>Outcome of an RPC or transfer operation: either a value or an error message.</summary>
-public readonly record struct Result<T>( T? Value, string? Error )
+public readonly record struct Result<T>( T? Value, string? Error, RpcFailureKind FailureKind = RpcFailureKind.None )
 {
 	[MemberNotNullWhen( false, nameof( Error ) )]
-	public bool Ok => Error is null;
+	public bool Ok => this.Error is null;
 
-	public static Result<T> Success( T value ) => new( value, null );
-	public static Result<T> Fail( string error ) => new( default, string.IsNullOrEmpty( error ) ? "unknown error" : error );
+	public bool IsTransportUnknown => !this.Ok && this.FailureKind == RpcFailureKind.TransportUnknown;
 
-	public T ValueOr( T fallback ) => Ok && Value is not null ? Value : fallback;
-	public T Unwrap() => Ok ? Value! : throw new OdooException( Error );
-	public Result<TOut> Map<TOut>( Func<T, TOut> map ) => Ok ? Result<TOut>.Success( map( Value! ) ) : Result<TOut>.Fail( Error );
+	public static Result<T> Success( T value ) => new( value, null, RpcFailureKind.None );
+	public static Result<T> Fail( string error, RpcFailureKind failureKind = RpcFailureKind.ServerError )
+		=> new( default, string.IsNullOrEmpty( error ) ? "unknown error" : error, failureKind );
+	public static Result<T> FailTransport( string error )
+		=> Fail( error, RpcFailureKind.TransportUnknown );
 
-	public override string ToString() => Ok ? $"Ok({Value})" : $"Fail({Error})";
+	public T ValueOr( T fallback ) => this.Ok && this.Value is not null ? this.Value : fallback;
+	public T Unwrap() => this.Ok ? this.Value! : throw new OdooException( this.Error );
+	public Result<TOut> Map<TOut>( Func<T, TOut> map )
+		=> this.Ok ? Result<TOut>.Success( map( this.Value! ) ) : Result<TOut>.Fail( this.Error, this.FailureKind );
+
+	public override string ToString() => this.Ok ? $"Ok({this.Value})" : $"Fail({this.Error})";
 }
 
 public sealed class OdooException( string message ) : Exception( message );
@@ -68,7 +84,7 @@ public static class OdooValues
 		{
 			OdooDomain domain => domain.ToRpc(),
 			DomainTerm term => term.ToRpc(),
-			string or null or byte[] or int[] or List<int> or IReadOnlyList<int> or string[] or List<string> or IReadOnlyList<string> => value,
+			string or null or byte[] or ReadOnlyMemory<byte> or int[] or List<int> or IReadOnlyList<int> or string[] or List<string> or IReadOnlyList<string> => value,
 			IDictionary => value,
 			IEnumerable items => ConvertEnumerableToRpc( items ),
 			_ => value,
@@ -90,8 +106,19 @@ public static class OdooValues
 		=> value is null or false ? null : value switch
 		{
 			int i => i,
-			long l => (int)l,
+			long l when l is >= int.MinValue and <= int.MaxValue => (int)l,
+			long => null,
 			_ => 0,
+		};
+
+	public static long? ReadLong( object? value )
+		=> value is null or false ? null : value switch
+		{
+			long l => l,
+			int i => i,
+			double d when double.IsFinite( d ) && d >= -9223372036854775808.0 && d < 9223372036854775808.0 => (long)d,
+			decimal m when m is >= long.MinValue and <= long.MaxValue => (long)m,
+			_ => 0L,
 		};
 
 	public static float? ReadFloat( object? value )

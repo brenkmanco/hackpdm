@@ -81,6 +81,8 @@ public readonly struct OdooField<T>( string name, Action<T, object?> read, Func<
 		=> Map( name, OdooValues.ReadBool, set, get, OdooValues.OutBool );
 	public static OdooField<T> Int( string name, Action<T, int?> set, Func<T, int?> get )
 		=> Map( name, OdooValues.ReadInt, set, get );
+	public static OdooField<T> Long( string name, Action<T, long?> set, Func<T, long?> get )
+		=> Map( name, OdooValues.ReadLong, set, get );
 	public static OdooField<T> Float( string name, Action<T, float?> set, Func<T, float?> get )
 		=> Map( name, OdooValues.ReadFloat, set, get, OdooValues.OutFloat );
 	public static OdooField<T> DateTime( string name, Action<T, DateTime?> set, Func<T, DateTime?> get )
@@ -144,6 +146,7 @@ public interface IOdooModel<TSelf> where TSelf : HpRecord<TSelf>, IOdooModel<TSe
 	static abstract string ModelName { get; }
 	static abstract OdooFieldMap<TSelf> FieldMap { get; }
 	static virtual string[] AllFields => TSelf.FieldMap.AllFields;
+	static virtual string[]? UsualExcludedFields => null;
 }
 
 /// <summary>Common non-generic base for all Odoo model records.</summary>
@@ -169,7 +172,7 @@ public abstract class HpRecordBase
 /// <summary>Strongly-typed base for every Odoo model: reads, creates, stages, and writes without reflection.</summary>
 public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooModel<T>, new()
 {
-	public static string[]? UsualExcludedFields { get; set; }
+	public static string[]? UsualExcludedFields => T.UsualExcludedFields;
 	public static string[] AllFields => T.FieldMap.AllFields;
 
 	public override string HpModel => T.ModelName;
@@ -355,7 +358,8 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 		CancellationToken token = default )
 		=> ids.Count == 0
 			? ValueTask.FromResult( Result<T[]>.Success( [] ) )
-			: new ValueTask<Result<T[]>>( FetchAsync( OdooRpc.ExecuteAsync<JsonElement>( Model, "read", [ ids, fields.For<T>() ], timeoutMs, token ) ) );
+			: new ValueTask<Result<T[]>>( OdooRpc.ExecuteAndParseAsync(
+				Model, "read", [ ids, fields.For<T>() ], ParseRecords, timeoutMs, token ) );
 
 	public static Task<Result<T[]>> SearchReadAsync(
 		OdooDomain? domain = null,
@@ -363,15 +367,15 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 		int? limit = null,
 		int timeoutMs = OdooRpc.LongTimeout,
 		CancellationToken token = default )
-		=> FetchAsync(
-			OdooRpc.ExecuteAsync<JsonElement>(
-				Model,
-				"search_read",
-				limit is null
-					? [ domain ?? OdooDomain.All, fields.For<T>() ]
-					: [ domain ?? OdooDomain.All, fields.For<T>(), 0, limit ],
-				timeoutMs,
-				token ) );
+		=> OdooRpc.ExecuteAndParseAsync(
+			Model,
+			"search_read",
+			limit is null
+				? [ domain ?? OdooDomain.All, fields.For<T>() ]
+				: [ domain ?? OdooDomain.All, fields.For<T>(), 0, limit ],
+			ParseRecords,
+			timeoutMs,
+			token );
 
 	public static Task<Result<TOther[]>> RelatedAsync<TOther>(
 		IReadOnlyList<int> ids,
@@ -380,8 +384,9 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 		int timeoutMs = 120_000,
 		CancellationToken token = default )
 		where TOther : HpRecord<TOther>, IOdooModel<TOther>, new()
-		=> Repository<TOther>.FetchAsync(
-			OdooRpc.ExecuteAsync<JsonElement>( Model, "related_browse", [ ids, relatedField, fields.For<TOther>() ], timeoutMs, token ) );
+		=> OdooRpc.ExecuteAndParseAsync(
+			Model, "related_browse", [ ids, relatedField, fields.For<TOther>() ],
+			Repository<TOther>.ParseRecords, timeoutMs, token );
 
 	internal static Task<T[]> SearchReadChunksOrThrowAsync<TItem>(
 		IReadOnlyList<TItem> items, int chunkSize, Func<IReadOnlyList<TItem>, OdooDomain> buildDomain,
@@ -399,13 +404,8 @@ public static class Repository<T> where T : HpRecord<T>, IOdooModel<T>, new()
 			throw new OdooException( $"{errorPrefix}: {reason}" );
 		}, token, parallelism );
 
-	internal static async Task<Result<T[]>> FetchAsync( Task<Result<JsonElement>> fetch )
-	{
-		Result<JsonElement> raw = await fetch.ConfigureAwait( false );
-		return raw.Ok
-			? Result<T[]>.Success( PopulateFromJson( raw.Value ) )
-			: Result<T[]>.Fail( raw.Error );
-	}
+	internal static Result<T[]> ParseRecords( JsonElement raw )
+		=> Result<T[]>.Success( PopulateFromJson( raw ) );
 
 	internal static T[] PopulateFromJson( JsonElement json )
 		=> json.ValueKind != JsonValueKind.Array || json.GetArrayLength() == 0

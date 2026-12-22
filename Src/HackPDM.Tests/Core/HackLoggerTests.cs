@@ -165,4 +165,27 @@ public sealed class HackLoggerTests : IDisposable
 			File.SetUnixFileMode( _tempDir.Path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
 		}
 	}
+
+	private sealed class ThrowingToStringException : Exception
+	{
+		public override string ToString() => throw new InvalidOperationException( "boom in ToString" );
+	}
+
+	[Fact]
+	public async Task HackLogger_ThrowingExceptionToString_WritesFallbackAndDoesNotHangFlush()
+	{
+		HackLogger.Error( "BadExCat", "entry-before-throw", new ThrowingToStringException() );
+		HackLogger.Info( "GoodCat", "entry-after-throw" );
+
+		await HackLogger.FlushAsync().WaitAsync( TimeSpan.FromSeconds( 5 ) );
+
+		HackLogger.Info( "GoodCat", "entry-second-flush" );
+		await HackLogger.FlushAsync().WaitAsync( TimeSpan.FromSeconds( 5 ) );
+
+		string combined = this.ReadAllLogs( out _ );
+		Assert.Contains( "entry-before-throw", combined );
+		Assert.Contains( "Exception formatting failed: InvalidOperationException", combined );
+		Assert.Contains( "entry-after-throw", combined );
+		Assert.Contains( "entry-second-flush", combined );
+	}
 }

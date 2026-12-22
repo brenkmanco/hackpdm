@@ -15,6 +15,7 @@ using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
 
 using HackPDM.Core.Automation;
+using HackPDM.Core.Services;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -27,15 +28,57 @@ internal sealed record LiveViewModel( string Key, object Instance, string? Page,
 /// <summary>Exposes live view models to automation by reflection: commands, properties, and public methods.</summary>
 internal static class ViewModelAutomation
 {
-	private static readonly AutomationJson.SnapshotLimits PropertyLimits =
+	private static readonly AutomationJson.SnapshotLimits s_propertyLimits =
 		new( MaxDepth: 2, MaxItems: 20, MaxStringLength: 2000 );
 
-	private static readonly HashSet<string> IgnoredMethods = new( StringComparer.Ordinal )
-	{
+	private static readonly HashSet<string> s_ignoredMethods = new( StringComparer.Ordinal ) {
 		"Dispose", "GetHashCode", "Equals", "ToString", "GetType", "OnPropertyChanged", "OnPropertyChanging", "SetProperty",
 	};
 
-	private static readonly string[] IdPropertyNames = [ "Id", "ID", "id", "Version", "DirectoryId" ];
+	private static readonly string[] s_idPropertyNames = [ "Id", "ID", "id", "Version", "DirectoryId" ];
+
+	private static readonly Dictionary<string, HashSet<string>> AllowedCallMethodsByType = new( StringComparer.Ordinal )
+	{
+		[ nameof( Graph.DependencyGraphViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"SetRoots",
+			"ShowDetailsAsync",
+			"SetSelectedDetailTab",
+			"ShowPathsTo",
+			"CloseDetails",
+			"LoadDetailTabAsync",
+			"LoadDirectoryTreeAsync",
+			"LoadEntriesAsync",
+			"LoadGraphAsync",
+			"UpdateStatus",
+		},
+		[ nameof( Settings.AboutUpdatesViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"RefreshServerPolicy",
+		},
+		[ nameof( FileManager.HackFileManagerViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"SortEntriesAsync",
+			"LoadDirectoryTreeAsync",
+			"LoadEntriesAsync",
+			"WaitForTreeLoadedAsync",
+			"WaitForListLoadedAsync",
+		},
+		[ nameof( Status.StatusDialogViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"BuildDiagnosticSummary",
+			"RefreshResumableDownloadState",
+		},
+		[ nameof( Login.ProfileManagerViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"RefreshConnectionSummary",
+			"RefreshConnectionSummaryAsync",
+		},
+	};
+
+	public static bool IsMethodAllowed( Type vmType, string methodName )
+		=> AllowedCallMethodsByType.TryGetValue( vmType.Name, out HashSet<string>? allowed )
+			&& allowed.Contains( methodName );
 
 	public static List<LiveViewModel> Discover()
 	{
@@ -52,10 +95,8 @@ internal static class ViewModelAutomation
 			found.Add( new LiveViewModel( n == 1 ? baseKey : $"{baseKey}#{n}", vm, page, windowId ) );
 		}
 
-		foreach( var (windowId, _, root) in UiInspector.Roots( null ) )
-		{
-			foreach( FrameworkElement fe in UiInspector.Walk( root, childrenOf: ViewContainerChildren ) )
-			{
+		foreach( (int windowId, _, UIElement root) in UiInspector.Roots( null ) ) {
+			foreach( FrameworkElement fe in UiInspector.Walk( root, childrenOf: ViewContainerChildren ) ) {
 				if( ViewModelRules.GetViewModelProperty( fe.GetType() ) is { } prop
 					&& AutomationSafe.TryGet( () => prop.GetValue( fe ) ) is INotifyPropertyChanged vm )
 					Add( vm, fe.GetType().Name, windowId );
@@ -66,6 +107,22 @@ internal static class ViewModelAutomation
 		Add( AppComposition.SearchOdoo, null, null );
 		return found;
 	}
+
+	internal static string? FindCommandTarget( ICommand? command )
+	{
+		if( command is null )
+			return null;
+		foreach( LiveViewModel vm in Discover() ) {
+			foreach( (string name, ICommand candidate) in LiveCommands( vm.Instance ) ) {
+				if( ReferenceEquals( candidate, command ) )
+					return $"{vm.Instance.GetType().Name}.{name}";
+			}
+		}
+		return null;
+	}
+
+	internal static string TrimCommandSuffix( string name )
+		=> name.EndsWith( "Command", StringComparison.Ordinal ) ? name[ ..^"Command".Length ] : name;
 
 	private static IEnumerable<DependencyObject> ViewContainerChildren( DependencyObject node )
 		=> ViewModelRules.ShouldSkipSubtreeByTypeHierarchy( node.GetType() )
@@ -101,7 +158,9 @@ internal static class ViewModelAutomation
 			[ "windowId" ] = vm.WindowId,
 			[ "commands" ] = DescribeCommands( vm.Instance ),
 			[ "properties" ] = DescribeProperties( vm.Instance, type, includeValues ),
-			[ "methods" ] = AutomationJson.ToJsonArray( PublicMethods( type ).Select( static m => (JsonNode)new JsonObject
+			[ "methods" ] = AutomationJson.ToJsonArray( PublicMethods( type )
+				.Where( m => IsMethodAllowed( type, m.Name ) )
+				.Select( static m => (JsonNode)new JsonObject
 			{
 				[ "name" ] = m.Name,
 				[ "parameters" ] = AutomationJson.ToJsonArray( m.GetParameters().Select( static a => (JsonNode)new JsonObject
@@ -121,11 +180,15 @@ internal static class ViewModelAutomation
 	internal static JsonObject ReadScalarValues( LiveViewModel vm )
 	{
 		JsonObject props = [];
-		foreach( PropertyInfo p in InspectableProperties( vm.Instance.GetType() ) )
-		{
+		foreach( PropertyInfo p in InspectableProperties( vm.Instance.GetType() ) ) {
+			if( ViewModelRules.IsSensitiveProperty( p ) ) {
+				props[ p.Name ] = ViewModelRules.RedactedValue;
+				continue;
+			}
 			object? value = AutomationSafe.TryGet( () => p.GetValue( vm.Instance ) );
-			if( value is not ICollection && AutomationJson.ToNode( value, PropertyLimits ) is { } node )
+			if( value is not ICollection && AutomationJson.ToNode( value, s_propertyLimits ) is { } node ) {
 				props[ p.Name ] = node;
+			}
 		}
 		return props;
 	}
@@ -164,22 +227,29 @@ internal static class ViewModelAutomation
 				[ "type" ] = FriendlyName( p.PropertyType ),
 				[ "writable" ] = p.SetMethod is { IsPublic: true },
 			};
-			if( includeValues )
-			{
-				object? value = AutomationSafe.TryGet( () => p.GetValue( instance ) );
-				if( value is ICollection col )
-					json[ "count" ] = col.Count;
-				else
-					json[ "value" ] = AutomationJson.ToNode( value, PropertyLimits );
+			if( includeValues ) {
+				if( ViewModelRules.IsSensitiveProperty( p ) ) {
+					json[ "value" ] = ViewModelRules.RedactedValue;
+				} else {
+					object? value = AutomationSafe.TryGet( () => p.GetValue( instance ) );
+					if( value is ICollection col ) {
+						json[ "count" ] = col.Count;
+					} else {
+						json[ "value" ] = AutomationJson.ToNode( value, s_propertyLimits );
+					}
+				}
 			}
 			return (JsonNode)json;
 		} ) );
 
 	public static JsonNode? ReadProperty( LiveViewModel vm, string name, int maxItems, int offset )
 	{
-		object? value = FindProperty( vm, name ).GetValue( vm.Instance );
-		if( value is IEnumerable items and not string and not IDictionary )
-		{
+		PropertyInfo prop = FindProperty( vm, name );
+		if( ViewModelRules.IsSensitiveProperty( prop ) ) {
+			return JsonValue.Create( ViewModelRules.RedactedValue );
+		}
+		object? value = prop.GetValue( vm.Instance );
+		if( value is IEnumerable items and not string and not IDictionary ) {
 			return new JsonObject
 			{
 				[ "total" ] = value is ICollection col ? col.Count : null,
@@ -194,12 +264,15 @@ internal static class ViewModelAutomation
 
 	// ------------------------------------------------------------------ act
 
-	public static async Task<object?> InvokeCommandAsync( LiveViewModel vm, string name, JsonElement parameter, bool wait )
+	public static async Task<object?> InvokeCommandAsync(
+		LiveViewModel vm, string name, JsonElement parameter, bool wait,
+		AutomationPolicy? policy = null, AutomationArgs? rawArgs = null, string outerCommand = "vm.invoke" )
 	{
 		Type vmType = vm.Instance.GetType();
 		PropertyInfo p = CommandProperties( vmType ).FirstOrDefault( c => NameMatches( c.Name, name, "Command" ) )
 			?? throw AutomationException.NotFound(
 				$"'{vm.Key}' has no command '{name}'. Commands: {string.Join( ", ", CommandProperties( vmType ).Select( static c => c.Name ) )}" );
+		EnforceResolvedPolicy( policy, outerCommand, vm, p.Name, rawArgs );
 		ICommand command = p.GetValue( vm.Instance ) as ICommand
 			?? throw AutomationException.NotFound( $"command '{p.Name}' is null" );
 
@@ -229,21 +302,33 @@ internal static class ViewModelAutomation
 		return new { command = p.Name, completed = true };
 	}
 
-	public static object? SetProperty( LiveViewModel vm, string name, JsonElement value )
+	public static object? SetProperty(
+		LiveViewModel vm, string name, JsonElement value,
+		AutomationPolicy? policy = null, string outerCommand = "vm.set" )
 	{
 		PropertyInfo p = FindProperty( vm, name );
-		if( p.SetMethod is not { IsPublic: true } )
+		EnforceResolvedPolicy( policy, outerCommand, vm, p.Name, rawArgs: null );
+		if( AppComposition.OperationLock.IsLocked ) {
+			string active = AppComposition.OperationLock.ActiveOperation ?? "another operation";
+			throw AutomationException.Busy( PdmOperationInProgressException.FormatBusy( active, $"Set {vm.Key}.{p.Name}" ) );
+		}
+		if( p.SetMethod is not { IsPublic: true } ) {
 			throw AutomationException.Invalid( $"'{vm.Key}.{p.Name}' is read-only" );
+		}
 		p.SetValue( vm.Instance, ConvertArgument( vm, value, p.PropertyType, p.Name ) );
 		return new
 		{
 			property = p.Name,
-			value = AutomationJson.ToNode(
-				AutomationSafe.TryGet( () => p.GetValue( vm.Instance ) ), AutomationJson.SnapshotLimits.Shallow ),
+			value = ViewModelRules.IsSensitiveProperty( p )
+				? JsonValue.Create( ViewModelRules.RedactedValue )
+				: AutomationJson.ToNode(
+					AutomationSafe.TryGet( () => p.GetValue( vm.Instance ) ), AutomationJson.SnapshotLimits.Shallow ),
 		};
 	}
 
-	public static async Task<object?> CallMethodAsync( LiveViewModel vm, string name, JsonElement args )
+	public static async Task<object?> CallMethodAsync(
+		LiveViewModel vm, string name, JsonElement args,
+		AutomationPolicy? policy = null, AutomationArgs? rawArgs = null, string outerCommand = "vm.call" )
 	{
 		List<MethodInfo> candidates = PublicMethods( vm.Instance.GetType() )
 			.Where( m => string.Equals( m.Name, name, StringComparison.OrdinalIgnoreCase ) )
@@ -262,6 +347,11 @@ internal static class ViewModelAutomation
 			?? candidates.FirstOrDefault( m =>
 				m.GetParameters().Count( static p => !p.IsOptional ) <= supplied && supplied <= m.GetParameters().Length )
 			?? throw AutomationException.Invalid( $"no overload of '{name}' takes {supplied} argument(s)" );
+		if( !IsMethodAllowed( vm.Instance.GetType(), method.Name ) )
+			throw new AutomationException(
+				AutomationErrorCodes.Disabled,
+				$"method '{vm.Key}.{method.Name}' is not allowlisted for vm.call" );
+		EnforceResolvedPolicy( policy, outerCommand, vm, method.Name, rawArgs );
 
 		object? result;
 		try
@@ -362,6 +452,8 @@ internal static class ViewModelAutomation
 
 		foreach( PropertyInfo p in AutomationJson.PropertiesOf( vm.Instance.GetType() ) )
 		{
+			if( ViewModelRules.IsSensitiveProperty( p ) )
+				continue;
 			if( !typeof( IEnumerable ).IsAssignableFrom( p.PropertyType ) || p.PropertyType == typeof( string )
 				|| AutomationSafe.TryGet( () => p.GetValue( vm.Instance ) ) is not IEnumerable items )
 				continue;
@@ -377,8 +469,18 @@ internal static class ViewModelAutomation
 		return null;
 	}
 
+	private static void EnforceResolvedPolicy(
+		AutomationPolicy? policy, string outerCommand, LiveViewModel vm, string resolvedMember, AutomationArgs? rawArgs )
+	{
+		if( policy is null )
+			return;
+		bool isAutoAccept = rawArgs is not null && AutomationPolicy.IsAutoAcceptDialogs( rawArgs );
+		policy.ThrowIfVmMemberRefused(
+			outerCommand, vm.Instance.GetType().Name, resolvedMember, isAutoAccept, $"{vm.Key}.{resolvedMember}" );
+	}
+
 	private static int? IdOf( object item )
-		=> IdPropertyNames
+		=> s_idPropertyNames
 			.Select( prop => item.GetType().GetProperty( prop ) is { } p
 				&& AutomationSafe.TryGet( () => p.GetValue( item ) ) is int i
 				? (int?)i
@@ -392,7 +494,7 @@ internal static class ViewModelAutomation
 
 	private static Type? ElementTypeOf( Type type )
 		=> type.IsArray ? type.GetElementType()
-			: type.IsGenericType && type.GetGenericArguments() is [ var single ] && typeof( IEnumerable ).IsAssignableFrom( type ) ? single
+			: type.IsGenericType && type.GetGenericArguments() is [ Type single ] && typeof( IEnumerable ).IsAssignableFrom( type ) ? single
 			: null;
 
 	internal static IEnumerable<PropertyInfo> CommandProperties( Type type )
@@ -410,7 +512,7 @@ internal static class ViewModelAutomation
 				&& !m.IsGenericMethodDefinition
 				&& m.DeclaringType != typeof( object )
 				&& m.DeclaringType?.Namespace?.StartsWith( "CommunityToolkit", StringComparison.Ordinal ) != true
-				&& !IgnoredMethods.Contains( m.Name )
+				&& !s_ignoredMethods.Contains( m.Name )
 				&& m.GetCustomAttribute<CompilerGeneratedAttribute>() is null )
 			.OrderBy( static m => m.Name, StringComparer.Ordinal );
 

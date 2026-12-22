@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Reflection;
 
+using HackPDM.Core.Automation;
+
 namespace HackPDM.Automation;
 
 /// <summary>
@@ -12,6 +14,8 @@ namespace HackPDM.Automation;
 /// </summary>
 internal static class ViewModelRules
 {
+	public const string RedactedValue = AutomationJson.RedactedValue;
+
 	private static readonly ConcurrentDictionary<Type, PropertyInfo?> ViewModelProperties = new();
 
 	private static readonly HashSet<string> SkippedTypeNames = new( StringComparer.Ordinal )
@@ -32,11 +36,17 @@ internal static class ViewModelRules
 
 	public static bool ShouldSkipSubtreeByTypeHierarchy( Type type )
 	{
-		for( Type? cur = type; cur is not null && cur != typeof( object ); cur = cur.BaseType )
-		{
-			if( SkippedTypeNames.Contains( cur.Name ) )
+		for( Type? cur = type; cur is not null && cur != typeof( object ); cur = cur.BaseType ) {
+			if( SkippedTypeNames.Contains( cur.Name ) ) {
 				return true;
+			}
 		}
 		return false;
 	}
+
+	public static bool IsSensitiveProperty( PropertyInfo property )
+		=> AutomationJson.IsSensitive( property );
+
+	public static bool IsSensitivePropertyName( string? propertyName )
+		=> AutomationJson.IsSensitivePropertyName( propertyName );
 }

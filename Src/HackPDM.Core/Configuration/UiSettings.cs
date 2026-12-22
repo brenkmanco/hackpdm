@@ -248,14 +248,13 @@ public sealed class OdooEntryColumns
 
 	private static Dictionary<string, OdooEntryColumnID?> DefaultColumns() => new()
 	{
-		[ nameof( EntryRow.Name ) ] = Column( nameof( EntryRow.Name ), 0, "Name", 200 ),
-		[ nameof( EntryRow.Type ) ] = Column( nameof( EntryRow.Type ), 1, "Type", 70 ),
-		[ nameof( EntryRow.Size ) ] = Column( nameof( EntryRow.Size ), 2, "Size", 85 ),
-		[ nameof( EntryRow.Status ) ] = Column( nameof( EntryRow.Status ), 3, "Status", 75 ),
-		[ nameof( EntryRow.Checkout ) ] = Column( nameof( EntryRow.Checkout ), 4, "Checkout", 105 ),
-		[ nameof( EntryRow.LocalDate ) ] = Column( nameof( EntryRow.LocalDate ), 5, "Local Date", 150 ),
-		[ nameof( EntryRow.RemoteDate ) ] = Column( nameof( EntryRow.RemoteDate ), 6, "Remote Date", 150 ),
-		[ nameof( EntryRow.FullName ) ] = Column( nameof( EntryRow.FullName ), 7, "Full Name", 240, autoSize: true ),
+		[ nameof( EntryRow.Name ) ] = Column( nameof( EntryRow.Name ), 0, "Name", 200, autoSize: true ),
+		[ nameof( EntryRow.Type ) ] = Column( nameof( EntryRow.Type ), 1, "Type", 74 ),
+		[ nameof( EntryRow.Size ) ] = Column( nameof( EntryRow.Size ), 2, "Size", 90 ),
+		[ nameof( EntryRow.Status ) ] = Column( nameof( EntryRow.Status ), 3, "Status", 70 ),
+		[ nameof( EntryRow.Checkout ) ] = Column( nameof( EntryRow.Checkout ), 4, "Checkout", 106 ),
+		[ nameof( EntryRow.LocalDate ) ] = Column( nameof( EntryRow.LocalDate ), 5, "Local Date", 180 ),
+		[ nameof( EntryRow.RemoteDate ) ] = Column( nameof( EntryRow.RemoteDate ), 6, "Remote Date", 180 ),
 	};
 
 	private static OdooEntryColumnID Column( string path, int index, string header, double width = 100, bool autoSize = false )
@@ -447,20 +446,59 @@ public sealed class WorkspaceLayoutSettings
 	}
 }
 
-/// <summary>Settings → Accessibility → Text size. <see cref="Medium"/> is the app's normal size.</summary>
+/// <summary>Settings → Accessibility → Text size presets spanning ExtraSmall (slider minimums) to ExtraLarge (slider maximums).</summary>
 [JsonConverter( typeof( TextSizeJsonConverter ) )]
-public enum TextSize { Small, Medium, Large, ExtraLarge }
+public enum TextSize { ExtraSmall, Small, Medium, Large, ExtraLarge }
 
 internal sealed class TextSizeJsonConverter() : SafeEnumJsonConverter<TextSize>( TextSize.Medium );
 
-/// <summary>Reading aids from Settings → Accessibility; all apply at once, without a restart.</summary>
+/// <summary>Selectable UI typefaces (Inter is the default).</summary>
+[JsonConverter( typeof( UiFontFamilyJsonConverter ) )]
+public enum UiFontFamily { Inter, Barlow, OpenSans, SegoeUi, IbmPlexSans }
+
+internal sealed class UiFontFamilyJsonConverter() : SafeEnumJsonConverter<UiFontFamily>( UiFontFamily.Inter );
+
+/// <summary>Preset values for the six typography and density sliders.</summary>
+public readonly record struct TypographyPreset(
+	double ListFont, double ChromeFont, double RowHeight, double TreeRowHeight, double CellPadX, double Tracking );
+
+/// <summary>Reading aids and typography controls from Settings → Accessibility; all apply live.</summary>
 public sealed class AccessibilitySettings
 {
+	public const double DefaultListFont = 14;
+	public const double DefaultChromeFont = 14;
+	public const double DefaultRowHeight = 36;
+	public const double DefaultTreeRowHeight = 32;
+	public const double MinListFont = 9, MaxListFont = 18;
+	public const double MinChromeFont = 10, MaxChromeFont = 18;
+	public const double MinRowHeight = 18, MaxRowHeight = 50;
+	public const double MinTreeRowHeight = 18, MaxTreeRowHeight = 45;
+	public const double MinCellPadX = 2, MaxCellPadX = 12;
+	public const double MinTracking = -0.02, MaxTracking = 0.05;
+
+	/// <summary>Pixels a row grows by with <see cref="ComfortableRowSpacing"/> on.</summary>
+	public const double ComfortableRowExtra = 8;
+
+	public static readonly (UiFontFamily Value, string DisplayName)[] FontChoices =
+	[
+		( UiFontFamily.Inter, "Inter" ),
+		( UiFontFamily.Barlow, "Barlow" ),
+		( UiFontFamily.OpenSans, "Open Sans" ),
+		( UiFontFamily.SegoeUi, "Segoe UI" ),
+		( UiFontFamily.IbmPlexSans, "IBM Plex Sans" ),
+	];
+
 	/// <summary>Secondary text, icons and outlines drawn in stronger colors (sizes and layout unchanged).</summary>
 	public bool HighContrastText { get; set; }
 
 	/// <summary>Taller rows in the folder tree, entry lists and tables (<see cref="ComfortableRowExtra"/> more each).</summary>
 	public bool ComfortableRowSpacing { get; set; }
+
+	public UiFontFamily FontFamily
+	{
+		get;
+		set => field = EnumPresets.ValidOr( value, UiFontFamily.Inter );
+	} = UiFontFamily.Inter;
 
 	public TextSize TextSize
 	{
@@ -468,13 +506,22 @@ public sealed class AccessibilitySettings
 		set => field = EnumPresets.ValidOr( value, TextSize.Medium );
 	} = TextSize.Medium;
 
-	/// <summary>Pixels a row grows by with <see cref="ComfortableRowSpacing"/> on.</summary>
-	public const double ComfortableRowExtra = 8;
+	public double? ListFontSize { get; set => field = ClampOpt( value, MinListFont, MaxListFont ); }
+	public double? ChromeFontSize { get; set => field = ClampOpt( value, MinChromeFont, MaxChromeFont ); }
+	public double? RowHeightOverride { get; set => field = ClampOpt( value, MinRowHeight, MaxRowHeight ); }
+	public double? TreeRowHeight { get; set => field = ClampOpt( value, MinTreeRowHeight, MaxTreeRowHeight ); }
+	public double? CellPadX { get; set => field = ClampOpt( value, MinCellPadX, MaxCellPadX ); }
+	public double? Tracking { get; set => field = ClampOpt( value, MinTracking, MaxTracking ); }
 
-	/// <summary>
-	/// How much all text grows (1 = normal). Applied to every text element by the UI framework's text scaling, which
-	/// grows small text a little more than large text and cannot shrink it, so <see cref="TextSize.Small"/> is 1 here.
-	/// </summary>
+	public static TypographyPreset PresetFor( TextSize size ) => size switch
+	{
+		TextSize.ExtraSmall => new( MinListFont, MinChromeFont, MinRowHeight, MinTreeRowHeight, MinCellPadX, 0.015 ),
+		TextSize.Small      => new( 11.0, 11.5, 24, 22, 4, 0.005 ),
+		TextSize.Large      => new( 16.0, 16.0, 43, 38, 9, 0.0 ),
+		TextSize.ExtraLarge => new( MaxListFont, MaxChromeFont, MaxRowHeight, MaxTreeRowHeight, MaxCellPadX, 0.0 ),
+		_                   => new( DefaultListFont, DefaultChromeFont, DefaultRowHeight, DefaultTreeRowHeight, 6, 0.0 ),
+	};
+
 	public static double TextScaleFor( TextSize size ) => size switch
 	{
 		TextSize.Large => 1.25,
@@ -482,30 +529,40 @@ public sealed class AccessibilitySettings
 		_ => 1.0,
 	};
 
-	/// <summary>
-	/// Font size change for file lists, trees and tables: <see cref="TextSize.Small"/> makes these dense views smaller
-	/// (other text stays at its normal size); larger sizes come from <see cref="TextScaleFor"/> instead.
-	/// </summary>
-	public static double ListFontDeltaFor( TextSize size ) => size == TextSize.Small ? -2 : 0;
+	public static double ListFontDeltaFor( TextSize size ) => PresetFor( size ).ListFont - DefaultListFont;
 
-	/// <summary>Row height factor for lists, trees and tables, so rows fit their text at every size.</summary>
-	public static double RowScaleFor( TextSize size ) => size switch
+	public static double RowScaleFor( TextSize size ) => PresetFor( size ).RowHeight / DefaultRowHeight;
+
+	public void ApplyPreset( TextSize size )
 	{
-		TextSize.Small => 0.9,
-		TextSize.Large => 1.2,
-		TextSize.ExtraLarge => 1.4,
-		_ => 1.0,
-	};
+		TextSize = size;
+		ListFontSize = ChromeFontSize = RowHeightOverride = TreeRowHeight = CellPadX = Tracking = null;
+	}
 
-	[JsonIgnore]
-	public double TextScale => TextScaleFor( TextSize );
+	[JsonIgnore] public double TextScale => TextScaleFor( TextSize );
+	[JsonIgnore] public double ListFontDelta => EffectiveListFontSize - DefaultListFont;
+	[JsonIgnore] public double EffectiveListFontSize => ListFontSize ?? PresetFor( TextSize ).ListFont;
+	[JsonIgnore] public double EffectiveChromeFontSize => ChromeFontSize ?? PresetFor( TextSize ).ChromeFont;
+	[JsonIgnore] public double EffectiveRowHeight => RowHeightOverride ?? PresetFor( TextSize ).RowHeight;
+	[JsonIgnore] public double EffectiveTreeRowHeight => TreeRowHeight ?? PresetFor( TextSize ).TreeRowHeight;
+	[JsonIgnore] public double EffectiveCellPadX => CellPadX ?? PresetFor( TextSize ).CellPadX;
+	[JsonIgnore] public double EffectiveTracking => Tracking ?? PresetFor( TextSize ).Tracking;
+	[JsonIgnore] public int CharacterSpacing => (int)Math.Round( EffectiveTracking * 1000.0 );
+	[JsonIgnore] public double ColumnScale => Math.Clamp( EffectiveListFontSize / DefaultListFont, 0.72, 1.35 );
+	[JsonIgnore] public bool HasCustomOverrides
+		=> ListFontSize is not null || ChromeFontSize is not null || RowHeightOverride is not null
+		|| TreeRowHeight is not null || CellPadX is not null || Tracking is not null;
 
-	[JsonIgnore]
-	public double ListFontDelta => ListFontDeltaFor( TextSize );
-
-	/// <summary>A row's height for its normal (Medium, not comfortable) height under the current settings.</summary>
+	/// <summary>A table or list row's height for its normal (Medium, not comfortable) base height under current settings.</summary>
 	public double RowHeight( double baseHeight )
-		=> Math.Round( baseHeight * RowScaleFor( TextSize ) ) + ( ComfortableRowSpacing ? ComfortableRowExtra : 0 );
+		=> Math.Round( baseHeight * ( EffectiveRowHeight / DefaultRowHeight ) ) + ( ComfortableRowSpacing ? ComfortableRowExtra : 0 );
+
+	/// <summary>Effective folder tree row height including optional comfortable spacing.</summary>
+	public double EffectiveTreeHeight()
+		=> Math.Round( EffectiveTreeRowHeight ) + ( ComfortableRowSpacing ? ComfortableRowExtra : 0 );
+
+	private static double? ClampOpt( double? value, double min, double max )
+		=> value is double v && double.IsFinite( v ) ? Math.Clamp( v, min, max ) : null;
 }
 
 [JsonSourceGenerationOptions(

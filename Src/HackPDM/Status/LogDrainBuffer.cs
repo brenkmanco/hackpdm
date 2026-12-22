@@ -81,7 +81,8 @@ internal sealed class LogDrainBuffer
 	public bool Drain(
 		string currentLatestProcessing,
 		out LogDrainBatch batch,
-		int incrementalStatusCap = IncrementalBatchCap )
+		int incrementalStatusCap = IncrementalBatchCap,
+		bool drainAllPriority = false )
 	{
 		string? latestFromQueue;
 		bool hasItems;
@@ -100,7 +101,7 @@ internal sealed class LogDrainBuffer
 			}
 			else
 			{
-				DrainQueuesLocked( incrementalStatusCap, out latestFromQueue );
+				DrainQueuesLocked( incrementalStatusCap, drainAllPriority, out latestFromQueue );
 			}
 		}
 
@@ -119,10 +120,10 @@ internal sealed class LogDrainBuffer
 
 	public void ResetBatchScratch() => ClearBatches( trim: true );
 
-	private void DrainQueuesLocked( int cap, out string? latestFromQueue )
+	private void DrainQueuesLocked( int cap, bool drainAllPriority, out string? latestFromQueue )
 	{
 		_drainPriority.Clear();
-		int limit = cap > 0 ? cap : int.MaxValue;
+		int limit = drainAllPriority || cap <= 0 ? int.MaxValue : cap;
 		int drainedSuccess = 0;
 		while( _pendingPriority.TryPeek( out var entry ) )
 		{

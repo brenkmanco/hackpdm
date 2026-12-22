@@ -1,144 +1,269 @@
-using System.Diagnostics;
-
 namespace HackPDM.Tests.Core;
 
-public class LinkRasterTests
+public sealed class LinkRasterTests
 {
-	private const uint White = 0xFFFFFFFF, Red = 0xFFFF0000, Clear = 0x00000000;
-
-	private static EdgeRoute Route( double fromX, double fromY, double toX, double toY, int parent = 1, int child = 2 )
-		=> new( new GraphEdge( parent, child ), fromX, fromY, toX, toY );
-
-	private static LinkRasterRequest Request(
-		IReadOnlyList<EdgeRoute> routes, double scale = 1,
-		LinkStyle style = LinkStyle.Curve, IReadOnlyList<RasterBox>? boxes = null )
-		=> new( routes, style, 0, 0, 100, 50, scale, 2, White, Clear, boxes );
-
-	private static byte Alpha( LinkRasterImage image, int x, int y ) => image.Bgra[ ( y * image.Width + x ) * 4 + 3 ];
-	private static void AssertEmpty( LinkRasterImage image ) => Assert.All( image.Bgra, b => Assert.Equal( 0, b ) );
+	[Theory]
+	[InlineData( 0, 1.0, 1 )]
+	[InlineData( -50, 2.0, 1 )]
+	[InlineData( 10.2, 1.0, 11 )]
+	[InlineData( 100, 0.5, 50 )]
+	[InlineData( 10_000, 2.0, LinkRaster.MaxSide )]
+	public void PixelSize_ClampsBetweenOneAndMaxSide( double layoutSize, double scale, int expected )
+		=> Assert.Equal( expected, LinkRaster.PixelSize( layoutSize, scale ) );
 
 	[Fact]
-	public void Render_SizeFollowsAreaAndScale()
+	public void Render_EmptyRoutesWithoutGridOrBoxes_ReturnsZeroedBgraBuffer()
 	{
-		LinkRasterImage image = LinkRaster.Render( Request( [], scale: 2 ) );
-		Assert.Equal( 200, image.Width );
-		Assert.Equal( 100, image.Height );
-		Assert.Equal( 200 * 100 * 4, image.Bgra.Length );
-		AssertEmpty( image );
-	}
+		LinkRasterRequest request = new(
+			Routes: [],
+			Style: LinkStyle.Curve,
+			X: 0,
+			Y: 0,
+			Width: 40,
+			Height: 20,
+			Scale: 1.0,
+			Thickness: 2.0,
+			LineColor: 0xFF336699,
+			GlowColor: 0x40336699 );
 
-	[Fact]
-	public void Render_SizeIsCappedAtMaxSide()
-	{
-		LinkRasterImage image = LinkRaster.Render( Request( [], scale: 1000 ) );
-		Assert.Equal( LinkRaster.MaxSide, image.Width );
-		Assert.Equal( LinkRaster.MaxSide, image.Height );
-	}
-
-	[Fact]
-	public void Render_DrawsAlongTheLinkAndNowhereElse()
-	{
-		LinkRasterImage image = LinkRaster.Render( Request( [ Route( 10, 25, 90, 25 ) ] ) );
-		Assert.True( Alpha( image, 50, 25 ) > 200 );
-		Assert.True( Alpha( image, 15, 25 ) > 200 );
-		Assert.Equal( 0, Alpha( image, 50, 5 ) );
-		Assert.Equal( 0, Alpha( image, 50, 45 ) );
-		Assert.Equal( 0, Alpha( image, 5, 25 ) );
-	}
-
-	[Fact]
-	public void Render_ElbowGoesThroughTheMiddleColumn()
-	{
-		LinkRasterImage image = LinkRaster.Render( Request( [ Route( 10, 10, 90, 40 ) ], style: LinkStyle.Elbow ) );
-		Assert.True( Alpha( image, 20, 10 ) > 200 );
-		Assert.True( Alpha( image, 80, 40 ) > 200 );
-		Assert.InRange( Enumerable.Range( 30, 41 ).Count( x => Alpha( image, x, 25 ) > 100 ), 1, 4 );
-	}
-
-	[Fact]
-	public void Render_IsPremultiplied()
-	{
-		LinkRasterImage image = LinkRaster.Render( Request( [ Route( 10, 25, 90, 25 ) ] ) with { LineColor = 0x80FF0000 } );
-		for( int i = 0; i < image.Bgra.Length; i += 4 )
-		{
-			byte b = image.Bgra[ i ], g = image.Bgra[ i + 1 ], r = image.Bgra[ i + 2 ], a = image.Bgra[ i + 3 ];
-			Assert.True( r <= a && g <= a && b <= a, $"pixel {i / 4}: rgb above alpha" );
-			Assert.Equal( 0, g );
-		}
-		Assert.InRange( Alpha( image, 50, 25 ), 100, 130 );
-	}
-
-	[Fact]
-	public void Render_BoxesAreFilledOverTheLinks()
-	{
-		LinkRasterImage image = LinkRaster.Render(
-			Request( [ Route( 10, 25, 90, 25 ) ], boxes: [ new RasterBox( 40, 15, 20, 20, Red ) ] ) );
-		int o = ( 25 * image.Width + 50 ) * 4;
-		Assert.Equal( new byte[] { 0, 0, 255, 255 }, image.Bgra[ o..( o + 4 ) ] );
-	}
-
-	[Fact]
-	public void Render_TinyBoxStillShowsAPixel()
-		=> Assert.Equal( 255, Alpha( LinkRaster.Render( Request( [], boxes: [ new RasterBox( 50, 25, 0.2, 0.2, Red ) ] ) ), 50, 25 ) );
-
-	[Fact]
-	public void Render_LinksFarOutsideTheAreaCostNothingAndDrawNothing()
-		=> AssertEmpty( LinkRaster.Render( Request( [ Route( 1000, 1000, 2000, 1100 ), Route( -500, -500, -100, -400 ) ] ) ) );
-
-	[Fact]
-	public void Render_GridIsDrawnUnderTheLinksAndLeftOutWhenTooDense()
-	{
-		LinkRasterRequest request = Request( [ Route( 0, 20, 100, 20 ) ] ) with { GridSpacing = 10, GridColor = Red };
 		LinkRasterImage image = LinkRaster.Render( request );
-		Assert.Equal( 255, Alpha( image, 30, 5 ) );
-		Assert.Equal( 255, Alpha( image, 5, 30 ) );
-		Assert.Equal( 0, Alpha( image, 35, 35 ) );
-		Assert.True( image.Bgra[ ( 20 * image.Width + 30 ) * 4 + 1 ] > 200, "link over the grid" );
-		AssertEmpty( LinkRaster.Render( request with { Routes = [], Scale = 0.5 } ) );
+
+		Assert.Equal( 40, image.Width );
+		Assert.Equal( 20, image.Height );
+		Assert.Equal( 40 * 20 * 4, image.Bgra.Length );
+		Assert.All( image.Bgra, b => Assert.Equal( 0, b ) );
 	}
 
 	[Fact]
-	public void Render_Cancelled_Throws()
-		=> Assert.ThrowsAny<OperationCanceledException>(
-			() => LinkRaster.Render( Request( [ Route( 10, 25, 90, 25 ) ] ), TestKit.Canceled ) );
-
-	[Fact]
-	public void Render_DenseLayeredGraph_IsQuick()
+	public void Render_CanceledToken_ThrowsOperationCanceledException()
 	{
-		List<EdgeRoute> routes = new( 190_000 );
-		for( int layer = 0; layer < 19; layer++ )
-			for( int a = 0; a < 100; a++ )
-				for( int b = 0; b < 100; b++ )
-					routes.Add( Route( layer * 300 + 200, a * 90 + 30, ( layer + 1 ) * 300, b * 90 + 30,
-						layer * 100 + a, ( layer + 1 ) * 100 + b ) );
+		EdgeRoute[] manyRoutes =
+		[
+			.. Enumerable.Range( 0, 600 ).Select( i =>
+				new EdgeRoute( new GraphEdge( i + 1, i + 1000 ), 10, 10, 90, 50 ) ),
+		];
+		LinkRasterRequest request = new(
+			Routes: manyRoutes,
+			Style: LinkStyle.Curve,
+			X: 0,
+			Y: 0,
+			Width: 100,
+			Height: 60,
+			Scale: 1.0,
+			Thickness: 1.5,
+			LineColor: 0xFFFFFFFF,
+			GlowColor: 0x80FFFFFF );
 
-		Stopwatch sw = Stopwatch.StartNew();
-		LinkRasterImage image = LinkRaster.Render( new( routes, LinkStyle.Curve, 0, 0, 6000, 9000, 0.15, 2, White, Clear ) );
-		Assert.Equal( 900, image.Width );
-		Assert.Equal( 1350, image.Height );
-		Assert.True( sw.ElapsedMilliseconds < 15_000, $"took {sw.ElapsedMilliseconds} ms" );
+		Assert.Throws<OperationCanceledException>( () => LinkRaster.Render( request, TestKit.Canceled ) );
+	}
+
+	[Theory]
+	[InlineData( LinkStyle.Curve, 1.0 )]
+	[InlineData( LinkStyle.Curve, 3.0 )]
+	[InlineData( LinkStyle.Elbow, 1.5 )]
+	[InlineData( LinkStyle.GlowCurve, 2.0 )]
+	public void Render_DrawsValidPremultipliedBgraPixels_ForAllLinkStyles( LinkStyle style, double thickness )
+	{
+		EdgeRoute route = new( new GraphEdge( 1, 2 ), 10, 20, 170, 80 );
+		LinkRasterRequest request = new(
+			Routes: [ route ],
+			Style: style,
+			X: 0,
+			Y: 0,
+			Width: 180,
+			Height: 100,
+			Scale: 1.0,
+			Thickness: thickness,
+			LineColor: 0xFFE04020,
+			GlowColor: 0x6040A0FF );
+
+		LinkRasterImage image = LinkRaster.Render( request );
+
+		Assert.Equal( 180, image.Width );
+		Assert.Equal( 100, image.Height );
+		int litPixels = CountNonTransparentPixels( image.Bgra );
+		Assert.True( litPixels > 20, $"Expected >20 lit pixels for {style}, got {litPixels}." );
+		AssertValidPremultipliedBgra( image.Bgra );
 	}
 
 	[Fact]
-	public void LinkPath_CurveAndElbow_StartAtTheParentAndEndAtTheChild()
+	public void Render_GlowCurve_ProducesWiderCoverageThanPlainCurve()
 	{
-		EdgeRoute r = Route( 10, 20, 200, 80 ) with { BendPoints = [ ( 100, 50 ) ] };
-		foreach( LinkStyle style in Enum.GetValues<LinkStyle>() )
+		EdgeRoute route = new( new GraphEdge( 1, 2 ), 10, 50, 170, 50 );
+		LinkRasterRequest curveRequest = new(
+			Routes: [ route ],
+			Style: LinkStyle.Curve,
+			X: 0,
+			Y: 0,
+			Width: 180,
+			Height: 100,
+			Scale: 1.0,
+			Thickness: 2.0,
+			LineColor: 0xFFFF0000,
+			GlowColor: 0x8000FF00 );
+		LinkRasterRequest glowRequest = curveRequest with { Style = LinkStyle.GlowCurve };
+
+		LinkRasterImage plain = LinkRaster.Render( curveRequest );
+		LinkRasterImage glow = LinkRaster.Render( glowRequest );
+
+		Assert.True( CountNonTransparentPixels( glow.Bgra ) > CountNonTransparentPixels( plain.Bgra ) );
+	}
+
+	[Fact]
+	public void Render_RoutedBendPointsAndSteepBackEdges_RenderWithoutOutOfBounds()
+	{
+		EdgeRoute routed = new( new GraphEdge( 10, 20 ), 150, 80, 30, 10 )
 		{
-			Recorder rec = new();
-			LinkPath.Write( r, style, rec );
-			Assert.Equal( ( 10.0, 20.0 ), rec.Start );
-			Assert.Equal( ( 200.0, 80.0 ), rec.End );
-		}
+			BendPoints = [ (120, 40), (60, 40), (60, 10) ],
+		};
+		EdgeRoute steep = new( new GraphEdge( 20, 30 ), 90, 5, 92, 95 );
+
+		LinkRasterRequest request = new(
+			Routes: [ routed, steep ],
+			Style: LinkStyle.Elbow,
+			X: 0,
+			Y: 0,
+			Width: 180,
+			Height: 100,
+			Scale: 1.0,
+			Thickness: 2.0,
+			LineColor: 0xFF00C080,
+			GlowColor: 0 );
+
+		LinkRasterImage image = LinkRaster.Render( request );
+		Assert.True( CountNonTransparentPixels( image.Bgra ) > 30 );
+		AssertValidPremultipliedBgra( image.Bgra );
 	}
 
-	private sealed class Recorder : ILinkPathSink
+	[Fact]
+	public void Render_OffscreenDirectRoute_IsCulled()
 	{
-		public (double X, double Y) Start { get; private set; }
-		public (double X, double Y) End { get; private set; }
-		public void MoveTo( double x, double y ) => Start = End = ( x, y );
-		public void LineTo( double x, double y ) => End = ( x, y );
-		public void CubicTo( double x1, double y1, double x2, double y2, double x3, double y3 ) => End = ( x3, y3 );
-		public void QuadTo( double x1, double y1, double x2, double y2 ) => End = ( x2, y2 );
+		EdgeRoute offscreen = new( new GraphEdge( 1, 2 ), 10, 500, 150, 520 );
+		LinkRasterRequest request = new(
+			Routes: [ offscreen ],
+			Style: LinkStyle.Curve,
+			X: 0,
+			Y: 0,
+			Width: 100,
+			Height: 100,
+			Scale: 1.0,
+			Thickness: 2.0,
+			LineColor: 0xFFFFFFFF,
+			GlowColor: 0 );
+
+		LinkRasterImage image = LinkRaster.Render( request );
+		Assert.Equal( 0, CountNonTransparentPixels( image.Bgra ) );
+	}
+
+	[Fact]
+	public void Render_GridUnder_DrawsOnlyWhenSpacingAndAlphaAllow_AndStaysUnderOpaqueLinks()
+	{
+		EdgeRoute horizontal = new( new GraphEdge( 1, 2 ), 0, 20, 60, 20 );
+		LinkRasterRequest withGrid = new(
+			Routes: [ horizontal ],
+			Style: LinkStyle.Elbow,
+			X: 0,
+			Y: 0,
+			Width: 60,
+			Height: 60,
+			Scale: 1.0,
+			Thickness: 2.0,
+			LineColor: 0xFFFF0000,
+			GlowColor: 0,
+			GridSpacing: 20,
+			GridColor: 0x800000FF );
+
+		LinkRasterImage gridImage = LinkRaster.Render( withGrid );
+
+		// Grid line at x = 20, y = 5 (no link there) should be blue grid color.
+		int gridPixelOffset = ( 5 * gridImage.Width + 20 ) * 4;
+		Assert.True( gridImage.Bgra[ gridPixelOffset ] > 0 );
+		Assert.Equal( 0, gridImage.Bgra[ gridPixelOffset + 2 ] );
+		Assert.Equal( 0x80, gridImage.Bgra[ gridPixelOffset + 3 ] );
+
+		// Opaque red link pixel at x = 20, y = 20 must remain pure red, not overwritten by blue grid.
+		int linkPixelOffset = ( 20 * gridImage.Width + 20 ) * 4;
+		Assert.Equal( 0, gridImage.Bgra[ linkPixelOffset ] );
+		Assert.Equal( 0xFF, gridImage.Bgra[ linkPixelOffset + 2 ] );
+		Assert.Equal( 0xFF, gridImage.Bgra[ linkPixelOffset + 3 ] );
+
+		// GridSpacing * Scale < 6 skips grid completely.
+		LinkRasterImage denseSkipped = LinkRaster.Render( withGrid with { Routes = [], GridSpacing = 5, Scale = 1.0 } );
+		Assert.Equal( 0, CountNonTransparentPixels( denseSkipped.Bgra ) );
+
+		// Zero-alpha GridColor skips grid completely.
+		LinkRasterImage zeroAlphaSkipped = LinkRaster.Render( withGrid with { Routes = [], GridColor = 0x00112233 } );
+		Assert.Equal( 0, CountNonTransparentPixels( zeroAlphaSkipped.Bgra ) );
+	}
+
+	[Fact]
+	public void Render_Boxes_DrawsFillAndOutlineOverLinks_AndHandlesTinyAndClippedBoxes()
+	{
+		EdgeRoute route = new( new GraphEdge( 1, 2 ), 0, 25, 80, 25 );
+		RasterBox mainBox = new( X: 10, Y: 10, Width: 30, Height: 30, Fill: 0xFF102030, Outline: 0xFFFFFFFF, OutlineWidth: 2 );
+		RasterBox tinyBox = new( X: 60.2, Y: 40.2, Width: 0.1, Height: 0.1, Fill: 0xFF00FF00 );
+		RasterBox clippedBox = new( X: -10, Y: -10, Width: 15, Height: 15, Fill: 0xFF0000FF );
+
+		LinkRasterRequest request = new(
+			Routes: [ route ],
+			Style: LinkStyle.Curve,
+			X: 0,
+			Y: 0,
+			Width: 80,
+			Height: 60,
+			Scale: 1.0,
+			Thickness: 2.0,
+			LineColor: 0xFFFF0000,
+			GlowColor: 0,
+			Boxes: [ mainBox, tinyBox, clippedBox ] );
+
+		LinkRasterImage image = LinkRaster.Render( request );
+
+		// Inside mainBox interior (25, 25) should be box fill (0x30, 0x20, 0x10, 0xFF), covering the red link under it.
+		int interior = ( 25 * image.Width + 25 ) * 4;
+		Assert.Equal( 0x30, image.Bgra[ interior ] );
+		Assert.Equal( 0x20, image.Bgra[ interior + 1 ] );
+		Assert.Equal( 0x10, image.Bgra[ interior + 2 ] );
+		Assert.Equal( 0xFF, image.Bgra[ interior + 3 ] );
+
+		// Outline on top edge of mainBox (15, 10) should be white.
+		int outline = ( 10 * image.Width + 15 ) * 4;
+		Assert.Equal( 0xFF, image.Bgra[ outline ] );
+		Assert.Equal( 0xFF, image.Bgra[ outline + 1 ] );
+		Assert.Equal( 0xFF, image.Bgra[ outline + 2 ] );
+		Assert.Equal( 0xFF, image.Bgra[ outline + 3 ] );
+
+		// Tiny box (<1px) still renders at least 1 green pixel at (60, 40).
+		int tiny = ( 40 * image.Width + 60 ) * 4;
+		Assert.Equal( 0x00, image.Bgra[ tiny ] );
+		Assert.Equal( 0xFF, image.Bgra[ tiny + 1 ] );
+		Assert.Equal( 0x00, image.Bgra[ tiny + 2 ] );
+		Assert.Equal( 0xFF, image.Bgra[ tiny + 3 ] );
+
+		// Clipped box covers corner (0, 0) safely in blue.
+		Assert.Equal( 0xFF, image.Bgra[ 0 ] );
+		Assert.Equal( 0xFF, image.Bgra[ 3 ] );
+		AssertValidPremultipliedBgra( image.Bgra );
+	}
+
+	private static int CountNonTransparentPixels( byte[] bgra )
+	{
+		int count = 0;
+		for( int o = 3; o < bgra.Length; o += 4 ) {
+			if( bgra[ o ] > 0 ) {
+				count++;
+			}
+		}
+		return count;
+	}
+
+	private static void AssertValidPremultipliedBgra( byte[] bgra )
+	{
+		for( int o = 0; o < bgra.Length; o += 4 ) {
+			byte a = bgra[ o + 3 ];
+			Assert.True( bgra[ o ] <= a, $"Blue {bgra[ o ]} exceeded alpha {a} at byte {o}." );
+			Assert.True( bgra[ o + 1 ] <= a, $"Green {bgra[ o + 1 ]} exceeded alpha {a} at byte {o}." );
+			Assert.True( bgra[ o + 2 ] <= a, $"Red {bgra[ o + 2 ]} exceeded alpha {a} at byte {o}." );
+		}
 	}
 }

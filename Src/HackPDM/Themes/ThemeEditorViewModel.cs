@@ -136,11 +136,14 @@ public sealed partial class ThemeEditorViewModel : ObservableObject
 
 	public void SetSelectedColor( ArgbColor color )
 	{
-		if( !IsEditable || SelectedColor is not { } item || item.Hex == color.ToString() )
+		string hex = color.ToString();
+		if( !IsEditable || SelectedColor is not { } item || item.Hex == hex )
 			return;
 		_theme.SetColor( item.Key, color );
-		SyncAfterEdit( only: item, publishSelected: false );
-		HexInput = item.Hex;
+		item.Hex = hex;
+		item.IsOverridden = true;
+		HasUnsavedChanges = _theme.HasUnsavedChanges;
+		HexInput = hex;
 	}
 
 	partial void OnHexInputChanged( string value )
@@ -224,10 +227,11 @@ public sealed partial class ThemeEditorViewModel : ObservableObject
 
 	private void Refresh( ThemeColorItem? only = null )
 	{
+		IReadOnlyDictionary<string, uint> scheme = _theme.GetEffectiveScheme();
 		IList<ThemeColorItem> items = only is not null ? [ only ] : Colors;
 		foreach( ThemeColorItem item in items )
 		{
-			item.Hex = _theme.GetColor( item.Key )?.ToString() ?? "";
+			item.Hex = scheme.TryGetValue( item.Key, out uint argb ) ? ArgbColor.FromPacked( argb ).ToString() : "";
 			item.IsOverridden = _theme.IsOverridden( item.Key );
 		}
 		EditingThemeText = ThemePresets.Palette( _theme.Palette ).Title;

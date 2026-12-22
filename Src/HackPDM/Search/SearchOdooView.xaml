@@ -69,6 +69,7 @@
 								SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}"
 								Style="{StaticResource HackOutlinedComboBoxStyle}" />
 							<TextBox
+								x:Name="FullFileNameBox"
 								Grid.Column="1"
 								HorizontalAlignment="Stretch"
 								Header="Filename"
@@ -237,10 +238,17 @@
 							SortMemberPath="Directory" />
 					</tv:TableView.Columns>
 					<tv:TableView.ContextFlyout>
-						<MenuFlyout>
-							<MenuFlyoutItem Click="LocateSelected_Click" Text="Show in File Manager" />
+						<MenuFlyout x:Name="SearchResultsContextFlyout" Opening="SearchResultsContextFlyout_Opening">
+							<MenuFlyoutItem
+								x:Name="SearchLocateItem"
+								Click="LocateSelected_Click"
+								IsEnabled="{x:Bind ViewModel.CanLocateSelected, Mode=OneWay}"
+								Text="Show in File Manager" />
 							<MenuFlyoutSeparator />
-							<MenuFlyoutSubItem IsEnabled="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}" Text="Checkout">
+							<MenuFlyoutSubItem
+								x:Name="SearchCheckoutSubmenu"
+								IsEnabled="{x:Bind ViewModel.CanCheckoutSubmenu, Mode=OneWay}"
+								Text="Checkout">
 								<MenuFlyoutItem Command="{x:Bind ViewModel.CheckoutCommand}" Text="Checkout" />
 								<MenuFlyoutItem Command="{x:Bind ViewModel.CheckoutAndOpenCommand}" Text="Checkout and Open" />
 							</MenuFlyoutSubItem>
@@ -334,6 +342,7 @@
 					ToolTipService.ToolTip="Filename match operator" />
 
 				<TextBox
+					x:Name="MiniFileNameBox"
 					Grid.Column="1"
 					HorizontalAlignment="Stretch"
 					VerticalAlignment="Center"

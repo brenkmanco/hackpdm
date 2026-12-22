@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Services;
+using HackPDM.FileManager;
 using HackPDM.Infrastructure;
 using HackPDM.Storage;
 using HackPDM.Windowing;
@@ -12,6 +13,7 @@ using HackPDM.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 using Windows.System;
 
@@ -58,38 +60,32 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		Unloaded += OnUnloaded;
 	}
 
-	public bool IsMinimalMode
-	{
-		get => (bool)GetValue( IsMinimalModeProperty );
+	public bool IsMinimalMode {
+		get => ( bool )GetValue( IsMinimalModeProperty );
 		private set => SetValue( IsMinimalModeProperty, value );
 	}
 
-	public bool IsFullMode
-	{
-		get => (bool)GetValue( IsFullModeProperty );
+	public bool IsFullMode {
+		get => ( bool )GetValue( IsFullModeProperty );
 		private set => SetValue( IsFullModeProperty, value );
 	}
 
-	public bool IsQueryLoaded
-	{
-		get => (bool)GetValue( IsQueryLoadedProperty );
+	public bool IsQueryLoaded {
+		get => ( bool )GetValue( IsQueryLoadedProperty );
 		private set => SetValue( IsQueryLoadedProperty, value );
 	}
 
-	public bool IsRulesLoaded
-	{
-		get => (bool)GetValue( IsRulesLoadedProperty );
+	public bool IsRulesLoaded {
+		get => ( bool )GetValue( IsRulesLoadedProperty );
 		private set => SetValue( IsRulesLoadedProperty, value );
 	}
 
-	public bool IsResultsLoaded
-	{
-		get => (bool)GetValue( IsResultsLoadedProperty );
+	public bool IsResultsLoaded {
+		get => ( bool )GetValue( IsResultsLoadedProperty );
 		private set => SetValue( IsResultsLoadedProperty, value );
 	}
 
-	public Window? HostWindow
-	{
+	public Window? HostWindow {
 		get => _parentWindow;
 		set => StoreWindowInstance( value );
 	}
@@ -113,14 +109,12 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		_isMinimal = minimal;
 		IsMinimalMode = minimal;
 		IsFullMode = !minimal;
-		if( !minimal && IsLoaded && !IsQueryLoaded )
-		{
+		if( !minimal && IsLoaded && !IsQueryLoaded ) {
 			IsQueryLoaded = true;
 			IsRulesLoaded = true;
 			IsResultsLoaded = true;
 		}
-		if( FullSearchRoot is not null )
-		{
+		if( FullSearchRoot is not null ) {
 			FullSearchRoot.Visibility = ( !minimal ).ToVisibility();
 			EnsureFullSearchWired();
 		}
@@ -128,6 +122,7 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			MinimalSearchRoot.Visibility = minimal.ToVisibility();
 		UpdateHostButtons();
 		UpdateResponsiveLayout();
+		FocusSearchInput();
 	}
 
 	// ------------------------------------------------------------------ lifecycle & wiring
@@ -135,8 +130,7 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	private void EnsureFullSearchWired()
 	{
 		if( EntryTableView.WireSelection<SearchRow>(
-			OdooSearchResults, ref _wiredResultsTable, rows => ViewModel.SelectedResults = rows ) )
-		{
+			OdooSearchResults, ref _wiredResultsTable, rows => ViewModel.SelectedResults = rows ) ) {
 			EntryTableView.OnRowDoubleTapped(
 				OdooSearchResults!, () => _ = LocateRowSafeAsync( OdooSearchResults!.SelectedItem as SearchRow ) );
 			ResetResponsiveCache();
@@ -163,15 +157,29 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	{
 		ResetResponsiveCache();
 		UpdateResponsiveLayout();
-		if( PropertySection is { ActualWidth: > 0 } section )
-		{
+		if( PropertySection is { ActualWidth: > 0 } section ) {
 			_propertyRuleTwoRows = section.ActualWidth < 600;
 			ArrangePropertyRule( _propertyRuleTwoRows.Value );
 		}
+		FocusSearchInput();
 	}
 
 	private void FullSearchTable_Loaded( object sender, RoutedEventArgs e ) => EnsureFullSearchWired();
-	private void MinimalSearchRoot_Loaded( object sender, RoutedEventArgs e ) => UpdateHostButtons();
+
+	private void MinimalSearchRoot_Loaded( object sender, RoutedEventArgs e )
+	{
+		UpdateHostButtons();
+		FocusSearchInput();
+	}
+
+	private void FocusSearchInput()
+	{
+		TextBox? box = _isMinimal ? MiniFileNameBox : FullFileNameBox;
+		if( box is not { IsLoaded: true } )
+			return;
+		box.Focus( FocusState.Programmatic );
+		box.SelectAll();
+	}
 
 	private void UpdateHostButtons()
 	{
@@ -187,13 +195,13 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		ViewModel.SearchCompleted += OnSearchCompleted;
 		_ = PageHelpers.RunPhasedLoadAsync(
 			this, CtsHelper.Replace( ref _loadCts ).Token, "Search", "Deferred search lookup load",
-			async token =>
-			{
-				if( IsFullMode )
-				{
+			async token => {
+				ViewModel.LoadLookups();
+				if( IsFullMode ) {
 					DependencyProperty[] loadProps = [ IsQueryLoadedProperty, IsRulesLoadedProperty, IsResultsLoadedProperty ];
-					foreach( DependencyProperty prop in loadProps )
-					{
+					foreach( DependencyProperty prop in loadProps ) {
+						if( ( bool )GetValue( prop ) )
+							continue;
 						SetValue( prop, true );
 						if( prop != IsQueryLoadedProperty )
 							EnsureFullSearchWired();
@@ -201,7 +209,7 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 							return;
 					}
 				}
-				ViewModel.LoadLookups();
+				FocusSearchInput();
 			} );
 	}
 
@@ -217,14 +225,32 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	{
 		if( !_isMinimal || MiniResultsCombo is null || MiniLocateBtn is null )
 			return;
-		UiGuards.RunSuppressed( ref _suppressComboNavigate, () =>
-		{
+		UiGuards.RunSuppressed( ref _suppressComboNavigate, () => {
 			MiniResultsCombo.SelectedIndex = -1;
 			MiniLocateBtn.IsEnabled = false;
 		} );
 
-		if( count > 0 && IsLoaded )
-			MiniResultsCombo.IsDropDownOpen = true;
+		if( count > 0 && this.IsLoaded ) {
+			void TryOpenDropDown()
+			{
+				if( !this._isMinimal || !this.IsLoaded
+					|| this.MiniResultsCombo is not { IsLoaded: true, XamlRoot: not null } combo
+					|| this.ViewModel.SearchResultsList.Count == 0 ) {
+					return;
+				}
+				try {
+					combo.IsDropDownOpen = true;
+				} catch( Exception ex ) {
+					HackLogger.Debug( "Search", $"Opening minimal results dropdown failed: {ex.Message}", ex );
+				}
+			}
+
+			if( this.DispatcherQueue is { } queue ) {
+				queue.TryEnqueue( Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, TryOpenDropDown );
+			} else {
+				TryOpenDropDown();
+			}
+		}
 	}
 
 	// ------------------------------------------------------------------ responsive layout
@@ -242,8 +268,7 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 		_lastCompact = compact;
 		_lastVeryNarrow = veryNarrow;
 
-		if( compactChanged )
-		{
+		if( compactChanged ) {
 			FullSearchRoot.Margin = new Thickness( compact ? 10 : 16 );
 			FullSearchRoot.RowSpacing = compact ? 8 : 12;
 			QueryBuilderCard.Padding = new Thickness( compact ? 10 : 14 );
@@ -326,6 +351,16 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			AppComposition.Dialogs.CloseSearchWindow();
 	}
 
+	private void SearchResultsContextFlyout_Opening( object? sender, object e )
+	{
+		if( OdooSearchResults is not null )
+			ViewModel.SelectedResults = OdooSearchResults.SelectedItems.ExtractSelected<SearchRow>();
+		ViewModel.RefreshContextMenuState();
+		if( SearchLocateItem is not null )
+			SearchLocateItem.IsEnabled = ViewModel.CanLocateSelected;
+		HackFileManagerView.SyncMenuFlyoutEnabledStates( sender as MenuFlyout ?? SearchResultsContextFlyout );
+	}
+
 	private async void LocateSelected_Click( object sender, RoutedEventArgs e )
 		=> await LocateRowSafeAsync( OdooSearchResults.SelectedItem as SearchRow );
 
@@ -333,24 +368,28 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	{
 		if( row is null )
 			return;
-		try
-		{
+		try {
 			if( _parentWindow is not null )
 				HackApp.Window?.Activate();
 			await ViewModel.LocateCommand.ExecuteAsync( row );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "Search", $"Locating entry '{row.Name}' failed: {ex.Message}", ex );
 		}
 	}
 
 	private void SearchOdooView_KeyDown( object sender, KeyRoutedEventArgs e )
 	{
-		if( e.Key != VirtualKey.Escape )
+		if( e.Key != VirtualKey.Escape || this.ViewModel.IsOperationLocked ) {
 			return;
+		}
+		if( this.MiniResultsCombo?.IsDropDownOpen == true
+			|| this.PropertyCombo?.IsDropDownOpen == true
+			|| this.ComparerCombo?.IsDropDownOpen == true
+			|| ( this.XamlRoot is { } root && VisualTreeHelper.GetOpenPopupsForXamlRoot( root ).Count > 0 ) ) {
+			return;
+		}
 		e.Handled = true;
-		OdooCancel_Click( sender, e );
+		this.OdooCancel_Click( sender, e );
 	}
 
 	private async void FileNameTextbox_KeyDown( object sender, KeyRoutedEventArgs e )

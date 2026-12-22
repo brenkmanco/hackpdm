@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
@@ -47,19 +48,84 @@ public interface IOperationReporter
 /// <summary>Opens files, folders, and URLs with the desktop's default application.</summary>
 public static class ShellLauncher
 {
-	public static bool OpenFile( string path ) => File.Exists( path ) && Launch( path );
-	public static bool OpenFolder( string path ) => Directory.Exists( path ) && Launch( path );
-	public static bool OpenUrl( string url ) => Launch( url );
+	public static bool OpenFile( string path )
+		=> TryNormalizeLocalPath( path, out string normalized ) && File.Exists( normalized ) && Launch( normalized );
+
+	public static bool OpenFolder( string path )
+		=> TryNormalizeLocalPath( path, out string normalized ) && Directory.Exists( normalized ) && Launch( normalized );
+
+	public static bool OpenUrl( string url )
+		=> TryNormalizeWebUrl( url, out string normalized ) && Launch( normalized );
+
+	internal static bool HasControlChars( string value )
+	{
+		foreach( char c in value )
+		{
+			if( c < 0x20 || c == 0x7F )
+				return true;
+		}
+		return false;
+	}
+
+	internal static bool TryNormalizeLocalPath( string? path, out string normalized )
+	{
+		normalized = "";
+		if( string.IsNullOrWhiteSpace( path ) || HasControlChars( path ) )
+			return false;
+		try
+		{
+			string full = Path.GetFullPath( path );
+			if( full.Length == 0 || full.StartsWith( '-' ) || HasControlChars( full ) )
+				return false;
+			normalized = full;
+			return true;
+		}
+		catch( Exception e ) when( e is ArgumentException or NotSupportedException or PathTooLongException or SecurityException )
+		{
+			return false;
+		}
+	}
+
+	internal static bool TryNormalizeWebUrl( string? url, out string normalized )
+	{
+		normalized = "";
+		if( string.IsNullOrWhiteSpace( url ) || HasControlChars( url ) )
+			return false;
+		if( !Uri.TryCreate( url, UriKind.Absolute, out Uri? uri ) )
+			return false;
+		if( uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps )
+			return false;
+		if( string.IsNullOrEmpty( uri.Host ) )
+			return false;
+		string absolute = uri.AbsoluteUri;
+		if( absolute.StartsWith( '-' ) || HasControlChars( absolute ) )
+			return false;
+		normalized = absolute;
+		return true;
+	}
+
+	internal static ProcessStartInfo BuildStartInfo( string target )
+	{
+		if( OperatingSystem.IsLinux() )
+		{
+			ProcessStartInfo info = new( "xdg-open" ) { UseShellExecute = false };
+			info.ArgumentList.Add( target );
+			return info;
+		}
+		if( OperatingSystem.IsMacOS() )
+		{
+			ProcessStartInfo info = new( "open" ) { UseShellExecute = false };
+			info.ArgumentList.Add( target );
+			return info;
+		}
+		return new ProcessStartInfo( target ) { UseShellExecute = true };
+	}
 
 	private static bool Launch( string target )
 	{
 		try
 		{
-			using Process? _ = OperatingSystem.IsLinux()
-				? Process.Start( "xdg-open", target )
-				: OperatingSystem.IsMacOS()
-					? Process.Start( "open", target )
-					: Process.Start( new ProcessStartInfo( target ) { UseShellExecute = true } );
+			using Process? _ = Process.Start( BuildStartInfo( target ) );
 			return true;
 		}
 		catch( Exception e )

@@ -16,9 +16,6 @@ internal sealed record PromptSpec( string Message, string Caption );
 /// </summary>
 internal static class ActionRules
 {
-	private static readonly Func<EntryRow, bool> IsRemoteEntry = static e => e.Id is > 0;
-	private static readonly Func<EntryRow, bool> HasLocalCopy = static e => e.ReprType is EntryReprType.Local or EntryReprType.Both;
-
 	public static bool GetLatestDirectoryWithDeleted() => false;
 	public static FileManagerRefresh RefreshScopeForSelectionAction() => FileManagerRefresh.All;
 
@@ -63,86 +60,96 @@ internal static class ActionRules
 	}
 
 	public static bool CanRunRemoteDirectoryOp( DirectoryRef? dir, bool isOperationBusy = false )
-		=> !isOperationBusy && dir is { DirectoryId: > 0 };
+		=> EntryActionRules.CanRunRemoteDirectoryOp( dir, isOperationBusy );
 
 	public static bool CanCommitDirectory( DirectoryRef? dir, bool isOperationBusy = false )
-		=> IsLocalDirectoryIdle( dir, isOperationBusy );
+		=> EntryActionRules.CanRunLocalDirectoryOp( dir, isOperationBusy );
 
 	public static bool CanOpenDirectory( DirectoryRef? dir, bool isOperationBusy = false )
-		=> IsLocalDirectoryIdle( dir, isOperationBusy );
+		=> EntryActionRules.CanRunLocalDirectoryOp( dir, isOperationBusy );
 
 	public static bool CanLocalDeleteDirectory( DirectoryRef? dir, bool isOperationBusy = false )
-		=> IsLocalDirectoryIdle( dir, isOperationBusy );
+		=> EntryActionRules.CanRunLocalDirectoryOp( dir, isOperationBusy )
+			&& !IsVaultRootDirectory( dir );
+
+	public static bool CanDeleteDirectorySubmenu( DirectoryRef? dir, bool isOperationBusy = false )
+		=> CanLocalDeleteDirectory( dir, isOperationBusy ) || CanRunRemoteDirectoryOp( dir, isOperationBusy );
+
+	private static bool IsVaultRootDirectory( DirectoryRef? dir )
+		=> dir is null || PwaPaths.Segments( dir.TreePath ).Length == 0;
 
 	public static bool CanGetLatestSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, IsRemoteEntry );
+		=> EntryActionRules.CanGetLatest( selected, isOperationBusy );
 
 	public static bool CanCheckoutSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Checkout is null );
+		=> EntryActionRules.CanCheckout( selected, isOperationBusy );
 
 	public static bool CanUndoCheckoutSelected(
 		IReadOnlyList<EntryRow> selected,
 		int? currentUserId = null,
 		bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, e =>
-			e.Id is > 0
-			&& e.Checkout is not null
-			&& e.Status != FileStatus.Co
-			&& ( currentUserId is null or <= 0 || e.Checkout.id is null or <= 0 || e.Checkout.id == currentUserId ) );
+		=> EntryActionRules.CanUndoCheckout( selected, currentUserId, isOperationBusy );
 
-	public static bool CanCommitSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, static e => e.Status is FileStatus.Lo or FileStatus.Lm or FileStatus.Cm );
+	public static bool CanCommitSelected(
+		IReadOnlyList<EntryRow> selected,
+		int? currentUserId = null,
+		bool isOperationBusy = false )
+		=> EntryActionRules.CanCommit( selected, currentUserId, isOperationBusy );
 
 	public static bool CanLogicalDeleteSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Status != FileStatus.Dt );
+		=> EntryActionRules.CanLogicalDelete( selected, isOperationBusy );
 
 	public static bool CanPermanentDeleteSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, IsRemoteEntry );
+		=> EntryActionRules.CanPermanentDelete( selected, isOperationBusy );
 
 	public static bool CanLocalDeleteSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, static e => HasLocalCopy( e ) || e.Status is not FileStatus.Ro and not FileStatus.Dt );
+		=> EntryActionRules.CanLocalDelete( selected, isOperationBusy );
+
+	public static bool CanDeleteOptionsSubmenu( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
+		=> EntryActionRules.CanDeleteOptionsSubmenu( selected, isOperationBusy );
 
 	public static bool CanOpenSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> !isOperationBusy && selected.Count > 0;
+		=> EntryActionRules.CanOpen( selected, isOperationBusy );
 
 	public static bool CanOpenSelectedLatestLocal( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, HasLocalCopy );
+		=> EntryActionRules.CanOpenLatestLocal( selected, isOperationBusy );
 
 	public static bool CanOpenSelectedLatestRemote( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, IsRemoteEntry );
+		=> EntryActionRules.CanOpenLatestRemote( selected, isOperationBusy );
 
 	public static bool CanOpenSelectedFolders( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, HasLocalCopy );
+		=> EntryActionRules.CanOpenContainingFolders( selected, isOperationBusy );
 
-	public static bool CanShowInGraph( IReadOnlyList<EntryRow> selected )
-		=> AnyIdle( selected, isOperationBusy: false, IsRemoteEntry );
+	public static bool CanOpenOptionsSubmenu( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
+		=> EntryActionRules.CanOpenOptionsSubmenu( selected, isOperationBusy );
+
+	public static bool CanShowInGraph( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
+		=> EntryActionRules.CanShowInGraph( selected, isOperationBusy );
+
+	public static bool CanCopySelectedRelativePath(
+		IReadOnlyList<EntryRow> selected,
+		string? currentFolderTreePath = null,
+		bool isOperationBusy = false )
+		=> !isOperationBusy && PathCopyRules.CanCopyEntryPaths( selected, absolute: false, currentFolderTreePath );
+
+	public static bool CanCopySelectedAbsolutePath(
+		IReadOnlyList<EntryRow> selected,
+		string? currentFolderTreePath = null,
+		bool isOperationBusy = false )
+		=> !isOperationBusy && PathCopyRules.CanCopyEntryPaths( selected, absolute: true, currentFolderTreePath );
 
 	public static bool CanUploadPreview(
 		IReadOnlyList<EntryRow> selected,
 		int? selectedHistoryVersionId = null,
 		bool isOperationBusy = false )
-		=> !isOperationBusy && selected.Count == 1 && ( selected[ 0 ].LatestId is > 0 || selectedHistoryVersionId is > 0 );
+		=> EntryActionRules.CanUploadPreview( selected, selectedHistoryVersionId, isOperationBusy );
 
-	public static bool CanRunHistoryAction( bool isOperationBusy = false ) => !isOperationBusy;
+	public static bool CanRunHistoryAction( HistoryRow? selectedHistory, bool isOperationBusy = false )
+		=> EntryActionRules.CanRunHistoryAction( selectedHistory, isOperationBusy );
 
 	public static bool CanResumeSavedDownload( bool hasResumableDownload, bool isOperationBusy = false )
 		=> !isOperationBusy && hasResumableDownload;
 
 	public static bool CanClearSavedDownload( bool hasResumableDownload, bool isOperationBusy = false )
 		=> !isOperationBusy && hasResumableDownload;
-
-	private static bool IsLocalDirectoryIdle( DirectoryRef? dir, bool isOperationBusy )
-		=> !isOperationBusy && dir is { IsRemoteOnly: false };
-
-	private static bool AnyIdle( IReadOnlyList<EntryRow> rows, bool isOperationBusy, Func<EntryRow, bool> predicate )
-	{
-		if( isOperationBusy )
-			return false;
-		for( int i = 0; i < rows.Count; i++ )
-		{
-			if( predicate( rows[ i ] ) )
-				return true;
-		}
-		return false;
-	}
 }

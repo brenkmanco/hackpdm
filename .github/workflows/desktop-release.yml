@@ -1,13 +1,46 @@
 name: Desktop release (Linux & macOS)
 
 # Builds self-contained Release packages of the cross-platform Uno desktop head (net10.0-desktop)
-# for linux-x64, osx-arm64, and osx-x64 with SHA-256 checksums, and attaches them to GitHub Releases
-# on v* tags alongside the Windows installer produced by windows-release.yml.
+# for linux-x64, osx-arm64, and osx-x64 with SHA-256 checksums.
+# Called via workflow_call from .github/workflows/release.yml for v* tag releases, and runs
+# independently on branch pushes, PRs, and manual workflow_dispatch.
+#
+# Optional macOS Developer ID signing & notarization run when these repository secrets are set:
+#   MACOS_CERT_P12_BASE64    base64-encoded Developer ID Application .p12 certificate
+#   MACOS_CERT_PASSWORD      password for the .p12 certificate
+#   APPLE_ID                 Apple ID email for xcrun notarytool
+#   APPLE_TEAM_ID            Apple Developer Team ID
+#   APPLE_APP_PASSWORD       app-specific password for xcrun notarytool
 
 on:
   push:
-    tags: ["v*"]
+    branches: ["**"]
+    paths:
+      - "Src/**"
+      - "packaging/linux/**"
+      - "global.json"
+      - "Directory.Build.props"
+      - ".github/workflows/desktop-release.yml"
+  pull_request:
+    paths:
+      - "Src/**"
+      - "packaging/linux/**"
+      - "global.json"
+      - "Directory.Build.props"
+      - ".github/workflows/desktop-release.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.2.0) when invoked from release.yml"
+        required: false
+        default: ""
+        type: string
+      is_release:
+        description: "True when invoked for a tag/release build"
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: desktop-release-${{ github.ref }}
@@ -17,52 +50,113 @@ permissions:
   contents: read
 
 jobs:
+  desktop-ci:
+    if: "!startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch' && !inputs.is_release"
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          global-json-file: global.json
+
+      - name: Build cross-platform desktop head (net10.0-desktop)
+        run: dotnet build Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
+
+      - name: Unit tests (Linux)
+        run: >-
+          dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          --logger "console;verbosity=minimal"
+
   build:
+    if: "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || inputs.is_release"
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             rid: linux-x64
+            platform: x64
           - os: macos-14
             rid: osx-arm64
-          - os: macos-13
+            platform: ARM64
+          - os: macos-15-intel
             rid: osx-x64
+            platform: x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
+      MATRIX_RID: ${{ matrix.rid }}
+      MATRIX_PLATFORM: ${{ matrix.platform }}
+      HAS_MACOS_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
+      HAS_MACOS_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: global.json
 
       - name: Version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
-          if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+          EXPLICIT_TAG="${INPUT_TAG#refs/tags/}"
+          if [ -n "$EXPLICIT_TAG" ]; then
+            if [[ ! "$EXPLICIT_TAG" =~ ^v(([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?)$ ]]; then
+              echo "::error::Invalid release tag input '${EXPLICIT_TAG}' (expected vX.Y.Z or vX.Y.Z-prerelease)."
+              exit 1
+            fi
+            REF_TO_PARSE="refs/tags/${EXPLICIT_TAG}"
+          else
+            REF_TO_PARSE="$GITHUB_REF"
+          fi
+          if [[ "$REF_TO_PARSE" =~ ^refs/tags/v(([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?)$ ]]; then
             VERSION="${BASH_REMATCH[1]}"
+            NUMERIC_VERSION="${BASH_REMATCH[2]}"
           else
             VERSION="$(sed -n 's/.*<HackPdmVersion[^>]*>\([^<]*\)<\/HackPdmVersion>.*/\1/p' Directory.Build.props | head -n1 | tr -d '[:space:]')"
+            NUMERIC_VERSION="${VERSION%%+*}"
+            NUMERIC_VERSION="${NUMERIC_VERSION%%-*}"
+          fi
+          if [[ ! "$NUMERIC_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Could not determine valid semver version (got version='${VERSION}', numeric='${NUMERIC_VERSION}')."
+            exit 1
+          fi
+          IS_PRERELEASE=false
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE=true
           fi
           echo "HACKPDM_VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Building HackPDM $VERSION for ${{ matrix.rid }}"
+          echo "HACKPDM_NUMERIC_VERSION=$NUMERIC_VERSION" >> "$GITHUB_ENV"
+          echo "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_ENV"
+          echo "Building HackPDM $VERSION (numeric=$NUMERIC_VERSION, prerelease=$IS_PRERELEASE) for $MATRIX_RID"
 
       - name: Unit tests
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
-          -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}
+          -p:HackPdmVersion="$HACKPDM_VERSION"
+          -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"
           --logger "console;verbosity=minimal"
 
       - name: Publish (Release, self-contained ${{ matrix.rid }})
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
-          -p:Platform=x64 -r ${{ matrix.rid }} --self-contained true
-          -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}
+          -p:Platform="$MATRIX_PLATFORM" -r "$MATRIX_RID" --self-contained true
+          -p:HackPdmVersion="$HACKPDM_VERSION"
+          -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"
           -o publish/HackPDM
 
       - name: Add Linux desktop entry
@@ -73,12 +167,203 @@ jobs:
           cp packaging/linux/install-desktop-entry.sh publish/HackPDM/
           chmod +x publish/HackPDM/install-desktop-entry.sh
 
+      - name: Package macOS .app bundle
+        if: startsWith(matrix.rid, 'osx-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s dotglob nullglob
+          APP_BUNDLE="publish/HackPDM.app"
+          mkdir -p "${APP_BUNDLE}/Contents/MacOS"
+          mv publish/HackPDM/* "${APP_BUNDLE}/Contents/MacOS/"
+          rmdir publish/HackPDM
+          chmod +x "${APP_BUNDLE}/Contents/MacOS/HackPDM"
+          cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>HackPDM</string>
+            <key>CFBundleDisplayName</key>
+            <string>HackPDM</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.hackpdm.client</string>
+            <key>CFBundleVersion</key>
+            <string>${HACKPDM_NUMERIC_VERSION}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${HACKPDM_VERSION}</string>
+            <key>CFBundleExecutable</key>
+            <string>HackPDM</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>12.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+      - name: Warn on unsigned macOS build
+        if: startsWith(matrix.rid, 'osx-') && env.HAS_MACOS_CERT != 'true'
+        shell: bash
+        run: echo "::warning::MACOS_CERT_P12_BASE64 or MACOS_CERT_PASSWORD is not configured; macOS (${MATRIX_RID}) binaries will be built unsigned."
+
+      - name: Sign macOS binaries (Developer ID)
+        if: startsWith(matrix.rid, 'osx-') && env.HAS_MACOS_CERT == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="publish/HackPDM.app"
+          MAIN_BIN="${APP_BUNDLE}/Contents/MacOS/HackPDM"
+          KEYCHAIN_PATH="${RUNNER_TEMP}/hackpdm-signing.keychain-db"
+          P12_PATH="${RUNNER_TEMP}/macos-cert.p12"
+          ENTITLEMENTS_PATH="${RUNNER_TEMP}/entitlements.plist"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+
+          cleanup() {
+            security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
+            rm -f "$P12_PATH" "$ENTITLEMENTS_PATH"
+          }
+          trap cleanup EXIT
+
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$P12_PATH"
+
+          cat > "$ENTITLEMENTS_PATH" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.cs.allow-jit</key>
+            <true/>
+            <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+            <true/>
+            <key>com.apple.security.cs.disable-library-validation</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$P12_PATH" -P "$MACOS_CERT_PASSWORD" -k "$KEYCHAIN_PATH" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r kc; do
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            kc="${kc%"${kc##*[![:space:]]}"}"
+            kc="${kc#\"}"
+            kc="${kc%\"}"
+            [ -n "$kc" ] && EXISTING_KEYCHAINS+=("$kc")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" ${EXISTING_KEYCHAINS[@]+"${EXISTING_KEYCHAINS[@]}"}
+
+          SIGNING_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
+          if [ -z "$SIGNING_IDENTITY" ]; then
+            echo "::error::No 'Developer ID Application' signing identity found in imported certificate."
+            exit 1
+          fi
+          echo "Signing macOS binaries with identity: ${SIGNING_IDENTITY}"
+
+          MACHO_FILES=()
+          while IFS= read -r -d '' bin; do
+            if file -b "$bin" | grep -q "Mach-O"; then
+              MACHO_FILES+=("$bin")
+            fi
+          done < <(find "$APP_BUNDLE" -type f -print0)
+
+          for bin in "${MACHO_FILES[@]}"; do
+            [ "$bin" = "$MAIN_BIN" ] && continue
+            if [[ "$bin" == *.dylib || "$bin" == *.so ]]; then
+              codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$bin"
+            elif file -b "$bin" | grep -q "executable"; then
+              codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$bin"
+            else
+              codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$bin"
+            fi
+          done
+
+          codesign --force --options runtime --timestamp \
+            --entitlements "$ENTITLEMENTS_PATH" \
+            --sign "$SIGNING_IDENTITY" \
+            "$MAIN_BIN"
+
+          codesign --force --options runtime --timestamp \
+            --entitlements "$ENTITLEMENTS_PATH" \
+            --sign "$SIGNING_IDENTITY" \
+            "$APP_BUNDLE"
+
+          for bin in "${MACHO_FILES[@]}"; do
+            codesign --verify --strict --verbose=2 "$bin"
+          done
+          codesign --verify --strict --deep --verbose=2 "$APP_BUNDLE"
+
+      - name: Warn on unnotarized macOS build
+        if: startsWith(matrix.rid, 'osx-') && env.HAS_MACOS_CERT == 'true' && env.HAS_MACOS_NOTARY != 'true'
+        shell: bash
+        run: echo "::warning::APPLE_ID, APPLE_TEAM_ID, or APPLE_APP_PASSWORD is not configured; macOS (${MATRIX_RID}) binaries are signed but not notarized."
+
+      - name: Notarize macOS binaries
+        if: startsWith(matrix.rid, 'osx-') && env.HAS_MACOS_CERT == 'true' && env.HAS_MACOS_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="publish/HackPDM.app"
+          NOTARY_ZIP="${RUNNER_TEMP}/HackPDM-${HACKPDM_VERSION}-${MATRIX_RID}-notary.zip"
+          NOTARY_JSON="${RUNNER_TEMP}/notary-result.json"
+          trap 'rm -f "$NOTARY_ZIP" "$NOTARY_JSON"' EXIT
+
+          ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARY_ZIP"
+          set +e
+          xcrun notarytool submit "$NOTARY_ZIP" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --wait \
+            --output-format json > "$NOTARY_JSON"
+          SUBMIT_RC=$?
+          set -e
+          cat "$NOTARY_JSON"
+
+          STATUS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$NOTARY_JSON" 2>/dev/null || true)"
+          SUBMISSION_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$NOTARY_JSON" 2>/dev/null || true)"
+          if [ "$SUBMIT_RC" -ne 0 ] || [ "$STATUS" != "Accepted" ]; then
+            echo "::error::macOS notarization failed (exit=${SUBMIT_RC}, status='${STATUS}')."
+            if [ -n "$SUBMISSION_ID" ]; then
+              xcrun notarytool log "$SUBMISSION_ID" \
+                --apple-id "$APPLE_ID" \
+                --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_PASSWORD" || true
+            fi
+            exit 1
+          fi
+
+          xcrun stapler staple "$APP_BUNDLE"
+          xcrun stapler validate "$APP_BUNDLE"
+
       - name: Archive and SHA-256
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p artifacts
-          ARCHIVE="HackPDM-${HACKPDM_VERSION}-${{ matrix.rid }}.tar.gz"
-          tar -C publish -czf "artifacts/${ARCHIVE}" HackPDM
+          ARCHIVE="HackPDM-${HACKPDM_VERSION}-${MATRIX_RID}.tar.gz"
+          BUNDLE_DIR="HackPDM"
+          if [ -d "publish/HackPDM.app" ]; then
+            BUNDLE_DIR="HackPDM.app"
+          fi
+          tar -C publish -czf "artifacts/${ARCHIVE}" "$BUNDLE_DIR"
           (
             cd artifacts
             if command -v sha256sum >/dev/null 2>&1; then
@@ -89,25 +374,8 @@ jobs:
             cat "${ARCHIVE}.sha256"
           )
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hackpdm-${{ env.HACKPDM_VERSION }}-${{ matrix.rid }}
           path: artifacts
           if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: hackpdm-*-*
-          path: artifacts
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/*
-          generate_release_notes: true

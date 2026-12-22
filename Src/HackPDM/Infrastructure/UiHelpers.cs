@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+#if !WINDOWS
+using System.IO;
+#endif
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading;
 using System.Threading.Tasks;
@@ -7,6 +10,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
 
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Services;
 using HackPDM.Core.Theming;
 
 using Microsoft.UI.Dispatching;
@@ -16,10 +20,16 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+#if !WINDOWS
+
+using SkiaSharp;
+#endif
 
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
+#if WINDOWS
 using Windows.Storage.Streams;
+#endif
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
@@ -35,6 +45,12 @@ public sealed partial class NavRailItem : Button
 	public static readonly DependencyProperty LabelProperty = Register<string>( nameof( Label ), string.Empty );
 	public static readonly DependencyProperty IsSelectedProperty = Register(
 		nameof( IsSelected ), false, ( d, _ ) => ( (NavRailItem)d ).UpdateSelectionState( true ) );
+	public static readonly DependencyProperty IconForegroundProperty = Register<Brush?>(
+		nameof( IconForeground ), null, ( d, _ ) => ( (NavRailItem)d ).ApplyIconForeground() );
+	public static readonly DependencyProperty SelectedIconForegroundProperty = Register<Brush?>(
+		nameof( SelectedIconForeground ), null, ( d, _ ) => ( (NavRailItem)d ).ApplyIconForeground() );
+
+	private FontIcon? _icon;
 
 	public string Glyph
 	{
@@ -54,14 +70,50 @@ public sealed partial class NavRailItem : Button
 		set => SetValue( IsSelectedProperty, value );
 	}
 
+	public Brush? IconForeground
+	{
+		get => (Brush?)GetValue( IconForegroundProperty );
+		set => SetValue( IconForegroundProperty, value );
+	}
+
+	public Brush? SelectedIconForeground
+	{
+		get => (Brush?)GetValue( SelectedIconForegroundProperty );
+		set => SetValue( SelectedIconForegroundProperty, value );
+	}
+
 	protected override void OnApplyTemplate()
 	{
 		base.OnApplyTemplate();
+		_icon = GetTemplateChild( "Icon" ) as FontIcon;
 		UpdateSelectionState( false );
 	}
 
 	private void UpdateSelectionState( bool useTransitions )
-		=> VisualStateManager.GoToState( this, IsSelected ? "Selected" : "Unselected", useTransitions );
+	{
+		VisualStateManager.GoToState( this, IsSelected ? "Selected" : "Unselected", useTransitions );
+		ApplyIconForeground();
+	}
+
+	private void ApplyIconForeground()
+	{
+		if( _icon is null )
+			return;
+		Brush? target = IsSelected ? ( SelectedIconForeground ?? IconForeground ) : IconForeground;
+		if( target is not null )
+		{
+			_icon.Foreground = target;
+			return;
+		}
+		if( IsSelected
+			&& Application.Current.Resources.TryGetValue( "OnSecondaryContainerBrush", out object? fallback )
+			&& fallback is Brush brush )
+		{
+			_icon.Foreground = brush;
+			return;
+		}
+		_icon.ClearValue( IconElement.ForegroundProperty );
+	}
 
 	private static DependencyProperty Register<T>( string name, T defaultValue, PropertyChangedCallback? cb = null )
 		=> DependencyProperty.Register( name, typeof( T ), typeof( NavRailItem ), new PropertyMetadata( defaultValue, cb ) );
@@ -150,6 +202,13 @@ public static class CtsHelper
 	public static void CancelAndDispose( CancellationTokenSource? cts )
 		=> CancelAndDisposeInternal( cts );
 
+	/// <summary>
+	/// Waits for <paramref name="milliseconds"/> without throwing <see cref="TaskCanceledException"/>
+	/// when <paramref name="token"/> is canceled; returns <see langword="false"/> if canceled.
+	/// </summary>
+	public static Task<bool> DelayAsync( int milliseconds, CancellationToken token )
+		=> AsyncDelay.WaitAsync( milliseconds, token );
+
 	private static void CancelAndDisposeInternal( CancellationTokenSource? cts )
 	{
 		if( cts is null )
@@ -181,6 +240,16 @@ public static class ThemeResources
 		=> TryGetBrush<Brush>( primaryKey )
 			?? ( secondaryKey is not null ? TryGetBrush<Brush>( secondaryKey ) : null )
 			?? fallback;
+
+	/// <summary>Replaces a resource entry safely on WinUI 3, where overwriting an existing XBF key via indexer can throw E_FAIL.</summary>
+	public static void Set( ResourceDictionary dict, object key, object value )
+	{
+		ArgumentNullException.ThrowIfNull( dict );
+		ArgumentNullException.ThrowIfNull( key );
+		if( dict.ContainsKey( key ) )
+			dict.Remove( key );
+		dict[ key ] = value;
+	}
 }
 
 public static class ClipboardHelper
@@ -211,6 +280,7 @@ public static class KeyboardHelper
 
 public static class BitmapImageLoader
 {
+#if WINDOWS
 	public static async Task LoadFromBytesAsync( BitmapImage image, byte[] bytes, int decodePixelWidth = 0 )
 	{
 		if( decodePixelWidth > 0 && image.DecodePixelWidth == 0 )
@@ -220,6 +290,111 @@ public static class BitmapImageLoader
 		stream.Seek( 0 );
 		await image.SetSourceAsync( stream );
 	}
+#else
+	internal readonly record struct DecodedBgraBitmap( int Width, int Height, byte[] Pixels );
+
+	public static Task LoadFromBytesAsync( BitmapImage image, byte[] bytes, int decodePixelWidth = 0 )
+	{
+		TrySetSourceSync( image, bytes, decodePixelWidth );
+		return Task.CompletedTask;
+	}
+
+	// Uno's BitmapSource.SetSourceAsync calls ForceLoad, which Subscribes (Open #1) and immediately
+	// calls InvalidateSource (Open #2), canceling Open #1 and throwing TaskCanceledException in both
+	// CoreLib and Uno.UI. Using SetSource avoids ForceLoad, and probing SKCodec first prevents NRE
+	// inside Uno's UpdatePixelWidthAndHeightPartial on corrupt bytes.
+	internal static bool TrySetSourceSync( BitmapImage image, byte[] bytes, int decodePixelWidth = 0 )
+	{
+		if( bytes.Length == 0 )
+			return false;
+		if( decodePixelWidth > 0 && image.DecodePixelWidth == 0 )
+			image.DecodePixelWidth = decodePixelWidth;
+		using SKData data = SKData.CreateCopy( bytes );
+		using SKCodec? codec = SKCodec.Create( data );
+		if( codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0 )
+			return false;
+
+		using MemoryStream ms = new( bytes, writable: false );
+		image.SetSource( ms );
+		return true;
+	}
+
+	internal static DecodedBgraBitmap? TryDecodeBgra( byte[] bytes, int maxWidth = 0 )
+	{
+		if( bytes.Length == 0 )
+			return null;
+		try
+		{
+			using SKData data = SKData.CreateCopy( bytes );
+			using SKCodec? codec = SKCodec.Create( data );
+			if( codec is null )
+				return null;
+
+			SKImageInfo srcInfo = codec.Info;
+			if( srcInfo.Width <= 0 || srcInfo.Height <= 0 )
+				return null;
+
+			SKImageInfo decodeInfo = new( srcInfo.Width, srcInfo.Height, SKColorType.Bgra8888, SKAlphaType.Premul );
+			using SKBitmap decoded = new( decodeInfo );
+			SKCodecResult result = codec.GetPixels( decodeInfo, decoded.GetPixels() );
+			if( result is not ( SKCodecResult.Success or SKCodecResult.IncompleteInput ) )
+				return null;
+
+			int targetWidth = srcInfo.Width;
+			int targetHeight = srcInfo.Height;
+			if( maxWidth > 0 && srcInfo.Width > maxWidth )
+			{
+				targetWidth = maxWidth;
+				targetHeight = Math.Max( 1, (int)Math.Round( srcInfo.Height * ( (double)maxWidth / srcInfo.Width ) ) );
+			}
+
+			if( targetWidth == srcInfo.Width && targetHeight == srcInfo.Height )
+				return new DecodedBgraBitmap( targetWidth, targetHeight, decoded.GetPixelSpan().ToArray() );
+
+			using SKBitmap resized = new( new SKImageInfo( targetWidth, targetHeight, SKColorType.Bgra8888, SKAlphaType.Premul ) );
+			using( SKCanvas canvas = new( resized ) )
+			{
+				canvas.Clear( SKColors.Transparent );
+				using SKImage img = SKImage.FromBitmap( decoded );
+				canvas.DrawImage(
+					img,
+					new SKRect( 0, 0, targetWidth, targetHeight ),
+					new SKSamplingOptions( SKFilterMode.Linear, SKMipmapMode.Linear ) );
+			}
+			return new DecodedBgraBitmap( targetWidth, targetHeight, resized.GetPixelSpan().ToArray() );
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Debug( nameof( BitmapImageLoader ), $"Bitmap failed to decode: {ex.Message}", ex );
+			return null;
+		}
+	}
+
+	internal static WriteableBitmap CreateWriteableBitmap( in DecodedBgraBitmap decoded )
+	{
+		WriteableBitmap bitmap = new( decoded.Width, decoded.Height );
+		using( Stream pixels = bitmap.PixelBuffer.AsStream() )
+			pixels.Write( decoded.Pixels, 0, decoded.Pixels.Length );
+		bitmap.Invalidate();
+		return bitmap;
+	}
+
+	internal static WriteableBitmap? TryCreateWriteableBitmap( byte[] bytes, int maxWidth = 0 )
+		=> TryDecodeBgra( bytes, maxWidth ) is { } decoded ? CreateWriteableBitmap( decoded ) : null;
+
+	internal static WriteableBitmap? TryCreateWriteableBitmapFromFile( string filePath, int maxWidth = 0 )
+	{
+		try
+		{
+			return File.Exists( filePath ) ? TryCreateWriteableBitmap( File.ReadAllBytes( filePath ), maxWidth ) : null;
+		}
+		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
+		{
+			HackLogger.Debug( nameof( BitmapImageLoader ), $"Failed to read image '{filePath}': {ex.Message}", ex );
+			return null;
+		}
+	}
+#endif
 }
 
 public static class VisualTreeExtensions
@@ -289,8 +464,7 @@ public static class PageHelpers
 	{
 		foreach( Action stage in stages )
 		{
-			await UiDispatcher.YieldSliceAsync( token );
-			if( isCancelled() )
+			if( !await UiDispatcher.TryYieldSliceAsync( token ) || isCancelled() )
 				return false;
 			stage();
 		}
@@ -307,8 +481,7 @@ public static class PageHelpers
 	{
 		try
 		{
-			await UiDispatcher.YieldAsync( priority, token );
-			if( !host.IsLoaded || token.IsCancellationRequested )
+			if( !await UiDispatcher.TryYieldAsync( priority, token ) || !host.IsLoaded || token.IsCancellationRequested )
 				return;
 			await work( token );
 		}
@@ -327,9 +500,10 @@ public static class PageHelpers
 		CancellationToken token,
 		DispatcherQueuePriority priority = DispatcherQueuePriority.Low )
 	{
-		if( delayMs > 0 )
-			await Task.Delay( delayMs, token );
-		await UiDispatcher.YieldAsync( priority, token );
+		if( delayMs > 0 && !await CtsHelper.DelayAsync( delayMs, token ) )
+			return false;
+		if( !await UiDispatcher.TryYieldAsync( priority, token ) )
+			return false;
 		return host.IsLoaded && !token.IsCancellationRequested;
 	}
 

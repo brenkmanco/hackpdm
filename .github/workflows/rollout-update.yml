@@ -1,7 +1,7 @@
 name: Roll out client update to Odoo
 
 # Manually push (or roll back) any published GitHub Release (tag vX.Y.Z) to your Odoo server's
-# hp.settings (client_version, client_latest_version, client_download_url, client_download_sha256).
+# hp.settings (client_releases_json for all available RIDs, plus legacy scalars for win-x64).
 # Requires repository secrets: ODOO_URL, ODOO_DB, ODOO_USER, ODOO_PASSWORD.
 
 on:
@@ -26,6 +26,11 @@ on:
         required: false
         default: ""
         type: string
+      allow_partial:
+        description: "Allow rolling out when one or more non-Windows platform checksums are missing from the release"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -33,24 +38,41 @@ permissions:
 jobs:
   rollout:
     runs-on: ubuntu-latest
-    env:
-      ODOO_URL: ${{ secrets.ODOO_URL }}
-      ODOO_DB: ${{ secrets.ODOO_DB }}
-      ODOO_USER: ${{ secrets.ODOO_USER }}
-      ODOO_PASSWORD: ${{ secrets.ODOO_PASSWORD }}
-      GH_TOKEN: ${{ github.token }}
+    environment: production
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - name: Validate secrets and download release checksum
+      - name: Checkout release publisher from wyrmpdm-odoo
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: moonxbears/wyrmpdm-odoo
+          ref: 6af970946ac1d92ed312c64e447762b0638c33c2 # moonxbears/wyrmpdm-odoo main as of 2026-12-15
+          path: deps/odoo
+          sparse-checkout: deploy/publish_client_release.py
+          persist-credentials: false
+
+      - name: Validate secrets and download release checksums
+        env:
+          ODOO_URL: ${{ secrets.ODOO_URL }}
+          ODOO_DB: ${{ secrets.ODOO_DB }}
+          ODOO_USER: ${{ secrets.ODOO_USER }}
+          ODOO_PASSWORD: ${{ secrets.ODOO_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_ROLLOUT_MODE: ${{ inputs.rollout_mode }}
+          INPUT_CUSTOM_VERSION_RULE: ${{ inputs.custom_version_rule }}
+          INPUT_ALLOW_PARTIAL: ${{ inputs.allow_partial }}
         shell: bash
         run: |
+          set -euo pipefail
           if [ -z "$ODOO_URL" ] || [ -z "$ODOO_DB" ] || [ -z "$ODOO_USER" ] || [ -z "$ODOO_PASSWORD" ]; then
             echo "::error::Missing one or more required secrets: ODOO_URL, ODOO_DB, ODOO_USER, ODOO_PASSWORD."
             exit 1
           fi
 
-          TAG="${{ inputs.tag }}"
+          TAG="$INPUT_TAG"
           if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
             echo "::error::Tag must match vX.Y.Z (got '$TAG')."
             exit 1
@@ -58,15 +80,9 @@ jobs:
           VERSION="${BASH_REMATCH[1]}"
           MAJOR="${VERSION%%.*}"
           NEXT_MAJOR=$((MAJOR + 1))
+          RELEASE_NOTES_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
 
-          SETUP_NAME="HackPDM-${VERSION}-win-x64-setup.exe"
-          SHA_NAME="${SETUP_NAME}.sha256"
-
-          gh release download "$TAG" --pattern "$SHA_NAME" --dir /tmp/rollout
-          SHA256="$(awk '{print $1}' "/tmp/rollout/${SHA_NAME}" | tr -d '[:space:]')"
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${SETUP_NAME}"
-
-          case "${{ inputs.rollout_mode }}" in
+          case "$INPUT_ROLLOUT_MODE" in
             soft)
               VERSION_RULE=">=${MAJOR}.0.0, <${NEXT_MAJOR}.0.0"
               ;;
@@ -77,17 +93,77 @@ jobs:
               VERSION_RULE="${VERSION}"
               ;;
             custom)
-              VERSION_RULE="${{ inputs.custom_version_rule }}"
+              VERSION_RULE="$INPUT_CUSTOM_VERSION_RULE"
               if [ -z "$VERSION_RULE" ]; then
                 echo "::error::custom_version_rule is required when rollout_mode is 'custom'."
                 exit 1
               fi
+              VERSION_RULE_RE='^[0-9<>=][0-9.<>=,; -]*$'
+              if [[ ! "$VERSION_RULE" =~ $VERSION_RULE_RE ]]; then
+                echo "::error::Invalid custom_version_rule format (expected e.g. '>=1.1.0, <2.0.0')."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Unsupported rollout_mode '${INPUT_ROLLOUT_MODE}'."
+              exit 1
               ;;
           esac
 
-          echo "Rolling out HackPDM ${VERSION} (rule: '${VERSION_RULE}')"
-          python3 Odoo/deploy/publish_client_release.py \
-            "${VERSION_RULE}" \
-            "${DOWNLOAD_URL}" \
-            "${SHA256}" \
-            --latest-version "${VERSION}"
+          ROLLOUT_DIR="$(mktemp -d)"
+          trap 'rm -rf "$ROLLOUT_DIR"' EXIT
+          gh release download "$TAG" --pattern "*.sha256" --dir "$ROLLOUT_DIR"
+
+          WIN_PKG="HackPDM-${VERSION}-win-x64-setup.exe"
+          if [ ! -f "${ROLLOUT_DIR}/${WIN_PKG}.sha256" ]; then
+            echo "::error::Required Windows checksum '${WIN_PKG}.sha256' not found in release ${TAG}."
+            exit 1
+          fi
+
+          MISSING_RIDS=()
+          for RID in linux-x64 osx-arm64 osx-x64; do
+            PKG_NAME="HackPDM-${VERSION}-${RID}.tar.gz"
+            if [ ! -f "${ROLLOUT_DIR}/${PKG_NAME}.sha256" ]; then
+              MISSING_RIDS+=("${RID} (${PKG_NAME}.sha256)")
+            fi
+          done
+          if [ "${#MISSING_RIDS[@]}" -gt 0 ] && [ "$INPUT_ALLOW_PARTIAL" != "true" ]; then
+            echo "::error::Missing expected platform checksum(s) in release ${TAG}: ${MISSING_RIDS[*]}. Re-run with allow_partial=true to allow a partial rollout."
+            exit 1
+          fi
+
+          publish_rid() {
+            local rid="$1" pkg_name="$2" extra_flag="${3:-}"
+            local sha_path="${ROLLOUT_DIR}/${pkg_name}.sha256"
+            if [ ! -f "$sha_path" ]; then
+              echo "::warning::Skipping ${rid} (${pkg_name}.sha256 not present in release ${TAG}; allow_partial=true)."
+              return 0
+            fi
+            if [ ! -s "$sha_path" ]; then
+              echo "::error::Checksum file '${pkg_name}.sha256' is empty."
+              exit 1
+            fi
+            local pkg_sha pkg_url
+            pkg_sha="$(awk '{print $1}' "$sha_path" | tr -d '[:space:]')"
+            if [[ ! "$pkg_sha" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "::error::Invalid SHA-256 digest in '${pkg_name}.sha256' (expected 64 hex characters)."
+              exit 1
+            fi
+            pkg_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${pkg_name}"
+            echo "Publishing ${rid} (HackPDM ${VERSION}, rule: '${VERSION_RULE}')..."
+            python3 deps/odoo/deploy/publish_client_release.py \
+              --edition lite \
+              --rid "${rid}" \
+              --latest-version "${VERSION}" \
+              --release-notes-url "${RELEASE_NOTES_URL}" \
+              ${extra_flag:+"$extra_flag"} \
+              -- \
+              "${VERSION_RULE}" \
+              "${pkg_url}" \
+              "${pkg_sha}"
+          }
+
+          publish_rid win-x64 "${WIN_PKG}" --update-legacy-scalars
+          for RID in linux-x64 osx-arm64 osx-x64; do
+            publish_rid "${RID}" "HackPDM-${VERSION}-${RID}.tar.gz"
+          done

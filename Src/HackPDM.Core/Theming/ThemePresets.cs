@@ -119,6 +119,15 @@ public static class ThemePresets
 	/// <summary>The panel border color for a palette and form.</summary>
 	public static uint PanelStroke( AppPalette palette, AppForm form ) => form.AccentPanels ? palette.FancyPanelStroke : palette.PanelStroke;
 
+	/// <summary>
+	/// A subtle translucent tint for alternating table rows, derived from <see cref="MaterialRoles.OnSurface"/>
+	/// so it gently lifts dark surfaces and shades light surfaces while harmonizing with status tints and container backgrounds.
+	/// </summary>
+	/// <param name="scheme">Role → color; must contain <see cref="MaterialRoles.OnSurface"/>.</param>
+	/// <param name="isDark">Whether the scheme is a dark theme.</param>
+	public static uint AlternateRowTint( IReadOnlyDictionary<string, uint> scheme, bool isDark )
+		=> MaterialRoles.WithAlpha( scheme[ MaterialRoles.OnSurface ], isDark ? (byte)0x0B : (byte)0x09 );
+
 	/// <summary>Reads a saved palette name; unknown, numeric or missing names give <paramref name="fallback"/>.</summary>
 	public static PaletteName ParsePalette( string? text, PaletteName fallback = PaletteName.Dark ) => EnumPresets.Parse( text, fallback );
 

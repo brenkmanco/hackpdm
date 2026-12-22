@@ -100,10 +100,11 @@ public static partial class CoreAutomationCommands
 		AutomationArgs a, AutomationContext ctx, CoreAutomationServices services,
 		Func<Task> operation, object? subject, CancellationToken token = default, string? operationName = null )
 	{
+		if( AutomationPolicy.IsAutoAcceptDialogs( a ) ) {
+			ctx.Registry.Policy.ThrowIfRefused( "dialogs.auto_accept", isReadOnly: false, isDestructive: true );
+		}
 		token.ThrowIfCancellationRequested();
-		using IDisposable operationLease = services.Workflow().OperationLock.AcquireOrThrow( operationName ?? "PDM operation" );
-		DialogCaptureRun capture = new( a, ctx.Registry.Events, maxLog: 500 );
-		ctx.Emit( "operation.started", subject );
+		IDisposable operationLease = services.Workflow().OperationLock.AcquireOrThrow( operationName ?? "PDM operation" );
 		OperationOutcome outcome = new( false, false, false );
 		string? error = null;
 		bool cancelledByToken = false;
@@ -111,36 +112,34 @@ public static partial class CoreAutomationCommands
 
 		void TriggerCancel()
 		{
-			if( Interlocked.Exchange( ref cancelInvoked, 1 ) == 0 )
+			if( Interlocked.Exchange( ref cancelInvoked, 1 ) == 0 ) {
 				services.CancelOperation?.Invoke();
+			}
 		}
 
-		try
-		{
-			using( capture.Begin() )
-			{
-				try
-				{
+		try {
+			DialogCaptureRun capture = new( a, ctx.Registry.Events, maxLog: 500 );
+			ctx.Emit( "operation.started", subject );
+			using( capture.Begin() ) {
+				try {
 					using CancellationTokenRegistration cancelReg = token.Register( static cb => ( (Action)cb! )(), (Action)TriggerCancel );
-					outcome = await services.TrackOperation( operation ).WaitAsync( token ).ConfigureAwait( false );
-				}
-				catch( OperationCanceledException ) when( token.IsCancellationRequested )
-				{
+					outcome = await services.TrackOperation( operation ).ConfigureAwait( false );
+					if( token.IsCancellationRequested ) {
+						TriggerCancel();
+						cancelledByToken = true;
+						outcome = new OperationOutcome( false, false, true );
+						token.ThrowIfCancellationRequested();
+					}
+				} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 					TriggerCancel();
 					cancelledByToken = true;
 					outcome = new OperationOutcome( false, false, true );
 					throw;
-				}
-				catch( OperationCanceledException )
-				{
+				} catch( OperationCanceledException ) {
 					outcome = new OperationOutcome( false, false, true );
-				}
-				catch( PdmOperationInProgressException )
-				{
+				} catch( PdmOperationInProgressException ) {
 					throw;
-				}
-				catch( Exception e )
-				{
+				} catch( Exception e ) {
 					error = e.Message;
 					outcome = new OperationOutcome( false, true, false );
 				}
@@ -156,9 +155,8 @@ public static partial class CoreAutomationCommands
 				dialogs = capture.DialogSummaries(),
 				log = capture.StatusLog(),
 			};
-		}
-		finally
-		{
+		} finally {
+			operationLease.Dispose();
 			ctx.Emit( "operation.completed", new
 			{
 				completedWithoutErrors = !cancelledByToken && outcome.CompletedWithoutErrors && error is null,
@@ -356,7 +354,8 @@ public static partial class CoreAutomationCommands
 		void EntryOp(
 			string name, string title, string description, string verb, string lockName,
 			Func<IPdmWorkflowService, AutomationArgs, IReadOnlyList<int>, CancellationToken, Task> op,
-			Action<SchemaBuilder>? extraSchema = null, AutomationHints? hints = null )
+			Action<SchemaBuilder>? extraSchema = null, AutomationHints? hints = null,
+			Action<AutomationArgs, AutomationContext>? validate = null )
 			=> pdm.Add( name, title, description,
 				s =>
 				{
@@ -368,6 +367,7 @@ public static partial class CoreAutomationCommands
 				},
 				async ( a, ctx, token ) =>
 				{
+					validate?.Invoke( a, ctx );
 					IPdmWorkflowService wf = LockWorkflow( services, lockName );
 					IReadOnlyList<int> ids = await ResolveEntryIdsAsync( a, services, false, token ).ConfigureAwait( false );
 					return await RunOperationAsync(
@@ -397,7 +397,18 @@ public static partial class CoreAutomationCommands
 				ids, a.Bool( "include_dependencies", false ), a.Bool( "revert_local_changes", false ), token ),
 			static s => s.Booleans(
 				("include_dependencies", "Also release referenced dependency entries", false),
-				("revert_local_changes", "Overwrite uncommitted local changes with the server version", false) ) );
+				("revert_local_changes", "Overwrite uncommitted local changes with the server version", false) ),
+			validate: static ( a, ctx ) =>
+			{
+				if( a.Bool( "revert_local_changes", false ) )
+				{
+					ctx.Registry.Policy.ThrowIfRefused(
+						"pdm.undo_checkout.revert_local_changes",
+						isReadOnly: false,
+						isDestructive: true,
+						"pdm.undo_checkout" );
+				}
+			} );
 
 		pdm.Add( "commit", "Commit (check in)",
 			"Commits local files to the server as new versions. 'paths' are absolute local paths inside the vault; a folder commits every changed file in it. "
@@ -413,7 +424,7 @@ public static partial class CoreAutomationCommands
 						a, ctx, services, () => wf.CommitAsync( files, token ),
 						new { fileCount = files.Count, files = files.Select( static f => f.FullPath ).ToList() },
 						token, "Commit" ).ConfigureAwait( false );
-			} );
+			}, Op | AutomationHints.Destructive );
 
 		pdm.Add( "commit_preview", "Preview a commit",
 			"Lists the files pdm.commit would send for 'paths' (including scanned dependencies) without committing anything.",
@@ -491,7 +502,7 @@ public static partial class CoreAutomationCommands
 			{
 				LockWorkflow( services, "Clear Saved Download" ).ClearResumableDownload();
 				return new { cleared = true };
-			}, AutomationHints.Idempotent );
+			}, AutomationHints.Idempotent | AutomationHints.Destructive );
 
 		pdm.Add( "has_active_commit", "Commit in progress?",
 			"Whether a commit is running or paused right now.",
@@ -526,7 +537,17 @@ public static partial class CoreAutomationCommands
 		foreach( string raw in a.StringList( "paths", required: true ) )
 		{
 			token.ThrowIfCancellationRequested();
-			string path = Path.GetFullPath( raw );
+			if( string.IsNullOrWhiteSpace( raw ) || !Path.IsPathFullyQualified( raw ) || !PwaPaths.IsInside( raw ) )
+				throw AutomationException.Invalid( $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
+			string path;
+			try
+			{
+				path = Path.GetFullPath( raw );
+			}
+			catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException )
+			{
+				throw AutomationException.Invalid( $"'{raw}' is not a valid vault path: {ex.Message}" );
+			}
 			if( !PwaPaths.IsInside( path ) )
 				throw AutomationException.Invalid( $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
 			if( Directory.Exists( path ) )

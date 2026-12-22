@@ -1,10 +1,10 @@
 {
   "profiles": {
-    "HackPDM (Package)": {
-      "commandName": "MsixPackage"
-    },
     "HackPDM (Unpackaged)": {
       "commandName": "Project"
+    },
+    "HackPDM (Package)": {
+      "commandName": "MsixPackage"
     }
   }
 }

@@ -9,7 +9,9 @@ using HackPDM.Themes;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Navigation;
 
 namespace HackPDM.Settings;
 
@@ -21,39 +23,81 @@ public sealed partial class ApplicationSettingsView : Page
 	public const string AccessibilitySectionKey = "Accessibility";
 	public const string AboutSectionKey = "About";
 
+	private static readonly SolidColorBrush ThemeDarkBrush = new( UiColors.ToUiColor( 0xFF_CA94E8 ) );
+	private static readonly SolidColorBrush ThemeLightBrush = new( UiColors.ToUiColor( 0xFF_7E48A8 ) );
+	private static readonly SolidColorBrush StatusDarkBrush = new( UiColors.ToUiColor( 0xFF_6DCA8D ) );
+	private static readonly SolidColorBrush StatusLightBrush = new( UiColors.ToUiColor( 0xFF_1F7C45 ) );
+	private static readonly SolidColorBrush AccessDarkBrush = new( UiColors.ToUiColor( 0xFF_7AB6F2 ) );
+	private static readonly SolidColorBrush AccessLightBrush = new( UiColors.ToUiColor( 0xFF_2165AA ) );
+	private static readonly SolidColorBrush AboutDarkBrush = new( UiColors.ToUiColor( 0xFF_66C4C8 ) );
+	private static readonly SolidColorBrush AboutLightBrush = new( UiColors.ToUiColor( 0xFF_157880 ) );
+
 	private readonly (string Key, TabViewItem Tab, Type Page)[] _sections;
 	private CancellationTokenSource? _loadCts;
 	private bool _initialSectionReady;
+	private bool _initialLoadStarted;
+	private bool _themeSubscribed;
 
 	public ApplicationSettingsView()
 	{
-		InitializeComponent();
-		_sections =
+		this.InitializeComponent();
+		this._sections =
 		[
-			(ThemeSectionKey, ThemeSection, typeof( ThemeEditorView )),
-			(StatusSectionKey, StatusSection, typeof( StatusSettingsView )),
-			(AccessibilitySectionKey, AccessibilitySection, typeof( AccessibilitySettingsView )),
-			(AboutSectionKey, AboutSection, typeof( AboutUpdatesView )),
+			(ThemeSectionKey, this.ThemeSection, typeof( ThemeEditorView )),
+			(StatusSectionKey, this.StatusSection, typeof( StatusSettingsView )),
+			(AccessibilitySectionKey, this.AccessibilitySection, typeof( AccessibilitySettingsView )),
+			(AboutSectionKey, this.AboutSection, typeof( AboutUpdatesView )),
 		];
-		Loaded += OnLoaded;
-		Unloaded += OnUnloaded;
+		this.SectionFrame.Navigated += this.SectionFrame_Navigated;
+		this.ApplyTabIconTints();
+		this.Loaded += this.OnLoaded;
+		this.Unloaded += this.OnUnloaded;
 	}
 
 	private void OnLoaded( object sender, RoutedEventArgs e )
 	{
-		Loaded -= OnLoaded;
+		if( !this._themeSubscribed ) {
+			AppComposition.Theme.ThemeChanged += this.ApplyTabIconTints;
+			this._themeSubscribed = true;
+			this.ApplyTabIconTints();
+		}
+		if( this._initialLoadStarted ) {
+			return;
+		}
+		this._initialLoadStarted = true;
 		_ = PageHelpers.RunPhasedLoadAsync(
-			this, CtsHelper.Replace( ref _loadCts ).Token, "Settings", "Loading initial settings section",
+			this, CtsHelper.Replace( ref this._loadCts ).Token, "Settings", "Loading initial settings section",
 			_ =>
 			{
-				_initialSectionReady = true;
-				SettingsSections.SelectedItem ??= ThemeSection;
-				ShowSection( SettingsSections.SelectedItem as TabViewItem );
+				this._initialSectionReady = true;
+				this.SettingsSections.SelectedItem ??= this.ThemeSection;
+				this.ShowSection( this.SettingsSections.SelectedItem as TabViewItem );
 				return Task.CompletedTask;
 			} );
 	}
 
-	private void OnUnloaded( object sender, RoutedEventArgs e ) => CtsHelper.CancelAndDispose( ref _loadCts );
+	private void OnUnloaded( object sender, RoutedEventArgs e )
+	{
+		if( this._themeSubscribed ) {
+			AppComposition.Theme.ThemeChanged -= this.ApplyTabIconTints;
+			this._themeSubscribed = false;
+		}
+		CtsHelper.CancelAndDispose( ref this._loadCts );
+	}
+
+	private void SectionFrame_Navigated( object sender, NavigationEventArgs e )
+	{
+		AccessibilityService.ApplyToElement( e.Content as FrameworkElement ?? this.SectionFrame.Content as FrameworkElement );
+	}
+
+	private void ApplyTabIconTints()
+	{
+		bool isDark = AppComposition.Theme.IsDarkActive;
+		ThemeTabIcon.Foreground = isDark ? ThemeDarkBrush : ThemeLightBrush;
+		StatusTabIcon.Foreground = isDark ? StatusDarkBrush : StatusLightBrush;
+		AccessibilityTabIcon.Foreground = isDark ? AccessDarkBrush : AccessLightBrush;
+		AboutTabIcon.Foreground = isDark ? AboutDarkBrush : AboutLightBrush;
+	}
 
 	private void SettingsSections_SelectionChanged( object sender, SelectionChangedEventArgs args )
 	{
@@ -86,8 +130,9 @@ public sealed partial class ApplicationSettingsView : Page
 				? NavigationSlideAxis.None
 				: newIndex > oldIndex ? NavigationSlideAxis.Left : NavigationSlideAxis.Right;
 
-			SectionFrame.Navigate( page, null, new SuppressNavigationTransitionInfo() );
-			NavigationTransitions.Play( SectionFrame.Content, slide );
+			this.SectionFrame.Navigate( page, null, new SuppressNavigationTransitionInfo() );
+			this.SectionFrame.BackStack.Clear();
+			NavigationTransitions.Play( this.SectionFrame.Content, slide );
 		}
 		catch( Exception ex )
 		{

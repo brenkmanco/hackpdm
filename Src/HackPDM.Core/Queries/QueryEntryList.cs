@@ -55,8 +55,8 @@ public sealed class QueryEntryList : IQueryEntryList
 			? PwaPaths.ToTreeFolderPath( localFolder ) : null;
 
 		HashSet<string> matchedPaths = new( PwaPaths.PathComparer );
-		HackFile?[]? resolvedLocals = remote is { Count: > 0 }
-			? await MatchAndHashLocalsAsync( remote, localFilesByPath, matchedPaths, folderRelPath, progress, token )
+		HackFile?[]? resolvedLocals = remote is { Count: > 0 } && localFilesByPath.Count > 0 && localFolder is not null
+			? await MatchAndHashLocalsAsync( remote, localFolder, localFilesByPath, matchedPaths, folderRelPath, progress, token )
 				.ConfigureAwait( false )
 			: null;
 
@@ -74,9 +74,10 @@ public sealed class QueryEntryList : IQueryEntryList
 		EntryRow? existing, string localPath, bool filterUnknownTypes, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
-		HackFile? local = await ReadLocalFileWithRetryAsync( localPath, token ).ConfigureAwait( false );
+		RemoteEntryDto? remote = existing?.Remote;
+		HackFile? local = await ReadLocalFileWithRetryAsync( localPath, remote, token ).ConfigureAwait( false );
 		OdooDefaults defaults = OdooDefaults.Instance;
-		if( existing?.Remote is { } remote )
+		if( remote is not null )
 			return ShapeRemoteRow( remote, local, defaults );
 		return local is null ? null : ShapeLocalRow( local, filterUnknownTypes, defaults );
 	}
@@ -181,9 +182,25 @@ public sealed class QueryEntryList : IQueryEntryList
 		return entries.Value;
 	}
 
+	private static bool TryFastChecksum( RemoteEntryDto? entry, long localLength, out string? checksum )
+	{
+		if( entry is not { Deleted: false, CheckoutUserId: null or 0 } || ResolveRemoteChecksum( entry ) is null )
+			checksum = null;
+		else if( localLength == 0 )
+			checksum = Checksums.EmptySha1;
+		else if( entry.Size > 0 && localLength != entry.Size )
+			checksum = "!";
+		else
+		{
+			checksum = null;
+			return false;
+		}
+		return true;
+	}
+
 	private async Task<HackFile?[]> MatchAndHashLocalsAsync(
-		IReadOnlyList<RemoteEntryDto> remote, Dictionary<string, FileInfo> localFilesByPath, HashSet<string> matchedPaths,
-		string? folderRelPath, IProgress<EntryLoadProgress>? progress, CancellationToken token )
+		IReadOnlyList<RemoteEntryDto> remote, string localFolder, Dictionary<string, FileInfo> localFilesByPath,
+		HashSet<string> matchedPaths, string? folderRelPath, IProgress<EntryLoadProgress>? progress, CancellationToken token )
 	{
 		HackFile?[] resolved = new HackFile?[ remote.Count ];
 		List<(int Index, FileInfo Info)> toHash = [];
@@ -192,23 +209,22 @@ public sealed class QueryEntryList : IQueryEntryList
 		for( int i = 0; i < remote.Count; i++ )
 		{
 			RemoteEntryDto entry = remote[ i ];
-			if( entry.FullName is not { } remotePath || PwaPaths.ToAbsolute( remotePath ) is not { } candidate )
+			if( entry.FullName is not { } remotePath || PwaPaths.ContainsTraversalSegment( remotePath )
+				|| !LocalFileWriter.IsSingleSafeFileName( entry.Name ) )
 				continue;
 
-			string fullLocalPath = Path.GetFullPath( candidate );
-			if( !localFilesByPath.TryGetValue( fullLocalPath, out FileInfo? localInfo ) )
+			if( !localFilesByPath.TryGetValue( Path.Combine( localFolder, entry.Name ), out FileInfo? localInfo ) )
 			{
 				byNameCi ??= BuildCaseInsensitiveNameMap( localFilesByPath );
-				string targetName = entry.Name ?? Path.GetFileName( fullLocalPath );
-				if( !byNameCi.TryGetValue( targetName, out localInfo ) || matchedPaths.Contains( localInfo.FullName ) )
+				if( !byNameCi.TryGetValue( entry.Name, out localInfo ) || matchedPaths.Contains( localInfo.FullName ) )
 					continue;
 			}
 
 			matchedPaths.Add( localInfo.FullName );
-			if( !entry.Deleted && entry.CheckoutUserId is null or 0 && ResolveRemoteChecksum( entry ) is not null )
-				toHash.Add( ( i, localInfo ) );
+			if( TryFastChecksum( entry, localInfo.Length, out string? fastChecksum ) )
+				resolved[ i ] = CreateHackFile( localInfo, folderRelPath, checksum: fastChecksum );
 			else
-				resolved[ i ] = CreateHackFile( localInfo, folderRelPath, computeChecksum: false );
+				toHash.Add( ( i, localInfo ) );
 		}
 
 		if( toHash.Count > 0 )
@@ -262,10 +278,13 @@ public sealed class QueryEntryList : IQueryEntryList
 		return files;
 	}
 
-	private HackFile CreateHackFile( FileInfo fileInfo, string? relativeFolder, bool computeChecksum )
+	private HackFile CreateHackFile(
+		FileInfo fileInfo, string? relativeFolder, bool computeChecksum = false, string? checksum = null )
 	{
 		HackFile hack = new( fileInfo, computeChecksum: false );
-		if( computeChecksum && fileInfo.Exists )
+		if( checksum is not null )
+			hack.Checksum = checksum;
+		else if( computeChecksum && fileInfo.Exists )
 			hack.Checksum = GetOrComputeChecksum( fileInfo );
 		if( relativeFolder is not null )
 			hack.RelativePath = relativeFolder;
@@ -291,7 +310,7 @@ public sealed class QueryEntryList : IQueryEntryList
 		return sha1;
 	}
 
-	private static Task<HackFile?> ReadLocalFileWithRetryAsync( string localPath, CancellationToken token )
+	private Task<HackFile?> ReadLocalFileWithRetryAsync( string localPath, RemoteEntryDto? remote, CancellationToken token )
 		=> Task.Run( async () =>
 		{
 			for( int attempt = 0; ; attempt++ )
@@ -299,8 +318,16 @@ public sealed class QueryEntryList : IQueryEntryList
 				token.ThrowIfCancellationRequested();
 				if( !File.Exists( localPath ) )
 					return null;
-				HackFile? local = HackFile.GetFromPath( localPath ) is { Exists: true } hack ? hack : null;
-				if( local is null || local.Checksum is not null || attempt >= RetryDelaysMs.Length || !File.Exists( localPath ) )
+				HackFile? local = HackFile.GetFromPath( localPath, computeChecksum: false ) is { Exists: true } hack ? hack : null;
+				if( local is null )
+					return null;
+				if( TryFastChecksum( remote, local.FileSize ?? 0, out string? fastChecksum ) )
+				{
+					local.Checksum = fastChecksum;
+					return local;
+				}
+				local.Checksum = local.Info is { } info ? GetOrComputeChecksum( info ) : Checksums.OfFile( localPath );
+				if( local.Checksum is not null || attempt >= RetryDelaysMs.Length || !File.Exists( localPath ) )
 					return local;
 				await Task.Delay( RetryDelaysMs[ attempt ], token ).ConfigureAwait( false );
 			}

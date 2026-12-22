@@ -21,15 +21,28 @@ public interface IQueryEntryDetails
 
 public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null ) : IQueryEntryDetails
 {
+	private static readonly string[] HistoryIncludedFields =
+	[
+		nameof( HpVersion.file_modify_stamp ),
+		nameof( HpVersion.file_size ),
+	];
+	private static readonly string[] HistoryInsertFields = [ "create_uid" ];
 	private static readonly string[] RelationIncludedFields = [ nameof( HpVersion.name ) ];
 	private static readonly string[] RelationInsertFields = [ "directory_complete_name" ];
+	private static readonly string[] PropertyExcludedFields = [ nameof( HpVersionProperty.entry_id ) ];
+	private static readonly string[] VersionInfoIncludedFields =
+	[
+		nameof( HpVersion.name ), nameof( HpVersion.checksum ), nameof( HpVersion.file_size ),
+		nameof( HpVersion.dir_id ), nameof( HpVersion.node_id ), nameof( HpVersion.entry_id ),
+		nameof( HpVersion.attachment_id ), nameof( HpVersion.file_modify_stamp ),
+	];
 
 	public async Task<List<HistoryRow>> GetHistoryAsync( EntryRow entry, CancellationToken token = default )
 	{
 		if( entry.Id is not int id )
 			return [];
 		HpVersion[] versions = await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
-			[ id ], "version_ids", excludedFields: HpVersion.UsualExcludedFields, insertFields: [ "create_uid" ],
+			[ id ], "version_ids", includedFields: HistoryIncludedFields, insertFields: HistoryInsertFields,
 			token: token ).ConfigureAwait( false ) ?? [];
 		return ShapeHistory( versions, OdooDefaults.Instance.Lookups.IdToUser );
 	}
@@ -52,20 +65,9 @@ public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null )
 	{
 		if( entry.Id is not int id )
 			return [];
-		HpVersion[]? versions = await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
-			[ id ], "version_ids", includedFields: [ nameof( HpVersion.id ) ],
-			insertFields: [ "version_property_ids" ], token: token ).ConfigureAwait( false );
-		if( versions is not { Length: > 0 } )
-			return [];
-
-		HashSet<int> propIds = [];
-		foreach( HpVersion v in versions )
-			propIds.UnionWith( OdooValues.Ids( v.HashedValues.GetValueOrDefault( "version_property_ids" ) ) );
-		if( propIds.Count == 0 )
-			return [];
-
-		HpVersionProperty[] props = await HpVersionProperty
-			.GetRecordsByIdsAsync( [ .. propIds ], token: token ).ConfigureAwait( false ) ?? [];
+		HpVersionProperty[] props = await HpEntry.GetRelatedRecordByIdsAsync<HpVersionProperty>(
+			[ id ], "version_ids.version_property_ids", excludedFields: PropertyExcludedFields, token: token )
+			.ConfigureAwait( false ) ?? [];
 		return ShapeProperties( props );
 	}
 
@@ -76,34 +78,37 @@ public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null )
 		HpVersion? version = entry.LatestId is null
 			? ( await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
 				[ entry.Id.Value ], nameof( HpEntry.latest_version_id ),
-				excludedFields: HpVersion.UsualExcludedFields, token: token )
+				includedFields: VersionInfoIncludedFields, token: token )
 				.ConfigureAwait( false ) )?.FirstOrDefault()
-			: await HpVersion.GetRecordByIdAsync( entry.LatestId.Value, HpVersion.UsualExcludedFields, token: token )
+			: await HpVersion.GetRecordByIdAsync(
+				entry.LatestId.Value, includedFields: VersionInfoIncludedFields, token: token )
 				.ConfigureAwait( false );
 		return ShapeVersionInfo( version );
 	}
 
 	public async ValueTask<byte[]?> GetPreviewImageAsync( int? versionId, CancellationToken token = default )
 	{
-		token.ThrowIfCancellationRequested();
-		if( versionId is not int id || id == 0 )
+		if( token.IsCancellationRequested || versionId is not int id || id == 0 )
 			return null;
 		HpVersion? version = ( await HpVersion.GetRecordsByIdsAsync(
 			[ id ], includedFields: [ nameof( HpVersion.preview_image ) ], token: token )
 			.ConfigureAwait( false ) )?.FirstOrDefault();
-		return version?.preview_image is { Length: > 0 } bytes ? bytes : null;
+		return !token.IsCancellationRequested && version?.preview_image is { Length: > 0 } bytes ? bytes : null;
 	}
 
 	public async ValueTask<byte[]?> GetLocalPreviewImageAsync( string? filePath, CancellationToken token = default )
 	{
-		token.ThrowIfCancellationRequested();
-		if( filePath is null || !SwDocumentTypes.IsSolidWorks( filePath ) || SolidWorksUtil.DocMgr is not { } reader )
+		if( token.IsCancellationRequested
+			|| filePath is null
+			|| ShellLauncher.HasControlChars( filePath )
+			|| !Path.IsPathFullyQualified( filePath )
+			|| !( PwaPaths.IsInsideDirectory( filePath, PwaPaths.Vault, allowRoot: false )
+				|| PwaPaths.IsInsideDirectory( filePath, PdmConstants.TemporaryPath, allowRoot: false ) )
+			|| !SwDocumentTypes.IsSolidWorks( filePath )
+			|| SolidWorksUtil.DocMgr is not { } reader )
 			return null;
-		return await Task.Run( () =>
-		{
-			token.ThrowIfCancellationRequested();
-			return reader.GetPreviewPng( filePath );
-		}, token ).ConfigureAwait( false );
+		string fullPath = Path.GetFullPath( filePath );
+		return await Task.Run( () => token.IsCancellationRequested ? null : reader.GetPreviewPng( fullPath ) ).ConfigureAwait( false );
 	}
 
 	public async Task<Result<bool>> UploadPreviewImageAsync( int versionId, byte[] imageBytes, CancellationToken token = default )

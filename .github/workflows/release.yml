@@ -1,0 +1,248 @@
+name: Release
+
+# Orchestrates v* tag releases and manual release dispatches:
+#   1. Runs live Odoo integration tests (odoo-integration.yml), Windows build/signing/installer
+#      (windows-release.yml), and Linux/macOS desktop builds (desktop-release.yml) in parallel.
+#   2. Gates GitHub Release creation on all three passing, downloading all hackpdm-* artifacts
+#      and publishing a single GitHub Release via softprops/action-gh-release@v2.
+#   3. For stable tags (no '-' prerelease suffix) when ODOO_* secrets are configured, updates
+#      Odoo hp.settings (win-x64 + legacy scalars, plus linux-x64/osx-arm64/osx-x64 in client_releases_json)
+#      via moonxbears/wyrmpdm-odoo deploy/publish_client_release.py.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build, test, and publish (e.g. v1.2.0 or v1.2.0-rc1). Defaults to the tag ref when dispatched on a tag."
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  odoo-integration:
+    uses: ./.github/workflows/odoo-integration.yml
+
+  windows:
+    uses: ./.github/workflows/windows-release.yml
+    with:
+      tag: ${{ inputs.tag != '' && inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
+      is_release: true
+    secrets: inherit
+
+  desktop:
+    uses: ./.github/workflows/desktop-release.yml
+    with:
+      tag: ${{ inputs.tag != '' && inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
+      is_release: true
+    secrets: inherit
+
+  release:
+    needs: [odoo-integration, windows, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      semver: ${{ steps.tag.outputs.semver }}
+      is_prerelease: ${{ steps.tag.outputs.is_prerelease }}
+    steps:
+      - name: Resolve release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ] && [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          TAG="${TAG#refs/tags/}"
+          if [[ ! "$TAG" =~ ^v(([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "::error::Release requires a valid vX.Y.Z tag (got '$TAG'). Pass the 'tag' input when running workflow_dispatch from a branch."
+            exit 1
+          fi
+          SEMVER="${BASH_REMATCH[1]}"
+          IS_PRERELEASE=false
+          if [[ "$SEMVER" == *-* ]]; then
+            IS_PRERELEASE=true
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "semver=${SEMVER}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: hackpdm-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Verify release artifacts
+        env:
+          SEMVER: ${{ steps.tag.outputs.semver }}
+        shell: bash
+        run: |
+          ls -la artifacts
+          test -n "$(ls -A artifacts)"
+          for expected in \
+            "artifacts/HackPDM-${SEMVER}-win-x64-setup.exe" \
+            "artifacts/HackPDM-${SEMVER}-win-x64-setup.exe.sha256" \
+            "artifacts/HackPDM-${SEMVER}-win-x64.zip" \
+            "artifacts/HackPDM-${SEMVER}-win-x64.zip.sha256" \
+            "artifacts/HackPDM-${SEMVER}-linux-x64.tar.gz" \
+            "artifacts/HackPDM-${SEMVER}-linux-x64.tar.gz.sha256" \
+            "artifacts/HackPDM-${SEMVER}-osx-arm64.tar.gz" \
+            "artifacts/HackPDM-${SEMVER}-osx-arm64.tar.gz.sha256" \
+            "artifacts/HackPDM-${SEMVER}-osx-x64.tar.gz" \
+            "artifacts/HackPDM-${SEMVER}-osx-x64.tar.gz.sha256"; do
+            if [ ! -f "$expected" ]; then
+              echo "::error::Missing expected release artifact '${expected}'."
+              exit 1
+            fi
+          done
+
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ steps.tag.outputs.is_prerelease == 'true' }}
+          files: artifacts/*
+          generate_release_notes: true
+
+  rollout-odoo:
+    if: ${{ needs.release.outputs.is_prerelease != 'true' }}
+    needs: release
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    env:
+      ODOO_URL: ${{ secrets.ODOO_URL }}
+      ODOO_DB: ${{ secrets.ODOO_DB }}
+      ODOO_USER: ${{ secrets.ODOO_USER }}
+      ODOO_PASSWORD: ${{ secrets.ODOO_PASSWORD }}
+      CLIENT_VERSION_RULE: ${{ vars.CLIENT_VERSION_RULE }}
+    steps:
+      - name: Check Odoo rollout secrets
+        id: check
+        shell: bash
+        run: |
+          if [ -n "$ODOO_URL" ] && [ -n "$ODOO_DB" ] && [ -n "$ODOO_USER" ] && [ -n "$ODOO_PASSWORD" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping automatic Odoo rollout (ODOO_URL / ODOO_DB / ODOO_USER / ODOO_PASSWORD secrets not configured)."
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.check.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Checkout release publisher from wyrmpdm-odoo
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: moonxbears/wyrmpdm-odoo
+          ref: 6af970946ac1d92ed312c64e447762b0638c33c2 # moonxbears/wyrmpdm-odoo main as of 2026-12-15
+          path: deps/odoo
+          sparse-checkout: deploy/publish_client_release.py
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.check.outputs.enabled == 'true'
+        with:
+          pattern: hackpdm-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish release metadata to Odoo hp.settings
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="$RELEASE_TAG"
+          if [[ ! "$TAG" =~ ^v(([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "::error::Invalid release tag '${TAG}'."
+            exit 1
+          fi
+          SEMVER="${BASH_REMATCH[1]}"
+          VERSION="${BASH_REMATCH[2]}"
+          MAJOR="${VERSION%%.*}"
+          NEXT_MAJOR=$((MAJOR + 1))
+          RELEASE_NOTES_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+
+          case "${CLIENT_VERSION_RULE}" in
+            ""|"soft")
+              VERSION_RULE=">=${MAJOR}.0.0, <${NEXT_MAJOR}.0.0"
+              ;;
+            "min")
+              VERSION_RULE=">=${SEMVER}, <${NEXT_MAJOR}.0.0"
+              ;;
+            "exact")
+              VERSION_RULE="${SEMVER}"
+              ;;
+            *)
+              VERSION_RULE="${CLIENT_VERSION_RULE}"
+              VERSION_RULE_RE='^[0-9<>=][0-9.<>=,; -]*$'
+              if [[ ! "$VERSION_RULE" =~ $VERSION_RULE_RE ]]; then
+                echo "::error::Invalid CLIENT_VERSION_RULE format (expected e.g. '>=1.1.0, <2.0.0')."
+                exit 1
+              fi
+              ;;
+          esac
+
+          publish_rid() {
+            local rid="$1" pkg_path="$2" extra_flag="${3:-}"
+            local sha_path="${pkg_path}.sha256"
+            if [ ! -s "$sha_path" ]; then
+              echo "::error::Checksum file '${sha_path}' is missing or empty."
+              exit 1
+            fi
+            local pkg_file pkg_sha pkg_url
+            pkg_file="$(basename "${pkg_path}")"
+            pkg_sha="$(awk '{print $1}' "$sha_path" | tr -d '[:space:]')"
+            if [[ ! "$pkg_sha" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "::error::Invalid SHA-256 digest in '${sha_path}' (expected 64 hex characters)."
+              exit 1
+            fi
+            pkg_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${pkg_file}"
+            echo "Publishing ${rid} release metadata..."
+            python3 deps/odoo/deploy/publish_client_release.py \
+              --edition lite \
+              --rid "${rid}" \
+              --latest-version "${SEMVER}" \
+              --release-notes-url "${RELEASE_NOTES_URL}" \
+              ${extra_flag:+"$extra_flag"} \
+              -- \
+              "${VERSION_RULE}" \
+              "${pkg_url}" \
+              "${pkg_sha}"
+          }
+
+          SETUP_PATH="artifacts/HackPDM-${SEMVER}-win-x64-setup.exe"
+          if [ ! -f "${SETUP_PATH}" ] || [ ! -s "${SETUP_PATH}.sha256" ]; then
+            echo "::error::Required Windows installer or non-empty .sha256 missing: '${SETUP_PATH}'."
+            exit 1
+          fi
+          publish_rid win-x64 "${SETUP_PATH}" --update-legacy-scalars
+
+          for RID in linux-x64 osx-arm64 osx-x64; do
+            PKG_PATH="artifacts/HackPDM-${SEMVER}-${RID}.tar.gz"
+            if [ ! -f "${PKG_PATH}" ] || [ ! -s "${PKG_PATH}.sha256" ]; then
+              echo "Skipping ${RID} (artifact or non-empty .sha256 missing in artifacts/)."
+              continue
+            fi
+            publish_rid "${RID}" "${PKG_PATH}"
+          done

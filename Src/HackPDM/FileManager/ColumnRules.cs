@@ -20,7 +20,52 @@ internal static class ColumnRules
 	private const double MinMeasuredWidth = 40;
 	private const double DefaultAutoMinWidth = 180;
 	private const double DefaultFixedWidth = 100;
-	private const double DefaultDateWidth = 155;
+	private const double DefaultDateWidth = 180;
+
+	public static double MinVisibleWidth( string property ) => property switch
+	{
+		nameof( EntryRow.Type ) => 74,
+		nameof( EntryRow.Size ) => 90,
+		nameof( EntryRow.Status ) => 70,
+		nameof( EntryRow.Checkout ) => 106,
+		nameof( EntryRow.LocalDate ) or nameof( EntryRow.RemoteDate ) => DefaultDateWidth,
+		_ => 0,
+	};
+
+	public static bool MigrateLegacyColumns( Dictionary<string, OdooEntryColumnID?> savedColumns )
+	{
+		ArgumentNullException.ThrowIfNull( savedColumns );
+		if( !savedColumns.Remove( nameof( EntryRow.FullName ) ) )
+			return false;
+
+		bool anyAutoSize = false;
+		List<OdooEntryColumn> remaining = [];
+		foreach( OdooEntryColumnID? entry in savedColumns.Values )
+		{
+			if( entry?.Column is not { } col )
+				continue;
+			if( col.AutoSize )
+				anyAutoSize = true;
+			remaining.Add( col );
+		}
+
+		if( !anyAutoSize
+			&& savedColumns.TryGetValue( nameof( EntryRow.Name ), out OdooEntryColumnID? nameEntry )
+			&& nameEntry?.Column is { } nameCol )
+		{
+			nameCol.AutoSize = true;
+		}
+
+		remaining.Sort( static ( a, b ) => a.DisplayIndex.CompareTo( b.DisplayIndex ) );
+		int nextIndex = 0;
+		foreach( OdooEntryColumn col in remaining )
+		{
+			if( col.DisplayIndex >= 0 )
+				col.DisplayIndex = nextIndex++;
+		}
+
+		return true;
+	}
 
 	public static ResolvedColumnSpec ResolveColumn( string property, OdooEntryColumnID? savedEntry, OdooEntryColumnID? defaultEntry )
 	{
@@ -35,8 +80,9 @@ internal static class ColumnRules
 		}
 
 		double width = cfg is { Width: >= MinSavedWidth } ? cfg.Width : DefaultFixedWidth;
-		if( property is nameof( EntryRow.LocalDate ) or nameof( EntryRow.RemoteDate ) && width <= DefaultFixedWidth )
-			width = DefaultDateWidth;
+		double minVisible = MinVisibleWidth( property );
+		if( width < minVisible )
+			width = minVisible;
 		return new ResolvedColumnSpec( header, displayIndex, AutoSize: false, Width: width, MinWidth: 0 );
 	}
 

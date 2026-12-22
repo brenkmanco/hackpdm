@@ -26,13 +26,16 @@
 				VerticalAlignment="Top"
 				FontSize="28"
 				Visibility="Collapsed" />
-			<ScrollView Grid.Column="1">
+			<ScrollViewer
+				Grid.Column="1"
+				HorizontalScrollBarVisibility="Disabled"
+				VerticalScrollBarVisibility="Auto">
 				<TextBlock
 					x:Name="MessageText"
 					FontSize="14"
 					IsTextSelectionEnabled="True"
 					TextWrapping="WrapWholeWords" />
-			</ScrollView>
+			</ScrollViewer>
 		</Grid>
 	</Grid>
 </Page>

@@ -67,12 +67,13 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 		public readonly long Token = token;
 		public readonly OperationScope? Scope = scope;
 		public readonly OperationPauseController? Pause = pause;
+		public readonly Lock PauseSyncGate = new();
 		public readonly CancellationTokenSource Cts = new();
 		public Action<OperationPauseState>? PauseHandler;
 		public CancellationTokenRegistration CancelRegistration;
 		public bool HasCompleted;
 		public bool WasCancelled;
-		public bool IsActive => !HasCompleted && !WasCancelled;
+		public bool IsActive => !this.HasCompleted && !this.WasCancelled;
 	}
 
 	public event Action<StatusMessage, string>? Logged;
@@ -83,11 +84,9 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 
 	public void Log( StatusMessage statusMessage, string message )
 	{
-		try
-		{
+		try {
 			Logged?.Invoke( statusMessage, message );
-		}
-		catch { }
+		} catch { }
 		if( statusMessage == StatusMessage.ERROR )
 			( _currentOp.Value?.Scope ?? _currentScope.Value )?.RecordError();
 		status()?.AddLog( new BasicStatusMessage { Status = statusMessage, Message = message } );
@@ -100,26 +99,24 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 	{
 		OperationPauseController? pause = canPause ? new OperationPauseController() : null;
 		OperationState op;
-		lock( _gate )
-		{
+		lock( _gate ) {
 			long token = ++_nextToken;
 			op = new OperationState( token, _currentScope.Value, pause );
-			if( pause is not null )
-			{
-				op.PauseHandler = state => status()?.SetPauseState( canPause: true, state, token );
+			if( pause is not null ) {
+				op.PauseHandler = _ => this.SyncPauseState( status(), op );
 				pause.StateChanged += op.PauseHandler;
 			}
-			op.CancelRegistration = op.Cts.Token.Register( static s =>
-			{
+			op.CancelRegistration = op.Cts.Token.Register( static s => {
 				var (reporter, operation) = ( (StatusWindowReporter, OperationState) )s!;
 				reporter.OnOperationCancelled( operation );
-			}, ( this, op ) );
+			}, (this, op) );
 			_activeOps.Add( op );
 		}
 		_currentOp.Value = op;
 		StatusDialogViewModel? vm = status();
 		vm?.SetInProcess( true, op.Token );
-		SyncPauseState( vm, op );
+		this.SyncPauseState( vm, op );
+		this.ShowWindow();
 		return op.Cts;
 	}
 
@@ -151,8 +148,7 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 		bool wasCancelled;
 		bool hasErrors;
 		CancellationTokenRegistration registration;
-		lock( _gate )
-		{
+		lock( _gate ) {
 			op ??= _activeOps.Count > 0 ? _activeOps[ ^1 ] : null;
 			if( op is null || op.HasCompleted )
 				return;
@@ -168,40 +164,35 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 			nextActiveOp = FindLatestActiveOpLocked();
 		}
 
-		if( ReferenceEquals( _currentOp.Value, op ) )
-			_currentOp.Value = null;
-		CleanupPause( op );
+		if( ReferenceEquals( this._currentOp.Value, op ) )
+			this._currentOp.Value = null;
+		this.CleanupPause( op );
 		registration.Dispose();
 		op.Cts.Dispose();
 
 		StatusDialogViewModel? vm = status();
 		vm?.CompleteProgress( op.Token, wasCancelled, hasErrors );
 		if( nextActiveOp is not null )
-			SyncPauseState( vm, nextActiveOp );
+			this.SyncPauseState( vm, nextActiveOp );
 	}
 
 	public Task NotifyAsync( string message, string caption = "Status" )
 	{
 		OperationState? op = _currentOp.Value;
 		OperationScope? scope = op?.Scope ?? _currentScope.Value;
-		if( message.StartsWith( "Cancelled", StringComparison.OrdinalIgnoreCase ) )
-		{
+		if( message.StartsWith( "Cancelled", StringComparison.OrdinalIgnoreCase ) ) {
 			if( op is not null )
 				op.WasCancelled = true;
 			scope?.RecordCancelled();
 			status()?.RecordCancelled( op?.Token );
 			if( scope is not null && !scope.TryClaimCancelDialog() )
 				return Task.CompletedTask;
-		}
-		else if( message.StartsWith( "Download failed", StringComparison.OrdinalIgnoreCase )
-			|| message.StartsWith( "Commit failed", StringComparison.OrdinalIgnoreCase ) )
-		{
+		} else if( message.StartsWith( "Download failed", StringComparison.OrdinalIgnoreCase )
+			  || message.StartsWith( "Commit failed", StringComparison.OrdinalIgnoreCase ) ) {
 			scope?.RecordError();
-		}
-		else if( message.StartsWith( "Completed!", StringComparison.OrdinalIgnoreCase )
-			&& scope is not null
-			&& !scope.TryClaimCompletionDialog() )
-		{
+		} else if( message.StartsWith( "Completed!", StringComparison.OrdinalIgnoreCase )
+			  && scope is not null
+			  && !scope.TryClaimCompletionDialog() ) {
 			return Task.CompletedTask;
 		}
 		return dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.OK );
@@ -209,24 +200,19 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 
 	private void CancelCore()
 	{
-		foreach( OperationState op in SnapshotOps( static o => !o.HasCompleted && !o.Cts.IsCancellationRequested ) )
-		{
-			CleanupPause( op );
-			try
-			{
+		foreach( OperationState op in this.SnapshotOps( static o => !o.HasCompleted && !o.Cts.IsCancellationRequested ) ) {
+			this.CleanupPause( op );
+			try {
 				op.Cts.Cancel();
-			}
-			catch( ObjectDisposedException ) { }
+			} catch( ObjectDisposedException ) { }
 		}
 	}
 
 	private List<OperationState> SnapshotOps( Func<OperationState, bool> predicate )
 	{
 		List<OperationState> matches = [];
-		lock( _gate )
-		{
-			foreach( OperationState op in _activeOps )
-			{
+		lock( _gate ) {
+			foreach( OperationState op in _activeOps ) {
 				if( predicate( op ) )
 					matches.Add( op );
 			}
@@ -237,8 +223,7 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 	private void OnOperationCancelled( OperationState op )
 	{
 		OperationState? nextActiveOp;
-		lock( _gate )
-		{
+		lock( _gate ) {
 			if( !op.IsActive )
 				return;
 			MarkCancelledLocked( op );
@@ -247,13 +232,12 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 
 		Log( StatusMessage.WARNING, "Operation cancelled" );
 		status()?.RecordCancelled( op.Token );
-		UiDispatcher.RunOrPost( () =>
-		{
+		UiDispatcher.RunOrPost( () => {
 			if( status() is not { } vm )
 				return;
 			vm.TryClearInProcess( op.Token );
 			if( nextActiveOp is not null )
-				SyncPauseState( vm, nextActiveOp );
+				this.SyncPauseState( vm, nextActiveOp );
 		} );
 	}
 
@@ -265,26 +249,50 @@ public sealed class StatusWindowReporter( IDialogService dialogs, Func<StatusDia
 
 	private OperationState? FindLatestActiveOpLocked()
 	{
-		for( int i = _activeOps.Count - 1; i >= 0; i-- )
-		{
+		for( int i = _activeOps.Count - 1; i >= 0; i-- ) {
 			if( _activeOps[ i ].IsActive )
 				return _activeOps[ i ];
 		}
 		return null;
 	}
 
-	private static void CleanupPause( OperationState op )
+	private void CleanupPause( OperationState op )
 	{
 		if( op.Pause is not { } pause )
 			return;
-		if( op.PauseHandler is { } handler )
-		{
-			pause.StateChanged -= handler;
+		Action<OperationPauseState>? handler;
+		lock( this._gate ) {
+			handler = op.PauseHandler;
 			op.PauseHandler = null;
 		}
+		if( handler is not null )
+			pause.StateChanged -= handler;
 		pause.ResetForCompletion();
 	}
 
-	private static void SyncPauseState( StatusDialogViewModel? vm, OperationState op )
-		=> vm?.SetPauseState( op.Pause is not null, op.Pause?.State ?? OperationPauseState.None, op.Token );
+	private void SyncPauseState( StatusDialogViewModel? vm, OperationState op )
+	{
+		if( vm is null )
+			return;
+		lock( op.PauseSyncGate ) {
+			bool isActive;
+			bool hasHandler;
+			lock( this._gate ) {
+				isActive = op.IsActive;
+				hasHandler = op.PauseHandler is not null;
+			}
+			if( !isActive )
+				return;
+			if( op.Pause is { } pause ) {
+				if( !hasHandler )
+					return;
+				OperationPauseState currentState = pause.State;
+				if( currentState == OperationPauseState.None )
+					return;
+				vm.SetPauseState( canPause: true, currentState, op.Token );
+			} else {
+				vm.SetPauseState( canPause: false, OperationPauseState.None, op.Token );
+			}
+		}
+	}
 }

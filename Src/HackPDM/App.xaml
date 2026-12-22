@@ -15,6 +15,8 @@
 				<ResourceDictionary Source="ms-appx:///Microsoft.UI.Xaml/DensityStyles/Compact.xaml" />
 				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableView.xaml" />
 				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableViewColumnHeader.xaml" />
+				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableViewRow.xaml" />
+				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableViewCell.xaml" />
 				<ResourceDictionary Source="ms-appx:///Styles/HackControls.xaml" />
 				<ResourceDictionary>
 					<infra:ValueTextConverter x:Key="ValueFormatter" />
@@ -42,6 +44,8 @@
 					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#1E1F25" />
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#1A1B21" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#282A2F" />
+					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#48000000" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#0BE2E2E9" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#24FFFFFF" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#30FFFFFF" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundSelected" Color="#3D60CDFF" />
@@ -57,6 +61,8 @@
 					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#1E1F25" />
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#1A1B21" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#282A2F" />
+					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#48000000" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#0BE2E2E9" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#24FFFFFF" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#30FFFFFF" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundSelected" Color="#3D60CDFF" />
@@ -72,6 +78,8 @@
 					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#EEEDF4" />
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#F4F3FA" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#E8E7EF" />
+					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#2E000000" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#091A1B21" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#16000000" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#22000000" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundSelected" Color="#2E005FB8" />
@@ -80,19 +88,15 @@
 				</ResourceDictionary>
 			</ResourceDictionary.ThemeDictionaries>
 
-			<SolidColorBrush x:Key="HackPanelStrokeBrush" Color="DimGray" />
-			<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
-			<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
-			<FontFamily x:Key="ContentControlThemeFontFamily">ms-appx:///Uno.Fonts.Roboto/Fonts/Roboto-Regular.ttf#Roboto</FontFamily>
-
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="tv:TableView" />
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="ctrl:EntryTableView" />
 
-			<!--  Lean EntryTableView row/cell templates on Uno (EntryTableView draws hover and selection itself).  -->
+			<!--  Lean EntryTableView row (non-Windows only; Windows relies on DefaultTableViewRowStyle's ContentTemplateRoot) and cell templates.  -->
 			<Style
 				x:Key="LeanTableViewRowStyle"
 				BasedOn="{StaticResource DefaultTableViewRowStyle}"
 				TargetType="tv:TableViewRow">
+				<Setter Property="Background" Value="Transparent" />
 				<Setter Property="Template">
 					<Setter.Value>
 						<ControlTemplate TargetType="tv:TableViewRow">
@@ -114,6 +118,7 @@
 				x:Key="LeanTableViewCellStyle"
 				BasedOn="{StaticResource DefaultTableViewCellStyle}"
 				TargetType="tv:TableViewCell">
+				<Setter Property="Background" Value="Transparent" />
 				<Setter Property="Template">
 					<Setter.Value>
 						<ControlTemplate TargetType="tv:TableViewCell">

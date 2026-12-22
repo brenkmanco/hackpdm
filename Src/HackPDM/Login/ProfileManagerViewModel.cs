@@ -7,7 +7,11 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Credentials;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
@@ -15,9 +19,6 @@ using HackPDM.Dialogs;
 using HackPDM.Infrastructure;
 using HackPDM.Search;
 using HackPDM.Shell;
-
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -27,6 +28,9 @@ namespace HackPDM.Login;
 public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBase
 {
 	private const string ProfileExtension = ".json";
+	private const string KeyringDegradedTitle = "Session-only credentials (system keyring unavailable)";
+	private const string DefaultKeyringDegradedWarning =
+		"The operating system keyring is unavailable or locked. Your Odoo password is kept in memory for this session only and will not be saved to disk.";
 
 	private static readonly string[] SharedCategoryFilterOptions =
 	[
@@ -52,6 +56,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	private readonly Func<IReadOnlyList<(StatusMessage Status, string Category, string Message)>> _inspectSettings;
 	private readonly SearchOdooViewModel _search;
 	private readonly Action? _onAuthStateChanged;
+	private readonly IOperationReporter _reporter;
 
 	private CancellationTokenSource? _operationCts;
 	private CancellationTokenSource? _inspectCts;
@@ -68,19 +73,21 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		Func<IReadOnlyList<(StatusMessage Status, string Category, string Message)>> inspectSettings,
 		SearchOdooViewModel search,
 		Action? onAuthStateChanged = null,
-		IPdmOperationLock? operationLock = null )
+		IPdmOperationLock? operationLock = null,
+		IOperationReporter? reporter = null )
 		: base( operationLock )
 	{
-		_session = session;
-		_dialogs = dialogs;
-		_pickers = pickers;
-		_navigation = navigation;
-		_accountChanged = accountChanged;
-		_inspectSettings = inspectSettings;
-		_search = search;
-		_onAuthStateChanged = onAuthStateChanged;
-		IsLoggedIn = session.IsLoggedIn;
-		Attach();
+		this._session = session;
+		this._dialogs = dialogs;
+		this._pickers = pickers;
+		this._navigation = navigation;
+		this._accountChanged = accountChanged;
+		this._inspectSettings = inspectSettings;
+		this._search = search;
+		this._onAuthStateChanged = onAuthStateChanged;
+		this._reporter = reporter ?? AppComposition.Reporter;
+		this.IsLoggedIn = session.IsLoggedIn;
+		this.Attach();
 	}
 
 	public RangeObservableCollection<BasicStatusMessage> OStatus { get; } = [];
@@ -90,19 +97,23 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( ConnectionBadgeText ) )]
-	public partial bool IsLoggedIn { get; set; }
+	public partial bool IsLoggedIn { get; private set; }
 
-	partial void OnIsLoggedInChanged( bool value ) => _session.IsLoggedIn = value;
+	partial void OnIsLoggedInChanged( bool value ) => this._session.IsLoggedIn = value;
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( IsBusy ), nameof( IsIdle ), nameof( CanMutateSession ), nameof( LoginButtonText ) )]
-	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ), nameof( TestConnectionCommand ), nameof( CancelOperationCommand ) )]
 	public partial bool IsLoggingIn { get; set; }
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( IsBusy ), nameof( IsIdle ), nameof( CanMutateSession ), nameof( TestConnectionButtonText ) )]
-	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ), nameof( TestConnectionCommand ), nameof( CancelOperationCommand ) )]
 	public partial bool IsTestingConnection { get; set; }
+
+	[ObservableProperty] public partial bool IsKeyringDegraded { get; set; }
+	[ObservableProperty] public partial string KeyringWarningTitle { get; set; } = string.Empty;
+	[ObservableProperty] public partial string KeyringWarningMessage { get; set; } = string.Empty;
 
 	[ObservableProperty] public partial string LoginStatusText { get; set; } = string.Empty;
 	[ObservableProperty] public partial string ConnectionTargetText { get; set; } = string.Empty;
@@ -115,7 +126,8 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	[ObservableProperty] public partial bool ShowOpenConfigurationsAction { get; set; }
 	[ObservableProperty] public partial string StatusCountsText { get; set; } = "No messages";
 	[ObservableProperty] public partial string EmptyHintTitle { get; set; } = "Ready to connect";
-	[ObservableProperty] public partial string EmptyHintSubtitle { get; set; } =
+	[ObservableProperty]
+	public partial string EmptyHintSubtitle { get; set; } =
 		"Click Odoo Login below to authenticate and sync workspace metadata.";
 
 	[ObservableProperty]
@@ -139,9 +151,10 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	protected override void OnAttached()
 	{
-		_session.MessageLogged += OnSessionMessageLogged;
-		_session.MessagesCleared += OnSessionMessagesCleared;
-		SyncFromSession();
+		this._session.MessageLogged += this.OnSessionMessageLogged;
+		this._session.MessagesCleared += this.OnSessionMessagesCleared;
+		this.SyncFromSession();
+		this.RefreshKeyringWarning();
 	}
 
 	protected override void OnDetached()
@@ -158,6 +171,24 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		LoginCommand.NotifyCanExecuteChanged();
 		LogoutCommand.NotifyCanExecuteChanged();
 		LoadProfileCommand.NotifyCanExecuteChanged();
+		TestConnectionCommand.NotifyCanExecuteChanged();
+	}
+
+	public void RefreshKeyringWarning()
+	{
+		if( !CrossPlatformCredentialManager.IsDegraded ) {
+			this.IsKeyringDegraded = false;
+			this.KeyringWarningTitle = string.Empty;
+			this.KeyringWarningMessage = string.Empty;
+			return;
+		}
+
+		string? detail = CrossPlatformCredentialManager.DegradedWarning;
+		this.IsKeyringDegraded = true;
+		this.KeyringWarningTitle = KeyringDegradedTitle;
+		this.KeyringWarningMessage = string.IsNullOrWhiteSpace( detail )
+			? DefaultKeyringDegradedWarning
+			: detail.Trim();
 	}
 
 	public void RefreshConnectionSummary() => _ = RefreshConnectionSummaryAsync();
@@ -185,141 +216,149 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		ShowOpenConfigurationsAction = false;
 	}
 
-	[RelayCommand]
+	[RelayCommand( CanExecute = nameof( IsBusy ) )]
+	private void CancelOperation() => CtsHelper.CancelAndDispose( ref _operationCts );
+
+	[RelayCommand( CanExecute = nameof( CanMutateSession ) )]
 	private async Task TestConnectionAsync()
 	{
-		if( IsBusy )
+		if( this.IsBusy ) {
 			return;
-		CancellationToken token = CtsHelper.Replace( ref _operationCts ).Token;
-		IsTestingConnection = true;
-		LoginStatusText = "Testing connection to Odoo…";
-		try
-		{
-			await WaitPendingInspectAsync( token );
-			var (_, host, portText, useHttps, url) = ReadOdooEndpoint();
-			if( host.Length == 0 || OdooConnection.ResolveEndpoint( host, portText, useHttps ) is not var (resolvedHost, resolvedPort) )
-			{
-				LogError( ProfileStatusCategory.Configuration, "Cannot test connection: Odoo server address or port is missing or invalid." );
-				return;
-			}
-
-			var (secStatus, secMsg) = EvaluateEndpointSecurity( url, useHttps, forTest: true );
-			LogSession( secStatus, ProfileStatusCategory.Connection, secMsg, updateBanner: secStatus == StatusMessage.ERROR );
-			if( secStatus == StatusMessage.ERROR )
-				return;
-
-			LoginStatusText = $"Resolving host '{resolvedHost}'…";
-			if( !await OdooConnection.CorrectOdooAddress().WaitAsync( token ) )
-			{
-				LogError( ProfileStatusCategory.Connection, $"Host '{resolvedHost}' is unreachable or could not be resolved in DNS." );
-				return;
-			}
-
-			LoginStatusText = $"Checking TCP port {resolvedPort}…";
-			if( !await OdooConnection.CorrectOdooPort().WaitAsync( token ) )
-			{
-				LogError( ProfileStatusCategory.Connection, $"TCP port {resolvedPort} on '{resolvedHost}' refused the connection or timed out." );
-				return;
-			}
-
-			LoginStatusText = "Probing Odoo JSON-RPC service…";
-			Stopwatch sw = Stopwatch.StartNew();
-			Result<JsonElement> probe = await OdooRpc.CallAsync( "common", "version", [], timeoutMs: 5000, token: token );
-			sw.Stop();
-			if( probe.Ok )
-			{
-				string? ver = probe.Value.ValueKind == JsonValueKind.Object && probe.Value.TryGetProperty( "server_version", out JsonElement v )
-					? v.GetString()
-					: null;
-				string label = ver is { Length: > 0 } ? $" (Odoo {ver})" : string.Empty;
-				LogBanner( StatusMessage.SUCCESS, ProfileStatusCategory.Connection,
-					$"Odoo JSON-RPC responded at {url}{label} in {sw.ElapsedMilliseconds} ms." );
-			}
-			else
-			{
-				LogError( ProfileStatusCategory.Connection,
-					$"TCP port {resolvedPort} opened, but Odoo JSON-RPC probe failed: {probe.Error ?? "unknown error"}" );
-			}
 		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
-		}
-		catch( Exception ex )
-		{
-			LogError( ProfileStatusCategory.Connection, $"Connection test failed: {ex.Message}" );
-		}
-		finally
-		{
-			if( LockGate.IsAttached )
-				LoginStatusText = string.Empty;
-			IsTestingConnection = false;
-		}
+		await this.RunWithLockAsync( this._dialogs, "Test Connection", async () => {
+			using TrackedProfileOperation op = this.BeginTrackedOperation( "Testing connection to Odoo…" );
+			CancellationToken token = op.Token;
+			this.IsTestingConnection = true;
+			this.LoginStatusText = "Testing connection to Odoo…";
+			try {
+				await this.WaitPendingInspectAsync( token );
+				(OdooDefaults _, string host, string portText, bool useHttps, string url) = ReadOdooEndpoint();
+				if( host.Length == 0 || OdooConnection.ResolveEndpoint( host, portText, useHttps ) is not (string resolvedHost, int resolvedPort) ) {
+					string invalidMsg = "Cannot test connection: Odoo server address or port is missing or invalid.";
+					this._reporter.Log( StatusMessage.ERROR, invalidMsg );
+					this.LogError( ProfileStatusCategory.Configuration, invalidMsg );
+					return;
+				}
+
+				(StatusMessage secStatus, string secMsg) = EvaluateEndpointSecurity( url, useHttps, forTest: true );
+				this.LogSession( secStatus, ProfileStatusCategory.Connection, secMsg, updateBanner: secStatus == StatusMessage.ERROR );
+				if( secStatus == StatusMessage.ERROR ) {
+					this._reporter.Log( StatusMessage.ERROR, secMsg );
+					return;
+				}
+
+				this.ReportProgressStatus( $"Resolving host '{resolvedHost}'…" );
+				if( !await OdooConnection.CorrectOdooAddress().WaitAsync( token ) ) {
+					string dnsErr = $"Host '{resolvedHost}' is unreachable or could not be resolved in DNS.";
+					this._reporter.Log( StatusMessage.ERROR, dnsErr );
+					this.LogError( ProfileStatusCategory.Connection, dnsErr );
+					return;
+				}
+
+				this.ReportProgressStatus( $"Checking TCP port {resolvedPort}…" );
+				if( !await OdooConnection.CorrectOdooPort().WaitAsync( token ) ) {
+					string portErr = $"TCP port {resolvedPort} on '{resolvedHost}' refused the connection or timed out.";
+					this._reporter.Log( StatusMessage.ERROR, portErr );
+					this.LogError( ProfileStatusCategory.Connection, portErr );
+					return;
+				}
+
+				this.ReportProgressStatus( "Probing Odoo JSON-RPC service…" );
+				Stopwatch sw = Stopwatch.StartNew();
+				Result<JsonElement> probe = await OdooRpc.CallAsync( "common", "version", [], timeoutMs: 5000, token: token );
+				sw.Stop();
+				if( probe.Ok ) {
+					string? ver = probe.Value.ValueKind == JsonValueKind.Object && probe.Value.TryGetProperty( "server_version", out JsonElement v )
+						? v.GetString()
+						: null;
+					string label = ver is { Length: > 0 } ? $" (Odoo {ver})" : string.Empty;
+					string okMsg = $"Odoo JSON-RPC responded at {url}{label} in {sw.ElapsedMilliseconds} ms.";
+					this._reporter.Log( StatusMessage.INFO, okMsg );
+					this.LogBanner( StatusMessage.SUCCESS, ProfileStatusCategory.Connection, okMsg );
+				} else {
+					string probeErr = $"TCP port {resolvedPort} opened, but Odoo JSON-RPC probe failed: {probe.Error ?? "unknown error"}";
+					this._reporter.Log( StatusMessage.ERROR, probeErr );
+					this.LogError( ProfileStatusCategory.Connection, probeErr );
+				}
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+				this.LogBanner( StatusMessage.INFO, ProfileStatusCategory.Connection, "Connection test cancelled." );
+			} catch( Exception ex ) {
+				string failMsg = $"Connection test failed: {ex.Message}";
+				this._reporter.Log( StatusMessage.ERROR, failMsg );
+				this.LogError( ProfileStatusCategory.Connection, failMsg );
+			} finally {
+				if( this.LockGate.IsAttached ) {
+					this.LoginStatusText = string.Empty;
+				}
+				this.IsTestingConnection = false;
+			}
+		} );
 	}
 
 	[RelayCommand( CanExecute = nameof( CanMutateSession ) )]
-	private Task LogoutAsync() => GuardProfileAsync( "Sign out", ProfileStatusCategory.Login, () =>
-		RunWithLockAsync( _dialogs, "Sign Out", async () =>
-		{
+	private Task LogoutAsync() => this.GuardProfileAsync( "Sign out", ProfileStatusCategory.Login, () =>
+		this.RunWithLockAsync( this._dialogs, "Sign Out", async () => {
+			await InvalidateAndWaitPendingInitAsync();
 			string target = await Task.Run( FormatConnectionTarget );
-			ResetSessionState( clearVersionMismatch: true );
-			await _accountChanged();
-			LogBanner( StatusMessage.INFO, ProfileStatusCategory.Login, $"Signed out of Odoo session ({target})." );
+			this.ResetSessionState( clearVersionMismatch: true );
+			await this._accountChanged();
+			this.LogBanner( StatusMessage.INFO, ProfileStatusCategory.Login, $"Signed out of Odoo session ({target})." );
 		} ) );
 
 	[RelayCommand( CanExecute = nameof( CanMutateSession ) )]
 	private async Task LoginAsync()
 	{
-		if( IsBusy )
+		if( this.IsBusy ) {
 			return;
-		CancellationToken token = default;
+		}
+		bool wasCancelled = false;
 		bool signedIn = false;
-		await RunWithLockAsync( _dialogs, "Sign In", async () =>
-		{
-			token = CtsHelper.Replace( ref _operationCts ).Token;
-			IsLoggingIn = true;
-			LoginStatusText = "Signing in to Odoo…";
-			try
-			{
-				await WaitPendingInspectAsync( token );
-				signedIn = await AbleToLoginAsync( token );
-				IsLoggedIn = signedIn;
-				if( signedIn )
-					await FinalizeSuccessfulLoginAsync( token );
-			}
-			catch( OperationCanceledException ) when( token.IsCancellationRequested )
-			{
-				signedIn = false;
-				IsLoggedIn = false;
-			}
-			catch( Exception ex )
-			{
-				signedIn = false;
-				IsLoggedIn = false;
-				HackLogger.Error( "Login", $"Post-login setup failed: {ex.Message}", ex );
-				LogError( ProfileStatusCategory.Login, $"Sign-in failed: {ex.Message}" );
-			}
-			finally
-			{
-				string refreshedTarget = await Task.Run( FormatConnectionTarget );
-				if( LockGate.IsAttached )
-				{
-					ConnectionTargetText = refreshedTarget;
-					if( !signedIn )
-						LoginStatusText = string.Empty;
+		await this.RunWithLockAsync( this._dialogs, "Sign In", async () => {
+			using TrackedProfileOperation op = this.BeginTrackedOperation( "Signing in to Odoo…" );
+			CancellationToken token = op.Token;
+			this.IsLoggingIn = true;
+			this.LoginStatusText = "Signing in to Odoo…";
+			try {
+				await this.WaitPendingInspectAsync( token );
+				signedIn = await this.AbleToLoginAsync( token );
+				this.IsLoggedIn = signedIn;
+				if( signedIn ) {
+					await this.FinalizeSuccessfulLoginAsync( token );
+				} else {
+					this._reporter.Log( StatusMessage.ERROR, "Sign-in did not complete." );
 				}
-				IsLoggingIn = false;
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+				signedIn = false;
+				wasCancelled = true;
+				this.IsLoggedIn = false;
+				this.LogBanner( StatusMessage.INFO, ProfileStatusCategory.Login, "Sign-in cancelled." );
+			} catch( Exception ex ) {
+				signedIn = false;
+				this.IsLoggedIn = false;
+				HackLogger.Error( "Login", $"Post-login setup failed: {ex.Message}", ex );
+				string failMsg = $"Sign-in failed: {ex.Message}";
+				this._reporter.Log( StatusMessage.ERROR, failMsg );
+				this.LogError( ProfileStatusCategory.Login, failMsg );
+			} finally {
+				wasCancelled |= token.IsCancellationRequested;
+				string refreshedTarget = await Task.Run( FormatConnectionTarget );
+				if( this.LockGate.IsAttached ) {
+					this.ConnectionTargetText = refreshedTarget;
+					if( !signedIn ) {
+						this.LoginStatusText = string.Empty;
+					}
+				}
+				this.IsLoggingIn = false;
 			}
 		} );
-		if( signedIn && !token.IsCancellationRequested )
-		{
-			_navigation.NavigateTo( NavigatePageMenu.HackFileManager );
-			LoginStatusText = string.Empty;
+		if( signedIn && !wasCancelled ) {
+			this._navigation.NavigateTo( NavigatePageMenu.HackFileManager );
+			this.LoginStatusText = string.Empty;
 		}
 	}
 
 	[RelayCommand( CanExecute = nameof( CanMutateSession ) )]
-	private Task LoadProfileAsync() => GuardProfileAsync( "Load profile", ProfileStatusCategory.Configuration, async () =>
-	{
+	private Task LoadProfileAsync() => GuardProfileAsync( "Load profile", ProfileStatusCategory.Configuration, async () => {
 		if( !await LockGate.EnsureNotLockedAsync( _dialogs, "Load Profile" ) )
 			return;
 		if( await _pickers.PickOpenFileAsync( ProfileExtension ) is not { } path )
@@ -329,23 +368,17 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 		SavedProfileData? profile = null;
 		string? readError = null;
-		try
-		{
+		try {
 			profile = await ProfileStore.ReadAsync( path ).WaitAsync( token );
 			if( profile is null )
 				readError = "profile JSON evaluated to null";
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 			return;
-		}
-		catch( Exception ex ) when( ex is JsonException or IOException or UnauthorizedAccessException )
-		{
+		} catch( Exception ex ) when( ex is JsonException or IOException or UnauthorizedAccessException ) {
 			readError = ex.Message;
 		}
 
-		if( profile is null )
-		{
+		if( profile is null ) {
 			LogError( ProfileStatusCategory.Configuration,
 				$"Unable to load profile '{fileName}': {readError ?? "invalid JSON format"}." );
 			await _dialogs.ShowMessageAsync(
@@ -354,31 +387,48 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		}
 
 		bool applied = false;
-		await RunWithLockAsync( _dialogs, "Load Profile", async () =>
-		{
+		bool hasPasswordAfterApply = false;
+		string? validationError = null;
+		await this.RunWithLockAsync( this._dialogs, "Load Profile", async () => {
+			await InvalidateAndWaitPendingInitAsync( token );
 			bool targetChanged;
-			try
-			{
-				targetChanged = await Task.Run( () => ApplyProfileAndDetectChange( profile ), token );
-			}
-			catch( OperationCanceledException ) when( token.IsCancellationRequested )
-			{
+			try {
+				(targetChanged, hasPasswordAfterApply) = await Task.Run( () => ApplyProfileAndDetectChange( profile ), token );
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+				return;
+			} catch( ArgumentException ex ) {
+				validationError = ex.Message;
 				return;
 			}
 
-			ResetSessionState( clearVersionMismatch: true );
-			if( targetChanged )
-				await _accountChanged();
+			this.ResetSessionState( clearVersionMismatch: true );
+			if( targetChanged ) {
+				await this._accountChanged();
+			}
 			applied = true;
 		} );
-		if( !applied )
+		if( validationError is not null ) {
+			this.LogError( ProfileStatusCategory.Configuration, $"Unable to load profile '{fileName}': {validationError}" );
+			await this._dialogs.ShowMessageAsync(
+				$"Profile '{fileName}' is invalid and was not applied:{Environment.NewLine}{validationError}",
+				"Invalid Profile",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Warning );
 			return;
+		}
+		if( !applied ) {
+			return;
+		}
 
+		this.RefreshKeyringWarning();
 		string targetSummary = await Task.Run( FormatConnectionTarget, token );
 		LogBanner( StatusMessage.INFO, ProfileStatusCategory.Configuration, $"Loaded profile '{fileName}' ({targetSummary})." );
-		if( string.IsNullOrEmpty( profile.Password ) )
-			LogSession( StatusMessage.WARNING, ProfileStatusCategory.Configuration,
-				$"Profile '{fileName}' has no password; existing keyring or Configurations credentials will be used." );
+		if( string.IsNullOrEmpty( profile.Password ) ) {
+			string msg = hasPasswordAfterApply
+				? $"Profile '{fileName}' has no password; using credentials from its matching keyring target."
+				: $"Profile '{fileName}' has no password; enter a password in Configurations or supply one when logging in.";
+			LogSession( StatusMessage.WARNING, ProfileStatusCategory.Configuration, msg );
+		}
 		await RefreshConnectionSummaryAsync();
 	} );
 
@@ -399,14 +449,14 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	public async Task<bool> AbleToLoginAsync( CancellationToken token = default )
 	{
 		bool initializedAttempt = false;
-		try
-		{
+		try {
 			token.ThrowIfCancellationRequested();
 			List<(string Category, string Message)> errors = [];
 			using UiThreadProgress<string> stageProgress = new( message =>
 			{
-				if( !token.IsCancellationRequested && LockGate.IsAttached )
-					LoginStatusText = message;
+				if( !token.IsCancellationRequested && this.LockGate.IsAttached ) {
+					this.ReportProgressStatus( message );
+				}
 			} );
 			LoginStatusText = "Signing in to Odoo…";
 			string targetText = await Task.Run( FormatConnectionTarget, token );
@@ -416,13 +466,10 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 			initializedAttempt = true;
 			token.ThrowIfCancellationRequested();
 
-			if( OdooConnection.CorrectUserId() == 1 )
-			{
+			if( OdooConnection.CorrectUserId() == 1 ) {
 				if( await VerifyClientCompatibilityAsync( errors, token ) )
 					return true;
-			}
-			else
-			{
+			} else {
 				LoginStatusText = "Checking server reachability…";
 				if( !await OdooConnection.CorrectOdooAddress().WaitAsync( token ) )
 					errors.Add( (ProfileStatusCategory.Connection, "Invalid Odoo address or unreachable host.") );
@@ -437,15 +484,11 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 			foreach( var (category, message) in errors.DistinctBy( static e => $"{e.Category}:{e.Message}", StringComparer.OrdinalIgnoreCase ) )
 				LogError( category, message );
 			return false;
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 			if( initializedAttempt )
 				ResetSessionState( clearVersionMismatch: false );
 			throw;
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			if( initializedAttempt )
 				ResetSessionState( clearVersionMismatch: false );
 			HackLogger.Error( "Login", $"Unexpected login error: {ex.Message}", ex );
@@ -458,8 +501,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	{
 		OdooDefaults odoo = OdooDefaults.Instance;
 		string accountKey = $"{odoo.OdooUrl}|{odoo.OdooDb}|{odoo.OdooUser}|{HackDefaults.Instance.PwaPathAbsolute}";
-		if( _session.LoggedInAs( accountKey ) )
-		{
+		if( _session.LoggedInAs( accountKey ) ) {
 			await _accountChanged();
 			_search.ResetForSessionChange();
 			LogSession( StatusMessage.INFO, ProfileStatusCategory.Login,
@@ -469,15 +511,102 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		_search.LoadLookups();
 
 		bool savedCredentials = await Task.Run( () => odoo.SaveCredentials(), token );
-		LogSession(
-			savedCredentials ? StatusMessage.INFO : StatusMessage.WARNING,
+		this.RefreshKeyringWarning();
+		bool storedPersistently = savedCredentials && !this.IsKeyringDegraded;
+		this.LogSession(
+			storedPersistently ? StatusMessage.INFO : StatusMessage.WARNING,
 			ProfileStatusCategory.Settings,
-			savedCredentials
+			storedPersistently
 				? $"Credentials saved to keyring ({odoo.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials})."
-				: "Credentials were not stored in the system keyring." );
-		LogBanner( StatusMessage.SUCCESS, ProfileStatusCategory.Login,
-			$"Signed in as '{odoo.OdooUser}' (uid {odoo.OdooId}) on '{odoo.OdooDb}'." );
-		LoginStatusText = "Opening File Manager…";
+				: this.IsKeyringDegraded && this.KeyringWarningMessage.Length > 0
+					? this.KeyringWarningMessage
+					: "Credentials could not be stored in the system keyring; password is kept in memory for this session only." );
+		string successMsg = $"Signed in as '{odoo.OdooUser}' (uid {odoo.OdooId}) on '{odoo.OdooDb}'.";
+		this._reporter.Log( StatusMessage.INFO, successMsg );
+		this.LogBanner( StatusMessage.SUCCESS, ProfileStatusCategory.Login, successMsg );
+		this.LoginStatusText = "Opening File Manager…";
+	}
+
+	private void ReportProgressStatus( string message )
+	{
+		this.LoginStatusText = message;
+		this._reporter.Log( StatusMessage.PROCESSING, message );
+	}
+
+	private TrackedProfileOperation BeginTrackedOperation( string initialStatus )
+	{
+		CancellationTokenSource reporterCts = this._reporter.BeginOperation( canPause: false );
+		CancellationTokenSource? opCts = null;
+		CancellationTokenSource? linkedCts = null;
+		CancellationTokenRegistration cancelForward = default;
+		try {
+			opCts = CtsHelper.Replace( ref this._operationCts );
+			linkedCts = CancellationTokenSource.CreateLinkedTokenSource( opCts.Token, reporterCts.Token );
+			cancelForward = opCts.Token.Register( static state => {
+				CancellationTokenSource target = (CancellationTokenSource)state!;
+				try {
+					if( !target.IsCancellationRequested ) {
+						target.Cancel();
+					}
+				} catch( ObjectDisposedException ) {
+				}
+			}, reporterCts );
+			this._reporter.Log( StatusMessage.PROCESSING, initialStatus );
+			return new TrackedProfileOperation( this, this._reporter, opCts, linkedCts, cancelForward );
+		} catch {
+			cancelForward.Dispose();
+			linkedCts?.Dispose();
+			if( opCts is not null && ReferenceEquals( Interlocked.CompareExchange( ref this._operationCts, null, opCts ), opCts ) ) {
+				opCts.Dispose();
+			}
+			this._reporter.Complete();
+			throw;
+		}
+	}
+
+	private sealed class TrackedProfileOperation(
+		ProfileManagerViewModel owner,
+		IOperationReporter reporter,
+		CancellationTokenSource opCts,
+		CancellationTokenSource linkedCts,
+		CancellationTokenRegistration cancelForward ) : IDisposable
+	{
+		private int _disposed;
+
+		public CancellationToken Token => linkedCts.Token;
+
+		public void Dispose()
+		{
+			if( Interlocked.Exchange( ref this._disposed, 1 ) != 0 ) {
+				return;
+			}
+			cancelForward.Dispose();
+			linkedCts.Dispose();
+			if( ReferenceEquals( Interlocked.CompareExchange( ref owner._operationCts, null, opCts ), opCts ) ) {
+				opCts.Dispose();
+			}
+			reporter.Complete();
+		}
+	}
+
+	internal static async Task InvalidateAndWaitPendingInitAsync( CancellationToken token = default )
+	{
+		while( true ) {
+			Task? inflight;
+			lock( InitGate ) {
+				_initGeneration++;
+				inflight = _inflightInitTask;
+			}
+			if( inflight is not { IsCompleted: false } ) {
+				return;
+			}
+			try {
+				await inflight.WaitAsync( token ).ConfigureAwait( false );
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+				throw;
+			} catch {
+			}
+		}
 	}
 
 	private async Task RunOdooInitializeAsync(
@@ -485,48 +614,43 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		List<(string Category, string Message)> errors,
 		CancellationToken token )
 	{
-		Task? priorInit;
-		lock( InitGate )
-			priorInit = _inflightInitTask;
-		if( priorInit is { IsCompleted: false } )
-		{
-			try
-			{
-				await priorInit.WaitAsync( token );
-			}
-			catch( Exception ) when( !token.IsCancellationRequested )
-			{
-			}
-			if( !_session.IsLoggedIn )
-				ClearCachedOdooAuth();
-		}
-
 		long myGen;
 		Task initTask;
-		lock( InitGate )
-		{
-			myGen = ++_initGeneration;
-			initTask = _inflightInitTask = Task.Run( () => OdooDefaults.Instance.InitializeAsync( stageProgress ) );
+		while( true ) {
+			Task? priorInit;
+			lock( InitGate ) {
+				if( _inflightInitTask is { IsCompleted: false } existing ) {
+					priorInit = existing;
+				} else {
+					myGen = ++_initGeneration;
+					initTask = _inflightInitTask = Task.Run( () => OdooDefaults.Instance.InitializeAsync( stageProgress, token ), token );
+					break;
+				}
+			}
+			try {
+				await priorInit.WaitAsync( token );
+			} catch( Exception ) when( !token.IsCancellationRequested ) {
+			}
+			if( !this._session.IsLoggedIn ) {
+				ClearCachedOdooAuth();
+			}
 		}
 
-		try
-		{
+		try {
 			await initTask.WaitAsync( token );
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
-			LoginSession capturedSession = _session;
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+			LoginSession capturedSession = this._session;
 			_ = initTask.ContinueWith(
-				static ( t, state ) =>
-				{
+				static ( t, state ) => {
 					_ = t.Exception;
-					(LoginSession s, long gen, Task task) = ((LoginSession, long, Task))state!;
-					lock( InitGate )
-					{
-						if( ReferenceEquals( _inflightInitTask, task ) )
+					(LoginSession s, long gen, Task task) = ( (LoginSession, long, Task) )state!;
+					lock( InitGate ) {
+						if( ReferenceEquals( _inflightInitTask, task ) ) {
 							_inflightInitTask = null;
-						if( _initGeneration == gen && !s.IsLoggedIn )
+						}
+						if( _initGeneration == gen && !s.IsLoggedIn ) {
 							ClearCachedOdooAuth();
+						}
 					}
 				},
 				(capturedSession, myGen, initTask),
@@ -534,31 +658,37 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 				TaskContinuationOptions.ExecuteSynchronously,
 				TaskScheduler.Default );
 			throw;
-		}
-		catch( Exception ex )
-		{
-			ClearInflight();
-			OdooDefaults.Instance.OdooId = 0;
+		} catch( Exception ex ) {
+			bool clearAuth;
+			lock( InitGate ) {
+				if( ReferenceEquals( _inflightInitTask, initTask ) ) {
+					_inflightInitTask = null;
+				}
+				clearAuth = _initGeneration == myGen;
+			}
+			if( clearAuth ) {
+				OdooDefaults.Instance.OdooId = 0;
+			}
 			errors.Add( (ProfileStatusRules.ClassifyErrorCategory( ex.Message ), ex.Message) );
 			return;
 		}
-		ClearInflight();
 
-		void ClearInflight()
-		{
-			lock( InitGate )
-			{
-				if( ReferenceEquals( _inflightInitTask, initTask ) )
-					_inflightInitTask = null;
+		bool isCurrentGen;
+		lock( InitGate ) {
+			if( ReferenceEquals( _inflightInitTask, initTask ) ) {
+				_inflightInitTask = null;
 			}
+			isCurrentGen = _initGeneration == myGen;
+		}
+		if( !isCurrentGen ) {
+			throw new OperationCanceledException( token );
 		}
 	}
 
 	private async Task<bool> VerifyClientCompatibilityAsync( List<(string Category, string Message)> errors, CancellationToken token )
 	{
 		LoginStatusText = "Checking client compatibility…";
-		if( await HackUpdater.EnsureUpdatedAsync( showOutdatedUpdater: true, token: token ) )
-		{
+		if( await HackUpdater.EnsureUpdatedAsync( showOutdatedUpdater: true, token: token ) ) {
 			_session.VersionMismatchMessage = null;
 			OdooDefaults odoo = OdooDefaults.Instance;
 			LogSession( StatusMessage.INFO, ProfileStatusCategory.Connection,
@@ -577,32 +707,30 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	// ------------------------------------------------------------------ profile IO & inspection
 
-	private static bool ApplyProfileAndDetectChange( SavedProfileData profile )
+	private static (bool Changed, bool HasPasswordAfterApply) ApplyProfileAndDetectChange( SavedProfileData profile )
 	{
 		OdooDefaults d = OdooDefaults.Instance;
 		var before = (d.OdooUrl, d.OdooDb, d.OdooUser, d.OdooPass, d.OdooCredentialTarget, Pwa: HackDefaults.Instance.PwaPathAbsolute);
 		ProfileStore.Apply( profile );
-		return !string.Equals( before.Pwa, HackDefaults.Instance.PwaPathAbsolute, PwaPaths.PathComparison )
+		bool changed = !string.Equals( before.Pwa, HackDefaults.Instance.PwaPathAbsolute, PwaPaths.PathComparison )
 			|| !string.Equals( before.OdooUrl, d.OdooUrl, StringComparison.OrdinalIgnoreCase )
 			|| !string.Equals( before.OdooDb, d.OdooDb, StringComparison.Ordinal )
 			|| !string.Equals( before.OdooUser, d.OdooUser, StringComparison.Ordinal )
 			|| !string.Equals( before.OdooPass, d.OdooPass, StringComparison.Ordinal )
 			|| !string.Equals( before.OdooCredentialTarget, d.OdooCredentialTarget, StringComparison.Ordinal );
+		bool hasPass = !string.IsNullOrEmpty( profile.Password ) || !string.IsNullOrEmpty( d.OdooPass );
+		return (changed, hasPass);
 	}
 
 	private Task SaveAsync( Func<SavedProfileData> buildProfile, string label ) => GuardProfileAsync(
-		$"Save {label}", ProfileStatusCategory.Configuration, async () =>
-		{
+		$"Save {label}", ProfileStatusCategory.Configuration, async () => {
 			if( await _pickers.PickSaveFileAsync( "JSON file", ProfileExtension, "hack-odoo" ) is not { } path )
 				return;
 			string fileName = Path.GetFileName( path );
-			try
-			{
+			try {
 				await ProfileStore.WriteAsync( path, await Task.Run( buildProfile ) );
 				LogBanner( StatusMessage.INFO, ProfileStatusCategory.Configuration, $"Saved {label}: '{fileName}'." );
-			}
-			catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or JsonException )
-			{
+			} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or JsonException ) {
 				LogError( ProfileStatusCategory.Configuration, $"Failed saving {label} '{fileName}': {ex.Message}" );
 				await _dialogs.ShowMessageAsync(
 					$"Unable to save {label}: {ex.Message}", "Save Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
@@ -613,30 +741,25 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	{
 		if( _inspectTask is not { IsCompleted: false } pending )
 			return;
-		try
-		{
+		try {
 			await pending.WaitAsync( token );
-		}
-		catch( OperationCanceledException ) when( !token.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( !token.IsCancellationRequested ) {
 		}
 	}
 
 	private async Task RunInspectAsync( bool forceLog, CancellationToken token )
 	{
-		try
-		{
+		try {
 			var (target, findings) = await Task.Run( GatherEnvironmentSnapshot, token );
 			if( token.IsCancellationRequested )
 				return;
 
-			ConnectionTargetText = target;
+			this.ConnectionTargetText = target;
+			this.RefreshKeyringWarning();
 			string fingerprint = string.Join( '|', findings.Select( static f => $"{(int)f.Status}:{f.Category}:{f.Message}" ) );
-			if( forceLog || !string.Equals( _session.LastReadinessFingerprint, fingerprint, StringComparison.Ordinal ) )
-			{
+			if( forceLog || !string.Equals( _session.LastReadinessFingerprint, fingerprint, StringComparison.Ordinal ) ) {
 				_session.LastReadinessFingerprint = fingerprint;
-				UiGuards.RunSuppressed( ref _batchingSessionLogs, () =>
-				{
+				UiGuards.RunSuppressed( ref _batchingSessionLogs, () => {
 					foreach( var item in findings )
 						_session.AddStatus( item.Status, item.Category, item.Message );
 				} );
@@ -649,19 +772,13 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 				SetBanner( StatusMessage.ERROR, firstError.Category, firstError.Message );
 			else if( firstWarning.Message is { Length: > 0 } )
 				SetBanner( StatusMessage.WARNING, firstWarning.Category, firstWarning.Message );
-			else if( _session.LastErrors is { Count: > 0 } lastErrors )
-			{
+			else if( _session.LastErrors is { Count: > 0 } lastErrors ) {
 				BasicStatusMessage latest = lastErrors[ ^1 ];
 				SetBanner( latest.Status, latest.Category, latest.Message ?? string.Empty );
-			}
-			else if( IsLoggedIn )
+			} else if( IsLoggedIn )
 				SetBanner( StatusMessage.SUCCESS, ProfileStatusCategory.Login, $"Connected as {ConnectionTargetText}." );
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
-		}
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+		} catch( Exception ex ) {
 			HackLogger.Warn( "ProfileManager", $"Environment inspection failed: {ex.Message}", ex );
 		}
 	}
@@ -696,10 +813,16 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		else
 			AddCfg( StatusMessage.INFO, $"Local workspace folder ready: '{pwa}'." );
 
-		if( host.Length > 0 )
-		{
+		if( host.Length > 0 ) {
 			var (secStatus, secMsg) = EvaluateEndpointSecurity( url, useHttps, forTest: false );
 			findings.Add( (secStatus, ProfileStatusCategory.Connection, secMsg) );
+		}
+		if( CrossPlatformCredentialManager.IsDegraded ) {
+			string? detail = CrossPlatformCredentialManager.DegradedWarning;
+			string keyringMessage = string.IsNullOrWhiteSpace( detail )
+				? DefaultKeyringDegradedWarning
+				: detail.Trim();
+			findings.Add( (StatusMessage.WARNING, ProfileStatusCategory.Settings, keyringMessage) );
 		}
 		if( _inspectSettings() is { } settingsItems )
 			findings.AddRange( settingsItems );
@@ -711,8 +834,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	{
 		if( OdooEndpoint.InsecureReason( url, allowPlainHttp: !useHttps ) is { } blocked )
 			return (StatusMessage.ERROR, blocked);
-		if( !useHttps && OdooEndpoint.InsecureReason( url, allowPlainHttp: false ) is not null )
-		{
+		if( !useHttps && OdooEndpoint.InsecureReason( url, allowPlainHttp: false ) is not null ) {
 			string noun = forTest ? "credentials" : "passwords";
 			return (StatusMessage.WARNING, $"Plain HTTP enabled for {url}; {noun} are not encrypted.");
 		}
@@ -744,15 +866,10 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	private async Task GuardProfileAsync( string what, string category, Func<Task> body )
 	{
-		try
-		{
+		try {
 			await body();
-		}
-		catch( OperationCanceledException )
-		{
-		}
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) {
+		} catch( Exception ex ) {
 			HackLogger.Error( "Profile", $"{what} failed: {ex.Message}", ex );
 			LogError( category, $"{what} failed: {ex.Message}" );
 		}
@@ -783,8 +900,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	private void SetBanner( StatusMessage status, string category, string message )
 	{
-		if( string.IsNullOrWhiteSpace( message ) )
-		{
+		if( string.IsNullOrWhiteSpace( message ) ) {
 			HasBanner = false;
 			ShowOpenConfigurationsAction = false;
 			return;
@@ -808,8 +924,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	{
 		if( _batchingSessionLogs )
 			return;
-		UiDispatcher.RunOrPost( () =>
-		{
+		UiDispatcher.RunOrPost( () => {
 			StatusCounts counts = _counts;
 			ProfileStatusRules.AppendCapped(
 				OStatus, FilteredStatus, ref counts, entry, MatchesFilters, SelectedStatusMessage, out bool clearSelected );
@@ -822,8 +937,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		} );
 	}
 
-	private void OnSessionMessagesCleared() => UiDispatcher.RunOrPost( () =>
-	{
+	private void OnSessionMessagesCleared() => UiDispatcher.RunOrPost( () => {
 		OStatus.ClearIfNonEmpty();
 		FilteredStatus.ClearIfNonEmpty();
 		SelectedStatusMessage = null;

@@ -3,18 +3,21 @@
     <LangVersion>14</LangVersion>
   </PropertyGroup>
 
-  <!-- The one HackPDM version: the client's assembly, file and package versions all come from it.
-       Release builds override it from the git tag (vX.Y.Z): dotnet publish -p:HackPdmVersion=X.Y.Z
+  <!-- The one HackPDM version: the client's assembly, file, informational, and package versions all come from it.
+       Release builds override it from the git tag (vX.Y.Z or vX.Y.Z-rc1): dotnet publish -p:HackPdmVersion=X.Y.Z-rc1
+       AssemblyVersion/FileVersion/ApplicationDisplayVersion use numeric X.Y.Z so prerelease suffixes compile cleanly.
        The server's hp.settings "client_version" is the oldest client version it accepts. -->
   <PropertyGroup>
     <HackPdmVersion Condition="'$(HackPdmVersion)' == ''">1.1.0</HackPdmVersion>
+    <HackPdmNumericVersion Condition="'$(HackPdmNumericVersion)' == ''">$(HackPdmVersion.Split('+')[0].Split('-')[0])</HackPdmNumericVersion>
     <Version>$(HackPdmVersion)</Version>
-    <AssemblyVersion>$(HackPdmVersion).0</AssemblyVersion>
-    <FileVersion>$(HackPdmVersion).0</FileVersion>
+    <PackageVersion>$(HackPdmVersion)</PackageVersion>
+    <AssemblyVersion>$(HackPdmNumericVersion).0</AssemblyVersion>
+    <FileVersion>$(HackPdmNumericVersion).0</FileVersion>
     <InformationalVersion>$(HackPdmVersion)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- Uno single project: the package (MSIX) manifest's version -->
-    <ApplicationDisplayVersion>$(HackPdmVersion)</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>$(HackPdmNumericVersion)</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
 
     <!-- Publishing & Windows Explorer File Properties metadata -->

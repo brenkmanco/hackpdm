@@ -9,6 +9,7 @@
 	xmlns:utu="using:Uno.Toolkit.UI">
 
 	<!--  ===== Panes & Cards =====  -->
+	<SolidColorBrush x:Key="HackPanelStrokeBrush" Color="DimGray" />
 	<Style x:Key="HackPaneTintedStyle" TargetType="Border">
 		<Setter Property="Background" Value="{ThemeResource HackSurfaceContainerLowBrush}" />
 		<Setter Property="CornerRadius" Value="{ThemeResource HackPanelCornerRadius}" />
@@ -35,6 +36,8 @@
 		BasedOn="{StaticResource TitleMedium}"
 		TargetType="TextBlock">
 		<Setter Property="VerticalAlignment" Value="Center" />
+		<Setter Property="TextWrapping" Value="NoWrap" />
+		<Setter Property="TextTrimming" Value="CharacterEllipsis" />
 	</Style>
 	<Style
 		x:Key="HackCaptionStyle"
@@ -53,10 +56,7 @@
 		<Setter Property="FontSize" Value="14" />
 		<Setter Property="FontWeight" Value="Medium" />
 	</Style>
-	<Style
-		x:Key="DetailCellTextBlockStyle"
-		BasedOn="{StaticResource BodyMedium}"
-		TargetType="TextBlock">
+	<Style x:Key="DetailCellTextBlockStyle" TargetType="TextBlock">
 		<Setter Property="VerticalAlignment" Value="Center" />
 	</Style>
 	<Style
@@ -69,7 +69,7 @@
 		x:Key="EntryCellTextBlockStyle"
 		BasedOn="{StaticResource CompactCellTextBlockStyle}"
 		TargetType="TextBlock">
-		<Setter Property="Padding" Value="4,0,4,0" />
+		<Setter Property="Padding" Value="0" />
 	</Style>
 
 	<!--  ===== Banners =====  -->
@@ -123,6 +123,68 @@
 			<Setter.Value>
 				<ControlTemplate TargetType="ComboBox">
 					<Grid x:Name="LayoutRoot">
+						<Border
+							x:Name="Background"
+							Background="{TemplateBinding Background}"
+							BorderBrush="{TemplateBinding BorderBrush}"
+							BorderThickness="{TemplateBinding BorderThickness}"
+							CornerRadius="{TemplateBinding CornerRadius}" />
+						<Grid
+							Padding="{TemplateBinding Padding}"
+							ColumnDefinitions="*,Auto"
+							ColumnSpacing="12">
+							<StackPanel VerticalAlignment="Center">
+								<ContentPresenter
+									x:Name="HeaderContentPresenter"
+									Content="{TemplateBinding Header}"
+									ContentTemplate="{TemplateBinding HeaderTemplate}"
+									FontSize="12"
+									Foreground="{ThemeResource OnSurfaceVariantBrush}"
+									IsHitTestVisible="False" />
+								<ContentPresenter
+									x:Name="ContentPresenter"
+									HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+									VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+									FontSize="{TemplateBinding FontSize}"
+									Foreground="{TemplateBinding Foreground}">
+									<TextBlock
+										x:Name="PlaceholderTextBlock"
+										Foreground="{ThemeResource OnSurfaceVariantBrush}"
+										Text="{TemplateBinding PlaceholderText}"
+										TextTrimming="CharacterEllipsis" />
+								</ContentPresenter>
+							</StackPanel>
+							<FontIcon
+								x:Name="DropDownGlyph"
+								Grid.Column="1"
+								VerticalAlignment="Center"
+								FontSize="12"
+								Foreground="{ThemeResource OnSurfaceVariantBrush}"
+								Glyph="&#xE70D;"
+								IsHitTestVisible="False" />
+						</Grid>
+						<Popup x:Name="Popup">
+							<Border
+								x:Name="PopupBorder"
+								MinWidth="{Binding RelativeSource={RelativeSource TemplatedParent}, Path=TemplateSettings.DropDownContentMinWidth}"
+								Padding="0,4"
+								HorizontalAlignment="Stretch"
+								Background="{ThemeResource HackSurfaceContainerBrush}"
+								BorderBrush="{ThemeResource OutlineVariantBrush}"
+								BorderThickness="1"
+								CornerRadius="4">
+								<ScrollViewer
+									x:Name="ScrollViewer"
+									MaxHeight="{TemplateBinding MaxDropDownHeight}"
+									AutomationProperties.AccessibilityView="Raw"
+									Foreground="{ThemeResource OnSurfaceBrush}"
+									HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+									VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
+									ZoomMode="Disabled">
+									<ItemsPresenter />
+								</ScrollViewer>
+							</Border>
+						</Popup>
 						<VisualStateManager.VisualStateGroups>
 							<VisualStateGroup x:Name="CommonStates">
 								<VisualState x:Name="Normal" />
@@ -170,65 +232,6 @@
 								<VisualState x:Name="Closed" />
 							</VisualStateGroup>
 						</VisualStateManager.VisualStateGroups>
-
-						<Border
-							x:Name="Background"
-							Background="{TemplateBinding Background}"
-							BorderBrush="{TemplateBinding BorderBrush}"
-							BorderThickness="{TemplateBinding BorderThickness}"
-							CornerRadius="{TemplateBinding CornerRadius}" />
-						<Grid Padding="{TemplateBinding Padding}" ColumnDefinitions="*,Auto" ColumnSpacing="12">
-							<StackPanel VerticalAlignment="Center">
-								<ContentPresenter
-									x:Name="HeaderContentPresenter"
-									Content="{TemplateBinding Header}"
-									ContentTemplate="{TemplateBinding HeaderTemplate}"
-									FontSize="12"
-									Foreground="{ThemeResource OnSurfaceVariantBrush}"
-									IsHitTestVisible="False"
-									LineHeight="16" />
-								<ContentPresenter
-									x:Name="ContentPresenter"
-									HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-									VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
-									FontSize="{TemplateBinding FontSize}"
-									Foreground="{TemplateBinding Foreground}">
-									<TextBlock
-										x:Name="PlaceholderTextBlock"
-										Foreground="{ThemeResource OnSurfaceVariantBrush}"
-										Text="{TemplateBinding PlaceholderText}"
-										TextTrimming="CharacterEllipsis" />
-								</ContentPresenter>
-							</StackPanel>
-							<FontIcon
-								x:Name="DropDownGlyph"
-								Grid.Column="1"
-								VerticalAlignment="Center"
-								FontSize="12"
-								Foreground="{ThemeResource OnSurfaceVariantBrush}"
-								Glyph="&#xE70D;"
-								IsHitTestVisible="False" />
-						</Grid>
-						<Popup x:Name="Popup">
-							<Border
-								x:Name="PopupBorder"
-								Padding="0,4"
-								HorizontalAlignment="Stretch"
-								Background="{ThemeResource HackSurfaceContainerBrush}"
-								BorderBrush="{ThemeResource OutlineVariantBrush}"
-								BorderThickness="1"
-								CornerRadius="4">
-								<ScrollViewer
-									x:Name="ScrollViewer"
-									AutomationProperties.AccessibilityView="Raw"
-									Foreground="{ThemeResource OnSurfaceBrush}"
-									HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
-									VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
-									ZoomMode="Disabled">
-									<ItemsPresenter />
-								</ScrollViewer>
-							</Border>
-						</Popup>
 					</Grid>
 				</ControlTemplate>
 			</Setter.Value>
@@ -399,7 +402,38 @@
 		<Setter Property="Template">
 			<Setter.Value>
 				<ControlTemplate TargetType="infra:NavRailItem">
-					<Grid x:Name="Root" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
+					<Grid
+						x:Name="Root"
+						Padding="{TemplateBinding Padding}"
+						Background="{TemplateBinding Background}">
+						<StackPanel HorizontalAlignment="Center" Spacing="4">
+							<Grid
+								Width="56"
+								Height="32"
+								HorizontalAlignment="Center">
+								<Border
+									x:Name="Indicator"
+									Background="Transparent"
+									CornerRadius="16" />
+								<Border
+									x:Name="StateLayer"
+									Background="{ThemeResource OnSurfaceBrush}"
+									CornerRadius="16"
+									Opacity="0" />
+								<FontIcon
+									x:Name="Icon"
+									FontSize="20"
+									Foreground="{TemplateBinding Foreground}"
+									Glyph="{TemplateBinding Glyph}" />
+							</Grid>
+							<TextBlock
+								x:Name="LabelText"
+								HorizontalAlignment="Center"
+								Foreground="{TemplateBinding Foreground}"
+								Style="{StaticResource LabelMedium}"
+								Text="{TemplateBinding Label}"
+								TextAlignment="Center" />
+						</StackPanel>
 						<VisualStateManager.VisualStateGroups>
 							<VisualStateGroup x:Name="CommonStates">
 								<VisualState x:Name="Normal" />
@@ -424,34 +458,11 @@
 								<VisualState x:Name="Selected">
 									<VisualState.Setters>
 										<Setter Target="Indicator.Background" Value="{ThemeResource SecondaryContainerBrush}" />
-										<Setter Target="Icon.Foreground" Value="{ThemeResource OnSecondaryContainerBrush}" />
 										<Setter Target="LabelText.Foreground" Value="{ThemeResource OnSurfaceBrush}" />
 									</VisualState.Setters>
 								</VisualState>
 							</VisualStateGroup>
 						</VisualStateManager.VisualStateGroups>
-						<StackPanel HorizontalAlignment="Center" Spacing="4">
-							<Grid Width="56" Height="32" HorizontalAlignment="Center">
-								<Border x:Name="Indicator" Background="Transparent" CornerRadius="16" />
-								<Border
-									x:Name="StateLayer"
-									Background="{ThemeResource OnSurfaceBrush}"
-									CornerRadius="16"
-									Opacity="0" />
-								<FontIcon
-									x:Name="Icon"
-									FontSize="20"
-									Foreground="{TemplateBinding Foreground}"
-									Glyph="{TemplateBinding Glyph}" />
-							</Grid>
-							<TextBlock
-								x:Name="LabelText"
-								HorizontalAlignment="Center"
-								Foreground="{TemplateBinding Foreground}"
-								Style="{StaticResource LabelMedium}"
-								Text="{TemplateBinding Label}"
-								TextAlignment="Center" />
-						</StackPanel>
 					</Grid>
 				</ControlTemplate>
 			</Setter.Value>

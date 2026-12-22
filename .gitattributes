@@ -1,6 +1,10 @@
 # files that will always have CRLF line endings on checkout
 * text=auto
 
+# shell scripts and Linux desktop entries must stay LF
+*.sh text eol=lf
+*.desktop text eol=lf
+
 # don't change binary files
 *.psd binary
 *.xcf binary
@@ -10,5 +14,5 @@
 *.gif binary
 *.SLDPRT binary
 *.SLDASM binary
-*.dll
+*.dll binary
 

@@ -41,35 +41,41 @@ public sealed partial class HackFileManagerViewModel
 
 	private void StartWatchingVault( string vaultPath )
 	{
-		if( !_watcherSubscribed && !IsDisposed )
-		{
-			_watcherSubscribed = true;
-			_localFiles.Changed += OnLocalFilesChanged;
-			_localFiles.Overflowed += OnLocalChangesLost;
+		if( !this.IsDisposed ) {
+			this.SetWatcherSubscriptions( attach: true );
 		}
-		CancellationToken token = _pageCancellation.Token;
-		_ = Task.Run( () =>
-		{
-			if( !token.IsCancellationRequested && !IsDisposed )
-				_localFiles.Watch( vaultPath );
+		CancellationToken token = this._pageCancellation.Token;
+		_ = Task.Run( () => {
+			if( !token.IsCancellationRequested && !this.IsDisposed ) {
+				this._localFiles.Watch( vaultPath );
+			}
 		}, token );
 	}
 
 	private void DisposeWatcher()
 	{
-		if( _watcherSubscribed )
-		{
-			_watcherSubscribed = false;
-			_localFiles.Changed -= OnLocalFilesChanged;
-			_localFiles.Overflowed -= OnLocalChangesLost;
+		this.SetWatcherSubscriptions( attach: false );
+		lock( this._watcherQueueGate ) {
+			this._queuedWatcherChanges.Clear();
+			this._queuedWatcherOverflow = this._watcherDrainScheduled = this._watcherScheduledForOverflow = false;
+			this._watcherCooldownTimer.Dispose();
 		}
-		lock( _watcherQueueGate )
-		{
-			_queuedWatcherChanges.Clear();
-			_queuedWatcherOverflow = _watcherDrainScheduled = _watcherScheduledForOverflow = false;
-			_watcherCooldownTimer.Dispose();
+		this._localChangesGate.Dispose();
+	}
+
+	private void SetWatcherSubscriptions( bool attach )
+	{
+		if( this._watcherSubscribed == attach ) {
+			return;
 		}
-		_localChangesGate.Dispose();
+		this._watcherSubscribed = attach;
+		if( attach ) {
+			this._localFiles.Changed += this.OnLocalFilesChanged;
+			this._localFiles.Overflowed += this.OnLocalChangesLost;
+		} else {
+			this._localFiles.Changed -= this.OnLocalFilesChanged;
+			this._localFiles.Overflowed -= this.OnLocalChangesLost;
+		}
 	}
 
 	private void ReplayPendingDuringLoadIfAny()
@@ -83,224 +89,231 @@ public sealed partial class HackFileManagerViewModel
 
 	private void OnLocalFilesChanged( IReadOnlyList<LocalFileChange> batch )
 	{
-		if( IsDisposed || batch.Count == 0 )
+		if( this.IsDisposed || batch.Count == 0 ) {
 			return;
-		lock( _watcherQueueGate )
-		{
-			if( IsDisposed )
+		}
+		lock( this._watcherQueueGate ) {
+			if( this.IsDisposed ) {
 				return;
-			if( !_queuedWatcherOverflow )
-			{
-				if( batch.Count > BulkReloadChangeThreshold || _queuedWatcherChanges.Count + batch.Count > BulkReloadChangeThreshold )
-				{
-					MarkOverflowLocked();
-				}
-				else
-				{
-					for( int i = 0; i < batch.Count; i++ )
-						WatcherRules.MergeQueuedChange( _queuedWatcherChanges, batch[ i ] );
+			}
+			if( !this._queuedWatcherOverflow ) {
+				if( batch.Count > BulkReloadChangeThreshold || this._queuedWatcherChanges.Count + batch.Count > BulkReloadChangeThreshold ) {
+					this.MarkOverflowLocked();
+				} else {
+					for( int i = 0; i < batch.Count; i++ ) {
+						WatcherRules.MergeQueuedChange( this._queuedWatcherChanges, batch[ i ] );
+					}
 				}
 			}
-			ScheduleWatcherDrainLocked();
+			this.ScheduleWatcherDrainLocked();
 		}
 	}
 
 	private void OnLocalChangesLost()
 	{
-		if( IsDisposed )
+		if( this.IsDisposed ) {
 			return;
-		lock( _watcherQueueGate )
-		{
-			if( IsDisposed )
+		}
+		lock( this._watcherQueueGate ) {
+			if( this.IsDisposed ) {
 				return;
-			MarkOverflowLocked();
-			ScheduleWatcherDrainLocked();
+			}
+			this.MarkOverflowLocked();
+			this.ScheduleWatcherDrainLocked();
 		}
 	}
 
 	private void MarkOverflowLocked()
 	{
-		_queuedWatcherChanges.Clear();
-		_queuedWatcherOverflow = true;
+		this._queuedWatcherChanges.Clear();
+		this._queuedWatcherOverflow = true;
 	}
 
 	private bool TryArmCooldownLocked( bool overflow )
 	{
-		if( UiDispatcher.Current is InlineUiDispatcher )
+		if( UiDispatcher.Current is InlineUiDispatcher ) {
 			return false;
-		long remainingMs = ( overflow ? OverflowRefreshCooldownMs : TreeUpdateCooldownMs ) - ( Environment.TickCount64 - _lastTreePushTick );
-		if( remainingMs <= 0 )
+		}
+		long remainingMs = ( overflow ? OverflowRefreshCooldownMs : TreeUpdateCooldownMs ) - ( Environment.TickCount64 - this._lastTreePushTick );
+		if( remainingMs <= 0 ) {
 			return false;
-		_watcherDrainScheduled = true;
-		_watcherScheduledForOverflow = overflow;
-		_watcherCooldownTimer.Change( (int)remainingMs, Timeout.Infinite );
+		}
+		this._watcherDrainScheduled = true;
+		this._watcherScheduledForOverflow = overflow;
+		this._watcherCooldownTimer.Change( ( int )remainingMs, Timeout.Infinite );
 		return true;
 	}
 
 	private void ScheduleWatcherDrainLocked()
 	{
-		if( _watcherDrainRunning || ( !_queuedWatcherOverflow && _queuedWatcherChanges.Count == 0 ) )
+		if( this._watcherDrainRunning || ( !this._queuedWatcherOverflow && this._queuedWatcherChanges.Count == 0 ) ) {
 			return;
-		if( _watcherDrainScheduled )
-		{
-			if( _queuedWatcherOverflow && !_watcherScheduledForOverflow )
-			{
-				_watcherScheduledForOverflow = true;
-				_ = TryArmCooldownLocked( overflow: true );
+		}
+		if( this._watcherDrainScheduled ) {
+			if( this._queuedWatcherOverflow && !this._watcherScheduledForOverflow ) {
+				this._watcherScheduledForOverflow = true;
+				_ = this.TryArmCooldownLocked( overflow: true );
 			}
 			return;
 		}
-		if( TryArmCooldownLocked( _queuedWatcherOverflow ) )
+		if( this.TryArmCooldownLocked( this._queuedWatcherOverflow ) ) {
 			return;
+		}
 
-		_watcherDrainScheduled = true;
-		_watcherScheduledForOverflow = _queuedWatcherOverflow;
-		UiDispatcher.Post( () => _ = DrainWatcherQueueAsync() );
+		this._watcherDrainScheduled = true;
+		this._watcherScheduledForOverflow = this._queuedWatcherOverflow;
+		UiDispatcher.Post( () => _ = this.DrainWatcherQueueAsync() );
 	}
 
 	private async Task DrainWatcherQueueAsync()
 	{
-		if( IsDisposed )
+		if( this.IsDisposed ) {
 			return;
+		}
 
 		bool overflow;
 		List<LocalFileChange>? batch = null;
-		lock( _watcherQueueGate )
-		{
-			if( IsDisposed || _watcherDrainRunning )
-			{
-				_watcherDrainScheduled = _watcherScheduledForOverflow = false;
+		lock( this._watcherQueueGate ) {
+			if( this.IsDisposed || this._watcherDrainRunning ) {
+				this._watcherDrainScheduled = this._watcherScheduledForOverflow = false;
 				return;
 			}
-			overflow = _queuedWatcherOverflow;
-			if( overflow && TryArmCooldownLocked( overflow: true ) )
+			overflow = this._queuedWatcherOverflow;
+			if( overflow && this.TryArmCooldownLocked( overflow: true ) ) {
 				return;
-
-			_watcherDrainScheduled = _watcherScheduledForOverflow = _queuedWatcherOverflow = false;
-			if( !overflow && _queuedWatcherChanges.Count > 0 )
-			{
-				batch = [ .. _queuedWatcherChanges.Values ];
-				_queuedWatcherChanges.Clear();
 			}
-			if( !overflow && batch is null )
+
+			this._watcherDrainScheduled = this._watcherScheduledForOverflow = this._queuedWatcherOverflow = false;
+			if( !overflow && this._queuedWatcherChanges.Count > 0 ) {
+				batch = [ .. this._queuedWatcherChanges.Values ];
+				this._queuedWatcherChanges.Clear();
+			}
+			if( !overflow && batch is null ) {
 				return;
-			_watcherDrainRunning = true;
+			}
+			this._watcherDrainRunning = true;
 		}
 
-		try
-		{
-			if( overflow )
-				RequestRefresh( FileManagerRefresh.All );
-			else if( batch is not null )
-				await ApplyLocalChangesAsync( batch );
-		}
-		catch( Exception ex )
-		{
+		try {
+			if( overflow ) {
+				this.RequestRefresh( FileManagerRefresh.All );
+			} else if( batch is not null ) {
+				await this.ApplyLocalChangesAsync( batch );
+			}
+		} catch( Exception ex ) {
 			HackLogger.Error( "FileManager", $"Draining local file changes failed: {ex.Message}", ex );
-		}
-		finally
-		{
-			lock( _watcherQueueGate )
-			{
-				_lastTreePushTick = Environment.TickCount64;
-				_watcherDrainRunning = false;
-				if( !IsDisposed && ( _queuedWatcherOverflow || _queuedWatcherChanges.Count > 0 ) )
-					ScheduleWatcherDrainLocked();
+		} finally {
+			lock( this._watcherQueueGate ) {
+				this._lastTreePushTick = Environment.TickCount64;
+				this._watcherDrainRunning = false;
+				if( !this.IsDisposed && ( this._queuedWatcherOverflow || this._queuedWatcherChanges.Count > 0 ) ) {
+					this.ScheduleWatcherDrainLocked();
+				}
 			}
 		}
 	}
 
 	public async Task ApplyLocalChangesAsync( IReadOnlyList<LocalFileChange> batch )
 	{
-		if( IsDisposed || batch.Count == 0 )
+		if( this.IsDisposed || batch.Count == 0 ) {
 			return;
-		if( batch.Count > BulkReloadChangeThreshold )
-		{
-			RequestRefresh( FileManagerRefresh.All );
+		}
+		if( batch.Count > BulkReloadChangeThreshold ) {
+			this.RequestRefresh( FileManagerRefresh.All );
 			return;
 		}
 
 		bool entered = false;
-		try
-		{
-			await _localChangesGate.WaitAsync( _pageCancellation.Token );
+		try {
+			await this._localChangesGate.WaitAsync( this._pageCancellation.Token );
 			entered = true;
-			if( IsDisposed )
+			if( this.IsDisposed ) {
 				return;
+			}
 
-			string? activeFolder = LastSelectedNodePath;
-			string? listed = IsListLoaded ? activeFolder : null;
-			bool entriesLoading = !IsListLoaded && activeFolder is not null;
-			DirectoryNode? treeSnapshot = _state.Tree;
+			string? activeFolder = this.LastSelectedNodePath;
+			string? listed = this.IsListLoaded ? activeFolder : null;
+			bool entriesLoading = !this.IsListLoaded && activeFolder is not null;
+			DirectoryNode? treeSnapshot = this._state.Tree;
 
-			ClassifiedWatcherBatch classified = await Task.Run(
-				() => WatcherRules.ClassifyChanges( batch, listed, activeFolder, treeSnapshot, _treeLock, entriesLoading ),
-				_pageCancellation.Token );
-			if( IsDisposed )
+			LocalizedWatcherWork work = await Task.Run(
+				() => ClassifyAndTrackLocalizedPaths( batch, listed, activeFolder, treeSnapshot, this._treeLock, entriesLoading ),
+				this._pageCancellation.Token );
+			if( this.IsDisposed ) {
 				return;
+			}
 
-			if( classified.Pending.Count > 0 )
-			{
-				if( IsListLoaded && PwaPaths.SameTreePath( LastSelectedNodePath, activeFolder ) )
-				{
-					listed ??= LastSelectedNodePath;
+			ClassifiedWatcherBatch classified = work.Classified;
+			this.InvalidateLocalizedCaches( work );
+
+			if( classified.Pending.Count > 0 ) {
+				if( this.IsListLoaded && PwaPaths.SameTreePath( this.LastSelectedNodePath, activeFolder ) ) {
+					listed ??= this.LastSelectedNodePath;
 					classified.Here.AddRange( classified.Pending );
-				}
-				else if( !IsListLoaded )
-				{
-					_pendingChangesDuringLoad.AddRange( classified.Pending );
+				} else if( !this.IsListLoaded ) {
+					this._pendingChangesDuringLoad.AddRange( classified.Pending );
 				}
 			}
 
-			if( classified.FallbackSelectedPath is not null )
-				LastSelectedNodePath = classified.FallbackSelectedPath;
-			if( classified.TreeChanged && treeSnapshot is not null && !IsDisposed && TreeLoaded is { } onTreeLoaded )
+			if( classified.FallbackSelectedPath is not null ) {
+				this.LastSelectedNodePath = classified.FallbackSelectedPath;
+			}
+			if( classified.TreeChanged && treeSnapshot is not null && !this.IsDisposed && this.TreeLoaded is { } onTreeLoaded ) {
 				await onTreeLoaded( treeSnapshot );
-			foreach( var (folder, kind) in classified.Elsewhere )
-				FolderChanged?.Invoke( folder, kind );
+			}
+			foreach( KeyValuePair<string, LocalChangeKind> pair in classified.Elsewhere ) {
+				this.FolderChanged?.Invoke( pair.Key, pair.Value );
+			}
 
-			if( classified.ReloadCurrentEntries || classified.Here.Count > MaxSingleRowUpdates )
-			{
-				RequestRefresh( FileManagerRefresh.Entries );
+			if( classified.ReloadCurrentEntries || classified.Here.Count > MaxSingleRowUpdates ) {
+				this._state.InvalidateEntries( activeFolder );
+				if( listed is not null && !PwaPaths.SameTreePath( listed, activeFolder ) ) {
+					this._state.InvalidateEntries( listed );
+				}
+				this.RefreshRequested?.Invoke( FileManagerRefresh.Entries );
 				return;
 			}
-			if( classified.Here.Count == 0 || listed is null )
+			if( classified.Here.Count == 0 || listed is null ) {
 				return;
+			}
 
 			Dictionary<string, string> uniquePathsByName = new( PwaPaths.PathComparer );
-			foreach( LocalFileChange change in classified.Here )
+			foreach( LocalFileChange change in classified.Here ) {
 				uniquePathsByName[ Path.GetFileName( change.FullPath ) ] = change.FullPath;
-
-			int generation = Volatile.Read( ref _entriesLoadGeneration );
-			List<EntryRow> currentEntries = [ .. Entries ];
-			(string Field, bool Descending)? sort = _state.Sort;
-
-			var update = await Task.Run(
-				() => BuildLiveBatchAsync( currentEntries, uniquePathsByName, sort, _pageCancellation.Token ),
-				_pageCancellation.Token );
-
-			if( update is { } live && !IsDisposed && IsListLoaded
-				&& PwaPaths.SameTreePath( LastSelectedNodePath, listed )
-				&& generation == Volatile.Read( ref _entriesLoadGeneration ) )
-			{
-				ApplyLiveBatchResult( live.Result, live.LocalPending, live.RemotePending, live.ModifiedCount, live.Replacements, generation );
 			}
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception e )
-		{
-			HackLogger.Error( "FileManager", $"Live file update failed: {e.Message}", e );
-		}
-		finally
-		{
-			if( entered )
-			{
-				try
-				{
-					_localChangesGate.Release();
+
+			this.InvalidateInFlightSort();
+			int generation = Volatile.Read( ref this._entriesLoadGeneration );
+			List<EntryRow> currentEntries = [ .. this.Entries ];
+			(string Field, bool Descending)? sort = this._state.Sort;
+
+			LiveBatchUpdate? update = await Task.Run(
+				() => this.BuildLiveBatchAsync( currentEntries, uniquePathsByName, sort, this._pageCancellation.Token ),
+				this._pageCancellation.Token );
+
+			if( update is { } live && this.IsLoadCurrent( generation ) && this.IsListLoaded
+				&& PwaPaths.SameTreePath( this.LastSelectedNodePath, listed ) ) {
+				if( this._state.Sort != sort
+					&& this._state.Sort is (string latestField, bool latestDesc)
+					&& EntryRowKeys.TryGetSortKey( latestField, out Func<EntryRow, IComparable?>? latestKey ) ) {
+					List<EntryRow> resorted = EntryListRules.SortRows( live.Result.Rows, latestKey!, latestDesc );
+					(List<EntryRow> localPending, List<EntryRow> remotePending, int modifiedCount) = EntryListRules.CollectChangeBuckets( resorted );
+					live = new LiveBatchUpdate(
+						live.Result with { Rows = resorted },
+						localPending,
+						remotePending,
+						modifiedCount,
+						live.Replacements );
 				}
-				catch( ObjectDisposedException ) { }
+				this.ApplyLiveBatchResult( live.Result, live.LocalPending, live.RemotePending, live.ModifiedCount, live.Replacements, generation );
+			}
+		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) { } catch( Exception e ) {
+			HackLogger.Error( "FileManager", $"Live file update failed: {e.Message}", e );
+		} finally {
+			if( entered ) {
+				try {
+					this._localChangesGate.Release();
+				} catch( ObjectDisposedException ) { }
 			}
 		}
 	}
@@ -313,21 +326,86 @@ public sealed partial class HackFileManagerViewModel
 		IReadOnlyDictionary<EntryRow, EntryRow?> replacements,
 		int generation )
 	{
-		LiveBatchApplying?.Invoke( true );
-		try
-		{
-			Entries.ReplaceAll( result.Rows );
-			if( !IsGroupingEnabled )
-				FlatEntries.ReplaceAll( result.Rows );
-			_state.RememberEntries( LastSelectedNodePath, ShowInactive, result );
-			ApplyEntryLabels( result, localPending, remotePending, modifiedCount, generation, immediate: true );
-			IsEmptyDirectory = IsListLoaded && SelectedDirectory is not null && result.Rows.Count == 0;
-			RowsReplaced?.Invoke( replacements );
-			GroupingChanged?.Invoke();
+		this.InvalidateInFlightSort();
+		this.CancelEntriesApplyAndFlat();
+		using IDisposable suppression = this._liveBatchSuppression.Enter();
+		this.Entries.ReplaceAll( result.Rows );
+#if !WINDOWS
+		if( !this.IsGroupingEnabled ) {
+			this.FlatEntries.ReplaceAll( result.Rows );
 		}
-		finally
-		{
-			LiveBatchApplying?.Invoke( false );
+#endif
+		this._state.RememberEntries( this.LastSelectedNodePath, this.ShowInactive, result );
+		this.ApplyEntryLabels( result, localPending, remotePending, modifiedCount, generation, immediate: true );
+		this.IsEmptyDirectory = this.IsListLoaded && this.SelectedDirectory is not null && result.Rows.Count == 0;
+		this.RowsReplaced?.Invoke( replacements );
+		if( this.IsGroupingEnabled ) {
+			this.GroupingChanged?.Invoke();
+		}
+	}
+
+	private readonly record struct LocalizedWatcherWork(
+		ClassifiedWatcherBatch Classified,
+		HashSet<string> AffectedDirectoryParents,
+		HashSet<string> DeletedDirectories );
+
+	private static LocalizedWatcherWork ClassifyAndTrackLocalizedPaths(
+		IReadOnlyList<LocalFileChange> batch,
+		string? listed,
+		string? activeFolder,
+		DirectoryNode? treeSnapshot,
+		Lock treeLock,
+		bool entriesLoading )
+	{
+		HashSet<string> affectedDirectoryParents = new( PwaPaths.PathComparer );
+		HashSet<string> deletedDirectories = new( PwaPaths.PathComparer );
+
+		for( int i = 0; i < batch.Count; i++ ) {
+			LocalFileChange change = batch[ i ];
+			string? itemServerPath = PwaPaths.ToServerName( change.FullPath );
+			string? parentFolder = PwaPaths.ToServerName( Path.GetDirectoryName( change.FullPath ) );
+			if( itemServerPath is null && parentFolder is null ) {
+				continue;
+			}
+
+			bool isDirectory = change.IsDirectory
+				|| ( change.Kind != LocalChangeKind.Deleted && Directory.Exists( change.FullPath ) );
+			if( !isDirectory && change.Kind == LocalChangeKind.Deleted && treeSnapshot is not null && itemServerPath is not null ) {
+				string[] segments = PwaPaths.Segments( itemServerPath );
+				if( segments.Length > 0 ) {
+					lock( treeLock ) {
+						isDirectory = treeSnapshot.FindBySegments( segments ) is not null;
+					}
+				}
+			}
+
+			if( isDirectory ) {
+				if( parentFolder is not null ) {
+					affectedDirectoryParents.Add( parentFolder );
+				}
+				if( change.Kind == LocalChangeKind.Deleted && itemServerPath is not null ) {
+					deletedDirectories.Add( itemServerPath );
+				}
+			}
+		}
+
+		ClassifiedWatcherBatch classified = WatcherRules.ClassifyChanges(
+			batch, listed, activeFolder, treeSnapshot, treeLock, entriesLoading );
+		return new LocalizedWatcherWork( classified, affectedDirectoryParents, deletedDirectories );
+	}
+
+	private void InvalidateLocalizedCaches( LocalizedWatcherWork work )
+	{
+		foreach( string parentTreePath in work.AffectedDirectoryParents ) {
+			this._state.InvalidateTreeLayer( parentTreePath );
+			this._state.InvalidateEntries( parentTreePath );
+		}
+		foreach( string deletedDirPath in work.DeletedDirectories ) {
+			this._state.InvalidateTreeLayer( deletedDirPath );
+			this._state.InvalidateEntries( deletedDirPath, includeDescendants: true );
+		}
+		foreach( string folder in work.Classified.Elsewhere.Keys ) {
+			this._state.InvalidateEntries( folder );
 		}
 	}
 
@@ -370,50 +448,48 @@ public sealed partial class HackFileManagerViewModel
 		List<EntryRow> addedRows = [];
 		bool changed = false;
 
-		for( int i = 0; i < workItems.Length; i++ )
-		{
-			var (idx, oldRow, _) = workItems[ i ];
+		for( int i = 0; i < workItems.Length; i++ ) {
+			(int idx, EntryRow? oldRow, string _) = workItems[ i ];
 			EntryRow? nextRow = refreshedRows[ i ];
-			if( nextRow is null )
-			{
-				if( idx < 0 )
+			if( nextRow is null ) {
+				if( idx < 0 ) {
 					continue;
+				}
 				removedIndices.Add( idx );
 				replacements[ oldRow! ] = null;
-			}
-			else if( idx >= 0 )
-			{
+			} else if( idx >= 0 ) {
 				currentEntries[ idx ] = nextRow;
 				replacements[ oldRow! ] = nextRow;
-			}
-			else
-			{
+			} else {
 				addedRows.Add( nextRow );
 			}
 			changed = true;
 		}
-		if( !changed )
+		if( !changed ) {
 			return null;
+		}
 
 		List<EntryRow> updatedRows = [ .. currentEntries.Where( ( _, i ) => !removedIndices.Contains( i ) ), .. addedRows ];
-		if( sort is var (field, descending) && EntryRowKeys.TryGetSortKey( field, out Func<EntryRow, IComparable?>? sortKey ) )
+		if( sort is (string field, bool descending) && EntryRowKeys.TryGetSortKey( field, out Func<EntryRow, IComparable?>? sortKey ) ) {
 			updatedRows = EntryListRules.SortRows( updatedRows, sortKey!, descending );
+		}
 
 		int remoteCount = 0;
 		int localOnlyCount = 0;
 		int localAndRemoteCount = 0;
-		foreach( EntryRow r in updatedRows )
-		{
-			if( r.Id is > 0 )
+		foreach( EntryRow r in updatedRows ) {
+			if( r.Id is > 0 ) {
 				remoteCount++;
-			if( r.ReprType == EntryReprType.Local )
+			}
+			if( r.ReprType == EntryReprType.Local ) {
 				localOnlyCount++;
-			else if( r.ReprType == EntryReprType.Both )
+			} else if( r.ReprType == EntryReprType.Both ) {
 				localAndRemoteCount++;
+			}
 		}
 
 		EntryListResult result = new( updatedRows, remoteCount, localOnlyCount, localAndRemoteCount );
-		var (localPending, remotePending, modifiedCount) = EntryListRules.CollectChangeBuckets( updatedRows );
+		(List<EntryRow> localPending, List<EntryRow> remotePending, int modifiedCount) = EntryListRules.CollectChangeBuckets( updatedRows );
 		return new LiveBatchUpdate( result, localPending, remotePending, modifiedCount, replacements );
 	}
 }

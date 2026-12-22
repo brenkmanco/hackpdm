@@ -43,6 +43,9 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private const double HoverMaxHeight = 340;
 	private const int HoverCloseDelayMs = 240;
 
+	public static readonly DependencyProperty IsFullModeProperty =
+		PageHelpers.RegisterBoolDp<StatusDialogView>( nameof( IsFullMode ), true );
+
 	private static readonly SolidColorBrush NoBrush = new();
 
 	private readonly RangeObservableCollection<BasicStatusMessage> _hoverMessages = [];
@@ -50,6 +53,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private DispatcherQueueTimer? _hoverCloseTimer;
 	private StatusMessage? _activeHoverKind;
+	private Border? _hoverCard;
 	private bool _allowClose;
 	private bool _isClosing;
 	private bool _isDocked;
@@ -62,32 +66,32 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	public StatusDialogViewModel ViewModel => AppComposition.StatusLog;
 
-	public Window? HostWindow
-	{
+	public bool IsFullMode {
+		get => ( bool )GetValue( IsFullModeProperty );
+		private set => SetValue( IsFullModeProperty, value );
+	}
+
+	public Window? HostWindow {
 		get => ParentWindow;
 		set => ParentWindow = value;
 	}
 
-	private bool IsHoverOpen => _isDocked ? HoverCard.Parent is not null : StatusHoverPopup.IsOpen;
+	private bool IsHoverOpen => _isDocked
+		? _hoverCard is { } hoverCard && hoverCard.Parent is not null
+		: StatusHoverPopup?.IsOpen == true;
 
-	public Window? ParentWindow
-	{
+	public Window? ParentWindow {
 		get;
-		set
-		{
+		set {
 			if( ReferenceEquals( field, value ) )
 				return;
-			if( field is not null )
-			{
-				try
-				{
+			if( field is not null ) {
+				try {
 					field.AppWindow.Closing -= AppWindow_Closing;
-				}
-				catch { }
+				} catch { }
 			}
 			field = value;
-			if( field is not null )
-			{
+			if( field is not null ) {
 				_allowClose = false;
 				field.AppWindow.Closing += AppWindow_Closing;
 			}
@@ -96,26 +100,17 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	public StatusDialogView()
 	{
+		_isMinimal = UIStorage.WorkspaceLayout.StatusMinimalMode;
+		IsFullMode = !_isMinimal;
 		InitializeComponent();
-		StatusHoverPopup.Child = null;
+		_hoverCard = HoverCard;
 		HoverItems.ItemsSource = _hoverMessages;
-		ConfigureLogTables( OperationsTable, InfoTable, ErrorTable );
-		ApplySplitRatios();
+		MinimalStatusRoot.Visibility = _isMinimal.ToVisibility();
+		WireFullStatusIfLoaded();
 		Loaded += OnLoaded;
 		Unloaded += OnUnloaded;
 		SizeChanged += ( _, _ ) => UpdateDensity();
 	}
-
-#if SMOKE_TESTS
-	internal bool IsMinimalMode => _isMinimal;
-	internal void OpenHoverPopupForTest( StatusMessage kind ) => ShowHoverPopup( kind, PillFor( kind ) );
-
-	internal void ClickHoverPopupForTest()
-	{
-		HideHoverPopup();
-		AppComposition.Dialogs.ShowFullStatusWindow();
-	}
-#endif
 
 	public void SetHostMode( bool isDocked )
 	{
@@ -130,19 +125,57 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	public void SetMinimalMode( bool minimal )
 	{
 		_isMinimal = minimal;
+		IsFullMode = !minimal;
 		if( !minimal )
 			HideHoverPopup();
-		FullStatusRoot.Visibility = ( !minimal ).ToVisibility();
+		if( FullStatusRoot is not null ) {
+			FullStatusRoot.Visibility = ( !minimal ).ToVisibility();
+			if( !minimal )
+				WireFullStatusIfLoaded();
+		}
 		MinimalStatusRoot.Visibility = minimal.ToVisibility();
 		UpdateHostButtons();
 		UpdateCategoryPillAccents();
 		UpdateDensity();
 	}
 
+	private void FullStatusRoot_Loaded( object sender, RoutedEventArgs e )
+	{
+		WireFullStatusIfLoaded();
+		_lastCompactDensity = null;
+		_lastNarrowFooter = null;
+		UpdateHostButtons();
+		UpdateDensity();
+	}
+
+	private void WireFullStatusIfLoaded()
+	{
+		if( FullStatusRoot is null || OperationsTable is null || InfoTable is null || ErrorTable is null )
+			return;
+		if( OperationsTable.Columns.Count == 0 )
+			ConfigureLogTables( OperationsTable, InfoTable, ErrorTable );
+		ApplySplitRatios();
+	}
+
 	internal Task RequestCloseAsync() => CloseWindowAsync();
 
-	private static CategoryMeta MetaFor( StatusMessage kind ) => kind switch
+	internal bool FocusPrimaryControl()
 	{
+		Control? target = this.IsFullMode
+			? ( this.ViewModel.CanTogglePause && this.FullTogglePauseBtn is { Visibility: Visibility.Visible }
+				? this.FullTogglePauseBtn
+				: this.ViewModel.IsInProcess && this.FullCancelBtn is not null
+					? this.FullCancelBtn
+					: this.FullCloseBtn )
+			: ( this.ViewModel.CanTogglePause && this.MiniTogglePauseBtn.Visibility == Visibility.Visible
+				? this.MiniTogglePauseBtn
+				: this.ViewModel.IsInProcess && this.MiniCancelBtn.Visibility == Visibility.Visible
+					? this.MiniCancelBtn
+					: this.MiniFullLogBtn );
+		return target is not null && target.Focus( FocusState.Programmatic );
+	}
+
+	private static CategoryMeta MetaFor( StatusMessage kind ) => kind switch {
 		StatusMessage.ERROR => new(
 			"\uEA39", "Errors", "No errors recorded.",
 			"ErrorBrush", "ErrorContainerBrush", "OnErrorContainerBrush",
@@ -159,8 +192,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private static Brush ThemeBrush( string key ) => ThemeResources.TryGetBrush<Brush>( key ) ?? NoBrush;
 
-	private Border PillFor( StatusMessage kind ) => kind switch
-	{
+	private Border PillFor( StatusMessage kind ) => kind switch {
 		StatusMessage.ERROR => ErrorsPill,
 		StatusMessage.INFO => InfoPill,
 		_ => WarningsPill,
@@ -195,18 +227,17 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	{
 		bool canDock = !_isDocked && HackApp.HomePage is not null;
 		Visibility dockVis = canDock.ToVisibility();
-		DockStatusBtn.Visibility = dockVis;
+		DockStatusBtn?.Visibility = dockVis;
 		MiniDockStatusBtn.Visibility = dockVis;
 		MiniCloseStatusBtn.Visibility = ( !_isDocked ).ToVisibility();
 	}
 
 	private void UpdateDensity()
 	{
-		if( _isMinimal )
+		if( _isMinimal || FullStatusRoot is null )
 			return;
 		bool compact = ActualHeight > 0 && ActualHeight < 340;
-		if( _lastCompactDensity != compact )
-		{
+		if( _lastCompactDensity != compact ) {
 			_lastCompactDensity = compact;
 			FullStatusRoot.Margin = compact ? new Thickness( 10, 6, 10, 8 ) : new Thickness( 12 );
 			FullStatusRoot.RowSpacing = compact ? 4 : 8;
@@ -243,8 +274,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private void OnUnloaded( object sender, RoutedEventArgs e )
 	{
 		SetSubscriptions( false );
-		if( _settingsWindow is { } win )
-		{
+		if( _settingsWindow is { } win ) {
 			win.Closed -= OnSettingsWindowClosed;
 			_settingsWindow = null;
 		}
@@ -256,11 +286,11 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		_lastWarningsActive = null;
 		_lastErrorsActive = null;
 		UpdateCategoryPillAccents();
-		if( _activeHoverKind is { } kind )
-		{
+		if( _activeHoverKind is { } kind ) {
 			Brush accent = ThemeBrush( MetaFor( kind ).AccentRole );
 			HoverIcon.Foreground = accent;
-			HoverCard.BorderBrush = accent;
+			if( _hoverCard is { } hoverCard )
+				hoverCard.BorderBrush = accent;
 		}
 	}
 
@@ -281,14 +311,15 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private void UpdateCategoryPillAccents()
 	{
 		UpdatePillAccent(
-			WarningsPill, WarningsPillIcon, ViewModel.WarningCount > 0, ref _lastWarningsActive, StatusMessage.WARNING );
+			WarningsPill, WarningsPillIcon, WarningsPillText, ViewModel.WarningCount > 0, ref _lastWarningsActive, StatusMessage.WARNING );
 		UpdatePillAccent(
-			ErrorsPill, ErrorsPillIcon, ViewModel.ErrorCount > 0, ref _lastErrorsActive, StatusMessage.ERROR );
+			ErrorsPill, ErrorsPillIcon, ErrorsPillText, ViewModel.ErrorCount > 0, ref _lastErrorsActive, StatusMessage.ERROR );
 	}
 
 	private static void UpdatePillAccent(
 		Border pill,
 		FontIcon icon,
+		TextBlock label,
 		bool active,
 		ref bool? lastActive,
 		StatusMessage kind )
@@ -300,6 +331,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		pill.BorderBrush = ThemeBrush( active ? meta.ContainerRole : "OutlineVariantBrush" );
 		pill.Background = active ? ThemeBrush( meta.ContainerRole ) : null;
 		icon.Foreground = ThemeBrush( active ? meta.OnContainerRole : "OnSurfaceVariantBrush" );
+		label.Foreground = ThemeBrush( active ? meta.OnContainerRole : "OnSurfaceBrush" );
 	}
 
 	private void ShowHoverPopup( StatusMessage kind, Border anchorPill )
@@ -319,20 +351,19 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		};
 
 		int take = Math.Min( source.Count, HoverMaxMessages );
-		if( HasHoverMessagesChanged( source, take ) )
-		{
+		if( HasHoverMessagesChanged( source, take ) ) {
 			_hoverScratch.Clear();
 			for( int i = 0; i < take; i++ )
 				_hoverScratch.Add( source[ i ] );
 			_hoverMessages.ReplaceAll( _hoverScratch );
 		}
 
-		if( !sameOpen )
-		{
+		if( !sameOpen ) {
 			HoverIcon.Glyph = meta.Glyph;
 			Brush accent = ThemeBrush( meta.AccentRole );
 			HoverIcon.Foreground = accent;
-			HoverCard.BorderBrush = accent;
+			if( _hoverCard is { } hoverCard )
+				hoverCard.BorderBrush = accent;
 			HoverEmptyText.Text = meta.EmptyMessage;
 		}
 		HoverTitle.Text = $"{meta.Title} ({source.Count})";
@@ -348,36 +379,60 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private void PresentHoverCard( Border anchorPill, XamlRoot xamlRoot )
 	{
-		StatusHoverPopup.IsOpen = false;
-		HoverCard.Measure( new Size( HoverWidth, HoverMaxHeight ) );
-		double popupH = Math.Clamp( HoverCard.DesiredSize.Height, HoverMinHeight, HoverMaxHeight );
+		if( this.StatusHoverPopup is not { } popup || this._hoverCard is not { } hoverCard ) {
+			return;
+		}
+		popup.IsOpen = false;
 
-		if( _isDocked && HackApp.HomePage is { } home )
-		{
-			StatusHoverPopup.Child = null;
-			home.ShowOverlay( HoverCard, anchorPill, HoverWidth, popupH );
+		if( this._isDocked && HackApp.HomePage is { } home ) {
+			double dockedH = MeasureHoverCardHeight( hoverCard );
+			popup.Child = null;
+			home.ShowOverlay( hoverCard, anchorPill, HoverWidth, dockedH );
 			return;
 		}
 
-		HackApp.HomePage?.HideOverlay( HoverCard );
-		if( !ReferenceEquals( StatusHoverPopup.Child, HoverCard ) )
-			StatusHoverPopup.Child = HoverCard;
-		StatusHoverPopup.XamlRoot = xamlRoot;
+		HackApp.HomePage?.HideOverlay( hoverCard );
+		if( !ReferenceEquals( popup.Child, hoverCard ) ) {
+			popup.Child = hoverCard;
+		}
 #if WINDOWS
-		StatusHoverPopup.ShouldConstrainToRootBounds = false;
+		popup.ShouldConstrainToRootBounds = false;
 #endif
-		Point pillInGrid = anchorPill.TransformToVisual( StatusRootGrid ).TransformPoint( default );
-		Point pillInWindow = xamlRoot.Content is UIElement rootContent
-			? anchorPill.TransformToVisual( rootContent ).TransformPoint( default )
-			: pillInGrid;
-		double rootW = xamlRoot.Size.Width > 0 ? xamlRoot.Size.Width : ActualWidth;
-		var (xOffset, yOffset) = PopupPositioner.ComputeAnchoredOffset(
+		double popupH = MeasureHoverCardHeight( hoverCard );
+
+		Point pillInGrid;
+		Point pillInWindow;
+		try {
+			pillInGrid = anchorPill.TransformToVisual( this.StatusRootGrid ).TransformPoint( default );
+			pillInWindow = xamlRoot.Content is UIElement rootContent
+				? anchorPill.TransformToVisual( rootContent ).TransformPoint( default )
+				: pillInGrid;
+		} catch( Exception ex ) {
+			HackLogger.Debug( "StatusDialog", $"Could not compute hover popup position: {ex.Message}", ex );
+			return;
+		}
+
+		double rootW = xamlRoot.Size.Width > 0 ? xamlRoot.Size.Width : this.ActualWidth;
+		(double xOffset, double yOffset) = PopupPositioner.ComputeAnchoredOffset(
 			pillInGrid, pillInWindow.Y, anchorPill.ActualHeight,
 			HoverWidth, popupH, rootW, rightMargin: 24, gapY: 6 );
 
-		StatusHoverPopup.HorizontalOffset = xOffset;
-		StatusHoverPopup.VerticalOffset = yOffset;
-		StatusHoverPopup.IsOpen = true;
+		popup.HorizontalOffset = xOffset;
+		popup.VerticalOffset = yOffset;
+		popup.IsOpen = true;
+	}
+
+	private static double MeasureHoverCardHeight( Border hoverCard )
+	{
+		try {
+			hoverCard.Measure( new Size( HoverWidth, HoverMaxHeight ) );
+			double desired = hoverCard.DesiredSize.Height;
+			return double.IsFinite( desired ) && desired > 0
+				? Math.Clamp( desired, HoverMinHeight, HoverMaxHeight )
+				: HoverMinHeight;
+		} catch {
+			return HoverMinHeight;
+		}
 	}
 
 	private void ScheduleHoverClose()
@@ -391,17 +446,19 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	{
 		_hoverCloseTimer?.Stop();
 		_activeHoverKind = null;
-		StatusHoverPopup.IsOpen = false;
-		StatusHoverPopup.Child = null;
-		HackApp.HomePage?.HideOverlay( HoverCard );
+		if( StatusHoverPopup is { } popup ) {
+			popup.IsOpen = false;
+			popup.Child = null;
+		}
+		if( _hoverCard is { } hoverCard )
+			HackApp.HomePage?.HideOverlay( hoverCard );
 	}
 
 	private bool HasHoverMessagesChanged( ObservableRingBuffer<BasicStatusMessage> source, int take )
 	{
 		if( _hoverMessages.Count != take )
 			return true;
-		for( int i = 0; i < take; i++ )
-		{
+		for( int i = 0; i < take; i++ ) {
 			if( !ReferenceEquals( _hoverMessages[ i ], source[ i ] ) )
 				return true;
 		}
@@ -457,17 +514,12 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		if( _isClosing )
 			return;
 		_isClosing = true;
-		try
-		{
+		try {
 			if( await ViewModel.ConfirmCloseAsync() )
 				CloseImmediately();
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "StatusDialog", $"Closing status window failed: {ex.Message}", ex );
-		}
-		finally
-		{
+		} finally {
 			_isClosing = false;
 		}
 	}
@@ -476,8 +528,9 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private void StatusSettings_Click( object sender, RoutedEventArgs arg )
 	{
-		if( _settingsWindow is { } open )
-		{
+		if( ViewModel.IsOperationLocked )
+			return;
+		if( _settingsWindow is { } open ) {
 			open.Activate();
 			return;
 		}
@@ -497,8 +550,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private async void AppWindow_Closing( AppWindow sender, AppWindowClosingEventArgs args )
 	{
-		try
-		{
+		try {
 			if( _allowClose || _isDocked || ParentWindow is not { } parent || !ReferenceEquals( parent.AppWindow, sender ) )
 				return;
 			object? hosted = ( parent.Content as Frame )?.Content ?? parent.Content;
@@ -506,24 +558,20 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 				return;
 			args.Cancel = true;
 			await CloseWindowAsync();
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "StatusDialog", $"AppWindow closing handler failed: {ex.Message}", ex );
 		}
 	}
 
 	private void StatusHorizontalSplitter_DragDelta( double delta )
-		=> ApplySplit( OperationsRow.ActualHeight, LowerLogsRow.ActualHeight, delta, 180, 100, ( a, b, ratio ) =>
-		{
+		=> ApplySplit( OperationsRow.ActualHeight, LowerLogsRow.ActualHeight, delta, 180, 100, ( a, b, ratio ) => {
 			OperationsRow.Height = a;
 			LowerLogsRow.Height = b;
 			UIStorage.WorkspaceLayout.StatusTopSplitRatio = ratio;
 		} );
 
 	private void StatusVerticalSplitter_DragDelta( double delta )
-		=> ApplySplit( InfoLogCol.ActualWidth, ErrorLogCol.ActualWidth, delta, 260, 160, ( a, b, ratio ) =>
-		{
+		=> ApplySplit( InfoLogCol.ActualWidth, ErrorLogCol.ActualWidth, delta, 260, 160, ( a, b, ratio ) => {
 			InfoLogCol.Width = a;
 			ErrorLogCol.Width = b;
 			UIStorage.WorkspaceLayout.StatusLeftSplitRatio = ratio;
@@ -552,10 +600,8 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private void CopyDiagnosticsBtn_Click( object sender, RoutedEventArgs e )
 	{
 		string summary = ViewModel.BuildDiagnosticSummary();
-		if( ClipboardHelper.TrySetText( summary, "StatusDialog" ) )
-		{
-			ViewModel.AddLog( new BasicStatusMessage
-			{
+		if( ClipboardHelper.TrySetText( summary, "StatusDialog" ) ) {
+			ViewModel.AddLog( new BasicStatusMessage {
 				Status = StatusMessage.INFO,
 				Message = "Copied diagnostic summary to clipboard.",
 			} );

@@ -1,2 +1,5 @@
-<?xml version="1.0" encoding="utf-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 10 480 480" xmlns:bx="https://boxy-svg.com" width="480px" height="480px"><defs><bx:export><bx:file format="svg"/></bx:export></defs><polygon style="fill-opacity: 0.75; stroke-width: 8px; stroke: rgb(0, 0, 0); fill: rgb(255, 0, 0);" points="130 10 370 10 370 250 490 250 250 490 10 250 130 250" id="object-0" transform="matrix(1, 0, 0, 1, -5.684341886080802e-14, 0)"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <defs><linearGradient id="st_nv" x1="0" y1="0" x2="0.2" y2="1"><stop offset="0%" stop-color="#F73946"/><stop offset="100%" stop-color="#C41622"/></linearGradient></defs>
+  <circle cx="8" cy="8" r="7.25" fill="url(#st_nv)" stroke="#0B0E14" stroke-width="1.3"/>
+  <path d="M 8.0,4.0 V 10.7 M 4.8,7.9 L 8.0,11.4 L 11.2,7.9" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -30,7 +30,6 @@
 			<Setter Property="Foreground" Value="{ThemeResource OnSurfaceVariantBrush}" />
 		</Style>
 		<Style TargetType="TextBlock">
-			<Setter Property="FontSize" Value="14" />
 			<Setter Property="FontWeight" Value="Normal" />
 		</Style>
 
@@ -46,13 +45,12 @@
 		<DataTemplate x:Key="SizeCellTemplate" x:DataType="rep:EntryRow">
 			<TextBlock
 				Style="{StaticResource EntryCellTextBlockStyle}"
-				Padding="5,0,5,0"
 				HorizontalAlignment="Right"
 				Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}"
 				TextAlignment="Right" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryNameCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Name}" />
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind DisplayName}" />
 		</DataTemplate>
 		<DataTemplate x:Key="EntryTypeCellTemplate" x:DataType="rep:EntryRow">
 			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Type}" />
@@ -66,8 +64,8 @@
 		<DataTemplate x:Key="EntryRemoteDateCellTemplate" x:DataType="rep:EntryRow">
 			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}" />
 		</DataTemplate>
-		<DataTemplate x:Key="EntryFullNameCellTemplate" x:DataType="rep:EntryRow">
-			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind FullName}" />
+		<DataTemplate x:Key="ChangesNameCellTemplate" x:DataType="rep:EntryRow">
+			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Name}" />
 		</DataTemplate>
 		<DataTemplate x:Key="ChangesStatusCellTemplate" x:DataType="rep:EntryRow">
 			<TextBlock Style="{StaticResource EntryCellTextBlockStyle}" Text="{x:Bind Status, Converter={StaticResource StatusDescription}}" />
@@ -115,7 +113,7 @@
 		<DataTemplate x:Key="GroupedEntryRowTemplate" x:DataType="rep:EntryRow">
 			<Grid
 				MinHeight="26"
-				Padding="14,1,6,1"
+				Padding="14,0,6,0"
 				Background="{x:Bind Status, Converter={StaticResource StatusRowBackground}}"
 				ColumnSpacing="8">
 				<Grid.ColumnDefinitions>
@@ -129,7 +127,7 @@
 					<ColumnDefinition Width="{Binding RemoteDate, Source={StaticResource GroupedColWidths}}" />
 				</Grid.ColumnDefinitions>
 				<ContentPresenter Grid.Column="0" Content="{x:Bind}" ContentTemplate="{StaticResource IconCellTemplate}" />
-				<TextBlock Grid.Column="1" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Name}" />
+				<TextBlock Grid.Column="1" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind DisplayName}" />
 				<TextBlock Grid.Column="2" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Type}" />
 				<TextBlock
 					Grid.Column="3"
@@ -237,7 +235,10 @@
 							ToolTipService.ToolTip="Show or hide folder tree panel">
 							<FontIcon FontSize="18" Glyph="&#xE700;" />
 							<ut:ControlExtensions.AlternateContent>
-								<FontIcon FontSize="18" Glyph="&#xE700;" />
+								<FontIcon
+									FontSize="18"
+									Foreground="{ThemeResource PrimaryBrush}"
+									Glyph="&#xE700;" />
 							</ut:ControlExtensions.AlternateContent>
 						</ToggleButton>
 						<Button
@@ -296,7 +297,7 @@
 									Width="8"
 									Height="8"
 									VerticalAlignment="Center"
-									Fill="#C69749" />
+									Fill="#F0AD32" />
 								<TextBlock
 									x:Name="CurrentFolderOriginText"
 									Style="{StaticResource HackToolbarLabelStyle}"
@@ -305,16 +306,37 @@
 						</Border>
 						<Button
 							x:Name="CopyPathButton"
-							Click="CopyPath_Click"
+							IsEnabled="False"
 							Style="{StaticResource TextButtonStyle}"
 							ToolTipService.ToolTip="Copy current vault folder path">
-							<StackPanel Orientation="Horizontal" Spacing="8">
+							<StackPanel Orientation="Horizontal" Spacing="6">
 								<FontIcon x:Name="CopyPathIcon" FontSize="14" Glyph="&#xE8C8;" />
 								<TextBlock
 									x:Name="CopyPathLabel"
 									Style="{StaticResource HackToolbarLabelStyle}"
 									Text="Copy path" />
+								<FontIcon FontSize="9" Glyph="&#xE70D;" />
 							</StackPanel>
+							<Button.Flyout>
+								<MenuFlyout x:Name="CopyPathFlyout" Opening="CopyPathFlyout_Opening">
+									<MenuFlyoutItem
+										x:Name="CopyRelativePathItem"
+										Click="CopyRelativePath_Click"
+										Text="Relative Path">
+										<MenuFlyoutItem.Icon>
+											<FontIcon Glyph="&#xE8C8;" />
+										</MenuFlyoutItem.Icon>
+									</MenuFlyoutItem>
+									<MenuFlyoutItem
+										x:Name="CopyAbsolutePathItem"
+										Click="CopyAbsolutePath_Click"
+										Text="Absolute Path">
+										<MenuFlyoutItem.Icon>
+											<FontIcon Glyph="&#xE8B7;" />
+										</MenuFlyoutItem.Icon>
+									</MenuFlyoutItem>
+								</MenuFlyout>
+							</Button.Flyout>
 						</Button>
 						<Button
 							x:Name="SubfolderMenuButton"
@@ -440,6 +462,7 @@
 						<TextBox
 							x:Name="FolderFilterBox"
 							Grid.Column="0"
+							KeyDown="FolderFilterBox_KeyDown"
 							PlaceholderText="Filter folders…"
 							Style="{StaticResource OutlinedTextBoxStyle}"
 							TextChanged="FolderFilterBox_TextChanged">
@@ -460,9 +483,9 @@
 					</Grid>
 				</controls:FolderTreeView.FilterContent>
 				<controls:FolderTreeView.TreeContextFlyout>
-					<MenuFlyout>
+					<MenuFlyout x:Name="TreeContextFlyout" Opening="TreeContextFlyout_Opening">
 						<MenuFlyoutItem Text="Download Latest (All)" Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
-						<MenuFlyoutSubItem x:Name="TreeDownload" Text="Download Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+						<MenuFlyoutSubItem x:Name="TreeDownload" Text="Download Options" IsEnabled="{x:Bind ViewModel.CanRunRemoteDirectorySubmenu, Mode=OneWay}">
 							<MenuFlyoutItem Text="All" Command="{x:Bind ViewModel.GetLatestDirectoryCommand}" />
 							<MenuFlyoutItem Text="Top Directory" Command="{x:Bind ViewModel.GetLatestDirectoryTopCommand}" />
 						</MenuFlyoutSubItem>
@@ -472,12 +495,12 @@
 						<MenuFlyoutSeparator />
 						<MenuFlyoutItem Text="Commit" Command="{x:Bind ViewModel.CommitDirectoryCommand}" />
 						<MenuFlyoutSeparator />
-						<MenuFlyoutSubItem Text="Delete" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+						<MenuFlyoutSubItem x:Name="TreeDelete" Text="Delete" IsEnabled="{x:Bind ViewModel.CanDeleteDirectorySubmenu, Mode=OneWay}">
 							<MenuFlyoutItem Text="Local" Command="{x:Bind ViewModel.LocalDeleteDirectoryCommand}" />
 							<MenuFlyoutItem Text="Logical" Command="{x:Bind ViewModel.LogicalDeleteDirectoryCommand}" />
 						</MenuFlyoutSubItem>
 						<MenuFlyoutItem Text="Restore All" Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
-						<MenuFlyoutSubItem x:Name="TreeUndelete" Text="Restore Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+						<MenuFlyoutSubItem x:Name="TreeUndelete" Text="Restore Options" IsEnabled="{x:Bind ViewModel.CanRunRemoteDirectorySubmenu, Mode=OneWay}">
 							<MenuFlyoutItem Text="All" Command="{x:Bind ViewModel.RestoreDirectoryRecursiveCommand}" />
 							<MenuFlyoutItem Text="Top Directory" Command="{x:Bind ViewModel.RestoreDirectoryCommand}" />
 						</MenuFlyoutSubItem>
@@ -608,10 +631,11 @@
 									VerticalContentAlignment="Stretch"
 									CanSortColumns="True"
 									SelectionMode="Extended"
-									Style="{StaticResource HackReadOnlyEntryTableStyle}">
+									Style="{StaticResource HackReadOnlyEntryTableStyle}"
+									UseAlternatingRowColors="True">
 									<tv:TableView.Columns>
 										<tv:TableViewTemplateColumn
-											Width="38"
+											Width="54"
 											CanReorder="True"
 											CanResize="True"
 											CanSort="False"
@@ -623,30 +647,33 @@
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource EntryCheckoutCellTemplate}" SortMemberPath="Checkout" />
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource EntryLocalDateCellTemplate}" SortMemberPath="LocalDate" />
 										<tv:TableViewTemplateColumn CellTemplate="{StaticResource EntryRemoteDateCellTemplate}" SortMemberPath="RemoteDate" />
-										<tv:TableViewTemplateColumn CellTemplate="{StaticResource EntryFullNameCellTemplate}" SortMemberPath="FullName" />
 									</tv:TableView.Columns>
 									<tv:TableView.ContextFlyout>
-										<MenuFlyout>
+										<MenuFlyout x:Name="EntryContextFlyout">
 											<MenuFlyoutItem Text="Open" Command="{x:Bind ViewModel.OpenSelectedCommand}" />
-											<MenuFlyoutSubItem x:Name="EntryOpen" Text="Open Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+											<MenuFlyoutSubItem x:Name="EntryOpen" Text="Open Options" IsEnabled="{x:Bind ViewModel.CanOpenOptionsSubmenu, Mode=OneWay}">
 												<MenuFlyoutItem Text="Preview Latest Remote" Command="{x:Bind ViewModel.OpenSelectedLatestRemoteCommand}" />
 												<MenuFlyoutItem Text="Latest Local" Command="{x:Bind ViewModel.OpenSelectedLatestLocalCommand}" />
 												<MenuFlyoutItem Text="File Directory" Command="{x:Bind ViewModel.OpenSelectedFoldersCommand}" />
 											</MenuFlyoutSubItem>
 											<MenuFlyoutItem Text="Show in Dependency Graph" Command="{x:Bind ViewModel.ShowSelectedInGraphCommand}" />
+											<MenuFlyoutSubItem x:Name="EntryCopyPath" Text="Copy Path" IsEnabled="{x:Bind ViewModel.CanCopySelectedPath, Mode=OneWay}">
+												<MenuFlyoutItem x:Name="EntryCopyRelativePath" Text="Relative Path" Command="{x:Bind ViewModel.CopySelectedRelativePathCommand}" />
+												<MenuFlyoutItem x:Name="EntryCopyAbsolutePath" Text="Absolute Path" Command="{x:Bind ViewModel.CopySelectedAbsolutePathCommand}" />
+											</MenuFlyoutSubItem>
 											<MenuFlyoutItem Text="Download" Command="{x:Bind ViewModel.GetLatestSelectedCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Checkout" Command="{x:Bind ViewModel.CheckoutSelectedCommand}" />
 											<MenuFlyoutItem Text="Undo Checkout" Command="{x:Bind ViewModel.UndoCheckoutSelectedCommand}" />
 											<MenuFlyoutSeparator />
-											<MenuFlyoutSubItem x:Name="EntryGroupBy" Text="Group By" />
+											<MenuFlyoutSubItem x:Name="EntryGroupBy" Text="Group By" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Commit" Command="{x:Bind ViewModel.CommitSelectedCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Upload Preview Image" Command="{x:Bind ViewModel.UploadPreviewImageCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Delete Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
-											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete Options" IsEnabled="{x:Bind ViewModel.CanDeleteOptionsSubmenu, Mode=OneWay}">
 												<MenuFlyoutItem Text="Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
 												<MenuFlyoutItem Text="Logical" Command="{x:Bind ViewModel.LogicalDeleteSelectedCommand}" />
 												<MenuFlyoutItem Text="Permanent" Command="{x:Bind ViewModel.PermanentDeleteSelectedCommand}" />
@@ -719,7 +746,7 @@
 										Padding="14,3,6,3"
 										BorderBrush="{ThemeResource OutlineVariantBrush}"
 										BorderThickness="0,0,0,1">
-										<Grid ColumnSpacing="8">
+										<Grid x:Name="GroupedSortHeaderGrid" ColumnSpacing="8">
 											<Grid.Resources>
 												<Style BasedOn="{StaticResource GroupedSortColumnButtonStyle}" TargetType="Button" />
 											</Grid.Resources>
@@ -974,18 +1001,18 @@
 								</StackPanel>
 							</controls:EntryDetailTabs.TabStripFooter>
 							<controls:EntryDetailTabs.HistoryContextFlyout>
-								<MenuFlyout>
+								<MenuFlyout x:Name="HistoryContextFlyout" Opening="HistoryContextFlyout_Opening">
 									<MenuFlyoutItem Text="Download (Conflict Check)" Command="{x:Bind ViewModel.DownloadHistoryCommand}" />
-									<MenuFlyoutSubItem x:Name="HistoryDownload" Text="Download Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+									<MenuFlyoutSubItem x:Name="HistoryDownload" Text="Download Options" IsEnabled="{x:Bind ViewModel.CanRunHistorySubmenu, Mode=OneWay}">
 										<MenuFlyoutItem Text="Temporary" Command="{x:Bind ViewModel.DownloadHistoryToTempCommand}" />
 										<MenuFlyoutItem Text="Overwrite" Command="{x:Bind ViewModel.DownloadHistoryOverwriteCommand}" />
 									</MenuFlyoutSubItem>
-									<MenuFlyoutSubItem Text="Open" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+									<MenuFlyoutSubItem x:Name="HistoryOpen" Text="Open" IsEnabled="{x:Bind ViewModel.CanRunHistorySubmenu, Mode=OneWay}">
 										<MenuFlyoutItem Text="Temporary" Command="{x:Bind ViewModel.OpenHistoryFromTempCommand}" />
 										<MenuFlyoutItem Text="Overwrite" Command="{x:Bind ViewModel.OpenHistoryOverwriteCommand}" />
 									</MenuFlyoutSubItem>
 									<MenuFlyoutItem Text="Move to Temporary" Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
-									<MenuFlyoutSubItem x:Name="HistoryMove" Text="Move Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
+									<MenuFlyoutSubItem x:Name="HistoryMove" Text="Move Options" IsEnabled="{x:Bind ViewModel.CanRunHistorySubmenu, Mode=OneWay}">
 										<MenuFlyoutItem Text="Temporary" Command="{x:Bind ViewModel.MoveHistoryToTempCommand}" />
 										<MenuFlyoutItem Text="Overwrite" Command="{x:Bind ViewModel.MoveHistoryToWorkingCommand}" />
 									</MenuFlyoutSubItem>
@@ -1075,7 +1102,8 @@
 										HorizontalAlignment="Center"
 										FontSize="32"
 										Foreground="{ThemeResource OnSurfaceVariantBrush}"
-										Glyph="&#xE8B9;" />
+										Glyph="&#xE8B9;"
+										Visibility="{x:Bind ViewModel.IsPreviewBusy, Mode=OneWay, Converter={StaticResource BoolToVisibility}, ConverterParameter=Invert}" />
 									<TextBlock
 										HorizontalAlignment="Center"
 										Style="{StaticResource BodySmall}"

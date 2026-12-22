@@ -7,39 +7,47 @@
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	Background="{ThemeResource BackgroundBrush}"
 	mc:Ignorable="d">
-	<ScrollViewer>
-		<StackPanel
-			MaxWidth="820"
-			Margin="24,20"
-			HorizontalAlignment="Stretch"
-			Spacing="16">
-			<StackPanel Spacing="4">
-				<TextBlock Style="{StaticResource HeadlineSmall}" Text="Configuration" />
-				<TextBlock
-					Foreground="{ThemeResource OnSurfaceVariantBrush}"
-					Style="{StaticResource BodyMedium}"
-					Text="Manage Odoo server credentials and local workspace folders." />
+	<ScrollViewer HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+		<Grid Margin="24,20">
+			<Grid.ColumnDefinitions>
+				<ColumnDefinition Width="*" MaxWidth="820" />
+			</Grid.ColumnDefinitions>
+			<StackPanel HorizontalAlignment="Stretch" Spacing="16">
+				<StackPanel Spacing="4">
+					<TextBlock Style="{StaticResource HeadlineSmall}" Text="Configuration" />
+					<TextBlock
+						Foreground="{ThemeResource OnSurfaceVariantBrush}"
+						Style="{StaticResource BodyMedium}"
+						Text="Manage Odoo server credentials and local workspace folders."
+						TextWrapping="Wrap" />
+				</StackPanel>
+
+				<Border Style="{StaticResource HackSettingsCardStyle}">
+					<StackPanel Spacing="16">
+						<StackPanel Spacing="2">
+							<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Odoo Connection" />
+							<TextBlock
+								Style="{StaticResource HackCaptionStyle}"
+								Text="Endpoint host, database, and login account."
+								TextWrapping="Wrap" />
+						</StackPanel>
+						<Frame x:Name="OdooFrame" />
+					</StackPanel>
+				</Border>
+
+				<Border Style="{StaticResource HackSettingsCardStyle}">
+					<StackPanel Spacing="16">
+						<StackPanel Spacing="2">
+							<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Local Folders" />
+							<TextBlock
+								Style="{StaticResource HackCaptionStyle}"
+								Text="Local vault directory (PWA) and temporary preview/working folder."
+								TextWrapping="Wrap" />
+						</StackPanel>
+						<Frame x:Name="HackFrame" />
+					</StackPanel>
+				</Border>
 			</StackPanel>
-
-			<Border Style="{StaticResource HackSettingsCardStyle}">
-				<StackPanel Spacing="16">
-					<StackPanel Spacing="2">
-						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Odoo Connection" />
-						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Endpoint host, database, and login account." />
-					</StackPanel>
-					<Frame x:Name="OdooFrame" />
-				</StackPanel>
-			</Border>
-
-			<Border Style="{StaticResource HackSettingsCardStyle}">
-				<StackPanel Spacing="16">
-					<StackPanel Spacing="2">
-						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Local Folders" />
-						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Local vault directory (PWA) and temporary preview/working folder." />
-					</StackPanel>
-					<Frame x:Name="HackFrame" />
-				</StackPanel>
-			</Border>
-		</StackPanel>
+		</Grid>
 	</ScrollViewer>
 </Page>

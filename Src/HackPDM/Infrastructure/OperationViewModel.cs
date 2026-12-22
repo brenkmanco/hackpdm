@@ -54,7 +54,7 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 		NotifyReset();
 	}
 
-	/// <summary>Replaces items by seeding <paramref name="initialSeedCount"/> first, then yielding slices.</summary>
+	/// <summary>Replaces items in one shot for small/medium lists, or seeds and appends time-budgeted batches via <see cref="AddRange"/>.</summary>
 	public async Task<bool> ReplaceSlicedAsync(
 		IReadOnlyList<T> source,
 		int initialSeedCount,
@@ -66,65 +66,63 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 		CancellationToken token = default )
 	{
 		ArgumentNullException.ThrowIfNull( source );
-		token.ThrowIfCancellationRequested();
-		if( shouldContinue?.Invoke() == false )
+		if( token.IsCancellationRequested || shouldContinue?.Invoke() == false )
 			return false;
 
 		int safeSeed = Math.Max( 0, initialSeedCount );
-		int safeSlice = Math.Max( 1, sliceSize );
-		bool fitsInSeed = source.Count <= safeSeed;
-		List<T>? sliceBuffer = fitsInSeed ? null : new List<T>( Math.Max( safeSeed, safeSlice ) );
-		if( sliceBuffer is not null )
-		{
-			for( int i = 0; i < safeSeed; i++ )
-				sliceBuffer.Add( source[ i ] );
+		int immediateLimit = Math.Max( 512, safeSeed );
+		if( source.Count <= immediateLimit ) {
+			RunGuarded( () => {
+				this.ReplaceAll( source );
+				onSliceApplied?.Invoke( source, true );
+			} );
+			return true;
 		}
 
-		IReadOnlyList<T> seedItems = sliceBuffer ?? source;
-		RunGuarded( () =>
-		{
-			ReplaceAll( seedItems );
-			onSliceApplied?.Invoke( seedItems, true );
-		} );
-		if( fitsInSeed )
-			return true;
+		int checkBatch = Math.Max( 64, sliceSize );
+		TimeSpan sliceBudget = TimeSpan.FromMilliseconds( Math.Max( 1, sliceBudgetMs ) );
+		List<T> sliceBuffer = new( Math.Max( safeSeed, checkBatch ) );
+		for( int i = 0; i < safeSeed; i++ )
+			sliceBuffer.Add( source[ i ] );
 
-		await UiDispatcher.YieldSliceAsync( token );
-		for( int offset = safeSeed; offset < source.Count; )
-		{
-			token.ThrowIfCancellationRequested();
-			if( shouldContinue?.Invoke() == false )
+		RunGuarded( () => {
+			this.ReplaceAll( sliceBuffer );
+			onSliceApplied?.Invoke( sliceBuffer, true );
+		} );
+
+		if( !await UiDispatcher.TryYieldSliceAsync( token ) )
+			return false;
+
+		for( int offset = safeSeed; offset < source.Count; ) {
+			if( token.IsCancellationRequested || shouldContinue?.Invoke() == false )
 				return false;
 
-			Stopwatch sw = Stopwatch.StartNew();
-			sliceBuffer!.Clear();
-			RunGuarded( () =>
-			{
-				for( int added = 0; offset < source.Count && added < safeSlice; added++ )
-				{
-					T item = source[ offset++ ];
-					Add( item );
-					sliceBuffer.Add( item );
-					if( sw.ElapsedMilliseconds >= sliceBudgetMs )
-						break;
-				}
+			long sliceStart = Stopwatch.GetTimestamp();
+			sliceBuffer.Clear();
+			while( offset < source.Count ) {
+				int batchEnd = Math.Min( source.Count, offset + checkBatch );
+				for( ; offset < batchEnd; offset++ )
+					sliceBuffer.Add( source[ offset ] );
+				if( Stopwatch.GetElapsedTime( sliceStart ) >= sliceBudget )
+					break;
+			}
+
+			RunGuarded( () => {
+				this.AddRange( sliceBuffer );
 				onSliceApplied?.Invoke( sliceBuffer, false );
 			} );
 
-			if( offset < source.Count )
-				await UiDispatcher.YieldSliceAsync( token );
+			if( offset < source.Count && !await UiDispatcher.TryYieldSliceAsync( token ) )
+				return false;
 		}
 		return true;
 
 		void RunGuarded( Action work )
 		{
 			setUpdateGuard?.Invoke( true );
-			try
-			{
+			try {
 				work();
-			}
-			finally
-			{
+			} finally {
 				setUpdateGuard?.Invoke( false );
 			}
 		}
@@ -178,14 +176,23 @@ public sealed class OperationLockGate( IPdmOperationLock? operationLock, Action 
 		return false;
 	}
 
-	public async Task<(bool Acquired, IDisposable? Lease)> TryAcquireAsync( IDialogService dialogs, string actionName )
+	public async Task<bool> RunWithLockAsync( IDialogService dialogs, string actionName, Func<Task> body )
 	{
-		if( operationLock is null )
-			return ( true, null );
-		if( operationLock.TryAcquire( actionName ) is { } lease )
-			return ( true, lease );
+		ArgumentNullException.ThrowIfNull( dialogs );
+		ArgumentNullException.ThrowIfNull( body );
+		if( operationLock is null ) {
+			await body();
+			return true;
+		}
+		// Acquire synchronously in the same async frame as `await body()` so AsyncLocal ownership flows into nested workflow calls.
+		using( IDisposable? lease = operationLock.TryAcquire( actionName ) ) {
+			if( lease is not null ) {
+				await body();
+				return true;
+			}
+		}
 		await ShowBusyDialogAsync( dialogs, operationLock, actionName );
-		return ( false, null );
+		return false;
 	}
 
 	private void SetAttached( bool attach )
@@ -302,14 +309,9 @@ public abstract class OperationLockedViewModelBase : ObservableObject, IDisposab
 		OnOperationLockChanged();
 	}
 
-	protected async Task<bool> RunWithLockAsync( IDialogService dialogs, string actionName, Func<Task> body )
+	protected Task<bool> RunWithLockAsync( IDialogService dialogs, string actionName, Func<Task> body )
 	{
-		(bool acquired, IDisposable? lease) = await LockGate.TryAcquireAsync( dialogs, actionName );
-		if( !acquired )
-			return false;
-		using( lease )
-			await body();
-		return true;
+		return this.LockGate.RunWithLockAsync( dialogs, actionName, body );
 	}
 
 	protected static async Task ShowDialogSafeAsync(

@@ -27,31 +27,70 @@
 				<TextBlock
 					Foreground="{ThemeResource OnSurfaceVariantBrush}"
 					Style="{StaticResource BodyMedium}"
-					Text="Make text and lists easier to read. Changes apply immediately to every open window."
+					Text="Choose a typeface, size preset, or fine-tune spacing. Changes apply immediately to every open window."
 					TextWrapping="Wrap" />
 			</StackPanel>
 
-			<!--  Text size  -->
+			<!--  Typography, presets & density sliders  -->
 			<Border Style="{StaticResource HackSettingsCardStyle}">
-				<StackPanel Spacing="8">
+				<StackPanel Spacing="12">
 					<StackPanel Spacing="2">
-						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Text size" />
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Typography &amp; density" />
 						<TextBlock
 							x:Name="TextSizeCaption"
 							Style="{StaticResource HackCaptionStyle}"
-							Text="Large and Extra large enlarge all text; rows in lists, trees and tables grow to fit. Small makes file lists, trees and tables denser so more rows fit."
+							Text="Presets span Extra small to Extra large across the slider bounds. Adjust any slider to customize."
 							TextWrapping="Wrap" />
 					</StackPanel>
+
+					<ComboBox
+						x:Name="FontFamilyCombo"
+						Width="300"
+						HorizontalAlignment="Left"
+						AutomationProperties.Name="Primary typeface"
+						Header="Primary typeface"
+						SelectionChanged="FontFamilyCombo_SelectionChanged"
+						Style="{StaticResource HackOutlinedComboBoxStyle}" />
+
 					<RadioButtons
 						x:Name="TextSizeChoices"
 						AutomationProperties.Name="Text size"
-						MaxColumns="1"
+						Header="Size preset"
+						MaxColumns="5"
 						SelectionChanged="TextSizeChoices_SelectionChanged">
+						<RadioButton Content="Extra small" Tag="ExtraSmall" />
 						<RadioButton Content="Small" Tag="Small" />
-						<RadioButton Content="Medium (default)" Tag="Medium" />
+						<RadioButton Content="Medium" Tag="Medium" />
 						<RadioButton Content="Large" Tag="Large" />
 						<RadioButton Content="Extra large" Tag="ExtraLarge" />
 					</RadioButtons>
+
+					<Grid ColumnDefinitions="*,*" ColumnSpacing="24" RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
+						<StackPanel Grid.Row="0" Grid.Column="0" Spacing="2">
+							<TextBlock x:Name="ListFontLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="ListFontSlider" AutomationProperties.Name="List font" Minimum="9" Maximum="18" SmallChange="0.5" StepFrequency="0.5" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+						<StackPanel Grid.Row="0" Grid.Column="1" Spacing="2">
+							<TextBlock x:Name="ChromeLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="ChromeSlider" AutomationProperties.Name="Chrome" Minimum="10" Maximum="18" SmallChange="0.5" StepFrequency="0.5" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+						<StackPanel Grid.Row="1" Grid.Column="0" Spacing="2">
+							<TextBlock x:Name="RowHeightLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="RowHeightSlider" AutomationProperties.Name="Row height" Minimum="18" Maximum="50" SmallChange="1" StepFrequency="1" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+						<StackPanel Grid.Row="1" Grid.Column="1" Spacing="2">
+							<TextBlock x:Name="TreeRowLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="TreeRowSlider" AutomationProperties.Name="Tree row" Minimum="18" Maximum="45" SmallChange="1" StepFrequency="1" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+						<StackPanel Grid.Row="2" Grid.Column="0" Spacing="2">
+							<TextBlock x:Name="CellPadXLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="CellPadXSlider" AutomationProperties.Name="Cell pad X" Minimum="2" Maximum="12" SmallChange="1" StepFrequency="1" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+						<StackPanel Grid.Row="2" Grid.Column="1" Spacing="2">
+							<TextBlock x:Name="TrackingLabel" Style="{StaticResource HackCaptionStyle}" />
+							<Slider x:Name="TrackingSlider" AutomationProperties.Name="Tracking" Minimum="-0.02" Maximum="0.05" SmallChange="0.005" StepFrequency="0.005" ValueChanged="Slider_ValueChanged" />
+						</StackPanel>
+					</Grid>
 				</StackPanel>
 			</Border>
 

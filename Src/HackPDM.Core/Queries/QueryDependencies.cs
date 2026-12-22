@@ -33,12 +33,11 @@ internal static class QueryDependencies
 	public static Task<HpVersion[]> FetchVersionsChunkedAsync(
 		IReadOnlyList<int> versionIds, string[] includedFields, int chunkSize = VersionReadChunkSize,
 		OperationPauseController? pause = null, int? maxParallelism = null, string? throwErrorPrefix = null,
-		CancellationToken token = default )
+		CancellationToken token = default, int? timeoutMs = null )
 		=> OdooRpc.FetchFlatChunksAsync(
 			versionIds, chunkSize, pause,
-			async ( chunk, ct ) =>
-			{
-				int timeout = throwErrorPrefix is null ? 90_000 : OdooRpc.LongTimeout;
+			async ( chunk, ct ) => {
+				int timeout = timeoutMs ?? ( throwErrorPrefix is null ? 90_000 : OdooRpc.LongTimeout );
 				Result<HpVersion[]> res = await Repository<HpVersion>.ReadAsync(
 					chunk, FieldSelection.Only( includedFields ), timeout, ct ).ConfigureAwait( false );
 				if( !res.Ok && throwErrorPrefix is not null )
@@ -78,12 +77,10 @@ internal static class QueryDependencies
 				() => OpDownload.GetAllEntriesAndDependenciesByEntriesAsync( firstChunk, token ),
 				token ).ConfigureAwait( false );
 
-			if( firstDirect.Ok )
-			{
+			if( firstDirect.Ok ) {
 				if( firstDirect.Value is { Count: > 0 } depIds )
 					allIds.UnionWith( depIds );
-				if( entryIds.Count > RpcIdChunkSize )
-				{
+				if( entryIds.Count > RpcIdChunkSize ) {
 					int checkedEntries = firstChunk.Count;
 					await FetchAndUnionDepsAsync(
 						"get_recursive_dependency_entries_by_entries",
@@ -91,21 +88,25 @@ internal static class QueryDependencies
 						allIds, pause,
 						count => log( StatusMessage.PROCESSING,
 							$"Checked dependencies for {Interlocked.Add( ref checkedEntries, count )}/{entryIds.Count} entries..." ),
-						null, token ).ConfigureAwait( false );
+						err => log( StatusMessage.ERROR, $"Dependencies could not be listed: {err}" ),
+						token ).ConfigureAwait( false );
 				}
 				return [ .. allIds ];
 			}
-			if( IsMissingMethodError( firstDirect.Error ) && !string.IsNullOrEmpty( serverKey ) )
+			if( !IsMissingMethodError( firstDirect.Error ) ) {
+				log( StatusMessage.ERROR, $"Dependencies could not be listed: {firstDirect.Error}" );
+				throw new OdooException( $"Could not resolve entry dependencies: {firstDirect.Error}" );
+			}
+			if( !string.IsNullOrEmpty( serverKey ) )
 				NoDirectDependencyServerUrls.TryAdd( serverKey, 0 );
 		}
 
 		int[] versionIds = await OdooRpc.FetchFlatChunksAsync(
 			entryIds, RpcIdChunkSize, pause, ReadLatestVersionIdsAsync, token ).ConfigureAwait( false );
-		if( versionIds.Length > 0 )
-		{
+		if( versionIds.Length > 0 ) {
 			await FetchAndUnionDepsAsync(
 				"get_recursive_dependency_entries", versionIds, allIds, pause, null,
-				err => log( StatusMessage.WARNING, $"Dependencies could not be listed: {err}" ), token )
+				err => log( StatusMessage.ERROR, $"Dependencies could not be listed: {err}" ), token )
 				.ConfigureAwait( false );
 		}
 		return [ .. allIds ];
@@ -177,19 +178,17 @@ internal static class QueryDependencies
 	{
 		IReadOnlyList<int>?[] pages = await OdooRpc.FetchChunksAsync(
 			ids, RpcIdChunkSize, pause,
-			async ( chunk, ct ) =>
-			{
+			async ( chunk, ct ) => {
 				Result<IReadOnlyList<int>> res = await OpDownload
 					.QueryRecursiveDependenciesAsync( method, chunk, ct ).ConfigureAwait( false );
 				onChunkDone?.Invoke( chunk.Count );
 				if( res.Ok )
 					return res.Value;
 				onError?.Invoke( res.Error );
-				return null;
+				throw new OdooException( $"Could not resolve dependencies via {method}: {res.Error}" );
 			}, token ).ConfigureAwait( false );
 
-		foreach( IReadOnlyList<int>? page in pages )
-		{
+		foreach( IReadOnlyList<int>? page in pages ) {
 			if( page is { Count: > 0 } )
 				target.UnionWith( page );
 		}
@@ -197,13 +196,22 @@ internal static class QueryDependencies
 
 	private static async Task<int[]?> ReadLatestVersionIdsAsync( IReadOnlyList<int> entryIds, CancellationToken token )
 	{
-		Result<JsonElement> rows = await OdooRpc.ExecuteAsync<JsonElement>(
-			HpEntry.ModelName, "read", [ entryIds, LatestVersionIdFields ], 90_000, token ).ConfigureAwait( false );
-		if( !rows.Ok || rows.Value.ValueKind != JsonValueKind.Array )
+		Result<int[]?> res = await OdooRpc.ExecuteAndParseAsync(
+			HpEntry.ModelName, "read", [ entryIds, LatestVersionIdFields ],
+			json => Result<int[]?>.Success( ParseLatestVersionIds( json, entryIds.Count ) ),
+			90_000, token ).ConfigureAwait( false );
+		if( !res.Ok )
+			throw new OdooException( $"Could not read latest version IDs for dependencies: {res.Error}" );
+		return res.Value;
+	}
+
+	private static int[]? ParseLatestVersionIds( JsonElement rows, int capacity )
+	{
+		if( rows.ValueKind != JsonValueKind.Array )
 			return null;
 
-		List<int> pageIds = new( entryIds.Count );
-		foreach( JsonElement row in rows.Value.EnumerateArray() )
+		List<int> pageIds = new( capacity );
+		foreach( JsonElement row in rows.EnumerateArray() )
 		{
 			if( row.ValueKind != JsonValueKind.Object
 				|| !row.TryGetProperty( nameof( HpEntry.latest_version_id ), out JsonElement lv ) )

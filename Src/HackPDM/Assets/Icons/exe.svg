@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<rect x="2.0" y="2.8" width="20.0" height="18.4" rx="2.4" fill="#FFFFFF" stroke="#1E3A8A" stroke-width="1.35"/>
+  <path d="M 2.0,5.2 A 2.4,2.4 0 0 1 4.4,2.8 H 19.6 A 2.4,2.4 0 0 1 22.0,5.2 V 7.8 H 2.0 Z" fill="#2563EB"/>
+  <circle cx="5.2" cy="5.3" r="1.0" fill="#FFFFFF"/>
+  <circle cx="8.2" cy="5.3" r="1.0" fill="#93C5FD"/>
+  <polygon points="9.6,10.6 15.8,14.2 9.6,17.8" fill="#2563EB" stroke="#1E3A8A" stroke-width="0.9" stroke-linejoin="round"/>
+  <rect x="2.0" y="2.8" width="20.0" height="18.4" rx="2.4" fill="none" stroke="#1E3A8A" stroke-width="1.35"/>
+</svg>

@@ -104,6 +104,10 @@
 					</StackPanel>
 					<StackPanel Orientation="Horizontal" Spacing="8">
 						<Button
+							Command="{x:Bind ViewModel.ExportDiagnosticsCommand}"
+							Content="Export Diagnostics Bundle"
+							Style="{StaticResource FilledTonalButtonStyle}" />
+						<Button
 							Command="{x:Bind ViewModel.OpenLogsCommand}"
 							Content="Open Logs Folder"
 							Style="{StaticResource OutlinedButtonStyle}" />
@@ -112,6 +116,11 @@
 							Content="Project Documentation"
 							Style="{StaticResource OutlinedButtonStyle}" />
 					</StackPanel>
+					<TextBlock
+						Style="{StaticResource HackCaptionStyle}"
+						Text="{x:Bind ViewModel.DiagnosticsStatusText, Mode=OneWay}"
+						TextWrapping="Wrap"
+						Visibility="{x:Bind ViewModel.HasDiagnosticsStatus, Mode=OneWay}" />
 				</StackPanel>
 			</Border>
 		</StackPanel>

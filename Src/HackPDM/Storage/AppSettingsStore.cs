@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+#if WINDOWS
+using System.Runtime.InteropServices;
+#endif
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -11,7 +14,7 @@ using HackPDM.Infrastructure;
 namespace HackPDM.Storage;
 
 /// <summary>Opens unified settings.json in <see cref="AppDataPaths.Config"/>, migrating legacy settings.</summary>
-public static class AppSettingsStore
+public static partial class AppSettingsStore
 {
 	public const string UiConfigKey = AppSettingsBackend.UiConfigKey;
 	public static string FilePath => Path.Combine( AppDataPaths.Config, "settings.json" );
@@ -39,8 +42,9 @@ public static class AppSettingsStore
 
 	private static void ImportPackagedSettings( JsonFileSettingsProvider settings )
 	{
-		try
-		{
+		if( !HasPackageIdentity() )
+			return;
+		try {
 			List<KeyValuePair<string, object?>> values = Windows.Storage.ApplicationData.Current.LocalSettings.Values
 				.Where( v => !v.Key.StartsWith( "__UNO__", StringComparison.Ordinal )
 					&& !v.Key.StartsWith( "__Uno.", StringComparison.Ordinal ) )
@@ -48,17 +52,31 @@ public static class AppSettingsStore
 					v.Key, AppSettingsBackend.UnwrapLocalSettingValue( v.Value ) ) )
 				.ToList();
 			int imported = settings.ImportMissing( values );
-			if( imported > 0 )
-			{
+			if( imported > 0 ) {
 				HackLogger.Info(
 					"Settings", $"Imported {imported} value(s) from packaged app settings to '{settings.FilePath}'" );
 			}
-		}
-		catch( Exception e )
-		{
+		} catch( Exception e ) {
 			HackLogger.Debug( "Settings", $"No packaged settings to import: {e.Message}" );
 		}
 	}
+
+	private static bool HasPackageIdentity()
+	{
+#if WINDOWS
+		const int ErrorInsufficientBuffer = 122;
+		uint length = 0;
+		int rc = GetCurrentPackageFullName( ref length, IntPtr.Zero );
+		return rc == 0 || rc == ErrorInsufficientBuffer;
+#else
+		return true;
+#endif
+	}
+
+#if WINDOWS
+	[LibraryImport( "kernel32.dll" )]
+	private static partial int GetCurrentPackageFullName( ref uint packageFullNameLength, IntPtr packageFullName );
+#endif
 }
 
 /// <summary>Process-wide access to the unified UI configuration stored in <c>settings.json</c>.</summary>
@@ -76,7 +94,6 @@ public static class UIStorage
 	public static Dictionary<string, OdooEntryColumnID?> Columns => GlobalData.ColumnsSettings.Columns;
 	public static WorkspaceLayoutSettings WorkspaceLayout => GlobalData.WorkspaceLayout;
 
-	public static void Save() => AppSettingsStore.Backend.SaveUiConfig( GlobalData );
 	public static Task SaveAsync( CancellationToken ct = default )
 		=> AppSettingsStore.Backend.SaveUiConfigAsync( GlobalData, ct );
 	public static Task FlushAsync( CancellationToken ct = default )

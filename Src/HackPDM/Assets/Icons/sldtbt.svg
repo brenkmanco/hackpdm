@@ -1,6 +1,12 @@
-<?xml version="1.0" encoding="utf-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <title>default_file</title>
-  <polygon style="stroke: rgb(0, 0, 0); fill: rgb(224, 224, 224);" points="5.995 3.387 6.073 29.002 26.044 29.041 25.966 9.032 19.659 2.998"/>
-  <path d="M20.414,2H5V30H27V8.586ZM7,28V4H19v6h6V28Z" style=""/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path d="M 4.0,2.0 H 15.8 L 20.5,6.7 V 21.0 A 1.2,1.2 0 0 1 19.3,22.2 H 4.7 A 1.2,1.2 0 0 1 3.5,21.0 V 3.2 A 1.2,1.2 0 0 1 4.7,2.0 Z" fill="#E8EDF3" stroke="#1E293B" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M 4.1,2.6 H 15.4 L 19.9,7.1 V 8.2 H 4.1 Z" fill="#CBD5E1"/>
+  <path d="M 15.6,2.1 V 6.9 H 20.4 Z" fill="#FFFFFF" fill-opacity="0.38"/>
+  <path d="M 15.6,2.1 V 6.9 H 20.4" fill="none" stroke="#1E293B" stroke-width="1.0" stroke-linejoin="round"/>
+  
+  <rect x="6.2" y="10.6" width="11.6" height="8.8" rx="0.5" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="6.2" y="10.6" width="11.6" height="2.7" fill="#94A3B8"/>
+  <path d="M 6.2,13.3 H 17.8 M 6.2,16.4 H 17.8 M 10.1,10.6 V 19.4 M 14.0,10.6 V 19.4" stroke="#334155" stroke-width="0.95"/>
+
+  <path d="M 4.0,2.0 H 15.8 L 20.5,6.7 V 21.0 A 1.2,1.2 0 0 1 19.3,22.2 H 4.7 A 1.2,1.2 0 0 1 3.5,21.0 V 3.2 A 1.2,1.2 0 0 1 4.7,2.0 Z" fill="none" stroke="#1E293B" stroke-width="1.3" stroke-linejoin="round"/>
 </svg>

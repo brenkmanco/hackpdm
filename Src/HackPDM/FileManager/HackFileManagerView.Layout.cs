@@ -18,6 +18,7 @@ public sealed partial class HackFileManagerView
 {
 	private const double DropZoneActiveOpacity = 0.95;
 	private const double DropZoneInactiveOpacity = 0.25;
+	private const double PaneDragThresholdPx = 6.0;
 
 	private static readonly Dictionary<string, Action<WorkspaceLayoutSettings>> LayoutActions = new( StringComparer.Ordinal )
 	{
@@ -60,6 +61,8 @@ public sealed partial class HackFileManagerView
 
 	private string? _draggingPaneTag;
 	private bool _isDraggingGrip;
+	private bool _dragThresholdMet;
+	private Point _dragStartPoint;
 	private string? _activeDropZone;
 	private bool _detailsGripWired;
 	private (Border Element, string Name, Func<string, bool> Accepts)[]? _dropZones;
@@ -167,6 +170,7 @@ public sealed partial class HackFileManagerView
 		DetailsPaneCard.Visibility = showDetails.ToVisibility();
 		PreviewPaneCard.Visibility = showPreview.ToVisibility();
 		DetailsPreviewSplitter.Visibility = ( showDetails && showPreview ).ToVisibility();
+		SyncInspectorVisibility();
 
 		WorkspaceGrid.RowDefinitions.Clear();
 		WorkspaceGrid.ColumnDefinitions.Clear();
@@ -287,6 +291,12 @@ public sealed partial class HackFileManagerView
 		}
 	}
 
+	private void SyncInspectorVisibility()
+	{
+		if( !_left )
+			ViewModel.SetInspectorVisibility( LayoutSettings.ShowDetailsPane, LayoutSettings.ShowPreviewPane || _pipWindow is not null );
+	}
+
 	private void ApplyAndSaveLayout()
 	{
 		ApplyWorkspaceLayout();
@@ -330,9 +340,15 @@ public sealed partial class HackFileManagerView
 
 		_draggingPaneTag = paneTag;
 		_isDraggingGrip = true;
+		_dragThresholdMet = false;
 		_activeDropZone = null;
+		_dragStartPoint = e.GetCurrentPoint( WorkspaceGrid ).Position;
 		grip.CapturePointer( e.Pointer );
+		e.Handled = true;
+	}
 
+	private void ShowDropZonesForPane( string paneTag )
+	{
 		foreach( var (element, _, accepts) in DropZones )
 			element.Visibility = accepts( paneTag ).ToVisibility();
 
@@ -346,13 +362,22 @@ public sealed partial class HackFileManagerView
 
 		UpdateDropZoneHighlights( null );
 		DockDropOverlay.Visibility = Visibility.Visible;
-		e.Handled = true;
 	}
 
 	private void PaneGrip_PointerMoved( object sender, PointerRoutedEventArgs e )
 	{
 		if( !_isDraggingGrip || _draggingPaneTag is null )
 			return;
+		if( !_dragThresholdMet )
+		{
+			Point cur = e.GetCurrentPoint( WorkspaceGrid ).Position;
+			double dx = cur.X - _dragStartPoint.X;
+			double dy = cur.Y - _dragStartPoint.Y;
+			if( dx * dx + dy * dy < PaneDragThresholdPx * PaneDragThresholdPx )
+				return;
+			_dragThresholdMet = true;
+			ShowDropZonesForPane( _draggingPaneTag );
+		}
 		Point pos = e.GetCurrentPoint( DockDropOverlay ).Position;
 		string? zone = null;
 		foreach( var (element, name, _) in DropZones )
@@ -409,6 +434,7 @@ public sealed partial class HackFileManagerView
 	{
 		_draggingPaneTag = null;
 		_isDraggingGrip = false;
+		_dragThresholdMet = false;
 		_activeDropZone = null;
 		DockDropOverlay.Visibility = Visibility.Collapsed;
 	}

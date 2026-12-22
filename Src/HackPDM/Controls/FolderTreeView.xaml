@@ -70,6 +70,7 @@
 								controls:RowSizing.BaseFontSize="14"
 								controls:RowSizing.BaseHeight="32"
 								CornerRadius="16"
+								HasUnrealizedChildren="{x:Bind HasUnrealizedChildren, Mode=OneWay}"
 								IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
 								Loaded="TreeViewItem_Loaded"
 								Style="{StaticResource HackFolderTreeViewItemStyle}"
@@ -83,15 +84,15 @@
 									<controls:FolderIcon
 										Margin="0,0,6,0"
 										VerticalAlignment="Center"
-										IconSize="18"
+										IconSize="22"
 										IsOpen="{x:Bind IsExpanded, Mode=OneWay}"
-										IsRoot="{x:Bind IsRootNode, Mode=OneWay}"
+										IsRoot="{x:Bind IsRootNode}"
 										Origin="{x:Bind Origin, Mode=OneWay}" />
 									<TextBlock
 										Margin="0,0,6,0"
 										VerticalAlignment="Center"
 										FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
-										Text="{x:Bind Name}" />
+										Text="{x:Bind Name, Mode=OneWay}" />
 									<Border
 										Margin="0,0,5,0"
 										Padding="6,0"

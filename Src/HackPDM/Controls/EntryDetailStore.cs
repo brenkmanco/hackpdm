@@ -30,6 +30,8 @@ public sealed class EntryDetailStore( IQueryEntryDetails details )
 	];
 
 	private readonly IQueryEntryDetails _details = details;
+	private readonly HashSet<string> _loadedTabs = new( StringComparer.Ordinal );
+	private (int? Id, int? LatestId, string? FullName)? _loadedEntryKey;
 
 	public RangeObservableCollection<HistoryRow> History { get; } = [];
 	public RangeObservableCollection<ParentRow> Parents { get; } = [];
@@ -37,8 +39,13 @@ public sealed class EntryDetailStore( IQueryEntryDetails details )
 	public RangeObservableCollection<PropertiesRow> Properties { get; } = [];
 	public RangeObservableCollection<VersionRow> Versions { get; } = [];
 
+	public bool IsTabLoaded( string? tabName, EntryRow entry )
+		=> tabName is not null && _loadedEntryKey == (entry.Id, entry.LatestId, entry.FullName) && _loadedTabs.Contains( tabName );
+
 	public void Clear()
 	{
+		_loadedEntryKey = null;
+		_loadedTabs.Clear();
 		History.ClearIfNonEmpty();
 		Parents.ClearIfNonEmpty();
 		Children.ClearIfNonEmpty();
@@ -46,30 +53,36 @@ public sealed class EntryDetailStore( IQueryEntryDetails details )
 		Versions.ClearIfNonEmpty();
 	}
 
-	public Task LoadTabAsync(
-		string? tabName,
-		EntryRow entry,
-		CancellationToken token,
-		Func<bool>? canApply = null )
-		=> tabName switch
+	public Task LoadTabAsync( string? tabName, EntryRow entry, CancellationToken token, Func<bool>? canApply = null )
+	{
+		if( IsTabLoaded( tabName, entry ) )
+			return Task.CompletedTask;
+		var key = (entry.Id, entry.LatestId, entry.FullName);
+		return tabName switch
 		{
-			PdmConstants.HistoryTab => LoadAsync( History, _details.GetHistoryAsync( entry, token ), token, canApply ),
-			PdmConstants.ParentTab => LoadAsync( Parents, _details.GetParentsAsync( entry, token ), token, canApply ),
-			PdmConstants.ChildTab => LoadAsync( Children, _details.GetChildrenAsync( entry, token ), token, canApply ),
-			PdmConstants.PropertiesTab => LoadAsync( Properties, _details.GetPropertiesAsync( entry, token ), token, canApply ),
-			PdmConstants.InfoTab => LoadAsync( Versions, _details.GetVersionInfoAsync( entry, token ), token, canApply ),
+			PdmConstants.HistoryTab => LoadAsync( tabName, key, History, _details.GetHistoryAsync( entry, token ), token, canApply ),
+			PdmConstants.ParentTab => LoadAsync( tabName, key, Parents, _details.GetParentsAsync( entry, token ), token, canApply ),
+			PdmConstants.ChildTab => LoadAsync( tabName, key, Children, _details.GetChildrenAsync( entry, token ), token, canApply ),
+			PdmConstants.PropertiesTab => LoadAsync( tabName, key, Properties, _details.GetPropertiesAsync( entry, token ), token, canApply ),
+			PdmConstants.InfoTab => LoadAsync( tabName, key, Versions, _details.GetVersionInfoAsync( entry, token ), token, canApply ),
 			_ => Task.CompletedTask,
 		};
+	}
 
-	private static async Task LoadAsync<TRow>(
-		RangeObservableCollection<TRow> target,
-		Task<List<TRow>> fetch,
-		CancellationToken token,
-		Func<bool>? canApply )
+	private async Task LoadAsync<TRow>(
+		string tabName, (int? Id, int? LatestId, string? FullName) key,
+		RangeObservableCollection<TRow> target, Task<List<TRow>> fetch, CancellationToken token, Func<bool>? canApply )
 	{
 		List<TRow> rows = await fetch;
-		if( !token.IsCancellationRequested && ( canApply?.Invoke() ?? true ) )
-			target.ReplaceAll( rows );
+		if( token.IsCancellationRequested || canApply?.Invoke() == false )
+			return;
+		target.ReplaceAll( rows );
+		if( _loadedEntryKey != key )
+		{
+			_loadedEntryKey = key;
+			_loadedTabs.Clear();
+		}
+		_loadedTabs.Add( tabName );
 	}
 }
 

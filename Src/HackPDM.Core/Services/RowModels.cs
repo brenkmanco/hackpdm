@@ -52,6 +52,7 @@ public sealed class EntryRow : RowData
 	public HpUser? Checkout { get; set; }
 	public string StatusText => Enum.GetName( Status ) ?? Status.ToString();
 	public string CheckoutText => Checkout?.ToString() ?? string.Empty;
+	public string DisplayName => StripMatchingExtension( Name, Type );
 	public HpCategory? Category { get; set; }
 	public DateTime? LocalDate { get; set; }
 	public DateTime? RemoteDate { get; set; }
@@ -105,6 +106,21 @@ public sealed class EntryRow : RowData
 	internal string? ResolveLocalPath()
 		=> ReprType is EntryReprType.Local ? FullName : PwaPaths.ToAbsolute( FullName );
 
+	internal static string StripMatchingExtension( string? name, string? type )
+	{
+		if( string.IsNullOrEmpty( name ) )
+			return string.Empty;
+		ReadOnlySpan<char> ext = type.AsSpan().Trim().TrimStart( '.' );
+		if( ext.IsEmpty )
+			return name;
+		int suffixLen = ext.Length + 1;
+		return name.Length > suffixLen
+			&& name[ name.Length - suffixLen ] == '.'
+			&& name.AsSpan( name.Length - ext.Length ).Equals( ext, StringComparison.OrdinalIgnoreCase )
+			? name[ ..^suffixLen ]
+			: name;
+	}
+
 	private void InvalidateLocalFile()
 	{
 		_localFile = null;
@@ -120,7 +136,7 @@ public static class EntryRowKeys
 	private static readonly FrozenDictionary<string, Func<EntryRow, IComparable?>> SortKeys =
 		new Dictionary<string, Func<EntryRow, IComparable?>>
 	{
-		[ nameof( EntryRow.Name ) ] = static e => e.Name ?? "",
+		[ nameof( EntryRow.Name ) ] = static e => e.DisplayName,
 		[ nameof( EntryRow.Id ) ] = static e => e.Id ?? 0,
 		[ nameof( EntryRow.Checkout ) ] = static e => e.Checkout?.name ?? "",
 		[ nameof( EntryRow.Size ) ] = static e => e.Size,
@@ -130,7 +146,6 @@ public static class EntryRowKeys
 		[ nameof( EntryRow.RemoteDate ) ] = static e => e.RemoteDate,
 		[ nameof( EntryRow.LocalDate ) ] = static e => e.LocalDate,
 		[ nameof( EntryRow.Category ) ] = static e => e.Category?.name ?? "",
-		[ nameof( EntryRow.FullName ) ] = static e => e.FullName ?? "",
 	}.ToFrozenDictionary();
 
 	private static readonly FrozenDictionary<string, Func<EntryRow, IComparable?>> GroupKeys =

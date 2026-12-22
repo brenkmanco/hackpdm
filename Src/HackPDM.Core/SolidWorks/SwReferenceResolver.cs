@@ -13,10 +13,10 @@ namespace HackPDM.Core.SolidWorks;
 /// <item>the part of the stored path after the vault folder's name, under the local vault;</item>
 /// <item>the same file name next to the referencing document (where SolidWorks also looks);</item>
 /// <item>the stored path itself, when it exists here;</item>
-/// <item>a file of that name anywhere in the vault, preferring the one whose parent folders
-/// best match the stored path.</item>
+/// <item>a file of that name anywhere in the vault, requiring a unique best match sharing at least
+/// one parent folder with the stored path (otherwise flagged as ambiguous / unconfirmed).</item>
 /// </list>
-/// The vault index for the last step is built on first use and kept for this instance's lifetime.
+/// The vault index for the last step is built on first use and can be cleared with <see cref="InvalidateIndex"/>.
 /// </summary>
 /// <param name="vaultRoot">The local working folder (vault root); null or empty disables the vault-based steps 1 and 4.</param>
 public sealed class SwReferenceResolver( string? vaultRoot )
@@ -41,47 +41,60 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 	private readonly Lock _indexGate = new();
 	private Dictionary<string, List<string>>? _byName;
 
+	/// <summary>Clears the cached Tier-4 vault filename index so subsequent lookups see newly created, moved, or deleted files.</summary>
+	public void InvalidateIndex()
+	{
+		lock( this._indexGate ) {
+			Volatile.Write( ref this._byName, null );
+		}
+	}
+
 	/// <summary>Finds the local file for a stored reference, trying the steps listed on <see cref="SwReferenceResolver"/> in order.</summary>
 	/// <param name="storedPath">The path as stored in the referencing document.</param>
 	/// <param name="referencingFile">The local path of the document that holds the reference; enables the "next to the referencing document" step.</param>
-	/// <returns>The local path of the referenced file, or null when it can't be found.</returns>
-	/// <remarks>The last step scans every <c>*.sld*</c> file under the vault once (skipping inaccessible folders and reparse points) and caches the index; files added later aren't seen by this instance.</remarks>
+	/// <returns>The confirmed local path of the referenced file, or null when it can't be confirmed unambiguously.</returns>
+	/// <remarks>The last step scans every <c>*.sld*</c> file under the vault once (skipping inaccessible folders and reparse points) and caches the index until <see cref="InvalidateIndex"/> is called.</remarks>
 	public string? Resolve( string storedPath, string? referencingFile = null, CancellationToken token = default )
+	{
+		SwReferenceResolution resolution = this.ResolveDetailed( storedPath, referencingFile, token );
+		return resolution.IsConfirmed ? resolution.LocalPath : null;
+	}
+
+	/// <summary>
+	/// Resolves a stored reference and returns full tier, shared-parent-folder count, and ambiguity details
+	/// so callers can distinguish deterministic matches from unconfirmed Tier-4 candidates.
+	/// </summary>
+	public SwReferenceResolution ResolveDetailed( string storedPath, string? referencingFile = null, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
 		if( string.IsNullOrWhiteSpace( storedPath ) )
-			return null;
+			return SwReferenceResolution.Unresolved;
 		string[] segments = NormalizeSegments( Segments( storedPath ) );
 		if( segments.Length == 0 )
-			return null;
+			return SwReferenceResolution.Unresolved;
 		string name = segments[ ^1 ];
 		if( IsInvalidLookupSegment( name ) )
-			return null;
+			return SwReferenceResolution.Unresolved;
 
-		if( _vaultRoot is not null && _vaultName is not null )
-		{
-			for( int i = 0; i < segments.Length - 1; i++ )
-			{
-				if( segments[ i ].Equals( _vaultName, StringComparison.OrdinalIgnoreCase )
-					&& Find( _vaultRoot, segments.AsSpan( i + 1 ) ) is { } inVault )
-					return inVault;
+		if( this._vaultRoot is not null && this._vaultName is not null ) {
+			for( int i = 0; i < segments.Length - 1; i++ ) {
+				if( segments[ i ].Equals( this._vaultName, StringComparison.OrdinalIgnoreCase )
+					&& Find( this._vaultRoot, segments.AsSpan( i + 1 ) ) is { } inVault )
+					return new SwReferenceResolution( inVault, ResolutionTier.VaultRelative );
 			}
 		}
 
 		if( Path.GetDirectoryName( referencingFile ) is { Length: > 0 } siblingDir
 			&& Find( siblingDir, MemoryMarshal.CreateReadOnlySpan( ref name, 1 ) ) is { } sibling )
-			return sibling;
+			return new SwReferenceResolution( sibling, ResolutionTier.Sibling );
 
-		try
-		{
+		try {
 			if( Path.IsPathFullyQualified( storedPath ) && File.Exists( storedPath ) )
-				return Path.GetFullPath( storedPath );
-		}
-		catch( Exception e ) when( e is ArgumentException or NotSupportedException or UnauthorizedAccessException or IOException )
-		{
+				return new SwReferenceResolution( Path.GetFullPath( storedPath ), ResolutionTier.DirectPath );
+		} catch( Exception e ) when( e is ArgumentException or NotSupportedException or UnauthorizedAccessException or IOException ) {
 		}
 
-		return SearchVault( name, segments, token );
+		return this.SearchVaultDetailed( name, segments, token );
 	}
 
 	/// <summary>Splits a stored path on both separators: stored paths are Windows paths whatever the OS.</summary>
@@ -147,19 +160,40 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 		}
 	}
 
-	private string? SearchVault( string name, string[] storedSegments, CancellationToken token )
+	private SwReferenceResolution SearchVaultDetailed( string name, string[] storedSegments, CancellationToken token )
 	{
-		if( _vaultRoot is null || !Directory.Exists( _vaultRoot ) )
-			return null;
-		Dictionary<string, List<string>> index = Volatile.Read( ref _byName ) ?? GetOrBuildIndex( _vaultRoot, token );
+		if( this._vaultRoot is null || !Directory.Exists( this._vaultRoot ) )
+			return SwReferenceResolution.Unresolved;
+		Dictionary<string, List<string>> index = Volatile.Read( ref this._byName ) ?? this.GetOrBuildIndex( this._vaultRoot, token );
 		if( !index.TryGetValue( name, out List<string>? candidates ) || candidates.Count == 0 )
-			return null;
-		if( candidates.Count == 1 )
-			return candidates[ 0 ];
-		return candidates
-			.OrderByDescending( c => SharedParentFolders( Segments( c ), storedSegments ) )
-			.ThenBy( c => c, StringComparer.Ordinal )
-			.First();
+			return SwReferenceResolution.Unresolved;
+
+		int bestScore = -1;
+		List<string> bestCandidates = [];
+		for( int i = 0; i < candidates.Count; i++ ) {
+			string candidate = candidates[ i ];
+			int score = SharedParentFolders( Segments( candidate ), storedSegments );
+			if( score > bestScore ) {
+				bestScore = score;
+				bestCandidates.Clear();
+				bestCandidates.Add( candidate );
+			} else if( score == bestScore ) {
+				bestCandidates.Add( candidate );
+			}
+		}
+
+		if( bestCandidates.Count > 1 )
+			bestCandidates.Sort( StringComparer.Ordinal );
+
+		if( bestScore >= 1 && bestCandidates.Count == 1 )
+			return new SwReferenceResolution( bestCandidates[ 0 ], ResolutionTier.VaultSearch, SharedParentFolders: bestScore );
+
+		return new SwReferenceResolution(
+			LocalPath: null,
+			Tier: ResolutionTier.VaultSearch,
+			SharedParentFolders: Math.Max( bestScore, 0 ),
+			IsAmbiguous: true,
+			AmbiguousCandidates: bestCandidates );
 	}
 
 	private Dictionary<string, List<string>> GetOrBuildIndex( string root, CancellationToken token )
@@ -228,9 +262,12 @@ public sealed class SwReferenceResolver( string? vaultRoot )
 	private static int SharedParentFolders( string[] a, string[] b )
 	{
 		int count = 0;
-		for( int i = 2; i <= Math.Min( a.Length, b.Length ); i++ )
-		{
-			if( !a[ ^i ].Equals( b[ ^i ], StringComparison.OrdinalIgnoreCase ) )
+		for( int i = 2; i <= Math.Min( a.Length, b.Length ); i++ ) {
+			string segA = a[ ^i ];
+			string segB = b[ ^i ];
+			if( ( segA.Length == 2 && segA[ 1 ] == ':' ) || ( segB.Length == 2 && segB[ 1 ] == ':' ) )
+				break;
+			if( !segA.Equals( segB, StringComparison.OrdinalIgnoreCase ) )
 				break;
 			count++;
 		}

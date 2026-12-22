@@ -1,19 +1,56 @@
-<?xml version="1.0" encoding="utf-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" xmlns:bx="https://boxy-svg.com">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <defs>
-    <bx:export>
-      <bx:file format="svg"/>
-    </bx:export>
+    <linearGradient id="asmYTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFDB0"/>
+      <stop offset="100%" stop-color="#FFEC3B"/>
+    </linearGradient>
+    <linearGradient id="asmYFront" x1="0" y1="0" x2="0.72" y2="1">
+      <stop offset="0%" stop-color="#FFF24A"/>
+      <stop offset="48%" stop-color="#FBE017"/>
+      <stop offset="100%" stop-color="#EBC404"/>
+    </linearGradient>
+    <linearGradient id="asmYSide" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#E5BA00"/>
+      <stop offset="100%" stop-color="#CA9B00"/>
+    </linearGradient>
+    <linearGradient id="asmYSheen" x1="0" y1="0" x2="0.85" y2="0.95">
+      <stop offset="0%" stop-color="#FFFFD6" stop-opacity="0.72"/>
+      <stop offset="60%" stop-color="#FFFDA8" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#FFFDA8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="asmGTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#9EFFA1"/>
+      <stop offset="100%" stop-color="#42EB4A"/>
+    </linearGradient>
+    <linearGradient id="asmGFront" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0%" stop-color="#3FE846"/>
+      <stop offset="45%" stop-color="#1FD626"/>
+      <stop offset="100%" stop-color="#13B51A"/>
+    </linearGradient>
+    <linearGradient id="asmGSide" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#12A619"/>
+      <stop offset="100%" stop-color="#0B8211"/>
+    </linearGradient>
+    <linearGradient id="asmGSheen" x1="0" y1="0" x2="0.85" y2="0.95">
+      <stop offset="0%" stop-color="#D6FFD8" stop-opacity="0.61"/>
+      <stop offset="60%" stop-color="#96FF9B" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#96FF9B" stop-opacity="0"/>
+    </linearGradient>
   </defs>
-  <path style="fill: rgb(247, 223, 23);" d="M 116.465 34.974 L 259.554 8.422 L 370.927 60.052 L 221.938 96.192 L 220.463 248.132 L 341.424 328.527 L 485.25 270.259 L 487.46 420.723 L 339.949 490.792 L 10.993 249.607 L 9.518 106.518 L 119.415 82.916"/>
-  <path style="stroke: rgb(0, 0, 0); fill: rgb(27, 207, 30);" d="M 222.019 250.608 L 220.803 96.716 L 364.963 61.436 L 482.36 120.438 L 484.185 273.115 L 341.849 329.076 L 222.019 250.608 Z"/>
-  <path style="fill: rgb(116, 250, 124);" d="M 222.628 94.282 L 307.786 75.426 C 281.986 67.608 260 129.68 287.713 138.078 L 318.127 156.934 C 299.919 130.923 205.591 166.572 221.411 189.173 L 222.628 94.282 Z"/>
-  <g>
-    <path style="fill: rgb(249, 247, 149);" d="M 217.07 15.509 L 120.744 34.913 L 118.665 152.029 C 100.585 141.904 190.821 75.404 221.228 92.432 L 193.509 75.8 C 170.855 72.223 202.763 13.25 217.07 15.509 Z"/>
-    <path style="fill: rgb(249, 247, 149);" d="M 109.876 88.817 L 8.092 108.731 L 7.354 246.656 C -3.751 233.469 84.889 147.881 104.714 171.424 L 72.998 147.085 C 57.228 140.777 96.174 83.336 109.876 88.817 Z"/>
-  </g>
-  <polyline style="fill: none; stroke-width: 10px; stroke-linecap: round; stroke-linejoin: round; stroke: rgb(111, 111, 8);" points="120.94 34.974 260.34 8.422 369.501 60.789 222.724 96.93 222.724 249.607 341.473 330.739 485.299 273.946 488.986 419.985 342.21 494.479 11.042 249.607 11.042 108.731 115.815 174.024"/>
-  <polyline style="fill: none; stroke-width: 4px; stroke: rgb(113, 113, 16);" points="340.735 491.529 342.21 332.214 224.199 250.344 224.199 95.454 117.99 34.975 118.727 172.162 57.751 133.785 13.255 105.781 117.252 86.604"/>
-  <polyline style="fill: none; stroke-width: 12px; stroke-linecap: round; stroke-linejoin: round; stroke: rgb(10, 152, 12);" points="227.15 96.93 368.025 62.264 483.086 119.057 483.824 266.571"/>
-  <polyline style="fill: none; stroke-width: 7px; stroke: rgb(7, 148, 9);" points="343.686 329.263 223.462 248.132 223.461 96.192 339.998 169.949 343.686 327.788 486.036 271.734 483.086 117.582 339.997 169.949"/>
+  <polygon points="1.37,5.86 5.84,4.92 5.84,8.85" fill="url(#asmYTop)"/>
+  <polygon points="5.84,2.26 12.74,1.05 17.47,3.69 10.73,5.22" fill="url(#asmYTop)"/>
+  <polygon points="16.11,15.71 22.63,13.11 22.63,19.65 16.11,22.95" fill="url(#asmYSide)"/>
+  <polygon points="1.37,12.16 1.37,5.86 5.84,8.85 5.84,2.26 10.73,5.22 10.73,12.12 16.11,15.71 16.11,22.95" fill="url(#asmYFront)"/>
+  <polygon points="1.37,5.86 5.17,8.40 3.47,10.09 1.37,10.40" fill="url(#asmYSheen)"/>
+  <polygon points="5.84,2.26 10.00,4.78 7.89,6.73 5.84,7.27" fill="url(#asmYSheen)"/>
+  <path d="M 1.97,6.61 L 5.20,8.94 M 6.48,3.01 L 10.04,5.31" fill="none" stroke="#FFFFD9" stroke-opacity="0.65" stroke-width="0.45" stroke-linecap="round"/>
+  <path d="M 1.37,5.86 L 5.84,8.85 L 5.84,2.26 L 10.73,5.22 M 16.11,15.71 L 16.11,22.95" fill="none" stroke="#877906" stroke-width="0.62" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 22.63,13.11 L 22.63,19.65 L 16.11,22.95 L 1.37,12.16 L 1.37,5.86 L 5.84,4.92 L 5.84,2.26 L 12.74,1.05 L 17.47,3.69" fill="none" stroke="#635B04" stroke-width="0.92" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon points="10.73,5.22 17.47,3.69 22.63,6.56 16.11,8.48" fill="url(#asmGTop)"/>
+  <polygon points="10.73,5.22 16.11,8.48 16.11,15.71 10.73,12.12" fill="url(#asmGFront)"/>
+  <polygon points="16.11,8.48 22.63,6.56 22.63,13.11 16.11,15.71" fill="url(#asmGSide)"/>
+  <polygon points="10.73,5.22 15.30,7.99 12.99,9.98 10.73,10.19" fill="url(#asmGSheen)"/>
+  <path d="M 11.42,6.00 L 15.36,8.54" fill="none" stroke="#C8FFCC" stroke-opacity="0.65" stroke-width="0.45" stroke-linecap="round"/>
+  <path d="M 10.73,5.22 L 16.11,8.48 L 22.63,6.56 M 16.11,8.48 L 16.11,15.71" fill="none" stroke="#0A8511" stroke-width="0.62" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon points="10.73,5.22 17.47,3.69 22.63,6.56 22.63,13.11 16.11,15.71 10.73,12.12" fill="none" stroke="#06690B" stroke-width="0.92" stroke-linejoin="round"/>
 </svg>

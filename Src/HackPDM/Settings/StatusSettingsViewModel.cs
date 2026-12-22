@@ -19,6 +19,9 @@ namespace HackPDM.Settings;
 [Microsoft.UI.Xaml.Data.Bindable]
 public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBase
 {
+	private const string LogCategory = "StatusSettings";
+	private const string HistoryLengthSettingKey = "StatusHistoryLength";
+	private const string AutoCloseSettingKey = "StatusAutoClose";
 	private const int MinHistoryLength = 10;
 	private const int MaxHistoryLength = 1_000_000;
 
@@ -98,38 +101,59 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 	[RelayCommand( CanExecute = nameof( CanMutate ) )]
 	private async Task SubmitAsync()
 	{
-		if( !await EnsureIdleAsync( "Save Status Settings", "Cannot change status settings while an operation is in progress." ) )
-			return;
-		if( !int.TryParse( HistoryLengthText, out int historyLength ) || historyLength < MinHistoryLength || historyLength > MaxHistoryLength )
-		{
-			_session?.LogError(
-				ProfileStatusCategory.Settings,
-				$"Invalid Status History Length '{HistoryLengthText}': must be between 10 and 1,000,000." );
-			await _dialogs.ShowMessageAsync( "History Length must be a whole number between 10 and 1,000,000." );
+		if( !await this.EnsureIdleAsync( "Save Status Settings", "Cannot change status settings while an operation is in progress." ) ) {
 			return;
 		}
-		bool autoClose = AutoClose;
-		bool persist = PersistDownloadResume;
-		bool saved = await RunWithLockAsync( _dialogs, "Save Status Settings", async () =>
-		{
-			_statusLog.AutoClose = autoClose;
-			await Task.Run( () =>
-			{
-				_statusLog.SetHistoryLength( historyLength );
-				HackDefaults.Instance.PersistDownloadResume = persist;
-				if( !persist )
-					ClearStoredDownload();
-			} );
-		} );
-		if( !saved )
+		if( !int.TryParse( this.HistoryLengthText, out int historyLength )
+			|| historyLength < MinHistoryLength
+			|| historyLength > MaxHistoryLength ) {
+			this._session?.LogError(
+				ProfileStatusCategory.Settings,
+				$"Invalid Status History Length '{this.HistoryLengthText}': must be between 10 and 1,000,000." );
+			await this._dialogs.ShowMessageAsync( "History Length must be a whole number between 10 and 1,000,000." );
 			return;
+		}
 
-		if( !persist )
-			await RefreshDownloadCheckpointAsync();
-		_session?.LogInfo(
-			ProfileStatusCategory.Settings,
-			$"Saved Status settings (history length: {historyLength}, auto-close: {( autoClose ? "on" : "off" )}, persist download resume: {( persist ? "on" : "off" )})." );
-		await _dialogs.ShowMessageAsync( "Status settings saved" );
+		bool autoClose = this.AutoClose;
+		bool persist = this.PersistDownloadResume;
+		try {
+			bool saved = await this.RunWithLockAsync( this._dialogs, "Save Status Settings", async () =>
+			{
+				await Task.Run( () =>
+				{
+					HackDefaults.Instance.SettingsProvider?.SetManyOrThrow(
+					[
+						new( HistoryLengthSettingKey, historyLength ),
+						new( AutoCloseSettingKey, autoClose ),
+						new( HackDefaults.PersistDownloadResumeKey, persist ),
+					] );
+				} );
+
+				this._statusLog.AutoClose = autoClose;
+				await Task.Run( () =>
+				{
+					this._statusLog.SetHistoryLength( historyLength );
+					if( !persist ) {
+						this.ClearStoredDownload();
+					}
+				} );
+			} );
+			if( !saved ) {
+				return;
+			}
+
+			if( !persist ) {
+				await this.RefreshDownloadCheckpointAsync();
+			}
+			this._session?.LogInfo(
+				ProfileStatusCategory.Settings,
+				$"Saved Status settings (history length: {historyLength}, auto-close: {( autoClose ? "on" : "off" )}, persist download resume: {( persist ? "on" : "off" )})." );
+			await this._dialogs.ShowMessageAsync( "Status settings saved" );
+		} catch( Exception ex ) {
+			HackLogger.Error( LogCategory, $"Saving status settings failed: {ex.Message}", ex );
+			this._session?.LogError( ProfileStatusCategory.Settings, $"Failed saving status settings: {ex.Message}" );
+			await ShowErrorSafeAsync( this._dialogs, LogCategory, "Save Failed", $"Unable to save status settings: {ex.Message}" );
+		}
 	}
 
 	[RelayCommand( CanExecute = nameof( CanClearSavedDownload ) )]

@@ -47,7 +47,12 @@
 	</Page.Resources>
 
 	<Grid x:Name="StatusRootGrid">
-		<Grid x:Name="FullStatusRoot" Margin="12" RowSpacing="8">
+		<Grid
+			x:Name="FullStatusRoot"
+			x:Load="{x:Bind IsFullMode, Mode=OneWay}"
+			Margin="12"
+			Loaded="FullStatusRoot_Loaded"
+			RowSpacing="8">
 			<Grid.RowDefinitions>
 				<RowDefinition Height="Auto" />
 				<RowDefinition x:Name="OperationsRow" Height="3*" />
@@ -228,18 +233,27 @@
 						Click="CopyDiagnosticsBtn_Click"
 						Content="Copy Diagnostics"
 						ToolTipService.ToolTip="Copy redacted client/server diagnostic summary to clipboard" />
-					<Button Click="StatusSettings_Click" Content="Configure Settings" />
+					<Button
+						Click="StatusSettings_Click"
+						Content="Configure Settings"
+						IsEnabled="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}" />
 					<CheckBox Content="Close When Complete" IsChecked="{x:Bind ViewModel.AutoClose, Mode=TwoWay}" />
 					<Button
+						x:Name="FullTogglePauseBtn"
 						Command="{x:Bind ViewModel.TogglePauseCommand}"
 						Content="{x:Bind ViewModel.PauseButtonText, Mode=OneWay}"
 						Style="{StaticResource OutlinedButtonStyle}"
 						Visibility="{x:Bind ViewModel.ShowPauseButton, Mode=OneWay}" />
 					<Button
+						x:Name="FullCancelBtn"
 						Command="{x:Bind ViewModel.CancelCommand}"
 						Content="Cancel"
 						Style="{StaticResource OutlinedButtonStyle}" />
-					<Button Click="CmdCloseClick" Content="Close" Style="{StaticResource FilledTonalButtonStyle}" />
+					<Button
+						x:Name="FullCloseBtn"
+						Click="CmdCloseClick"
+						Content="Close"
+						Style="{StaticResource FilledTonalButtonStyle}" />
 				</StackPanel>
 			</Grid>
 		</Grid>
@@ -308,6 +322,7 @@
 						<StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="5">
 							<FontIcon x:Name="WarningsPillIcon" Glyph="&#xE7BA;" />
 							<TextBlock
+								x:Name="WarningsPillText"
 								Style="{StaticResource LabelLarge}"
 								Text="{x:Bind ViewModel.WarningSummaryText, Mode=OneWay}" />
 						</StackPanel>
@@ -323,6 +338,7 @@
 						<StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="5">
 							<FontIcon x:Name="ErrorsPillIcon" Glyph="&#xEA39;" />
 							<TextBlock
+								x:Name="ErrorsPillText"
 								Style="{StaticResource LabelLarge}"
 								Text="{x:Bind ViewModel.ErrorSummaryText, Mode=OneWay}" />
 						</StackPanel>
@@ -349,10 +365,12 @@
 						Maximum="{x:Bind ViewModel.MaxCount, Mode=OneWay}"
 						Value="{x:Bind ViewModel.TotalProcessed, Mode=OneWay}" />
 					<Button
+						x:Name="MiniTogglePauseBtn"
 						Command="{x:Bind ViewModel.TogglePauseCommand}"
 						Content="{x:Bind ViewModel.PauseButtonText, Mode=OneWay}"
 						Visibility="{x:Bind ViewModel.ShowPauseButton, Mode=OneWay}" />
 					<Button
+						x:Name="MiniCancelBtn"
 						Command="{x:Bind ViewModel.CancelCommand}"
 						Content="Cancel"
 						Visibility="{x:Bind ViewModel.IsInProcess, Mode=OneWay}" />
@@ -362,6 +380,7 @@
 						Style="{StaticResource FilledButtonStyle}"
 						Visibility="{x:Bind ViewModel.ShowResumableDownloadBanner, Mode=OneWay}" />
 					<Button
+						x:Name="MiniFullLogBtn"
 						Click="OpenFullStatus_Click"
 						Content="Full Log"
 						ToolTipService.ToolTip="Open full Status Dialog" />

@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><title>file_type_diff</title><rect x="6.975" y="3" width="18.05" height="6.017" style="fill:#c00000"/><path d="M12.992,10.95v6.017H6.975v6.017h6.017V29h6.017V22.983h6.017V16.967H19.008V10.95Z" style="fill:green"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<rect x="2.0" y="2.0" width="20.0" height="20.0" rx="3.2" fill="#334155" stroke="#0F172A" stroke-width="1.35"/>
+  
+  <path d="M 8.2,6.2 V 11.4 M 5.6,8.8 H 10.8" stroke="#4ADE80" stroke-width="2.0" stroke-linecap="round"/>
+  <path d="M 13.2,15.6 H 18.4" stroke="#F87171" stroke-width="2.0" stroke-linecap="round"/>
+  <path d="M 14.0,8.8 H 18.4 M 5.6,15.6 H 10.0" stroke="#94A3B8" stroke-width="1.6" stroke-linecap="round"/>
+</svg>

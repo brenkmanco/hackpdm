@@ -58,6 +58,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	private int _logDirty;
 	private int _progressDirty;
 	private int _disposed;
+	private long _resumableDownloadGeneration;
 	private UiProgressState _ui = UiProgressState.Initial;
 
 	[ObservableProperty]
@@ -252,32 +253,49 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	[RelayCommand( CanExecute = nameof( CanResumeSavedDownload ) )]
 	private async Task ResumeSavedDownloadAsync()
 	{
-		if( !await LockGate.EnsureNotLockedAsync( _dialogs, "Resume Download" )
-			|| _resumeSavedDownload is not { } resume )
+		if( !await this.LockGate.EnsureNotLockedAsync( this._dialogs, "Resume Download" )
+			|| this._resumeSavedDownload is not { } resume ) {
 			return;
-		try
-		{
-			await resume();
-			if( !IsDisposed )
-				UiDispatcher.RunOrPost( () => OperationCompleted?.Invoke() );
 		}
-		catch( PdmOperationInProgressException ex )
-		{
-			await _dialogs.ShowMessageAsync(
-				ex.Message, "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+		try {
+			await resume();
+			if( !this.IsDisposed )
+				UiDispatcher.RunOrPost( () => this.OperationCompleted?.Invoke() );
+		} catch( PdmOperationInProgressException ex ) {
+			await ShowDialogSafeAsync(
+				this._dialogs,
+				"StatusDialog",
+				ex.Message,
+				"Operation In Progress",
+				MessageBoxIcon.Information );
+		} catch( OperationCanceledException ) {
+			HackLogger.Info( "StatusDialog", "Resume saved download cancelled." );
+		} catch( ObjectDisposedException ) when( this.IsDisposed ) {
+		} catch( Exception ex ) {
+			HackLogger.Error( "StatusDialog", $"Resume saved download failed: {ex.Message}", ex );
+			if( !this.IsDisposed ) {
+				await ShowErrorSafeAsync(
+					this._dialogs,
+					"StatusDialog",
+					"Resume Download Failed",
+					$"Failed to resume download: {ex.Message}" );
+			}
 		}
 	}
 
 	[RelayCommand( CanExecute = nameof( CanClearSavedDownload ) )]
 	private void ClearSavedDownload()
 	{
-		using( IDisposable? lease = LockGate.Lock?.TryAcquire( "Clear Saved Download" ) )
-		{
-			if( LockGate.Lock is not null && lease is null )
+		using( IDisposable? lease = this.LockGate.Lock?.TryAcquire( "Clear Saved Download" ) ) {
+			if( this.LockGate.Lock is not null && lease is null )
 				return;
-			_clearSavedDownload?.Invoke();
+			Interlocked.Increment( ref this._resumableDownloadGeneration );
+			this._clearSavedDownload?.Invoke();
+			Interlocked.Increment( ref this._resumableDownloadGeneration );
+			this.HasResumableDownload = false;
+			this.ResumableDownloadSummary = string.Empty;
 		}
-		RefreshResumableDownloadState();
+		this.RefreshResumableDownloadState();
 	}
 
 	public void RefreshResumableDownloadState()
@@ -447,21 +465,21 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 
 	private async Task RefreshResumableDownloadStateAsync()
 	{
-		try
-		{
-			DownloadResumeState? state = await Task.Run( () => _getResumableDownload?.Invoke() ).ConfigureAwait( false );
+		long generation = Interlocked.Increment( ref this._resumableDownloadGeneration );
+		try {
+			DownloadResumeState? state = await Task.Run( () => this._getResumableDownload?.Invoke() ).ConfigureAwait( false );
+			if( this.IsDisposed || generation != Interlocked.Read( ref this._resumableDownloadGeneration ) )
+				return;
 			bool has = state is { HasRemainingWork: true };
 			string summary = has ? state!.FormatSummary() : string.Empty;
 			UiDispatcher.RunOrPost( () =>
 			{
-				if( IsDisposed )
+				if( this.IsDisposed || generation != Interlocked.Read( ref this._resumableDownloadGeneration ) )
 					return;
-				HasResumableDownload = has;
-				ResumableDownloadSummary = summary;
+				this.HasResumableDownload = has;
+				this.ResumableDownloadSummary = summary;
 			} );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "StatusDialog", $"Could not check resumable download state: {ex.Message}", ex );
 		}
 	}
@@ -480,14 +498,14 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 
 	private void FlushAllPendingLogsCore()
 	{
-		do { FlushPendingLogsCore(); }
+		do { FlushPendingLogsCore( drainAllPriority: true ); }
 		while( _logBuffer.HasPending );
 	}
 
-	private void FlushPendingLogsCore()
+	private void FlushPendingLogsCore( bool drainAllPriority = false )
 	{
 		Volatile.Write( ref _logDirty, 0 );
-		if( !_logBuffer.Drain( LatestProcessingMessage, out LogDrainBatch batch ) )
+		if( !_logBuffer.Drain( LatestProcessingMessage, out LogDrainBatch batch, drainAllPriority: drainAllPriority ) )
 			return;
 
 		bool statusAdded = batch.Status.Count > 0;

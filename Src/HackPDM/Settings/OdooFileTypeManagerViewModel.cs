@@ -162,18 +162,16 @@ public sealed partial class OdooFileTypeManagerViewModel : OperationLockedViewMo
 
 	private async Task DebounceApplyFilterAsync( string rawQuery, CancellationToken token )
 	{
-		try
-		{
-			await Task.Delay( FilterDebounceMs, token );
-			List<FileTypeRow> sourceTypes = _allTypes;
-			List<FileTypeEntryFilterRow> sourceFilters = _allFilters;
-			var (types, filters) = await Task.Run( () => OdooFileTypeRules.FilterRows( sourceTypes, sourceFilters, rawQuery ), token );
-			if( !token.IsCancellationRequested )
-				ApplyFilteredResults( types, filters );
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
-		}
+		if( !await CtsHelper.DelayAsync( FilterDebounceMs, token ) )
+			return;
+		List<FileTypeRow> sourceTypes = _allTypes;
+		List<FileTypeEntryFilterRow> sourceFilters = _allFilters;
+		var result = await Task.Run( () =>
+			token.IsCancellationRequested
+				? ((List<FileTypeRow> Types, List<FileTypeEntryFilterRow> Filters)?)null
+				: OdooFileTypeRules.FilterRows( sourceTypes, sourceFilters, rawQuery ) );
+		if( result is var (types, filters) && !token.IsCancellationRequested )
+			ApplyFilteredResults( types, filters );
 	}
 
 	private void ApplyFilteredResults( List<FileTypeRow> types, List<FileTypeEntryFilterRow> filters )

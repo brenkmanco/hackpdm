@@ -151,7 +151,7 @@ public sealed class IrAttachment : HpRecord<IrAttachment>, IOdooModel<IrAttachme
 		OdooField<IrAttachment>.String( nameof( checksum ), static ( r, v ) => r.checksum = v, static r => r.checksum ),
 		OdooField<IrAttachment>.String( nameof( mimetype ), static ( r, v ) => r.mimetype = v, static r => r.mimetype ),
 		OdooField<IrAttachment>.String( nameof( type ), static ( r, v ) => r.type = v, static r => r.type ),
-		OdooField<IrAttachment>.Int( nameof( file_size ), static ( r, v ) => r.file_size = v, static r => r.file_size ),
+		OdooField<IrAttachment>.Long( nameof( file_size ), static ( r, v ) => r.file_size = v, static r => r.file_size ),
 		OdooField<IrAttachment>.Many2One( nameof( res_id ), static ( r, v ) => r.res_id = v, static r => r.res_id ) );
 
 	public string? name { get; set; }
@@ -159,6 +159,6 @@ public sealed class IrAttachment : HpRecord<IrAttachment>, IOdooModel<IrAttachme
 	public string? checksum { get; set; }
 	public string? mimetype { get; set; }
 	public string? type { get; set; }
-	public int? file_size { get; set; }
+	public long? file_size { get; set; }
 	public Many2One? res_id { get; set; }
 }

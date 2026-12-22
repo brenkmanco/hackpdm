@@ -45,18 +45,18 @@ public sealed partial class HackFileManagerView : Page
 
 	private static readonly TableColumnSpec[] LocalChangesCols =
 	[
-		new( "File Name", "EntryNameCellTemplate", 130 ),
-		new( "Status", "ChangesStatusCellTemplate" ),
-		new( "Size", "ChangesSizeCellTemplate", 78 ),
-		new( "Local Date", "EntryLocalDateCellTemplate", 152 ),
+		new( "File Name", "ChangesNameCellTemplate", 130, CanSort: false ),
+		new( "Status", "ChangesStatusCellTemplate", CanSort: false ),
+		new( "Size", "ChangesSizeCellTemplate", 78, CanSort: false ),
+		new( "Local Date", "EntryLocalDateCellTemplate", 152, CanSort: false ),
 	];
 
 	private static readonly TableColumnSpec[] RemoteChangesCols =
 	[
-		new( "File Name", "EntryNameCellTemplate", 130 ),
-		new( "Status", "ChangesStatusCellTemplate" ),
-		new( "Size", "ChangesSizeCellTemplate", 78 ),
-		new( "Remote Date", "EntryRemoteDateCellTemplate", 152 ),
+		new( "File Name", "ChangesNameCellTemplate", 130, CanSort: false ),
+		new( "Status", "ChangesStatusCellTemplate", CanSort: false ),
+		new( "Size", "ChangesSizeCellTemplate", 78, CanSort: false ),
+		new( "Remote Date", "EntryRemoteDateCellTemplate", 152, CanSort: false ),
 	];
 
 	private readonly CancellationTokenSource _leaveCts = new();
@@ -69,6 +69,7 @@ public sealed partial class HackFileManagerView : Page
 	private bool _loaded;
 	private bool _left;
 	private bool _restorePending = true;
+	private bool _manageTypesOpening;
 	private int _copyFeedbackVersion;
 	private bool _changesTabWired;
 	private bool _modelEventsWired;
@@ -89,8 +90,7 @@ public sealed partial class HackFileManagerView : Page
 	{
 		base.OnNavigatedTo( e );
 		_left = false;
-		if( !_loaded )
-		{
+		if( !_loaded ) {
 			Loaded -= OnLoaded;
 			Loaded += OnLoaded;
 		}
@@ -120,12 +120,11 @@ public sealed partial class HackFileManagerView : Page
 		UIStorage.SaveSafe();
 		_left = true;
 
-		Loaded -= OnLoaded;
-		Unloaded -= OnUnloaded;
-		KeyDown -= HackFileManagerView_KeyDown;
-		ListTabs.SelectionChanged -= ListTabs_SelectionChanged;
-		if( VersionTabs is not null )
-		{
+		this.Loaded -= this.OnLoaded;
+		this.Unloaded -= this.OnUnloaded;
+		this.KeyboardAccelerators.Clear();
+		this.ListTabs.SelectionChanged -= this.ListTabs_SelectionChanged;
+		if( VersionTabs is not null ) {
 			VersionTabs.TabSelectionChanged -= OnDetailTabSelectionChanged;
 			VersionTabs.TableRealized -= OnDetailTableRealized;
 		}
@@ -140,45 +139,44 @@ public sealed partial class HackFileManagerView : Page
 		ViewModel.Dispose();
 	}
 
-	private async Task LoadHackManAsync()
+	private Task LoadHackManAsync()
 	{
-		if( _loaded || _left )
-			return;
-		_loaded = true;
+		if( this._loaded || this._left ) {
+			return Task.CompletedTask;
+		}
+		this._loaded = true;
 
-		Action[] startupStages =
-		[
-			() =>
-			{
-				ViewModel.IsFlatTableLoaded = true;
-				EnsureFound( OdooEntryList, nameof( OdooEntryList ) );
-			},
-			() =>
-			{
-				ViewModel.IsGroupedListLoaded = true;
-				EnsureFound( GroupedEntryContainer, nameof( GroupedEntryContainer ) );
-			},
-			EnsureInspectorLoaded,
-			InitializeHistoryAndDetailTabs,
-			() =>
-			{
-				InitializeEntryList();
-				OnGroupingChanged();
-			},
-			ApplyWorkspaceLayout,
-			WireEvents,
-		];
+		return this.RunLeaveGuardedAsync( "File manager initialization", async token => {
+			Action[] startupStages =
+			[
+				() =>
+				{
+					this.ViewModel.IsFlatTableLoaded = true;
+					this.EnsureFound( this.OdooEntryList, nameof( this.OdooEntryList ) );
+#if !WINDOWS
+					this.OdooEntryList.ItemsSource = this.ViewModel.FlatEntries;
+#endif
+				},
+				this.EnsureInspectorLoaded,
+				this.InitializeHistoryAndDetailTabs,
+				this.OnGroupingChanged,
+				this.ApplyWorkspaceLayout,
+				this.WireEvents,
+			];
 
-		if( !await PageHelpers.RunPhasedLoadAsync( _leaveCts.Token, () => _left, startupStages ) )
-			return;
+			if( !await PageHelpers.RunPhasedLoadAsync( token, () => this._left, startupStages ) ) {
+				return;
+			}
 
-		FoldersPaneCard.SyncThemeBranchLines();
-		if( HackApp.Window?.AppWindow.Presenter is OverlappedPresenter presenter )
-			Anchor.IsChecked = presenter.IsAlwaysOnTop;
+			this.FoldersPaneCard.SyncThemeBranchLines();
+			if( HackApp.Window?.AppWindow.Presenter is OverlappedPresenter presenter ) {
+				this.Anchor.IsChecked = presenter.IsAlwaysOnTop;
+			}
 
-		ViewModel.IsTreeLoading = true;
-		var pendingLocate = ViewModel.Activate();
-		await LoadTreeAfterLayoutAsync( pendingLocate );
+			this.ViewModel.IsTreeLoading = true;
+			(IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate = this.ViewModel.Activate();
+			await this.LoadTreeAfterLayoutAsync( pendingLocate );
+		} );
 	}
 
 	private void InitializeHistoryAndDetailTabs()
@@ -188,10 +186,10 @@ public sealed partial class HackFileManagerView : Page
 		// Restore detail tab BEFORE attaching TabSelectionChanged.
 		if( VersionTabs is not { } versionTabs )
 			return;
-		if( !versionTabs.SelectTabByName( ViewModel.SelectedDetailTab ) )
-		{
-			versionTabs.EnsureTabLoaded( versionTabs.SelectedTabName ?? PdmConstants.HistoryTab );
-			ViewModel.SelectedDetailTab = versionTabs.SelectedTabName;
+		if( !versionTabs.SelectTabByName( ViewModel.SelectedDetailTab ) ) {
+			string initialTab = versionTabs.SelectedTabName ?? PdmConstants.HistoryTab;
+			versionTabs.SelectTabByName( initialTab );
+			ViewModel.SelectedDetailTab = initialTab;
 		}
 		versionTabs.TabSelectionChanged += OnDetailTabSelectionChanged;
 		versionTabs.TableRealized += OnDetailTableRealized;
@@ -219,8 +217,7 @@ public sealed partial class HackFileManagerView : Page
 		if( _modelEventsWired == attach )
 			return;
 		_modelEventsWired = attach;
-		if( attach )
-		{
+		if( attach ) {
 			ViewModel.RefreshRequested += OnRefreshRequested;
 			ViewModel.GroupingChanged += OnGroupingChanged;
 			ViewModel.PropertyChanged += OnViewModelPropertyChanged;
@@ -231,9 +228,7 @@ public sealed partial class HackFileManagerView : Page
 			ViewModel.RowsReplaced += OnRowsReplaced;
 			ViewModel.GraphRequested += OnGraphRequested;
 			AppComposition.Theme.ThemeChanged += OnThemeChanged;
-		}
-		else
-		{
+		} else {
 			ViewModel.RefreshRequested -= OnRefreshRequested;
 			ViewModel.GroupingChanged -= OnGroupingChanged;
 			ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -265,15 +260,9 @@ public sealed partial class HackFileManagerView : Page
 		EntryTableView.OnRowDoubleTapped( OdooEntryList, OpenSelectedEntries );
 		OdooEntryList.ContainerContentChanging += EntryTable_ContainerContentChanging;
 		ListTabs.SelectionChanged += ListTabs_SelectionChanged;
-		EnsureChangesTabWired();
 
-		GroupedEntryList.SelectionChanged += ( _, e ) => HandleGroupedSelectionChanged( e );
-		GroupedEntryList.ItemClick += ( _, e ) => HandleGroupedItemClick( e );
-		GroupedEntryList.DoubleTapped += ( _, e ) => HandleGroupedDoubleTapped( e );
-		GroupedEntryList.RightTapped += ( _, e ) => HandleGroupedRightTapped( e );
-
-		WireRealizedDetailTables();
-		KeyDown += HackFileManagerView_KeyDown;
+		this.WireRealizedDetailTables();
+		this.RegisterKeyboardShortcuts();
 
 		// Keep fallback DoubleTapped on submenu headers while explicit MenuFlyoutItems handle single-click & keyboard.
 		EntryOpen.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.OpenSelectedCommand );
@@ -284,23 +273,33 @@ public sealed partial class HackFileManagerView : Page
 		HistoryMove.DoubleTapped += ( _, _ ) => ExecuteIfAllowed( ViewModel.MoveHistoryToTempCommand );
 	}
 
-	private async Task LoadTreeAfterLayoutAsync( (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate )
+	private async Task RunLeaveGuardedAsync( string context, Func<CancellationToken, Task> work )
 	{
-		try
-		{
-			await Task.Delay( ViewModel.HasKeptTree ? 16 : 30, _leaveCts.Token );
-			if( _left )
+		if( this._left ) {
+			return;
+		}
+		try {
+			CancellationToken token = this._leaveCts.Token;
+			if( this._left ) {
 				return;
-			await ViewModel.LoadDirectoryTreeAsync();
-			if( pendingLocate is { } loc && !_left )
-				await OnLocateRequestedAsync( loc.Segments, loc.FileName, loc.NotifyOnFailure );
+			}
+			await work( token );
+		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) when( this._left ) { } catch( Exception ex ) {
+			HackLogger.Error( "FileManager", $"{context} failed: {ex.Message}", ex );
 		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
-			HackLogger.Error( "FileManager", $"Initial tree load failed: {ex.Message}", ex );
-		}
+	}
+
+	private Task LoadTreeAfterLayoutAsync( (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate )
+	{
+		return this.RunLeaveGuardedAsync( "Initial tree load", async token => {
+			if( !await CtsHelper.DelayAsync( this.ViewModel.HasKeptTree ? 16 : 30, token ) || this._left ) {
+				return;
+			}
+			await this.ViewModel.LoadDirectoryTreeAsync();
+			if( pendingLocate is { } loc && !this._left ) {
+				await this.OnLocateRequestedAsync( loc.Segments, loc.FileName, loc.NotifyOnFailure );
+			}
+		} );
 	}
 
 	internal void CaptureLayoutState() => SaveColumnSettings();
@@ -329,6 +328,49 @@ public sealed partial class HackFileManagerView : Page
 			command.Execute( null );
 	}
 
+	internal static void SyncMenuFlyoutEnabledStates( MenuFlyout? flyout )
+	{
+		if( flyout is null )
+			return;
+		SyncMenuItems( flyout.Items );
+
+		static void SyncMenuItems( IList<MenuFlyoutItemBase> items )
+		{
+			for( int i = 0; i < items.Count; i++ ) {
+				switch( items[ i ] ) {
+					case MenuFlyoutSubItem subItem:
+					SyncMenuItems( subItem.Items );
+					bool anyChildEnabled = false;
+					for( int j = 0; j < subItem.Items.Count; j++ ) {
+						if( subItem.Items[ j ] is MenuFlyoutItem { IsEnabled: true } or MenuFlyoutSubItem { IsEnabled: true } ) {
+							anyChildEnabled = true;
+							break;
+						}
+					}
+					if( subItem.IsEnabled != anyChildEnabled )
+						subItem.IsEnabled = anyChildEnabled;
+					break;
+					case MenuFlyoutItem item when item.Command is { } cmd:
+					bool canExec = cmd.CanExecute( item.CommandParameter );
+					if( item.IsEnabled != canExec )
+						item.IsEnabled = canExec;
+					break;
+				}
+			}
+		}
+	}
+
+	private void HistoryContextFlyout_Opening( object? sender, object e )
+	{
+		if( VersionTabs?.HistoryTable is { } table && !ViewModel.IsClearingDetails ) {
+			HistoryRow? row = table.SelectedItem as HistoryRow;
+			if( !ReferenceEquals( ViewModel.SelectedHistory, row ) )
+				ViewModel.SelectedHistory = row;
+		}
+		ViewModel.RefreshHistoryContextMenuState();
+		SyncMenuFlyoutEnabledStates( sender as MenuFlyout ?? HistoryContextFlyout );
+	}
+
 	private void OpenSelectedEntries()
 	{
 		if( ViewModel.SelectedEntries.Count > 0 )
@@ -339,8 +381,7 @@ public sealed partial class HackFileManagerView : Page
 	{
 		bool isChanges = ReferenceEquals( ListTabs.SelectedItem, ChangesTab );
 		ViewModel.IsChangesTabSelected = isChanges;
-		if( isChanges )
-		{
+		if( isChanges ) {
 			ViewModel.IsChangesTabLoaded = true;
 			EnsureChangesTabWired();
 			_ = ViewModel.EnsureChangesListsPopulatedAsync();
@@ -352,8 +393,7 @@ public sealed partial class HackFileManagerView : Page
 		if( _changesTabWired )
 			return;
 		EnsureFound( HackChangesList, nameof( ChangesTabContent ) );
-		if( HackChangesList is { } localTable && OdooChangesList is { } remoteTable )
-		{
+		if( HackChangesList is { } localTable && OdooChangesList is { } remoteTable ) {
 			_changesTabWired = true;
 			TableColumns.Populate( localTable, Resources, LocalChangesCols );
 			TableColumns.Populate( remoteTable, Resources, RemoteChangesCols );
@@ -380,19 +420,18 @@ public sealed partial class HackFileManagerView : Page
 	{
 		if( !_wiredDetailTables.Add( tabName ) )
 			return;
-		switch( tabName )
-		{
+		switch( tabName ) {
 			case PdmConstants.HistoryTab:
-				table.WireSelection( SyncHistorySelection );
-				EntryTableView.OnRowDoubleTapped(
-					table, () => ExecuteIfAllowed( ViewModel.DownloadHistoryWithDependenciesCommand ) );
-				break;
+			table.WireSelection( SyncHistorySelection );
+			EntryTableView.OnRowDoubleTapped(
+				table, () => ExecuteIfAllowed( ViewModel.DownloadHistoryWithDependenciesCommand ) );
+			break;
 			case PdmConstants.ParentTab:
-				WireRelatedDetailTable<ParentRow>( table, "parent", static r => (r.Version, r.BasePath, r.Name) );
-				break;
+			WireRelatedDetailTable<ParentRow>( table, "parent", static r => (r.Version, r.BasePath, r.Name) );
+			break;
 			case PdmConstants.ChildTab:
-				WireRelatedDetailTable<ChildrenRow>( table, "child", static r => (r.Version, r.BasePath, r.Name) );
-				break;
+			WireRelatedDetailTable<ChildrenRow>( table, "child", static r => (r.Version, r.BasePath, r.Name) );
+			break;
 		}
 	}
 
@@ -401,35 +440,26 @@ public sealed partial class HackFileManagerView : Page
 		string kind,
 		Func<TRow, (int Version, string? BasePath, string? Name)> extract ) where TRow : class
 	{
-		table.WireSelection( () =>
-		{
+		table.WireSelection( () => {
 			if( ViewModel.IsClearingDetails )
 				return;
 			TRow? row = table.SelectedItem as TRow
 				?? ( table.SelectedItems.Count == 1 ? table.SelectedItems[ 0 ] as TRow : null );
-			if( row is null )
-			{
+			if( row is null ) {
 				_ = ViewModel.PreviewVersionAsync( null );
 				return;
 			}
-			var (version, basePath, rowName) = extract( row );
-			string? localPath = !string.IsNullOrEmpty( rowName ) && !string.IsNullOrWhiteSpace( PwaPaths.Vault )
-				? Path.Combine( PwaPaths.Vault, string.IsNullOrEmpty( basePath ) ? rowName : Path.Combine( basePath, rowName ) )
-				: null;
+			(int version, string? basePath, string? rowName) = extract( row );
+			string? localPath = PwaPaths.ResolveVaultFilePath( basePath, rowName );
 			_ = ViewModel.PreviewVersionAsync( version, localPath );
 		} );
-		EntryTableView.OnRowDoubleTapped( table, async () =>
-		{
-			try
-			{
-				if( table.SelectedItems is [ TRow row ] )
-				{
-					var (_, basePath, rowName) = extract( row );
+		EntryTableView.OnRowDoubleTapped( table, async () => {
+			try {
+				if( table.SelectedItems is [ TRow row ] ) {
+					(int _, string? basePath, string? rowName) = extract( row );
 					await OnLocateRequestedAsync( PwaPaths.Segments( basePath ?? string.Empty ), rowName ?? string.Empty );
 				}
-			}
-			catch( Exception ex )
-			{
+			} catch( Exception ex ) {
 				HackLogger.Warn( "FileManager", $"Locating {kind} entry failed: {ex.Message}", ex );
 			}
 		} );
@@ -437,6 +467,8 @@ public sealed partial class HackFileManagerView : Page
 
 	private void OnDetailTabSelectionChanged( string? tabName, bool hasAdded )
 	{
+		if( tabName is null )
+			return;
 		ViewModel.SelectedDetailTab = tabName;
 		if( hasAdded && ViewModel.SelectedEntries is [ { } single ] )
 			_ = ViewModel.LoadSelectedDetailTabAsync( single );
@@ -455,30 +487,25 @@ public sealed partial class HackFileManagerView : Page
 
 	private async Task ShowPreviewAsync( EntryPreview? preview )
 	{
-		CancellationTokenSource decodeCts = CtsHelper.Replace( ref _previewDecodeCts );
 		int request = ++_previewRequest;
-		if( preview is null )
-		{
+		if( preview is null ) {
+			CtsHelper.CancelAndDispose( ref _previewDecodeCts );
 			ApplyPreviewImage( null );
 			return;
 		}
+		CancellationTokenSource decodeCts = CtsHelper.Replace( ref _previewDecodeCts );
 
 		ViewModel.HasPreviewImage = false;
 		ViewModel.IsPreviewDecoding = true;
 		SyncPipPreview();
 		ImageSource? image = null;
-		try
-		{
-			image = preview switch
-			{
+		try {
+			image = preview switch {
 				{ ImageBytes: { Length: > 0 } bytes } => await _previewLoader.FromBytesAsync( bytes, decodeCts.Token ),
 				{ LocalFilePath: { } path } => await _previewLoader.FromFileIconAsync( path, token: decodeCts.Token ),
 				_ => null,
 			};
-		}
-		catch( OperationCanceledException ) { }
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) { } catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"Preview failed to load: {ex.Message}", ex );
 		}
 
@@ -507,22 +534,19 @@ public sealed partial class HackFileManagerView : Page
 
 	private void OnTogglePipClicked( object sender, RoutedEventArgs e )
 	{
-		if( _pipWindow is not null )
-		{
+		if( _pipWindow is not null ) {
 			ReturnPreviewToPage();
 			return;
 		}
-		try
-		{
+		try {
 			PipWindow pip = new();
 			pip.ReturnRequested += OnPipReturnRequested;
 			pip.Closed += OnPipWindowClosed;
 			_pipWindow = pip;
+			SyncInspectorVisibility();
 			SyncPipPreview();
 			pip.Activate();
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			_pipWindow = null;
 			HackLogger.Error( "FileManager", $"Opening PiP preview window failed: {ex.Message}", ex );
 		}
@@ -532,11 +556,9 @@ public sealed partial class HackFileManagerView : Page
 	{
 		if( DetachPip() is not { } pip )
 			return;
-		try
-		{
+		try {
 			pip.Close();
-		}
-		catch { }
+		} catch { }
 	}
 
 	private PipWindow? DetachPip()
@@ -546,36 +568,55 @@ public sealed partial class HackFileManagerView : Page
 		_pipWindow = null;
 		pip.ReturnRequested -= OnPipReturnRequested;
 		pip.Closed -= OnPipWindowClosed;
+		SyncInspectorVisibility();
 		return pip;
 	}
 
 	private void OnPipReturnRequested( object? sender, EventArgs e ) => ReturnPreviewToPage();
 	private void OnPipWindowClosed( object sender, WindowEventArgs args ) => DetachPip();
 
-	private async void CopyPath_Click( object sender, RoutedEventArgs e )
+	private void CopyPathFlyout_Opening( object? sender, object e )
 	{
-		try
-		{
-			string? path = ViewModel.LastSelectedNodePath ?? LastSelectedNode?.LinkedData.FullPath;
-			if( string.IsNullOrWhiteSpace( path ) )
-				return;
-			ClipboardHelper.TrySetText( path, "FileManager" );
+		string? relative = ResolveCurrentFolderPath( absolute: false );
+		string? absolute = ResolveCurrentFolderPath( absolute: true );
+		CopyRelativePathItem.IsEnabled = !string.IsNullOrWhiteSpace( relative );
+		CopyAbsolutePathItem.IsEnabled = !string.IsNullOrWhiteSpace( absolute );
+		ToolTipService.SetToolTip( CopyRelativePathItem, relative );
+		ToolTipService.SetToolTip( CopyAbsolutePathItem, absolute );
+	}
 
-			int version = ++_copyFeedbackVersion;
-			CopyPathIcon.Glyph = "\uE8FB";
-			CopyPathLabel.Text = "Copied";
-			await Task.Delay( 1400, _leaveCts.Token );
-			if( _left || version != _copyFeedbackVersion )
+	private async void CopyRelativePath_Click( object sender, RoutedEventArgs e )
+		=> await CopyBreadcrumbPathAsync( absolute: false );
+
+	private async void CopyAbsolutePath_Click( object sender, RoutedEventArgs e )
+		=> await CopyBreadcrumbPathAsync( absolute: true );
+
+	private string? ResolveCurrentFolderPath( bool absolute )
+	{
+		string? treePath = ViewModel.LastSelectedNodePath ?? LastSelectedNode?.LinkedData.FullPath;
+		IEnumerable<string?> breadcrumbNames = BreadcrumbPath.Select( static item => item.Name );
+		return absolute
+			? PathCopyRules.ResolveFolderAbsolutePath( treePath, breadcrumbNames )
+			: PathCopyRules.ResolveFolderRelativePath( treePath, breadcrumbNames );
+	}
+
+	private Task CopyBreadcrumbPathAsync( bool absolute )
+	{
+		return this.RunLeaveGuardedAsync( "Copy path", async token => {
+			string? path = this.ResolveCurrentFolderPath( absolute );
+			if( string.IsNullOrWhiteSpace( path ) || !ClipboardHelper.TrySetText( path, "FileManager" ) ) {
 				return;
-			CopyPathIcon.Glyph = "\uE8C8";
-			CopyPathLabel.Text = "Copy path";
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "FileManager", $"Copy path failed: {ex.Message}", ex );
-		}
+			}
+
+			int version = ++this._copyFeedbackVersion;
+			this.CopyPathIcon.Glyph = "\uE8FB";
+			this.CopyPathLabel.Text = "Copied";
+			if( !await CtsHelper.DelayAsync( 1400, token ) || this._left || version != this._copyFeedbackVersion ) {
+				return;
+			}
+			this.CopyPathIcon.Glyph = "\uE8C8";
+			this.CopyPathLabel.Text = "Copy path";
+		} );
 	}
 
 	private void Anchor_Checked( object sender, RoutedEventArgs e )
@@ -590,14 +631,30 @@ public sealed partial class HackFileManagerView : Page
 
 	private async void ManageTypes_Click( object sender, RoutedEventArgs e )
 	{
-		try
-		{
-			var (page, window) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>(
-				presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: _leaveCts.Token );
-			window.Title = "File Types & Filters";
-			page.StoreWindowInstance( window );
+		if( this._left || this._manageTypesOpening ) {
+			return;
 		}
-		catch( OperationCanceledException ) { }
+		this._manageTypesOpening = true;
+		try {
+			await this.RunLeaveGuardedAsync( "Opening file type manager", async token => {
+				(OdooFileTypeManagerView Page, Window Window)? created = await WindowHelper.TryCreateWindowAndPageAsync<OdooFileTypeManagerView>(
+					presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: token );
+				if( created is not (OdooFileTypeManagerView page, Window window) ) {
+					return;
+				}
+				if( this._left || token.IsCancellationRequested ) {
+					WindowHelper.UnregisterPageWindow( page );
+					try {
+						window.Close();
+					} catch { }
+					return;
+				}
+				window.Title = "File Types & Filters";
+				page.StoreWindowInstance( window );
+			} );
+		} finally {
+			this._manageTypesOpening = false;
+		}
 	}
 
 	private void FocusEntryFromChanges( EntryRow? entry )
@@ -608,23 +665,31 @@ public sealed partial class HackFileManagerView : Page
 		SelectEntryRows( [ entry ], focus: true, scroll: true );
 	}
 
-	private void HackFileManagerView_KeyDown( object sender, KeyRoutedEventArgs e )
+	private void RegisterKeyboardShortcuts()
 	{
-		if( e.Key == VirtualKey.F5 )
-		{
-			e.Handled = true;
-			ViewModel.RefreshFromServer();
+		if( this.KeyboardAccelerators.Count > 0 ) {
+			return;
 		}
-		else if( e.Key == VirtualKey.F && KeyboardHelper.IsDown( VirtualKey.Control ) )
-		{
+
+		KeyboardAccelerator refresh = new() { Key = VirtualKey.F5 };
+		refresh.Invoked += ( _, e ) => {
+			if( this._left ) {
+				return;
+			}
 			e.Handled = true;
-			AppComposition.Dialogs.ToggleSearchWindow();
-		}
-		else if( e.Key == VirtualKey.Up && KeyboardHelper.IsDown( VirtualKey.Menu ) && LastSelectedNode?.Parent is { Depth: >= 0 } parent )
-		{
+			this.ViewModel.RefreshFromServer();
+		};
+		this.KeyboardAccelerators.Add( refresh );
+
+		KeyboardAccelerator navigateUp = new() { Key = VirtualKey.Up, Modifiers = VirtualKeyModifiers.Menu };
+		navigateUp.Invoked += ( _, e ) => {
+			if( this._left || this.LastSelectedNode?.Parent is not { Depth: >= 0 } parent ) {
+				return;
+			}
 			e.Handled = true;
-			JumpToTreeNode( parent );
-		}
+			this.JumpToTreeNode( parent );
+		};
+		this.KeyboardAccelerators.Add( navigateUp );
 	}
 
 	#region Accessors used by the smoke tests
@@ -640,20 +705,16 @@ public sealed partial class HackFileManagerView : Page
 		ApplyWorkspaceLayout();
 	}
 
-	internal TabViewItem HistoryTabItem
-	{
-		get
-		{
+	internal TabViewItem HistoryTabItem {
+		get {
 			EnsureInspectorLoaded();
 			return VersionTabs!.HistoryTabItem;
 		}
 	}
 
-	internal TabViewItem? LowerTabIndex
-	{
+	internal TabViewItem? LowerTabIndex {
 		get => VersionTabs?.SelectedTabItem;
-		set
-		{
+		set {
 			EnsureInspectorLoaded();
 			VersionTabs?.SelectTab( value );
 		}

@@ -52,6 +52,31 @@
 		</Border>
 
 		<StackPanel Grid.Row="1" Spacing="8">
+			<!--  Degraded keyring session-only warning  -->
+			<Border
+				x:Name="KeyringWarningBanner"
+				Style="{StaticResource HackBannerWarningStyle}"
+				Visibility="{x:Bind ViewModel.IsKeyringDegraded, Mode=OneWay}">
+				<Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+					<FontIcon
+						VerticalAlignment="Center"
+						FontSize="16"
+						Foreground="{ThemeResource OnTertiaryContainerBrush}"
+						Glyph="&#xE7BA;" />
+					<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+						<TextBlock
+							Foreground="{ThemeResource OnTertiaryContainerBrush}"
+							Style="{StaticResource TitleSmall}"
+							Text="{x:Bind ViewModel.KeyringWarningTitle, Mode=OneWay}" />
+						<TextBlock
+							Foreground="{ThemeResource OnTertiaryContainerBrush}"
+							Style="{StaticResource BodySmall}"
+							Text="{x:Bind ViewModel.KeyringWarningMessage, Mode=OneWay}"
+							TextWrapping="Wrap" />
+					</StackPanel>
+				</Grid>
+			</Border>
+
 			<!--  Result banner  -->
 			<Border
 				x:Name="ResultBanner"
@@ -97,7 +122,7 @@
 				Style="{StaticResource HackPaneTintedStyle}"
 				Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}">
 				<StackPanel Spacing="8">
-					<Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+					<Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
 						<TextBlock
 							VerticalAlignment="Center"
 							Style="{StaticResource BodyMedium}"
@@ -108,6 +133,18 @@
 							Width="16"
 							Height="16"
 							IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" />
+						<Button
+							Grid.Column="2"
+							Command="{x:Bind ViewModel.CancelOperationCommand}"
+							Content="Cancel"
+							Style="{StaticResource TextButtonStyle}"
+							Visibility="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}" />
+						<TextBlock
+							Grid.Column="2"
+							VerticalAlignment="Center"
+							Style="{StaticResource HackCaptionStyle}"
+							Text="Cancel in Status Log"
+							Visibility="{x:Bind ViewModel.IsOperationLocked, Mode=OneWay}" />
 					</Grid>
 					<ProgressBar Height="4" IsIndeterminate="{x:Bind ViewModel.IsBusy, Mode=OneWay}" />
 				</StackPanel>
@@ -220,7 +257,7 @@
 				Grid.Column="1"
 				Command="{x:Bind ViewModel.TestConnectionCommand}"
 				Content="{x:Bind ViewModel.TestConnectionButtonText, Mode=OneWay}"
-				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+				IsEnabled="{x:Bind ViewModel.CanMutateSession, Mode=OneWay}"
 				Style="{StaticResource OutlinedButtonStyle}" />
 			<Button
 				Grid.Column="2"

@@ -3,6 +3,10 @@ using System.Text.Json.Nodes;
 
 namespace HackPDM.Core.Automation;
 
+/// <summary>Marks a property as sensitive so automation never reads or serializes its value.</summary>
+[AttributeUsage( AttributeTargets.Property )]
+public sealed class AutomationSensitiveAttribute : Attribute { }
+
 /// <summary>
 /// Behavior hints for an automation command. They mirror the MCP tool annotations
 /// (readOnlyHint / destructiveHint / idempotentHint / openWorldHint) so an MCP adapter can copy them 1:1.
@@ -213,9 +217,18 @@ public sealed class AutomationArgs
 		throw Invalid( name, "an integer" );
 	}
 
-	public int Int( string name, int fallback ) => Int( name ) ?? fallback;
-	public int RequiredInt( string name ) => Int( name ) ?? throw Missing( name );
-	internal TimeSpan TimeSpanMs( string name, int fallback ) => TimeSpan.FromMilliseconds( Int( name, fallback ) );
+	public int Int( string name, int fallback ) => this.Int( name ) ?? fallback;
+	public int RequiredInt( string name ) => this.Int( name ) ?? throw Missing( name );
+	internal TimeSpan TimeSpanMs( string name, int fallback ) => TimeSpan.FromMilliseconds( this.Int( name, fallback ) );
+
+	internal TimeSpan BoundedTimeSpanMs( string name, int fallback, int minMs, int maxMs )
+	{
+		int ms = this.Int( name, fallback );
+		if( ms < minMs || ms > maxMs ) {
+			throw Invalid( name, $"an integer between {minMs} and {maxMs}" );
+		}
+		return TimeSpan.FromMilliseconds( ms );
+	}
 
 	public bool? Bool( string name ) => !TryGet( name, out JsonElement v )
 		? null

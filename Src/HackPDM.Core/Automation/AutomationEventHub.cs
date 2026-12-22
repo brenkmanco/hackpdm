@@ -83,22 +83,30 @@ public sealed class AutomationEventHub( int capacity = 2000 )
 	public async Task<AutomationEvent?> WaitForAsync(
 		long afterSequence, Func<AutomationEvent, bool> predicate, TimeSpan timeout, CancellationToken token = default )
 	{
+		ArgumentNullException.ThrowIfNull( predicate );
+		if( timeout < TimeSpan.Zero ) {
+			throw new ArgumentOutOfRangeException( nameof( timeout ), timeout, "Timeout must be non-negative." );
+		}
+		token.ThrowIfCancellationRequested();
+
 		TaskCompletionSource<AutomationEvent> tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		using IDisposable sub = Subscribe( e =>
+		using IDisposable sub = this.Subscribe( e =>
 		{
-			if( e.Sequence > afterSequence && predicate( e ) )
+			if( e.Sequence > afterSequence && predicate( e ) ) {
 				tcs.TrySetResult( e );
+			}
 		} );
-		if( Since( afterSequence, int.MaxValue ).FirstOrDefault( predicate ) is { } existing )
+		if( this.Since( afterSequence, int.MaxValue ).FirstOrDefault( predicate ) is { } existing ) {
 			return existing;
+		}
+		if( timeout == TimeSpan.Zero ) {
+			return null;
+		}
 		using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource( token );
 		cts.CancelAfter( timeout );
-		try
-		{
+		try {
 			return await tcs.Task.WaitAsync( cts.Token ).ConfigureAwait( false );
-		}
-		catch( OperationCanceledException ) when( !token.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( !token.IsCancellationRequested ) {
 			return null;
 		}
 	}

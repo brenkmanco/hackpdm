@@ -25,22 +25,22 @@
 			TabWidthMode="SizeToContent">
 			<TabViewItem x:Name="ThemeSection" Header="Theme" IsClosable="False">
 				<TabViewItem.IconSource>
-					<FontIconSource Glyph="&#xE790;" />
+					<FontIconSource x:Name="ThemeTabIcon" Glyph="&#xE790;" />
 				</TabViewItem.IconSource>
 			</TabViewItem>
 			<TabViewItem x:Name="StatusSection" Header="Status" IsClosable="False">
 				<TabViewItem.IconSource>
-					<FontIconSource Glyph="&#xE8FD;" />
+					<FontIconSource x:Name="StatusTabIcon" Glyph="&#xE8FD;" />
 				</TabViewItem.IconSource>
 			</TabViewItem>
 			<TabViewItem x:Name="AccessibilitySection" Header="Accessibility" IsClosable="False">
 				<TabViewItem.IconSource>
-					<FontIconSource Glyph="&#xE776;" />
+					<FontIconSource x:Name="AccessibilityTabIcon" Glyph="&#xE776;" />
 				</TabViewItem.IconSource>
 			</TabViewItem>
 			<TabViewItem x:Name="AboutSection" Header="About &amp; Updates" IsClosable="False">
 				<TabViewItem.IconSource>
-					<FontIconSource Glyph="&#xE895;" />
+					<FontIconSource x:Name="AboutTabIcon" Glyph="&#xE895;" />
 				</TabViewItem.IconSource>
 			</TabViewItem>
 		</TabView>

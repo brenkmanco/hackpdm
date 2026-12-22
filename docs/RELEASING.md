@@ -1,18 +1,19 @@
 # Publishing & Automatic Update Rollout Guide
 
-HackPDM derives its version from a single source ([`Directory.Build.props`](../Directory.Build.props) or git tags), builds signed/checksummed installers and cross-platform archives via GitHub Actions, and rolls out updates to workstations through Odoo `hp.settings` and GitHub Releases.
+HackPDM derives its version from a single source ([`Directory.Build.props`](../Directory.Build.props) or git tags), builds signed/checksummed installers and cross-platform archives via GitHub Actions, and rolls out updates to workstations through Odoo `hp.settings` (`client_releases_json` + legacy scalars) and GitHub Releases.
 
 ---
 
-## 1. Versioning
+## 1. Versioning & Toolchain
 
-- Default development version is defined in [`Directory.Build.props`](../Directory.Build.props): `<HackPdmVersion>1.1.0</HackPdmVersion>`.
+- Toolchain pins in [`global.json`](../global.json): `.NET SDK 10.0.103` (`rollForward: latestFeature`, `allowPrerelease: true`) and `Uno.Sdk 6.7.30`. [`HackPDM.sln`](../HackPDM.sln) builds `Src/HackPDM`, `Src/HackPDM.Core`, and `Src/HackPDM.Tests`; [`Src/HackPDM/HackPDM.csproj`](../Src/HackPDM/HackPDM.csproj) targets `net10.0-windows10.0.26100.0;net10.0-desktop` (`PublishReadyToRun=True` in non-Debug builds, `WindowsAppSDKSelfContained=true` on Windows, conditional `Platform` defaulting to `x64`, and `WindowsPackageType=None` defaulted on Windows when unset).
+- Default development version is defined in [`Directory.Build.props`](../Directory.Build.props): `<HackPdmVersion>1.1.0</HackPdmVersion>` (with `<LangVersion>14</LangVersion>`).
 - This single property stamps:
   - `Version` & `InformationalVersion` (`X.Y.Z`)
   - `AssemblyVersion` & `FileVersion` (`X.Y.Z.0`)
   - `ApplicationDisplayVersion` (`X.Y.Z`)
 - Release builds override it via `-p:HackPdmVersion=X.Y.Z` derived from git tags matching `vX.Y.Z` (or `vX.Y.Z-rc1` for prereleases—the `X.Y.Z` numeric prefix is stamped onto binaries and packages).
-- Note: [`Src/HackPDM/Package.appxmanifest`](../Src/HackPDM/Package.appxmanifest) holds MSIX identity metadata (`Version="1.0.0.0"`), whereas release workflows publish unpackaged self-contained builds (`-p:WindowsPackageType=None`) packaged with Inno Setup and `.tar.gz`/`.zip`.
+- Note: [`Src/HackPDM/Package.appxmanifest`](../Src/HackPDM/Package.appxmanifest) holds MSIX identity metadata (`Version="1.0.0.0"`), whereas [`Src/HackPDM/HackPDM.csproj`](../Src/HackPDM/HackPDM.csproj) defaults `WindowsPackageType=None` on Windows when unset and release workflows publish unpackaged self-contained builds (`-p:WindowsPackageType=None`) packaged with Inno Setup and `.tar.gz`/`.zip`.
 
 ---
 
@@ -23,25 +24,53 @@ git tag v1.2.0
 git push origin v1.2.0
 ```
 
-Pushing any `v*` tag triggers two release workflows in parallel:
+Pushing any `v*` tag (or dispatching [`.github/workflows/release.yml`](../.github/workflows/release.yml) manually with an optional `tag` input) triggers the unified release orchestrator, which runs the Odoo integration gate, Windows build, and Desktop builds in parallel before publishing a single GitHub Release and rolling out to Odoo:
 
-### 1. Windows Release ([`.github/workflows/windows-release.yml`](../.github/workflows/windows-release.yml))
-1. **Unit tests:** Runs `dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release` (live `[OdooFact]` tests self-skip when `ODOO_*` env vars are unset).
-2. **Publish:** Builds self-contained `win-x64` (`net10.0-windows10.0.26100.0`, `-p:WindowsPackageType=None`, `-p:HackPdmVersion=X.Y.Z`) and verifies `HackPDM.exe` `FileVersion == X.Y.Z.0`.
-3. **Authenticode Signing (when cert secrets are set):** Signs `HackPDM.exe` and `HackPDM*.dll` with SHA-256 (`signtool.exe sign /fd sha256 /tr http://timestamp.digicert.com /td sha256`) and verifies via `signtool.exe verify /pa /v`.
-4. **Inno Setup Installer:** Installs Inno Setup and compiles [`installer/HackPDM.iss`](../installer/HackPDM.iss) (`PrivilegesRequired=lowest`, installs per-user into `{localappdata}\Programs\HackPDM`, `CloseApplications=yes`, `RestartApplications=no`) to produce `HackPDM-X.Y.Z-win-x64-setup.exe`. If cert secrets are set, signs and verifies the setup executable as well.
-5. **Zip & SHA-256 Checksums:** Creates `HackPDM-X.Y.Z-win-x64.zip` and writes lowercase `<sha256>  <filename>` `.sha256` files for every artifact.
-6. **`release` job:** Uploads `HackPDM-X.Y.Z-win-x64-setup.exe`, `HackPDM-X.Y.Z-win-x64.zip`, and both `.sha256` files to the GitHub Release via `softprops/action-gh-release@v2`.
-7. **`rollout-odoo` job (stable tags only):** Runs when the tag does **not** contain `-` (i.e. skips prereleases like `v1.2.0-rc1`) and all four `ODOO_*` secrets are set. Downloads the Windows artifact checksum and runs `Odoo/deploy/publish_client_release.py` to update Odoo's `hp.settings`.
+### 1. Release Orchestrator ([`.github/workflows/release.yml`](../.github/workflows/release.yml))
+1. **Parallel reusable workflows (`workflow_call`, `secrets: inherit`):** Calls `odoo-integration.yml`, `windows-release.yml`, and `desktop-release.yml`.
+2. **`release` job (`needs: [odoo-integration, windows, desktop]`):** Gated on green Odoo integration tests and all platform builds. Downloads all `hackpdm-*` artifacts (`merge-multiple: true`) and creates a single GitHub Release via `softprops/action-gh-release@v2` (`generate_release_notes: true`, marking tags containing `-` as prereleases).
+3. **`rollout-odoo` job (`needs: release`, stable tags only):** Runs when the tag does **not** contain `-` (skipping prereleases like `v1.2.0-rc1`) and all four `ODOO_*` secrets are set. Sparse-checks out `deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo` (pinned to `6af970946ac1d92ed312c64e447762b0638c33c2`, `main` as of 2026-12-15) into `deps/odoo/`, downloads all `hackpdm-*` artifacts, publishes `win-x64` via `python3 deps/odoo/deploy/publish_client_release.py` with `--edition lite --rid win-x64 --latest-version "${VERSION}" --release-notes-url ... --update-legacy-scalars`, and also publishes each available desktop `.tar.gz` RID (`linux-x64`, `osx-arm64`, `osx-x64`) into `client_releases_json` without `--update-legacy-scalars`.
 
-### 2. Linux & macOS Desktop Release ([`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml))
-1. **Matrix:** Runs on `ubuntu-latest` (`linux-x64`), `macos-14` (`osx-arm64`), and `macos-13` (`osx-x64`).
-2. **Unit tests & Publish:** Runs `HackPDM.Tests` in `Release`, then publishes self-contained `net10.0-desktop` builds (`-p:HackPdmVersion=X.Y.Z`).
-3. **Linux Desktop Entry:** For `linux-x64`, copies [`packaging/linux/hackpdm.desktop`](../packaging/linux/hackpdm.desktop) and [`packaging/linux/install-desktop-entry.sh`](../packaging/linux/install-desktop-entry.sh) into `publish/HackPDM/`. Running `./install-desktop-entry.sh` installs the launcher into `${XDG_DATA_HOME:-$HOME/.local/share}/applications/hackpdm.desktop` and icon into `${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps/hackpdm.png`.
-4. **Archive & SHA-256:** Creates `HackPDM-X.Y.Z-<rid>.tar.gz` (extracting to `HackPDM/`) and `.tar.gz.sha256`, and attaches them to the same GitHub Release on `v*` tags.
+### 2. Windows Build & Installer ([`.github/workflows/windows-release.yml`](../.github/workflows/windows-release.yml))
+Called by `release.yml` via `workflow_call`, and also runs independently on branch pushes/PRs touching `Src/**`, `installer/**`, `global.json`, `Directory.Build.props`, or `.github/workflows/windows-release.yml`, and on `workflow_dispatch`:
+1. **Unit tests:** Runs `dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release -p:HackPdmVersion=${{ env.HACKPDM_VERSION }} --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults` (live `[OdooFact]` tests self-skip when `ODOO_*` env vars are unset; they run in `odoo-integration.yml`).
+2. **Publish:** Builds self-contained `win-x64` (`net10.0-windows10.0.26100.0`, `-p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true -p:WindowsPackageType=None -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}`) and verifies `HackPDM.exe` `FileVersion == X.Y.Z.0`.
+3. **Signing check & Authenticode signing:** On tag/release (`workflow_call` / `v*` tag) builds when `WINDOWS_CERT_PFX_BASE64` is unset, emits a `::warning::` (or fails hard if repository variable `REQUIRE_WINDOWS_SIGNING=true`). When `WINDOWS_CERT_PFX_BASE64` is set, signs `HackPDM.exe` and `HackPDM*.dll` with SHA-256 (`signtool.exe sign /fd sha256 /tr http://timestamp.digicert.com /td sha256`) and verifies via `signtool.exe verify /pa /v`.
+4. **Inno Setup Installer:** Uses `${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe` if present, otherwise installs pinned Inno Setup `6.4.3` (`choco install innosetup --version=6.4.3 --no-progress -y`), and compiles [`installer/HackPDM.iss`](../installer/HackPDM.iss) (`PrivilegesRequired=lowest`, installs per-user into `{localappdata}\Programs\HackPDM`, `CloseApplications=yes`, `RestartApplications=no`) to produce `HackPDM-X.Y.Z-win-x64-setup.exe`. If cert secrets are set, signs and verifies the setup executable as well.
+5. **Zip & SHA-256 Checksums:** Creates `HackPDM-X.Y.Z-win-x64.zip`, writes lowercase `<sha256>  <filename>` `.sha256` files for every artifact, and uploads the `hackpdm-X.Y.Z-win-x64` artifact.
 
-### CI Integration Gate ([`.github/workflows/odoo-integration.yml`](../.github/workflows/odoo-integration.yml))
-Runs on pushes/PRs touching `Odoo/**`, `Src/**`, `global.json`, or `Directory.Build.props`. Spins up `postgres:15` + `Odoo/ci` (`hackpdm-odoo:16.0`), runs Odoo addon tests (`TestSafeguards`, `TestServerFunctions`), seeds smoke data (`Odoo/ci/seed_smoke_data.py`), executes live `HackPDM.Tests`, and runs `HackPDM` (`-p:EnableSmokeTests=true`, `HACKPDM_SMOKE_TEST=1`) under `xvfb-run`.
+### 3. Linux & macOS Desktop Build ([`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml))
+Called by `release.yml` via `workflow_call`, and also runs independently on branch pushes (`branches: ["**"]`) and `pull_request` touching `Src/**`, `packaging/linux/**`, `global.json`, `Directory.Build.props`, or `.github/workflows/desktop-release.yml`, as well as `workflow_dispatch`:
+1. **`desktop-ci` job (branch pushes & PRs):** Runs on `ubuntu-latest` for non-tag, non-`workflow_dispatch`, non-release-caller runs, building `dotnet build Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop` and running `dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release`.
+2. **`build` matrix (`workflow_call` from `release.yml`, `v*` tag refs, & `workflow_dispatch`):** Runs on `ubuntu-latest` (`linux-x64`, `platform: x64`), `macos-14` (`osx-arm64`, `platform: ARM64`), and `macos-15-intel` (`osx-x64`, `platform: x64`).
+3. **Unit tests & Publish:** Runs `dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}`, then publishes self-contained `net10.0-desktop` builds (`-p:Platform=${{ matrix.platform }} -r ${{ matrix.rid }} --self-contained true -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}`).
+4. **Linux Desktop Entry:** For `linux-x64`, copies [`packaging/linux/hackpdm.desktop`](../packaging/linux/hackpdm.desktop) and [`packaging/linux/install-desktop-entry.sh`](../packaging/linux/install-desktop-entry.sh) into `publish/HackPDM/` (`chmod +x`). Running `./install-desktop-entry.sh` installs the launcher into `${XDG_DATA_HOME:-$HOME/.local/share}/applications/hackpdm.desktop` and icon into `${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps/hackpdm.png`.
+5. **macOS Developer ID Signing & Notarization (Optional):** For `osx-*` legs, emits a `::warning::` when `MACOS_CERT_P12_BASE64` / `MACOS_CERT_PASSWORD` are unset. When both are set, imports the `.p12` into a temporary keychain, signs all Mach-O binaries with Hardened Runtime + `.NET` JIT entitlements (`codesign --force --options runtime --timestamp`), and verifies `HackPDM`. When `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` are also set, submits a temporary `.zip` via `xcrun notarytool submit --wait` (emitting a `::warning::` if unnotarized).
+6. **Archive & SHA-256:** Creates `HackPDM-X.Y.Z-<rid>.tar.gz` (extracting to `HackPDM/`) and `.tar.gz.sha256`, and uploads the `hackpdm-X.Y.Z-<rid>` artifact for `release.yml`.
+
+### 4. CI Integration Gate ([`.github/workflows/odoo-integration.yml`](../.github/workflows/odoo-integration.yml))
+Called by `release.yml` via `workflow_call`, and also runs on branch pushes/PRs touching `Src/**`, `global.json`, `Directory.Build.props`, or `.github/workflows/odoo-integration.yml`, and on `workflow_dispatch`:
+1. Checks out `wyrmpdm` and checks out `moonxbears/wyrmpdm-odoo` (pinned to `6af970946ac1d92ed312c64e447762b0638c33c2`, `main` as of 2026-12-15) into `deps/odoo/`.
+2. Builds the CI image (`docker build -f deps/odoo/ci/Dockerfile --target ci -t "$ODOO_IMAGE" deps/odoo`) alongside a `postgres:15` service container.
+3. Initializes `hackpdm_ci` (`odoo -d "$ODOO_DB" -i hackpdm --without-demo=all --stop-after-init`), starts Odoo on `http://localhost:8069`, and seeds test data (`python3 /opt/hackpdm/seed_smoke_data.py`).
+4. Sets up .NET via `global.json` and runs `dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj` (executing unit tests plus live `[OdooFact]` JSON-RPC integration tests).
+
+*(Note: Legacy `HackPDM.SmokeTests`, `-p:EnableSmokeTests=true`, `HACKPDM_SMOKE_TEST`, and `Odoo/ci/run_local_smoke.sh` were removed when the Odoo server was split into `moonxbears/wyrmpdm-odoo`.)*
+
+### Local Release Publish Commands
+To reproduce the CI publish outputs locally (matching the workflows above):
+
+```bash
+# Windows (x64, primary unpackaged self-contained WinUI 3 target)
+dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-windows10.0.26100.0 \
+  -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true \
+  -p:WindowsPackageType=None -p:HackPdmVersion=1.2.0 -o publish/HackPDM
+
+# Linux / macOS (use -p:Platform=ARM64 for osx-arm64, -p:Platform=x64 for linux-x64 / osx-x64)
+dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop \
+  -p:Platform=<x64|ARM64> -r <rid> --self-contained true \
+  -p:HackPdmVersion=1.2.0 -o publish/HackPDM
+```
 
 ---
 
@@ -49,11 +78,21 @@ Runs on pushes/PRs touching `Odoo/**`, `Src/**`, `global.json`, or `Directory.Bu
 
 Configure these under **GitHub Repository -> Settings -> Secrets and variables -> Actions**:
 
-### Code Signing (Optional, Recommended for Windows)
-| Secret | Purpose |
-| :--- | :--- |
-| `WINDOWS_CERT_PFX_BASE64` | Base64-encoded Authenticode `.pfx` certificate |
-| `WINDOWS_CERT_PASSWORD` | Password for the `.pfx` certificate |
+### Windows Code Signing (Optional, Recommended for Windows)
+| Name | Kind | Purpose |
+| :--- | :--- | :--- |
+| `WINDOWS_CERT_PFX_BASE64` | Secret | Base64-encoded Authenticode `.pfx` certificate |
+| `WINDOWS_CERT_PASSWORD` | Secret | Password for the `.pfx` certificate |
+| `REQUIRE_WINDOWS_SIGNING` | Variable | Set to `true` to fail unsigned tag/release (`workflow_call` / `v*` tag) builds instead of emitting a `::warning::` |
+
+### macOS Code Signing & Notarization (Optional, Recommended for macOS)
+| Name | Kind | Purpose |
+| :--- | :--- | :--- |
+| `MACOS_CERT_P12_BASE64` | Secret | Base64-encoded Developer ID Application `.p12` certificate |
+| `MACOS_CERT_PASSWORD` | Secret | Password for the `.p12` certificate |
+| `APPLE_ID` | Secret | Apple ID email used by `xcrun notarytool` |
+| `APPLE_TEAM_ID` | Secret | Apple Developer Team ID |
+| `APPLE_APP_PASSWORD` | Secret | App-specific password for `xcrun notarytool` |
 
 ### Automatic Odoo Update Rollout (Optional)
 | Name | Kind | Purpose |
@@ -74,20 +113,22 @@ Odoo's `hp.settings` records control how connected desktop clients react to a re
 
 | `hp.settings` Key | Behavior |
 | :--- | :--- |
-| `client_version` | **Hard compatibility gate.** Supported formats in [`ClientUpdate.CheckVersion`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs): exact (`1.2.0`), comparator clauses separated by `,` or `;` (`>=1.2.0, <2.0.0`, `<=1.3.0`, `==1.2.0`), or inclusive hyphen range (`1.1.0 - 1.3.0`). Clients outside this range are denied login. |
-| `client_latest_version` | **Soft/recommended version** (e.g., `1.2.0`). Must itself satisfy `client_version` (validated by [`UpdatePolicyLogic.ResolveServerUpdateInfo`](../Src/HackPDM/Login/UpdatePolicyLogic.cs)). Compatible older clients can log in and receive one non-blocking prompt per session. |
-| `client_download_url` | `https://` URL or UNC network share (`\\server\share\...`). Note: `ClientUpdate.DownloadInstallerAsync` also supports `http://` and `file://`, whereas `publish_client_release.py` restricts URLs to `https://` or UNC paths for production safety. |
+| `protocol_version` | **Protocol compatibility gate.** Enforced at login by [`ClientUpdate.CheckProtocolVersion`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs) against `ClientUpdate.SupportedProtocolVersion` (`1`). Unset/blank values are allowed (for legacy servers); integer (`1`) or `major.minor` (`1.2`) strings are accepted when the major version equals `1`. A different major version or malformed value logs a warning, notifies the user, and denies login. |
+| `client_releases_json` | **Schema-1 multi-platform manifest.** Evaluated first by [`ClientUpdate.ResolveServerUpdateInfo`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs): checks `schema == 1`, reads optional `required_version`, and selects the matching package under `editions.lite.packages.<rid>` (with fallback to `editions.full` or other editions providing that RID), falling back to legacy scalar keys if no package applies. |
+| `client_version` | **Hard compatibility gate.** Supported formats in [`ClientUpdate.CheckVersion`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs): exact (`1.2.0`), comparator clauses separated by `,` or `;` (`>=1.2.0, <2.0.0`, `<=1.3.0`, `==1.2.0`), or inclusive hyphen range (`1.1.0 - 1.3.0`). Takes precedence over `client_releases_json.required_version` when set; clients outside range are denied login. |
+| `client_latest_version` | **Legacy scalar soft/recommended version** (e.g., `1.2.0`). Must satisfy `client_version` (validated by [`UpdateRules.ResolveServerUpdateInfo`](../Src/HackPDM/Login/UpdateRules.cs)). Compatible older clients can log in and receive one non-blocking prompt per session. |
+| `client_download_url` | Legacy scalar `https://` URL (or loopback `http://`) or UNC network share (`\\server\share\...`). (`ClientUpdate.DownloadInstallerAsync` allows `https://`, loopback `http://`, `file://`, and local/UNC paths while rejecting non-loopback plaintext `http://`; `publish_client_release.py` restricts URLs to `https://` or UNC paths for production safety.) |
 | `client_download_sha256` | Required 64-character lowercase SHA-256 hex digest. Downloads failing SHA-256 verification are deleted immediately and never executed. |
 
-### Rollout Modes in CI (`windows-release.yml` & `rollout-update.yml`)
+### Rollout Modes in CI (`release.yml` & `rollout-update.yml`)
 Given tag `vMAJOR.MINOR.PATCH` (`VERSION=X.Y.Z`):
-- `soft` *(default)*: sets `client_version` to `>=<MAJOR>.0.0, <<MAJOR+1>.0.0` (e.g., `>=1.0.0, <2.0.0`) and `client_latest_version` to `X.Y.Z`.
-- `mandatory` (`min` in `CLIENT_VERSION_RULE`): sets `client_version` to `>=X.Y.Z, <<MAJOR+1>.0.0`.
-- `exact`: sets `client_version` to `X.Y.Z`.
+- `soft` *(default)*: sets rule to `>=<MAJOR>.0.0, <<MAJOR+1>.0.0` (e.g., `>=1.0.0, <2.0.0`) and `latest_version` to `X.Y.Z`.
+- `mandatory` (`min` in `CLIENT_VERSION_RULE`): sets rule to `>=X.Y.Z, <<MAJOR+1>.0.0`.
+- `exact`: sets rule to `X.Y.Z`.
 - `custom`: uses the exact range string supplied in `custom_version_rule` / `CLIENT_VERSION_RULE`.
 
 > [!NOTE]
-> The automated `rollout-odoo` and `rollout-update.yml` workflows set `client_download_url` and `client_download_sha256` to the Windows setup artifact (`HackPDM-X.Y.Z-win-x64-setup.exe`). In mixed Windows + Linux/macOS environments, keep `client_version` permissive and instruct Linux/macOS users to check **Settings -> About & Updates** (or GitHub Releases) when an `.exe` URL is configured on Odoo, or leave `client_download_url` unset so the client falls back to GitHub Releases per-platform assets.
+> Both `rollout-odoo` (`release.yml`) and `rollout-update.yml` publish `win-x64` (`HackPDM-X.Y.Z-win-x64-setup.exe`) under `--edition lite --rid win-x64 --update-legacy-scalars`, and also publish every available desktop `.tar.gz` RID (`linux-x64`, `osx-arm64`, `osx-x64`) into `client_releases_json` without `--update-legacy-scalars`. Any RID not present in `client_releases_json` falls back to GitHub Releases per-platform assets via **Settings -> About & Updates**.
 
 ---
 
@@ -95,34 +136,54 @@ Given tag `vMAJOR.MINOR.PATCH` (`VERSION=X.Y.Z`):
 
 ### Option A: GitHub Actions UI (Recommended)
 Run **Actions -> Roll out client update to Odoo -> Run workflow** ([`.github/workflows/rollout-update.yml`](../.github/workflows/rollout-update.yml)):
-- **`tag`**: Published 3-part release tag (e.g., `v1.2.0` to roll forward, `v1.1.0` to roll back).
+- **`tag`**: Published 3-part release tag (`vX.Y.Z`, e.g., `v1.2.0` to roll forward, `v1.1.0` to roll back).
 - **`rollout_mode`**: `soft`, `mandatory`, `exact`, or `custom`.
 - **`custom_version_rule`**: Required when `rollout_mode` is `custom`.
 
-### Option B: CLI Helper ([`Odoo/deploy/publish_client_release.py`](../Odoo/deploy/publish_client_release.py))
-Connects via Odoo XML-RPC (`/xmlrpc/2/common` and `/xmlrpc/2/object`) to upsert `hp.settings`:
+The workflow sparse-checks out `deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo` (pinned to `6af970946ac1d92ed312c64e447762b0638c33c2`) into `deps/odoo/`, downloads all `.sha256` checksum assets from the GitHub Release, publishes `win-x64` with `--update-legacy-scalars`, and publishes each available desktop `.tar.gz` RID (`linux-x64`, `osx-arm64`, `osx-x64`) into `client_releases_json` without `--update-legacy-scalars`.
+
+### Option B: CLI Helper (`deploy/publish_client_release.py` from `moonxbears/wyrmpdm-odoo`)
+Connects via Odoo XML-RPC (`/xmlrpc/2/common` and `/xmlrpc/2/object`) to upsert `hp.settings` (`client_releases_json` and, with `--update-legacy-scalars`, the four legacy scalar keys):
 
 ```bash
+# Publish Windows (also updates legacy scalar hp.settings keys)
 ODOO_URL=https://pdm.example.com ODOO_DB=hackpdm_prod ODOO_USER=admin ODOO_PASSWORD=<api-key-or-pw> \
-  python3 Odoo/deploy/publish_client_release.py \
+  python3 deps/odoo/deploy/publish_client_release.py \
   ">=1.1.0, <2.0.0" \
   "https://github.com/moonxbears/wyrmpdm/releases/download/v1.2.0/HackPDM-1.2.0-win-x64-setup.exe" \
   "<64-char-lowercase-sha256>" \
-  --latest-version "1.2.0"
+  --edition lite \
+  --rid win-x64 \
+  --latest-version "1.2.0" \
+  --release-notes-url "https://github.com/moonxbears/wyrmpdm/releases/tag/v1.2.0" \
+  --update-legacy-scalars
+
+# Publish additional desktop RIDs (linux-x64, osx-arm64, osx-x64) into client_releases_json only
+ODOO_URL=https://pdm.example.com ODOO_DB=hackpdm_prod ODOO_USER=admin ODOO_PASSWORD=<api-key-or-pw> \
+  python3 deps/odoo/deploy/publish_client_release.py \
+  ">=1.1.0, <2.0.0" \
+  "https://github.com/moonxbears/wyrmpdm/releases/download/v1.2.0/HackPDM-1.2.0-linux-x64.tar.gz" \
+  "<64-char-lowercase-sha256>" \
+  --edition lite \
+  --rid linux-x64 \
+  --latest-version "1.2.0" \
+  --release-notes-url "https://github.com/moonxbears/wyrmpdm/releases/tag/v1.2.0"
 ```
 
 ---
 
-## 6. Client Auto-Updater Internals ([`HackUpdater.cs`](../Src/HackPDM/Login/HackUpdater.cs), [`ClientUpdate.cs`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs))
+## 6. Client Auto-Updater Internals ([`HackUpdater.cs`](../Src/HackPDM/Login/HackUpdater.cs), [`UpdateRules.cs`](../Src/HackPDM/Login/UpdateRules.cs), [`ClientUpdate.cs`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs))
 
 1. **Login Check (`ProfileManagerViewModel` -> `HackUpdater.EnsureUpdatedAsync`):**
-   - Evaluates `ClientUpdate.Current` against Odoo's `hp.settings.client_version`.
-   - If outside range (mandatory), denies login and prompts to download/install if `client_download_url` and `client_download_sha256` are valid.
-   - If inside range and `ClientUpdate.IsOutdated(Current, client_latest_version)`, logs in and shows a non-blocking update dialog once per session.
+   - First enforces `ClientUpdate.CheckProtocolVersion( OdooDefaults.Instance?.ProtocolVersion )` against `ClientUpdate.SupportedProtocolVersion` (`1`). Legacy servers with unset/blank `protocol_version` are allowed; `1` or `1.x` passes, while any other major version or invalid value logs a warning, notifies the user, and denies login.
+   - Resolves the required version via `ClientUpdate.ResolveRequiredVersion` (preferring scalar `client_version`, then `client_releases_json.required_version`) and checks `ClientUpdate.Current`.
+   - If outside range (mandatory), denies login and prompts to download/install if `client_releases_json` (for the active RID) or legacy `client_download_url` + `client_download_sha256` resolves a valid package.
+   - If inside range and `ClientUpdate.IsOutdated(Current, latestVersion)`, logs in and shows a non-blocking update dialog once per session.
 2. **On-Demand Check (`AboutUpdatesViewModel` -> `HackUpdater.CheckForUpdateAsync`):**
    - Available under **Settings -> About & Updates -> Check for Updates**.
-   - Queries Odoo `hp.settings` first; if no server update applies, queries `https://api.github.com/repos/moonxbears/wyrmpdm/releases/latest`, matching the platform asset (`-win-x64-setup.exe`, `-linux-x64.tar.gz`, `-osx-arm64.tar.gz`, or `-osx-x64.tar.gz`) and its `.sha256` file.
+   - Queries Odoo `hp.settings` (`client_releases_json` for `CurrentRuntimeIdentifier()`, then legacy scalar fallback) first; if no server update applies, queries `https://api.github.com/repos/moonxbears/wyrmpdm/releases/latest`, matching the platform asset (`-win-x64-setup.exe`, `-linux-x64.tar.gz`, `-osx-arm64.tar.gz`, or `-osx-x64.tar.gz`) and its `.sha256` file.
 3. **Download, Verification & Install (`ClientUpdate.DownloadInstallerAsync`):**
-   - Streams download into `<temp>/hackpdm-update-<guid>/<file>.download` while computing SHA-256 incrementally (`IncrementalHash`). On mismatch or error, deletes the partial file and aborts.
-   - **Windows:** Launches the verified `.exe` with `/CLOSEAPPLICATIONS`, awaits `HackApp.ShutdownForUpdateAsync` (capturing window layouts, flushing `UIStorage`, stopping `AutomationHost`, disposing `LocalFileWatcher`, flushing `HackLogger`), and exits (`Environment.Exit(0)`).
+   - Rejects plaintext `http://` URLs targeting non-loopback hosts (allowing `https://`, loopback `http://` such as `localhost`/`127.0.0.1`/`[::1]`, `file://`, and local/UNC paths).
+   - Prunes stale `<temp>/hackpdm-update-*` directories older than 1 hour best-effort (`ClientUpdate.CleanupStaleUpdateDirectories`), then streams the download into `<temp>/hackpdm-update-<guid>/<file>.download` while computing SHA-256 incrementally (`IncrementalHash`). On mismatch or error, deletes the partial file and aborts.
+   - **Windows:** Launches the verified `.exe` directly with `/CLOSEAPPLICATIONS` (returning `false` if `Process.Start` fails or is canceled at UAC/SmartScreen without re-prompting via shell open), awaits `HackApp.ShutdownForUpdateAsync` (capturing window layouts, flushing `UIStorage`, stopping `AutomationHost`, disposing `LocalFileWatcher`, flushing `HackLogger`), and exits (`Environment.Exit(0)`).
    - **Linux / macOS:** Opens the folder containing the verified `.tar.gz` and prompts the user to close HackPDM and extract/install the archive manually.

@@ -156,8 +156,8 @@
 							<ListView.ItemTemplate>
 								<DataTemplate x:DataType="local:GraphEntryItem">
 									<TextBlock
+										VerticalAlignment="Center"
 										FontWeight="Normal"
-										Style="{StaticResource BodyMedium}"
 										Text="{x:Bind Name}"
 										TextTrimming="CharacterEllipsis"
 										TextWrapping="NoWrap" />

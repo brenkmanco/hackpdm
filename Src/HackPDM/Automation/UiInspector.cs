@@ -20,7 +20,9 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls.Primitives;
+#if WINDOWS
 using Microsoft.UI.Xaml.Documents;
+#endif
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -373,9 +375,13 @@ internal static class UiInspector
 	}
 
 	public static Rect? BoundsOf( FrameworkElement fe, UIElement windowRoot )
-		=> AutomationSafe.TryGet( () => fe.ActualWidth <= 0 && fe.ActualHeight <= 0
-			? (Rect?)null
-			: fe.TransformToVisual( windowRoot ).TransformBounds( new Rect( 0, 0, fe.ActualWidth, fe.ActualHeight ) ) );
+	{
+		if( fe.ActualWidth <= 0 && fe.ActualHeight <= 0 )
+			return null;
+		Rect local = new( 0, 0, fe.ActualWidth, fe.ActualHeight );
+		return AutomationSafe.TryGet( () => (Rect?)fe.TransformToVisual( windowRoot ).TransformBounds( local ) )
+			?? AutomationSafe.TryGet( () => (Rect?)fe.TransformToVisual( null ).TransformBounds( local ) );
+	}
 
 	public static string? LabelOf( FrameworkElement fe )
 	{
@@ -404,8 +410,10 @@ internal static class UiInspector
 		NumberBox n => double.IsNaN( n.Value ) ? "" : n.Value.ToString( CultureInfo.InvariantCulture ),
 		Slider s => s.Value.ToString( CultureInfo.InvariantCulture ),
 		TextBlock tb => tb.Text,
+#if WINDOWS
 		RichTextBlock rtb => string.Concat(
 			rtb.Blocks.OfType<Paragraph>().SelectMany( static p => p.Inlines.OfType<Run>() ).Select( static r => r.Text ) ),
+#endif
 		ComboBox cb => cb.SelectedItem is { } item ? ItemText( item ) : null,
 		ProgressBar pb => pb.IsIndeterminate ? "indeterminate" : $"{pb.Value}/{pb.Maximum}",
 		_ => null,
@@ -424,9 +432,9 @@ internal static class UiInspector
 	{
 		string[] actions = fe switch
 		{
-			ToggleButton => [ "toggle", "invoke" ],
+			ToggleButton or ToggleMenuFlyoutItem => [ "toggle", "invoke" ],
 			TreeViewItem => [ "invoke", "expand", "collapse" ],
-			ButtonBase or ListViewItem or GridViewItem => [ "invoke" ],
+			ButtonBase or MenuFlyoutItemBase or ListViewItem or GridViewItem => [ "invoke" ],
 			ToggleSwitch => [ "toggle" ],
 			TextBox or AutoSuggestBox or PasswordBox => [ "set_text" ],
 			NumberBox or Slider => [ "set_value" ],
@@ -527,6 +535,12 @@ internal static class UiInspector
 				return "executed the button's command";
 			}
 		}
+		if( fe is MenuFlyoutItem menuItem
+			&& menuItem.Command is ICommand menuCommand
+			&& menuCommand.CanExecute( menuItem.CommandParameter ) ) {
+			menuCommand.Execute( menuItem.CommandParameter );
+			return "executed the menu item's command";
+		}
 		if( fe is TreeViewItem tvi )
 		{
 			tvi.IsSelected = true;
@@ -556,10 +570,13 @@ internal static class UiInspector
 			ApplyToggle( toggler, wanted, () => ts.IsOn, v => ts.IsOn = v, maxPeerToggles: 1 );
 			return $"isOn={ts.IsOn}";
 		}
-		if( fe is ToggleButton tb )
-		{
+		if( fe is ToggleButton tb ) {
 			ApplyToggle( toggler, wanted, () => tb.IsChecked, v => tb.IsChecked = v, maxPeerToggles: 2 );
 			return $"checked={tb.IsChecked}";
+		}
+		if( fe is ToggleMenuFlyoutItem tmfi ) {
+			ApplyToggle( toggler, wanted, () => tmfi.IsChecked, v => tmfi.IsChecked = v, maxPeerToggles: 1 );
+			return $"checked={tmfi.IsChecked}";
 		}
 		throw AutomationException.Invalid( $"{fe.GetType().Name} cannot be toggled" );
 	}

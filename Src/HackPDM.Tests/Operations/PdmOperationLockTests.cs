@@ -78,6 +78,7 @@ public sealed class PdmOperationLockTests
 		}
 
 		TResult outcome = await primaryTask.Wait5s();
+		Assert.True( gate.ReleasedCleanly, $"{expectedOpName} RPC gate timed out before explicit release." );
 		assertResult?.Invoke( outcome, host );
 		Assert.False( opLock.IsLocked );
 		Assert.Null( opLock.ActiveOperation );
@@ -231,25 +232,32 @@ public sealed class PdmOperationLockTests
 	{
 		PdmOperationLock opLock = new();
 		using ManualResetEventSlim go = new( false );
+		using ManualResetEventSlim winnerEntered = new( false );
 		using ManualResetEventSlim releaseWinner = new( false );
+		using CountdownEvent losersDone = new( 31 );
 		int winners = 0;
 
-		Task[] racers = [ .. Enumerable.Range( 0, 32 ).Select( i => Task.Run( () =>
-		{
+		Task[] racers = [ .. Enumerable.Range( 0, 32 ).Select( i => Task.Run( () => {
 			go.Wait();
 			using IDisposable? lease = opLock.TryAcquire( $"Op-{i}" );
-			if( lease is not null )
-			{
+			if( lease is not null ) {
 				Interlocked.Increment( ref winners );
-				releaseWinner.Wait( TestKit.Timeout );
+				winnerEntered.Set();
+				Assert.True( releaseWinner.Wait( TestKit.Timeout ) );
+			} else {
+				losersDone.Signal();
 			}
 		} ) ) ];
 
-		go.Set();
-		await Task.Delay( 50 );
-		Assert.Equal( 1, Volatile.Read( ref winners ) );
-		Assert.True( opLock.IsLocked );
-		releaseWinner.Set();
+		try {
+			go.Set();
+			Assert.True( winnerEntered.Wait( TestKit.Timeout ) );
+			Assert.True( losersDone.Wait( TestKit.Timeout ) );
+			Assert.Equal( 1, Volatile.Read( ref winners ) );
+			Assert.True( opLock.IsLocked );
+		} finally {
+			releaseWinner.Set();
+		}
 		await Task.WhenAll( racers );
 		Assert.Equal( 1, winners );
 		Assert.False( opLock.IsLocked );
@@ -308,7 +316,7 @@ public sealed class PdmOperationLockTests
 					() => entryFiles.OpenEntriesAsync( [ remoteEntry ], EntryOpenMode.LatestRemote ),
 					() => entryFiles.OpenLatestRemoteAsync( 101 ),
 					() => entryFiles.DownloadVersionAsync( sampleVersion, toTemp: true ),
-					() => entryFiles.ExecuteMoveAsync( sampleVersion, entryFiles.PlanMove( sampleVersion, toTemp: true ) ),
+					() => entryFiles.ExecuteMoveAsync( sampleVersion, entryFiles.PlanMove( sampleVersion, toTemp: true ).Value! ),
 					() => entryDetails.UploadPreviewImageAsync( 201, [ 0x89, 0x50, 0x4E, 0x47 ] ),
 				] )
 					await Assert.ThrowsAsync<PdmOperationInProgressException>( action );
@@ -330,6 +338,8 @@ public sealed class PdmOperationLockTests
 				Assert.Single( await entryDetails.GetVersionInfoAsync( remoteEntry ) );
 				Assert.NotNull( await new QueryEntryList().LoadAsync( 1, "root", false, false, CancellationToken.None ) );
 				Assert.NotNull( await new QueryTree().LoadAsync( null ) );
+				Assert.True( opLock.IsLocked );
+				Assert.Equal( "Get Latest", opLock.ActiveOperation );
 			},
 			configureHost: h => h.WithRootDir(),
 			assertResult: ( _, host ) => Assert.True( File.Exists( Path.Combine( host.Vault, "part.txt" ) ) ) );
@@ -482,7 +492,7 @@ public sealed class PdmOperationLockTests
 			"Download Version",
 			opLock => new EntryFileService( opLock ).DownloadVersionAsync( version, toTemp: false ),
 			wf => [ () => wf.LogicalDeleteAsync( [ 1 ] ), () => wf.GetLatestAsync( [ 1 ] ) ],
-			path => Assert.False( string.IsNullOrEmpty( path ) ) );
+			path => Assert.True( path.Ok && !string.IsNullOrEmpty( path.Value ), path.Error ) );
 	}
 
 	[Fact]
@@ -533,6 +543,60 @@ public sealed class PdmOperationLockTests
 			Assert.True( opLock.IsLocked );
 		}
 		Assert.Equal( [ ( true, "Clear Saved Download" ), ( false, null ) ], transitions );
+		Assert.False( opLock.IsLocked );
+	}
+
+	[Fact]
+	public void PdmOperationInProgressException_FromMessage_AndLockMetadata_WorkAsExpected()
+	{
+		const string preformatted = "Cannot start Checkout while Get Latest is running.";
+		PdmOperationInProgressException preserved = PdmOperationInProgressException.FromMessage( preformatted );
+		Assert.Equal( preformatted, preserved.Message );
+
+		PdmOperationInProgressException fallback = PdmOperationInProgressException.FromMessage( "   ", "Get Latest", "Checkout" );
+		Assert.Equal( PdmOperationInProgressException.FormatBusy( "Get Latest", "Checkout" ), fallback.Message );
+
+		PdmOperationLock opLock = new();
+		Assert.Null( opLock.Current );
+		using( IDisposable? lease = opLock.TryAcquire( "Get Latest", "caller-42" ) ) {
+			Assert.NotNull( lease );
+			OperationLockInfo? info = opLock.Current;
+			Assert.NotNull( info );
+			Assert.False( string.IsNullOrWhiteSpace( info!.OperationId ) );
+			Assert.Equal( "Get Latest", info.OperationName );
+			Assert.Equal( "caller-42", info.CallerId );
+		}
+		Assert.Null( opLock.Current );
+	}
+
+	[Fact]
+	public async Task OuterScopedAcquire_AllowsReentrantGetLatestAndCheckoutWorkflows()
+	{
+		byte[] payload = "reentrant-lock"u8.ToArray();
+		await using OdooTestHost host = OdooMock.Create()
+			.WithVersionRead( 401, "box.txt", payload, entryId: 301, withRootDir: true )
+			.OnRows( HpEntry.ModelName, "search_read",
+				OdooRows.Entry( 301, "box.txt", 401, @"root\box.txt", checkoutUser: false ) )
+			.On( HpVersion.ModelName, "checkout_entry", true )
+			.Host().WithNode();
+
+		PdmOperationLock opLock = new();
+		PdmWorkflowService workflow = host.Workflow( opLock: opLock );
+
+		using( IDisposable? lease = opLock.TryAcquire( "Get Latest" ) ) {
+			Assert.NotNull( lease );
+			await workflow.GetLatestAsync( [ 301 ] );
+			Assert.True( opLock.IsHeldByCurrentFlow );
+			await TestKit.RunIndependentAsync( () => Assert.Null( opLock.TryAcquire( "Commit" ) ) );
+		}
+		Assert.False( opLock.IsLocked );
+
+		using( IDisposable? lease = opLock.TryAcquire( "Checkout" ) ) {
+			Assert.NotNull( lease );
+			await workflow.CheckoutLatestAsync( [ 301 ], includeDependencies: false );
+			Assert.True( opLock.IsHeldByCurrentFlow );
+			await TestKit.RunIndependentAsync( () => Assert.Null( opLock.TryAcquire( "Commit" ) ) );
+		}
 		Assert.False( opLock.IsLocked );
 	}
 

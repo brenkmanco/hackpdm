@@ -4,6 +4,19 @@ using Xunit.Abstractions;
 
 namespace HackPDM.Tests.Integration;
 
+/// <summary>A live-Odoo [Fact] that also skips explicitly when gitignored KitBot SolidWorks sample files are absent.</summary>
+public sealed class KitBotOdooFactAttribute : FactAttribute
+{
+	public KitBotOdooFactAttribute()
+	{
+		if( !OdooTestServer.IsConfigured ) {
+			this.Skip = OdooTestServer.MissingUrlSkip;
+		} else if( !SwSamples.HasKitBot ) {
+			this.Skip = "KitBot SolidWorks sample files are absent; live SolidWorks integration test skipped.";
+		}
+	}
+}
+
 /// <summary>
 /// Directory-tree actions (commit folder, get latest with/without sub-folders, check out,
 /// undo check out, delete, restore) and single-assembly undo checkout on KitBot samples.
@@ -59,11 +72,10 @@ public sealed class FolderActionsTests( ITestOutputHelper output ) : LiveVaultTe
 		AssertNoErrors();
 	}
 
-	[OdooFact]
+	[KitBotOdooFact]
 	public async Task TreeActions_ApplyToTheFolder_AndItsSubFolders()
 	{
-		if( !SwSamples.HasKitBot )
-			return;
+		Assert.True( SwSamples.HasKitBot );
 
 		Step( "1. commit folder on top, then on Sub" );
 		CopyKitBot( Top, TopFiles );
