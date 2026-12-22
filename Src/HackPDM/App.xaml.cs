@@ -31,6 +31,7 @@ public sealed partial class HackApp : Application
 	public static Window? Window;
 
 	private static readonly TimeSpan AutomationStopTimeout = TimeSpan.FromSeconds( 3 );
+	private static readonly TimeSpan TelemetryStopTimeout = TimeSpan.FromSeconds( 2 );
 	private static readonly Lock s_instanceGuardLock = new();
 	private static SingleInstanceGuard? s_instanceGuard;
 	private static int _terminating;
@@ -392,6 +393,9 @@ public sealed partial class HackApp : Application
 			}
 		} catch { }
 		try {
+			await DisposeTelemetryBoundedAsync( CancellationToken.None ).ConfigureAwait( false );
+		} catch { }
+		try {
 			await Task.WhenAll( flushTask, stopAutomationTask, HackLogger.FlushAsync() )
 				.WaitAsync( TimeSpan.FromSeconds( 4 ) )
 				.ConfigureAwait( false );
@@ -410,9 +414,22 @@ public sealed partial class HackApp : Application
 			.ConfigureAwait( false );
 		if( disposeLocalFiles )
 			RunQuiet( AppComposition.DisposeLocalFilesIfCreated );
+		await RunSafeAsync(
+			$"flush error telemetry {context}",
+			() => DisposeTelemetryBoundedAsync( ct ) )
+			.ConfigureAwait( false );
 		try {
 			await HackLogger.FlushAsync().ConfigureAwait( false );
 		} catch { }
+	}
+
+	private static async Task DisposeTelemetryBoundedAsync( CancellationToken ct )
+	{
+		using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource( ct );
+		timeoutCts.CancelAfter( TelemetryStopTimeout );
+		await AppComposition.DisposeTelemetryIfCreatedAsync( timeoutCts.Token )
+			.WaitAsync( TelemetryStopTimeout, ct )
+			.ConfigureAwait( false );
 	}
 
 	private static void CaptureAllStateSafe( bool logErrors )

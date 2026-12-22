@@ -5,6 +5,7 @@ using HackPDM.Core.Configuration;
 using HackPDM.Core.Credentials;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Telemetry;
 
 namespace HackPDM.Core.Odoo;
 
@@ -586,6 +587,10 @@ public sealed record OdooLookupCache
 	public bool? EnforceSandboxIsolation { get; init; }
 	public string? ProtocolVersion { get; init; }
 	public string? ClientReleasesJson { get; init; }
+	public string? ClientTelemetryMode { get; init; }
+	public bool? ClientDiagnosticsUploadEnabled { get; init; }
+	public int? TelemetryRetentionDays { get; init; }
+	public int? TelemetryMaxBundleMb { get; init; }
 	public string? SwApi { get; init; }
 	public int? MaxBatchSize { get; init; }
 	public int? MaxConcurrency { get; init; }
@@ -666,6 +671,10 @@ public sealed record OdooLookupCache
 			EnforceSandboxIsolation = settings is null ? null : Setting( PdmConstants.EnforceSandboxIsolationKey )?.bool_value ?? true,
 			ProtocolVersion = settings is null ? null : Setting( PdmConstants.ProtocolVersionKey )?.char_value,
 			ClientReleasesJson = settings is null ? null : Setting( PdmConstants.ClientReleasesJsonKey )?.char_value,
+			ClientTelemetryMode = settings is null ? null : Setting( PdmConstants.ClientTelemetryModeKey )?.char_value,
+			ClientDiagnosticsUploadEnabled = settings is null ? null : Setting( PdmConstants.ClientDiagnosticsUploadEnabledKey )?.bool_value ?? false,
+			TelemetryRetentionDays = settings is null ? null : Setting( PdmConstants.TelemetryRetentionDaysKey )?.int_value,
+			TelemetryMaxBundleMb = settings is null ? null : Setting( PdmConstants.TelemetryMaxBundleMbKey )?.int_value,
 			SwApi = settings is null ? null : Setting( PdmConstants.SwKeyName )?.char_value ?? "",
 			MaxBatchSize = Setting( "max_batch_size" )?.int_value,
 			MaxConcurrency = Setting( "max_concurrency" )?.int_value,
@@ -1003,6 +1012,10 @@ public sealed class OdooDefaults
 	public bool EnforceSandboxIsolation => this.Lookups.IsSandboxIsolationEnforced;
 	public string? ProtocolVersion => this.Lookups.ProtocolVersion;
 	public string? ClientReleasesJson => this.Lookups.ClientReleasesJson;
+	public string? ClientTelemetryMode => this.Lookups.ClientTelemetryMode;
+	public bool ClientDiagnosticsUploadEnabled => this.Lookups.ClientDiagnosticsUploadEnabled ?? false;
+	public int TelemetryRetentionDays => TelemetryPolicy.ClampRetentionDays( this.Lookups.TelemetryRetentionDays );
+	public int TelemetryMaxBundleMb => TelemetryPolicy.ClampMaxBundleMb( this.Lookups.TelemetryMaxBundleMb );
 	public HpEntryNameFilter[]? HpEntryNameFilters => Lookups.HpEntryNameFilters;
 	public HpCategory[]? HpCategories => Lookups.HpCategories;
 	public HpType[]? HpTypes => Lookups.HpTypes;

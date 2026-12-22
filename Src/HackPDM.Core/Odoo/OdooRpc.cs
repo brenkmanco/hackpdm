@@ -28,7 +28,7 @@ public static class OdooRpc
 		"get_entries", "get_all_entry_ids", "get_children_directories_by_id",
 		"get_recursive_dependency_versions", "get_recursive_dependency_entries",
 		"get_recursive_dependency_entries_by_entries", "dependency_graph",
-		"read_contents", "upload_chunk", "has_group",
+		"read_contents", "upload_chunk", "bundle_chunk", "has_group",
 	}.ToFrozenSet( StringComparer.Ordinal );
 
 	private static bool IsIdempotentCall( string service, string method, IReadOnlyList<object?> args )
@@ -80,6 +80,13 @@ public static class OdooRpc
 			Params = new() { Service = service, Method = method, Args = [ .. args.Select( OdooValues.ToRpc ) ] },
 		};
 
+		string logCategory = service == "object"
+			&& method is "execute" or "execute_kw"
+			&& args.Count >= 4
+			&& args[ 3 ] is "hp.error.group" or "hp.diagnostics.bundle"
+			? "Telemetry"
+			: nameof( OdooRpc );
+
 		int maxAttempts = IsIdempotentCall( service, method, args ) ? 3 : 1;
 		for( int attempt = 1; attempt <= maxAttempts; attempt++ )
 		{
@@ -98,13 +105,13 @@ public static class OdooRpc
 			catch( Exception e ) when( attempt < maxAttempts && IsTransientTransportError( e, token ) )
 			{
 				int delayMs = attempt == 1 ? 250 : 750;
-				HackLogger.Warn( nameof( OdooRpc ), $"Transient RPC error on {service}.{method} (attempt {attempt}/{maxAttempts}), retrying in {delayMs}ms: {Describe( e )}" );
+				HackLogger.Warn( logCategory, $"Transient RPC error on {service}.{method} (attempt {attempt}/{maxAttempts}), retrying in {delayMs}ms: {Describe( e )}" );
 				await Task.Delay( delayMs, token ).ConfigureAwait( false );
 			}
 			catch( Exception e )
 			{
 				string detail = Describe( e );
-				HackLogger.Error( nameof( OdooRpc ), $"RPC transport error on {service}.{method}: {detail}", e );
+				HackLogger.Error( logCategory, $"RPC transport error on {service}.{method}: {detail}", e );
 				return Result<T>.FailTransport( detail );
 			}
 		}

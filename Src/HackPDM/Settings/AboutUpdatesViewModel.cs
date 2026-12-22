@@ -11,6 +11,7 @@ using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
+using HackPDM.Core.Telemetry;
 using HackPDM.Dialogs;
 using HackPDM.Infrastructure;
 using HackPDM.Login;
@@ -34,22 +35,42 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 	private static string? s_sharedPolicyOverride;
 	private static event Action? SharedStateChanged;
 
+	private static readonly string[] s_telemetryPreferenceOptions =
+	[
+		"Follow server policy",
+		"Crashes only",
+		"Off (never send)",
+	];
+
 	private readonly IFilePickerService? _filePickers;
 	private readonly IDialogService? _dialogs;
+	private readonly LoginSession? _session;
+	private readonly IErrorTelemetryService? _telemetry;
+	private readonly IDiagnosticsBundleUploader? _diagnosticsUploader;
+	private CancellationTokenSource? _uploadCts;
+	private CancellationTokenSource? _telemetryCts;
+	private bool _suppressSettingsPersist;
 	private string _releaseNotesUrl = UpdateRules.DefaultReleaseNotesUrl;
 
 	public AboutUpdatesViewModel(
 		IPdmOperationLock? operationLock = null,
 		IFilePickerService? filePickers = null,
-		IDialogService? dialogs = null ) : base( operationLock )
+		IDialogService? dialogs = null,
+		LoginSession? session = null,
+		IErrorTelemetryService? telemetry = null,
+		IDiagnosticsBundleUploader? diagnosticsUploader = null ) : base( operationLock )
 	{
 		this._filePickers = filePickers;
 		this._dialogs = dialogs;
+		this._session = session;
+		this._telemetry = telemetry;
+		this._diagnosticsUploader = diagnosticsUploader;
 		this.Attach();
 	}
 
 	public string VersionText { get; } = $"Version {ClientUpdate.CurrentText}";
 	public string RuntimeText { get; } = $"{RuntimeInformation.FrameworkDescription}  •  {RuntimeInformation.OSDescription.Trim()}";
+	public string[] TelemetryPreferenceOptions => s_telemetryPreferenceOptions;
 
 	[ObservableProperty] public partial string ServerPolicyText { get; set; } = string.Empty;
 	[ObservableProperty] public partial string UpdateStatusText { get; set; } = DefaultStatus;
@@ -64,8 +85,28 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 	public partial UpdateInfo? AvailableUpdate { get; set; }
 
 	[ObservableProperty]
-	[NotifyCanExecuteChangedFor( nameof( ExportDiagnosticsCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( ExportDiagnosticsCommand ), nameof( UploadDiagnosticsCommand ) )]
 	public partial bool IsExportingDiagnostics { get; set; }
+
+	[ObservableProperty]
+	[NotifyCanExecuteChangedFor( nameof( ExportDiagnosticsCommand ), nameof( UploadDiagnosticsCommand ), nameof( CancelUploadDiagnosticsCommand ) )]
+	public partial bool IsUploadingDiagnostics { get; set; }
+
+	[ObservableProperty]
+	[NotifyCanExecuteChangedFor( nameof( SendPendingErrorsCommand ), nameof( UploadDiagnosticsCommand ) )]
+	public partial bool IsSendingTelemetry { get; set; }
+
+	[ObservableProperty]
+	public partial bool IsGeneralLoggingEnabled { get; set; }
+
+	[ObservableProperty]
+	public partial int SelectedTelemetryPreferenceIndex { get; set; }
+
+	[ObservableProperty]
+	public partial string TelemetryStatusText { get; set; } = string.Empty;
+
+	[ObservableProperty]
+	public partial string DiagnosticsNotes { get; set; } = string.Empty;
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( HasDiagnosticsStatus ) )]
@@ -75,16 +116,28 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 	public string InstallButtonText => this.AvailableUpdate is { } u ? $"Download & Install {u.Version}" : "Download & Install";
 	public bool HasDiagnosticsStatus => !string.IsNullOrWhiteSpace( this.DiagnosticsStatusText );
 
-	public void RefreshServerPolicy() => this.ServerPolicyText = FormatServerPolicy();
+	public void RefreshServerPolicy()
+	{
+		this.ServerPolicyText = FormatServerPolicy();
+		this.RefreshTelemetryStatus();
+		this.SendPendingErrorsCommand.NotifyCanExecuteChanged();
+		this.UploadDiagnosticsCommand.NotifyCanExecuteChanged();
+	}
 
 	protected override void OnAttached()
 	{
 		SharedStateChanged += this.OnSharedStateChanged;
 		this.SyncFromSharedState();
+		this.LoadDiagnosticsPreferences();
 		this.RefreshServerPolicy();
 	}
 
-	protected override void OnDetached() => SharedStateChanged -= this.OnSharedStateChanged;
+	protected override void OnDetached()
+	{
+		SharedStateChanged -= this.OnSharedStateChanged;
+		CtsHelper.CancelAndDispose( ref this._uploadCts );
+		CtsHelper.CancelAndDispose( ref this._telemetryCts );
+	}
 
 	protected override void OnOperationLockChanged()
 	{
@@ -94,7 +147,89 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 
 	private bool CanCheckUpdates() => !this.IsUpdating && !this.IsOperationLocked;
 	private bool CanInstallUpdate() => !this.IsUpdating && !this.IsOperationLocked && this.AvailableUpdate is not null;
-	private bool CanExportDiagnostics() => !this.IsExportingDiagnostics;
+	private bool CanExportDiagnostics() => !this.IsExportingDiagnostics && !this.IsUploadingDiagnostics;
+	private bool CanSendPendingErrors() => !this.IsSendingTelemetry && this._telemetry is not null;
+	private bool CanCancelUploadDiagnostics() => this.IsUploadingDiagnostics;
+	private bool CanUploadDiagnostics()
+		=> !this.IsUploadingDiagnostics
+			&& !this.IsExportingDiagnostics
+			&& !this.IsSendingTelemetry
+			&& this._diagnosticsUploader is not null
+			&& this.IsSignedIn()
+			&& ( OdooDefaults.Instance?.ClientDiagnosticsUploadEnabled ?? false );
+
+	private bool IsSignedIn()
+		=> ( this._session?.IsLoggedIn ?? false ) || ( ( OdooDefaults.Instance?.OdooId ?? 0 ) > 0 );
+
+	partial void OnIsGeneralLoggingEnabledChanged( bool value )
+	{
+		if( this._suppressSettingsPersist ) {
+			return;
+		}
+		try {
+			if( HackDefaults.Instance is { } defaults ) {
+				defaults.GeneralLoggingEnabled = value;
+			}
+			HackLogger.ApplyGeneralLoggingOptIn( value );
+			this.DiagnosticsStatusText = value
+				? "General application logging enabled."
+				: "General application logging disabled (errors and crashes are still logged locally).";
+		} catch( Exception ex ) {
+			HackLogger.Error( "Diagnostics", $"Failed updating general logging opt-in: {ex.Message}", ex );
+			this.DiagnosticsStatusText = $"Could not save logging preference: {ex.Message}";
+		}
+	}
+
+	partial void OnSelectedTelemetryPreferenceIndexChanged( int value )
+	{
+		if( this._suppressSettingsPersist ) {
+			return;
+		}
+		LocalTelemetryPreference preference = IndexToTelemetryPreference( value );
+		try {
+			if( HackDefaults.Instance is { } defaults ) {
+				defaults.TelemetryPreference = preference;
+			}
+			this._telemetry?.RefreshPolicy();
+			this.RefreshTelemetryStatus();
+		} catch( Exception ex ) {
+			HackLogger.Error( "Telemetry", $"Failed updating telemetry preference: {ex.Message}", ex );
+			this.DiagnosticsStatusText = $"Could not save telemetry preference: {ex.Message}";
+		}
+	}
+
+	private void LoadDiagnosticsPreferences()
+	{
+		UiGuards.RunSuppressed( ref this._suppressSettingsPersist, () => {
+			this.IsGeneralLoggingEnabled = HackDefaults.Instance?.GeneralLoggingEnabled ?? false;
+			LocalTelemetryPreference preference = HackDefaults.Instance?.TelemetryPreference ?? LocalTelemetryPreference.FollowServer;
+			this.SelectedTelemetryPreferenceIndex = TelemetryPreferenceToIndex( preference );
+		} );
+	}
+
+	private void RefreshTelemetryStatus()
+	{
+		if( this._telemetry is null ) {
+			this.TelemetryStatusText = "Telemetry service is unavailable.";
+			return;
+		}
+		TelemetryRuntimeSnapshot snapshot = this._telemetry.GetSnapshot();
+		this.TelemetryStatusText = TelemetryPolicy.FormatPolicySummary( snapshot );
+	}
+
+	private static LocalTelemetryPreference IndexToTelemetryPreference( int index )
+		=> index switch {
+			1 => LocalTelemetryPreference.CrashesOnly,
+			2 => LocalTelemetryPreference.Off,
+			_ => LocalTelemetryPreference.FollowServer,
+		};
+
+	private static int TelemetryPreferenceToIndex( LocalTelemetryPreference preference )
+		=> preference switch {
+			LocalTelemetryPreference.CrashesOnly => 1,
+			LocalTelemetryPreference.Off => 2,
+			_ => 0,
+		};
 
 	private void OnSharedStateChanged()
 	{
@@ -275,6 +410,101 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 		} finally {
 			this.IsExportingDiagnostics = false;
 		}
+	}
+
+	[RelayCommand( CanExecute = nameof( CanSendPendingErrors ) )]
+	private async Task SendPendingErrorsAsync()
+	{
+		if( this._telemetry is null ) {
+			return;
+		}
+		CancellationToken token = CtsHelper.Replace( ref this._telemetryCts ).Token;
+		this.IsSendingTelemetry = true;
+		this.DiagnosticsStatusText = "Sending pending error telemetry…";
+		try {
+			await this._telemetry.FlushAsync( token );
+			TelemetryRuntimeSnapshot snapshot = this._telemetry.GetSnapshot();
+			this.TelemetryStatusText = TelemetryPolicy.FormatPolicySummary( snapshot );
+			this.DiagnosticsStatusText = snapshot.LastError is { Length: > 0 } err
+				? $"Error telemetry flush finished with issue: {err}"
+				: $"Error telemetry flush completed ({snapshot.PendingOutboxCount} pending).";
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+			this.DiagnosticsStatusText = "Error telemetry send cancelled.";
+		} catch( Exception ex ) {
+			HackLogger.Error( "Telemetry", $"Sending pending error telemetry failed: {ex.Message}", ex );
+			this.DiagnosticsStatusText = $"Could not send pending errors: {ex.Message}";
+		} finally {
+			this.IsSendingTelemetry = false;
+		}
+	}
+
+	[RelayCommand( CanExecute = nameof( CanUploadDiagnostics ) )]
+	private async Task UploadDiagnosticsAsync()
+	{
+		if( this._diagnosticsUploader is null ) {
+			return;
+		}
+		CancellationToken token = CtsHelper.Replace( ref this._uploadCts ).Token;
+		this.IsUploadingDiagnostics = true;
+		this.DiagnosticsStatusText = "Preparing diagnostics bundle for upload…";
+		string? notes = string.IsNullOrWhiteSpace( this.DiagnosticsNotes ) ? null : this.DiagnosticsNotes.Trim();
+		using UiThreadProgress<DiagnosticsUploadProgress> progress = new( p => {
+			if( !token.IsCancellationRequested && this.LockGate.IsAttached ) {
+				this.DiagnosticsStatusText = FormatUploadProgress( p );
+			}
+		} );
+		try {
+			Result<DiagnosticsUploadResult> uploadResult = await this._diagnosticsUploader.ExportAndUploadAsync(
+				notes: notes,
+				progress: progress,
+				cancellationToken: token );
+			if( !uploadResult.Ok ) {
+				string error = uploadResult.Error ?? "unknown error";
+				HackLogger.Warn( "Diagnostics", $"Diagnostics upload failed: {error}" );
+				this.DiagnosticsStatusText = $"Diagnostics upload failed: {error}";
+				if( this._dialogs is { } dialogs ) {
+					await ShowErrorSafeAsync(
+						dialogs,
+						"Diagnostics",
+						"Diagnostics Upload Failed",
+						$"Could not upload diagnostics bundle: {error}" );
+				}
+				return;
+			}
+			DiagnosticsUploadResult result = uploadResult.Value;
+			string summary = $"Uploaded diagnostics bundle #{result.BundleId} ({result.FileName}, {result.SizeBytes:N0} bytes).";
+			this.DiagnosticsStatusText = summary;
+			this.DiagnosticsNotes = string.Empty;
+			HackLogger.Info( "Diagnostics", summary );
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+			this.DiagnosticsStatusText = "Diagnostics upload cancelled.";
+		} catch( Exception ex ) {
+			HackLogger.Error( "Diagnostics", $"Diagnostics upload failed: {ex.Message}", ex );
+			this.DiagnosticsStatusText = $"Diagnostics upload failed: {ex.Message}";
+			if( this._dialogs is { } dialogs ) {
+				await ShowErrorSafeAsync(
+					dialogs,
+					"Diagnostics",
+					"Diagnostics Upload Failed",
+					$"Could not upload diagnostics bundle: {ex.Message}" );
+			}
+		} finally {
+			this.IsUploadingDiagnostics = false;
+		}
+	}
+
+	[RelayCommand( CanExecute = nameof( CanCancelUploadDiagnostics ) )]
+	private void CancelUploadDiagnostics() => CtsHelper.CancelAndDispose( ref this._uploadCts );
+
+	private static string FormatUploadProgress( DiagnosticsUploadProgress progress )
+	{
+		if( !string.IsNullOrWhiteSpace( progress.Message ) ) {
+			return progress.Message;
+		}
+		if( progress.TotalBytes > 0 ) {
+			return $"{progress.Stage}: {progress.BytesSent / 1024} / {progress.TotalBytes / 1024} KiB";
+		}
+		return $"{progress.Stage}…";
 	}
 
 	[RelayCommand]

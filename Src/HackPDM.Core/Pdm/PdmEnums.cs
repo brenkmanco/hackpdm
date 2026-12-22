@@ -148,6 +148,10 @@ public static class PdmConstants
 	public const string RestrictPropKey = "restrict_properties";
 	public const string RestrictTypesKey = "restrict_types";
 	public const string EnforceSandboxIsolationKey = "enforce_sandbox_isolation";
+	public const string ClientTelemetryModeKey = "client_telemetry_mode";
+	public const string ClientDiagnosticsUploadEnabledKey = "client_diagnostics_upload_enabled";
+	public const string TelemetryRetentionDaysKey = "telemetry_retention_days";
+	public const string TelemetryMaxBundleMbKey = "telemetry_max_bundle_mb";
 
 	public static string TemporaryPath {
 		get => field ??= Path.Combine( Path.GetTempPath(), AppName );

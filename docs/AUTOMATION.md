@@ -6,7 +6,7 @@ The client hosts **no MCP server** itself. A separate MCP project connects to th
 
 ```text
  MCP host (Claude, …) ──MCP──▶ your MCP server project ──JSON-RPC/ndjson over local pipe──▶ HackPDM client
-                                                                                            └─ AutomationRegistry (87 commands)
+                                                                                            └─ AutomationRegistry (89 commands)
 ```
 
 Code layout:
@@ -434,6 +434,13 @@ All **87 commands** across **21 categories** (`4` built-ins in `AutomationRegist
 |---|---|---|
 | `settings.get` | readOnly, idempotent | Reads one `key` from `settings.json` via `ISettingsProvider` (security-sensitive keys are blocked). |
 | `settings.set` | destructive, idempotent | Writes one `key`/`value` to `settings.json` (serialized under `IPdmOperationLock`; policy-checked as `settings.set.<key>` and security-sensitive keys are blocked). |
+
+### telemetry (2)
+
+| Command | Hints | Description |
+|---|---|---|
+| `telemetry.flush` | openWorld, requiresLogin | Attempts to flush pending rolled-up errors and outbox crash reports to Odoo immediately (`hp.error.group.ingest_batch`), returning updated counts and delivery health. |
+| `telemetry.status` | readOnly, idempotent | Reports `generalLoggingEnabled`, `logLevel`, effective error/crash telemetry policy (`serverMode`, `localPreference`, `envDisabled`, `effectiveMode`), pending rollup/outbox counts, `totalAccepted`, `totalDropped`, `lastFlushUtc`, `lastError`, `rateLimited`, `diagnosticsUploadEnabled`, `maxBundleMb`, `retentionDays`, and human-readable `summary`. |
 
 ### ui (7)
 
