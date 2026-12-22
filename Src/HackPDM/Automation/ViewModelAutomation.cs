@@ -37,6 +37,49 @@ internal static class ViewModelAutomation
 
 	private static readonly string[] s_idPropertyNames = [ "Id", "ID", "id", "Version", "DirectoryId" ];
 
+	private static readonly Dictionary<string, HashSet<string>> AllowedCallMethodsByType = new( StringComparer.Ordinal )
+	{
+		[ nameof( Graph.DependencyGraphViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"SetRoots",
+			"ShowDetailsAsync",
+			"SetSelectedDetailTab",
+			"ShowPathsTo",
+			"CloseDetails",
+			"LoadDetailTabAsync",
+			"LoadDirectoryTreeAsync",
+			"LoadEntriesAsync",
+			"LoadGraphAsync",
+			"UpdateStatus",
+		},
+		[ nameof( Settings.AboutUpdatesViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"RefreshServerPolicy",
+		},
+		[ nameof( FileManager.HackFileManagerViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"SortEntriesAsync",
+			"LoadDirectoryTreeAsync",
+			"LoadEntriesAsync",
+			"WaitForTreeLoadedAsync",
+			"WaitForListLoadedAsync",
+		},
+		[ nameof( Status.StatusDialogViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"BuildDiagnosticSummary",
+			"RefreshResumableDownloadState",
+		},
+		[ nameof( Login.ProfileManagerViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"RefreshConnectionSummary",
+			"RefreshConnectionSummaryAsync",
+		},
+	};
+
+	public static bool IsMethodAllowed( Type vmType, string methodName )
+		=> AllowedCallMethodsByType.TryGetValue( vmType.Name, out HashSet<string>? allowed )
+			&& allowed.Contains( methodName );
+
 	public static List<LiveViewModel> Discover()
 	{
 		List<LiveViewModel> found = [];
@@ -115,7 +158,9 @@ internal static class ViewModelAutomation
 			[ "windowId" ] = vm.WindowId,
 			[ "commands" ] = DescribeCommands( vm.Instance ),
 			[ "properties" ] = DescribeProperties( vm.Instance, type, includeValues ),
-			[ "methods" ] = AutomationJson.ToJsonArray( PublicMethods( type ).Select( static m => (JsonNode)new JsonObject
+			[ "methods" ] = AutomationJson.ToJsonArray( PublicMethods( type )
+				.Where( m => IsMethodAllowed( type, m.Name ) )
+				.Select( static m => (JsonNode)new JsonObject
 			{
 				[ "name" ] = m.Name,
 				[ "parameters" ] = AutomationJson.ToJsonArray( m.GetParameters().Select( static a => (JsonNode)new JsonObject
@@ -302,6 +347,10 @@ internal static class ViewModelAutomation
 			?? candidates.FirstOrDefault( m =>
 				m.GetParameters().Count( static p => !p.IsOptional ) <= supplied && supplied <= m.GetParameters().Length )
 			?? throw AutomationException.Invalid( $"no overload of '{name}' takes {supplied} argument(s)" );
+		if( !IsMethodAllowed( vm.Instance.GetType(), method.Name ) )
+			throw new AutomationException(
+				AutomationErrorCodes.Disabled,
+				$"method '{vm.Key}.{method.Name}' is not allowlisted for vm.call" );
 		EnforceResolvedPolicy( policy, outerCommand, vm, method.Name, rawArgs );
 
 		object? result;
@@ -403,6 +452,8 @@ internal static class ViewModelAutomation
 
 		foreach( PropertyInfo p in AutomationJson.PropertiesOf( vm.Instance.GetType() ) )
 		{
+			if( ViewModelRules.IsSensitiveProperty( p ) )
+				continue;
 			if( !typeof( IEnumerable ).IsAssignableFrom( p.PropertyType ) || p.PropertyType == typeof( string )
 				|| AutomationSafe.TryGet( () => p.GetValue( vm.Instance ) ) is not IEnumerable items )
 				continue;

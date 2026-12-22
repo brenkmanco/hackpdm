@@ -387,12 +387,13 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		}
 
 		bool applied = false;
+		bool hasPasswordAfterApply = false;
 		string? validationError = null;
 		await this.RunWithLockAsync( this._dialogs, "Load Profile", async () => {
 			await InvalidateAndWaitPendingInitAsync( token );
 			bool targetChanged;
 			try {
-				targetChanged = await Task.Run( () => ApplyProfileAndDetectChange( profile ), token );
+				(targetChanged, hasPasswordAfterApply) = await Task.Run( () => ApplyProfileAndDetectChange( profile ), token );
 			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 				return;
 			} catch( ArgumentException ex ) {
@@ -422,9 +423,12 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		this.RefreshKeyringWarning();
 		string targetSummary = await Task.Run( FormatConnectionTarget, token );
 		LogBanner( StatusMessage.INFO, ProfileStatusCategory.Configuration, $"Loaded profile '{fileName}' ({targetSummary})." );
-		if( string.IsNullOrEmpty( profile.Password ) )
-			LogSession( StatusMessage.WARNING, ProfileStatusCategory.Configuration,
-				$"Profile '{fileName}' has no password; existing keyring or Configurations credentials will be used." );
+		if( string.IsNullOrEmpty( profile.Password ) ) {
+			string msg = hasPasswordAfterApply
+				? $"Profile '{fileName}' has no password; using credentials from its matching keyring target."
+				: $"Profile '{fileName}' has no password; enter a password in Configurations or supply one when logging in.";
+			LogSession( StatusMessage.WARNING, ProfileStatusCategory.Configuration, msg );
+		}
 		await RefreshConnectionSummaryAsync();
 	} );
 
@@ -703,17 +707,19 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	// ------------------------------------------------------------------ profile IO & inspection
 
-	private static bool ApplyProfileAndDetectChange( SavedProfileData profile )
+	private static (bool Changed, bool HasPasswordAfterApply) ApplyProfileAndDetectChange( SavedProfileData profile )
 	{
 		OdooDefaults d = OdooDefaults.Instance;
 		var before = (d.OdooUrl, d.OdooDb, d.OdooUser, d.OdooPass, d.OdooCredentialTarget, Pwa: HackDefaults.Instance.PwaPathAbsolute);
 		ProfileStore.Apply( profile );
-		return !string.Equals( before.Pwa, HackDefaults.Instance.PwaPathAbsolute, PwaPaths.PathComparison )
+		bool changed = !string.Equals( before.Pwa, HackDefaults.Instance.PwaPathAbsolute, PwaPaths.PathComparison )
 			|| !string.Equals( before.OdooUrl, d.OdooUrl, StringComparison.OrdinalIgnoreCase )
 			|| !string.Equals( before.OdooDb, d.OdooDb, StringComparison.Ordinal )
 			|| !string.Equals( before.OdooUser, d.OdooUser, StringComparison.Ordinal )
 			|| !string.Equals( before.OdooPass, d.OdooPass, StringComparison.Ordinal )
 			|| !string.Equals( before.OdooCredentialTarget, d.OdooCredentialTarget, StringComparison.Ordinal );
+		bool hasPass = !string.IsNullOrEmpty( profile.Password ) || !string.IsNullOrEmpty( d.OdooPass );
+		return (changed, hasPass);
 	}
 
 	private Task SaveAsync( Func<SavedProfileData> buildProfile, string label ) => GuardProfileAsync(

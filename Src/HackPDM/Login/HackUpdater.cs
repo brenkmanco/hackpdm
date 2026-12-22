@@ -1,6 +1,10 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -9,6 +13,8 @@ using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Dialogs;
+
+using Microsoft.Win32.SafeHandles;
 
 namespace HackPDM.Login;
 
@@ -86,7 +92,8 @@ internal static class HackUpdater
 	{
 		ArgumentNullException.ThrowIfNull( update );
 		IDialogService dialogs = AppComposition.Dialogs;
-		HackLogger.Info( LogCategory, $"Starting client update download from '{update.DownloadUrl ?? "(unset)"}'" );
+		string safeUrl = ClientUpdate.RedactUrlForLog( update.DownloadUrl );
+		HackLogger.Info( LogCategory, $"Starting client update download from '{safeUrl}'" );
 		Result<string> installer = await Task.Run(
 			() => ClientUpdate.DownloadInstallerAsync( update.DownloadUrl, update.Sha256, token: token ), token );
 		token.ThrowIfCancellationRequested();
@@ -105,11 +112,15 @@ internal static class HackUpdater
 		UpdateDownloadAction action = UpdateRules.GetDownloadAction( installerPath );
 
 		if( action == UpdateDownloadAction.LaunchWindowsInstaller ) {
-			bool started = await Task.Run( () => LaunchWindowsInstaller( installerPath ), token );
+			(bool started, string? launchError, bool deleteFile) = await Task.Run(
+				() => LaunchWindowsInstaller( installerPath, update.Sha256 ), token );
 			if( !started ) {
-				HackLogger.Warn( LogCategory, $"Could not launch verified update at '{installerPath}'" );
+				if( deleteFile ) {
+					FileOps.TryDelete( installerPath );
+				}
+				HackLogger.Warn( LogCategory, $"Could not launch verified update at '{installerPath}': {launchError}" );
 				await dialogs.ShowMessageAsync(
-					UpdateRules.FormatLaunchFailedMessage( installerPath ),
+					launchError ?? UpdateRules.FormatLaunchFailedMessage( installerPath ),
 					"Update",
 					MessageBoxButtons.OK,
 					MessageBoxIcon.Warning );
@@ -182,17 +193,172 @@ internal static class HackUpdater
 		return info;
 	}
 
-	private static bool LaunchWindowsInstaller( string path )
+	internal static bool IsAllowedWindowsInstallerExtension( string? path )
+		=> UpdateRules.IsAllowedWindowsInstallerExtension( path );
+
+	private static (bool Started, string? Error, bool DeleteFile) LaunchWindowsInstaller( string path, string? expectedSha256 )
 	{
-		if( path.EndsWith( ".exe", StringComparison.OrdinalIgnoreCase ) ) {
-			try {
-				using Process? _ = Process.Start( new ProcessStartInfo( path ) { Arguments = "/CLOSEAPPLICATIONS", UseShellExecute = true } );
-				return true;
-			} catch( Exception ex ) {
-				HackLogger.Warn( LogCategory, $"Direct Windows installer launch failed for '{path}': {ex.Message}", ex );
-				return false;
+		if( !IsAllowedWindowsInstallerExtension( path ) ) {
+			return (false, "The downloaded update is not an allowed Windows installer (.exe or .msi) and was not run.", true);
+		}
+
+		string? normalizedExpected = ClientUpdate.ParseSha256File( expectedSha256 );
+		if( normalizedExpected is null ) {
+			return (false, "The update checksum is missing or invalid; the installer was not run.", true);
+		}
+
+		try {
+			using FileStream lockStream = new( path, FileMode.Open, FileAccess.Read, FileShare.Read );
+
+			byte[] expectedBytes = Convert.FromHexString( normalizedExpected );
+			byte[] actualBytes = SHA256.HashData( lockStream );
+			if( !CryptographicOperations.FixedTimeEquals( actualBytes, expectedBytes ) ) {
+				return (false, "The installer failed SHA-256 re-verification before launch and was deleted.", true);
+			}
+			lockStream.Position = 0;
+
+			int trustStatus = VerifyAuthenticode( lockStream.SafeFileHandle, path );
+			if( trustStatus == TrustENoSignature ) {
+#if DEBUG
+				HackLogger.Warn( LogCategory, $"Authenticode signature missing on '{path}'; allowing unsigned installer in DEBUG build only." );
+#else
+				return (false, "The installer is not Authenticode-signed and was blocked from running.", true);
+#endif
+			} else if( trustStatus != 0 ) {
+				return (false, $"The installer failed Authenticode signature verification (0x{trustStatus:X8}) and was deleted.", true);
+			}
+
+			ProcessStartInfo psi;
+			if( path.EndsWith( ".msi", StringComparison.OrdinalIgnoreCase ) ) {
+				string msiExec = Path.Combine( Environment.SystemDirectory, "msiexec.exe" );
+				psi = new ProcessStartInfo( msiExec ) { UseShellExecute = false };
+				psi.ArgumentList.Add( "/i" );
+				psi.ArgumentList.Add( path );
+			} else {
+				psi = new ProcessStartInfo( path ) { UseShellExecute = false };
+				psi.ArgumentList.Add( "/CLOSEAPPLICATIONS" );
+			}
+
+			using Process? proc = Process.Start( psi );
+			if( proc is null ) {
+				return (false, $"The installer at {path} could not be started.", false);
+			}
+			return (true, null, false);
+		} catch( Win32Exception ex ) when( ex.NativeErrorCode == 1223 ) {
+			HackLogger.Warn( LogCategory, $"Installer launch cancelled by user for '{path}'." );
+			return (false, "The installer launch was cancelled.", false);
+		} catch( Win32Exception ex ) when( ex.NativeErrorCode == 740 ) {
+			HackLogger.Warn( LogCategory, $"Installer requires elevation for '{path}' (Win32 error 740)." );
+			return (false, $"The installer requires administrator elevation and could not be started automatically. Verify and run it manually from {path}.", false);
+		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException ) {
+			HackLogger.Error( LogCategory, $"Failed to verify or launch installer '{path}': {ex.Message}", ex );
+			return (false, $"The installer at {path} could not be started: {ex.Message}", false);
+		}
+	}
+
+	private const uint WtdUiNone = 2;
+	private const uint WtdRevokeWholeChain = 1;
+	private const uint WtdChoiceFile = 1;
+	private const uint WtdStateActionVerify = 1;
+	private const uint WtdStateActionClose = 2;
+	private const uint WtdRevocationCheckChainExcludeRoot = 0x00000080;
+	private const uint WtdCacheOnlyUrlRetrieval = 0x00001000;
+	private const uint WtdUiContextExecute = 0;
+	private const int TrustENoSignature = unchecked( (int)0x800B0100 );
+	private const int CertERevocationFailure = unchecked( (int)0x800B010E );
+	private const int CryptERevocationOffline = unchecked( (int)0x80092013 );
+	private static readonly Guid WintrustActionGenericVerifyV2 = new( "00aac56b-cd44-11d0-8cc2-00c04fc295ee" );
+
+	[StructLayout( LayoutKind.Sequential )]
+	private struct WintrustFileInfo
+	{
+		public uint cbStruct;
+		public IntPtr pcwszFilePath;
+		public IntPtr hFile;
+		public IntPtr pgKnownSubject;
+	}
+
+	[StructLayout( LayoutKind.Sequential )]
+	private struct WintrustData
+	{
+		public uint cbStruct;
+		public IntPtr pPolicyCallbackData;
+		public IntPtr pSIPClientData;
+		public uint dwUIChoice;
+		public uint fdwRevocationChecks;
+		public uint dwUnionChoice;
+		public IntPtr pFile;
+		public uint dwStateAction;
+		public IntPtr hWVTStateData;
+		public IntPtr pwszURLReference;
+		public uint dwProvFlags;
+		public uint dwUIContext;
+		public IntPtr pSignatureSettings;
+	}
+
+	[DllImport( "wintrust.dll", ExactSpelling = true, SetLastError = false )]
+	private static extern int WinVerifyTrust(
+		IntPtr hwnd,
+		ref Guid pgActionId,
+		ref WintrustData pWvtData );
+
+	private static int VerifyAuthenticode( SafeFileHandle fileHandle, string filePath )
+	{
+		int status = InvokeWinVerifyTrust( fileHandle, filePath, WtdRevocationCheckChainExcludeRoot );
+		if( status is CertERevocationFailure or CryptERevocationOffline ) {
+			status = InvokeWinVerifyTrust( fileHandle, filePath, WtdRevocationCheckChainExcludeRoot | WtdCacheOnlyUrlRetrieval );
+		}
+		return status;
+	}
+
+	private static int InvokeWinVerifyTrust( SafeFileHandle fileHandle, string filePath, uint provFlags )
+	{
+		bool addedRef = false;
+		IntPtr pathPtr = IntPtr.Zero;
+		IntPtr fileInfoPtr = IntPtr.Zero;
+		Guid actionId = WintrustActionGenericVerifyV2;
+		WintrustData data = default;
+
+		try {
+			fileHandle.DangerousAddRef( ref addedRef );
+			pathPtr = Marshal.StringToCoTaskMemUni( filePath );
+			WintrustFileInfo fileInfo = new()
+			{
+				cbStruct = (uint)Marshal.SizeOf<WintrustFileInfo>(),
+				pcwszFilePath = pathPtr,
+				hFile = fileHandle.DangerousGetHandle(),
+				pgKnownSubject = IntPtr.Zero,
+			};
+			fileInfoPtr = Marshal.AllocCoTaskMem( Marshal.SizeOf<WintrustFileInfo>() );
+			Marshal.StructureToPtr( fileInfo, fileInfoPtr, fDeleteOld: false );
+
+			data = new WintrustData
+			{
+				cbStruct = (uint)Marshal.SizeOf<WintrustData>(),
+				dwUIChoice = WtdUiNone,
+				fdwRevocationChecks = WtdRevokeWholeChain,
+				dwUnionChoice = WtdChoiceFile,
+				pFile = fileInfoPtr,
+				dwStateAction = WtdStateActionVerify,
+				dwProvFlags = provFlags,
+				dwUIContext = WtdUiContextExecute,
+			};
+
+			return WinVerifyTrust( IntPtr.Zero, ref actionId, ref data );
+		} finally {
+			if( fileInfoPtr != IntPtr.Zero && data.cbStruct != 0 ) {
+				data.dwStateAction = WtdStateActionClose;
+				_ = WinVerifyTrust( IntPtr.Zero, ref actionId, ref data );
+			}
+			if( fileInfoPtr != IntPtr.Zero ) {
+				Marshal.FreeCoTaskMem( fileInfoPtr );
+			}
+			if( pathPtr != IntPtr.Zero ) {
+				Marshal.FreeCoTaskMem( pathPtr );
+			}
+			if( addedRef ) {
+				fileHandle.DangerousRelease();
 			}
 		}
-		return ShellLauncher.OpenFile( path );
 	}
 }

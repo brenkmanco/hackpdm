@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.IO.Hashing;
 using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 
 using HackPDM.Core.Automation;
@@ -248,103 +247,118 @@ public sealed class AuditCoverageGapTests
 	public async Task ClientUpdate_DownloadInstallerAsync_HandlesHttpErrorRedirectAndCancellation()
 	{
 		using TempDir dir = new( "client-update-http" );
+		string fileName = OperatingSystem.IsWindows() ? "HackPDM-setup.exe" : "HackPDM-setup.tar.gz";
 		byte[] payload = RandomNumberGenerator.GetBytes( 16_384 );
 		string expectedSha = Convert.ToHexStringLower( SHA256.HashData( payload ) );
 
-		// 1) HTTP 404 returns failure and leaves no .download artifact.
-		using( TcpListener listener404 = new( IPAddress.Loopback, 0 ) ) {
-			listener404.Start();
-			int port404 = ( (IPEndPoint)listener404.LocalEndpoint ).Port;
-			Task serve404 = Task.Run( async () =>
-			{
-				using TcpClient client = await listener404.AcceptTcpClientAsync();
-				await using NetworkStream stream = client.GetStream();
-				_ = await stream.ReadAsync( new byte[ 4096 ] );
-				byte[] resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
-				await stream.WriteAsync( resp );
-			} );
-
+		// 1) HTTPS 404 returns failure and leaves no .download artifact.
+		using( StubHttpMessageHandler handler404 = new( _ => new HttpResponseMessage( HttpStatusCode.NotFound ) ) ) {
 			string target404 = dir.Combine( "err404" );
-			Result<string> res404 = await ClientUpdate.DownloadInstallerAsync(
-				$"http://127.0.0.1:{port404}/HackPDM-setup.exe", expectedSha, target404 );
-			await serve404.Wait5s();
+			Result<string> res404 = await ClientUpdate.DownloadInstallerWithHandlerAsync(
+				$"https://example.com/{fileName}", expectedSha, handler404, target404 );
 
 			Assert.False( res404.Ok );
 			Assert.Contains( "404", res404.Error, StringComparison.Ordinal );
-			Assert.Empty( Directory.EnumerateFileSystemEntries( target404 ) );
+			Assert.Equal( 1, handler404.RequestCount );
+			Assert.False( Directory.Exists( target404 ) );
 		}
 
-		// 2) HTTP 302 redirect to loopback payload succeeds and verifies SHA-256.
-		using( TcpListener listener = new( IPAddress.Loopback, 0 ) ) {
-			listener.Start();
-			int port = ( (IPEndPoint)listener.LocalEndpoint ).Port;
-			Task serveRedirect = Task.Run( async () =>
-			{
-				for( int i = 0; i < 2; i++ ) {
-					using TcpClient client = await listener.AcceptTcpClientAsync();
-					await using NetworkStream stream = client.GetStream();
-					byte[] reqBuf = new byte[ 4096 ];
-					int read = await stream.ReadAsync( reqBuf );
-					string reqLine = Encoding.ASCII.GetString( reqBuf, 0, read );
-					if( reqLine.StartsWith( "GET /redirect", StringComparison.Ordinal ) ) {
-						byte[] redir = Encoding.ASCII.GetBytes(
-							$"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/actual/HackPDM-setup.exe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" );
-						await stream.WriteAsync( redir );
-					} else {
-						byte[] head = Encoding.ASCII.GetBytes(
-							$"HTTP/1.1 200 OK\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n" );
-						await stream.WriteAsync( head );
-						await stream.WriteAsync( payload );
-					}
-					await stream.FlushAsync();
-				}
-			} );
-
+		// 2) HTTPS 302 redirect to a safe HTTPS URL succeeds and verifies SHA-256.
+		using( StubHttpMessageHandler redirectHandler = new( req => {
+			if( req.RequestUri?.AbsolutePath == $"/redirect/{fileName}" ) {
+				HttpResponseMessage redirect = new( HttpStatusCode.Found );
+				redirect.Headers.Location = new Uri( $"https://cdn.example.com/actual/{fileName}" );
+				return redirect;
+			}
+			return new HttpResponseMessage( HttpStatusCode.OK ) {
+				Content = new ByteArrayContent( payload ),
+			};
+		} ) ) {
 			string targetRedirect = dir.Combine( "redir-ok" );
-			Result<string> resRedirect = await ClientUpdate.DownloadInstallerAsync(
-				$"http://127.0.0.1:{port}/redirect", expectedSha, targetRedirect );
-			await serveRedirect.Wait5s();
+			Result<string> resRedirect = await ClientUpdate.DownloadInstallerWithHandlerAsync(
+				$"https://example.com/redirect/{fileName}", expectedSha, redirectHandler, targetRedirect );
 
 			Assert.True( resRedirect.Ok, resRedirect.Error );
+			Assert.Equal( 2, redirectHandler.RequestCount );
 			Assert.Equal( payload, File.ReadAllBytes( resRedirect.Value! ) );
 		}
 
 		// 3) Mid-stream cancellation propagates OperationCanceledException and deletes partial .download file.
-		using( TcpListener slowListener = new( IPAddress.Loopback, 0 ) ) {
-			slowListener.Start();
-			int slowPort = ( (IPEndPoint)slowListener.LocalEndpoint ).Port;
-			using ManualResetEventSlim sentFirstChunk = new( false );
-			using CancellationTokenSource stopServer = new();
-			Task serveSlow = Task.Run( async () =>
-			{
-				try {
-					using TcpClient client = await slowListener.AcceptTcpClientAsync( stopServer.Token );
-					await using NetworkStream stream = client.GetStream();
-					_ = await stream.ReadAsync( new byte[ 4096 ], stopServer.Token );
-					byte[] head = Encoding.ASCII.GetBytes(
-						$"HTTP/1.1 200 OK\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n" );
-					await stream.WriteAsync( head, stopServer.Token );
-					await stream.WriteAsync( payload.AsMemory( 0, 1024 ), stopServer.Token );
-					await stream.FlushAsync( stopServer.Token );
-					sentFirstChunk.Set();
-					await Task.Delay( TestKit.Timeout, stopServer.Token );
-				} catch( Exception ex ) when( ex is OperationCanceledException or IOException or SocketException ) {
-				}
-			} );
-
+		using ManualResetEventSlim sentFirstChunk = new( false );
+		using( StubHttpMessageHandler slowHandler = new( _ => new HttpResponseMessage( HttpStatusCode.OK ) {
+			Content = new MidStreamCancelContent( payload, 1024, sentFirstChunk ),
+		} ) ) {
 			string targetCancel = dir.Combine( "cancel-mid" );
 			using CancellationTokenSource cancelDownload = new();
-			Task<Result<string>> dlTask = ClientUpdate.DownloadInstallerAsync(
-				$"http://127.0.0.1:{slowPort}/HackPDM-setup.exe", expectedSha, targetCancel, cancelDownload.Token );
+			Task<Result<string>> dlTask = ClientUpdate.DownloadInstallerWithHandlerAsync(
+				$"https://example.com/{fileName}", expectedSha, slowHandler, targetCancel, token: cancelDownload.Token );
 
 			Assert.True( sentFirstChunk.Wait( TestKit.Timeout ) );
 			cancelDownload.Cancel();
 			await Assert.ThrowsAnyAsync<OperationCanceledException>( () => dlTask.Wait5s() );
-			await stopServer.CancelAsync();
-			slowListener.Stop();
-			await serveSlow;
 			Assert.Empty( Directory.EnumerateFileSystemEntries( targetCancel ) );
 		}
+	}
+
+	private sealed class StubHttpMessageHandler( Func<HttpRequestMessage, HttpResponseMessage> respond ) : HttpMessageHandler
+	{
+		private int _requestCount;
+		public int RequestCount => Volatile.Read( ref _requestCount );
+
+		protected override Task<HttpResponseMessage> SendAsync( HttpRequestMessage request, CancellationToken cancellationToken )
+		{
+			Interlocked.Increment( ref _requestCount );
+			cancellationToken.ThrowIfCancellationRequested();
+			return Task.FromResult( respond( request ) );
+		}
+	}
+
+	private sealed class MidStreamCancelContent( byte[] payload, int firstChunkLength, ManualResetEventSlim sentFirstChunk ) : HttpContent
+	{
+		protected override Task SerializeToStreamAsync( Stream stream, TransportContext? context )
+			=> stream.WriteAsync( payload ).AsTask();
+
+		protected override bool TryComputeLength( out long length )
+		{
+			length = payload.Length;
+			return true;
+		}
+
+		protected override Task<Stream> CreateContentReadStreamAsync( CancellationToken cancellationToken )
+			=> Task.FromResult<Stream>( new MidStreamCancelStream( payload, firstChunkLength, sentFirstChunk ) );
+	}
+
+	private sealed class MidStreamCancelStream( byte[] payload, int firstChunkLength, ManualResetEventSlim sentFirstChunk ) : Stream
+	{
+		private bool _sentFirst;
+
+		public override bool CanRead => true;
+		public override bool CanSeek => false;
+		public override bool CanWrite => false;
+		public override long Length => payload.Length;
+		public override long Position {
+			get => _sentFirst ? firstChunkLength : 0;
+			set => throw new NotSupportedException();
+		}
+
+		public override async ValueTask<int> ReadAsync( Memory<byte> buffer, CancellationToken cancellationToken = default )
+		{
+			if( !_sentFirst ) {
+				_sentFirst = true;
+				int count = Math.Min( firstChunkLength, buffer.Length );
+				payload.AsMemory( 0, count ).CopyTo( buffer );
+				sentFirstChunk.Set();
+				return count;
+			}
+			await Task.Delay( Timeout.Infinite, cancellationToken ).ConfigureAwait( false );
+			return 0;
+		}
+
+		public override void Flush() { }
+		public override int Read( byte[] buffer, int offset, int count ) => throw new NotSupportedException();
+		public override long Seek( long offset, SeekOrigin origin ) => throw new NotSupportedException();
+		public override void SetLength( long value ) => throw new NotSupportedException();
+		public override void Write( byte[] buffer, int offset, int count ) => throw new NotSupportedException();
 	}
 
 	[Fact]

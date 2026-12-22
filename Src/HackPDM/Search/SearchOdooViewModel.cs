@@ -431,20 +431,38 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	private async Task<ActionAlert> ExecuteOpenCoreAsync( IReadOnlyList<SearchRow> selected, CancellationToken token )
 	{
 		try {
+			List<string> errors = [];
 			await Task.Run( async () => {
 				foreach( SearchRow row in selected ) {
 					token.ThrowIfCancellationRequested();
-					if( row.Id is int id and not 0 )
-						await _files.OpenLatestRemoteAsync( id, token );
-					else if( row.Directory is { Length: > 0 } directory ) {
-						if( row.Name is { Length: > 0 } name )
-							_files.OpenFile( Path.Combine( directory, name ) );
-						else
-							_files.OpenFolder( directory );
+					if( row.Id is int id and not 0 ) {
+						Result<bool> res = await _files.OpenLatestRemoteAsync( id, token );
+						if( !res.Ok || !res.Value )
+							errors.Add( res.Error ?? $"Could not open entry {id}." );
+					} else if( row.Directory is { Length: > 0 } directory ) {
+						if( !Path.IsPathFullyQualified( directory )
+							|| !PwaPaths.IsInsideDirectory( directory, PwaPaths.Vault, allowRoot: true ) ) {
+							errors.Add( $"Refused opening path outside vault: '{directory}'." );
+							continue;
+						}
+						if( row.Name is { Length: > 0 } name ) {
+							if( !LocalFileWriter.IsSingleSafeFileName( name )
+								|| PwaPaths.ResolveInsideRoot( directory, name, allowRoot: false ) is not { } targetPath
+								|| PwaPaths.IsReparsePointOrSymlink( targetPath ) ) {
+								errors.Add( $"Refused opening unsafe or symlinked file '{name}'." );
+								continue;
+							}
+							if( !_files.OpenFile( targetPath ) )
+								errors.Add( $"Could not open '{name}'." );
+						} else if( !_files.OpenFolder( directory ) ) {
+							errors.Add( $"Could not open folder '{directory}'." );
+						}
 					}
 				}
 			}, token );
-			return default;
+			return errors.Count > 0
+				? new ActionAlert( string.Join( Environment.NewLine, errors ), "Open Failed" )
+				: default;
 		} catch( PdmOperationInProgressException ex ) {
 			return new ActionAlert( ex.Message, "Operation In Progress", MessageBoxIcon.Information );
 		} catch( OperationCanceledException ) {

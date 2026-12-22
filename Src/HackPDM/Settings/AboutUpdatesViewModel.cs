@@ -157,9 +157,9 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 					s_sharedStatus = $"You are up to date (HackPDM {ClientUpdate.CurrentText}).";
 				} else {
 					s_sharedUpdate = update;
-					if( !string.IsNullOrWhiteSpace( update.ReleaseNotesUrl ) ) {
-						s_sharedReleaseNotesUrl = update.ReleaseNotesUrl;
-					}
+					s_sharedReleaseNotesUrl = ClientUpdate.IsSafeHttpsUrl( update.ReleaseNotesUrl, out Uri? safeNotesUri, ClientUpdate.AllowedGitHubWebHosts )
+						? safeNotesUri!.AbsoluteUri
+						: UpdateRules.DefaultReleaseNotesUrl;
 					string kind = update.IsMandatory ? "Required update" : "Update";
 					s_sharedStatus = $"{kind} available: HackPDM {update.Version} (from {update.Source}).";
 				}
@@ -279,7 +279,14 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 	}
 
 	[RelayCommand]
-	private void OpenReleaseNotes() => ShellLauncher.OpenUrl( this._releaseNotesUrl );
+	private void OpenReleaseNotes()
+	{
+		if( ClientUpdate.IsSafeHttpsUrl( this._releaseNotesUrl, out Uri? safeUri, ClientUpdate.AllowedGitHubWebHosts ) ) {
+			ShellLauncher.OpenUrl( safeUri!.AbsoluteUri );
+		} else {
+			HackLogger.Warn( "Updater", $"Blocked opening unsafe release notes URL '{ClientUpdate.RedactUrlForLog( this._releaseNotesUrl )}'." );
+		}
+	}
 
 	[RelayCommand]
 	private void OpenRepo() => ShellLauncher.OpenUrl( "https://github.com/moonxbears/wyrmpdm" );

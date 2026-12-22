@@ -141,7 +141,7 @@ public class WorkingFolderTests
 		HpVersion moveTarget = TestKit.HpVer( 4, "pwned_move.txt", winPath: escapeDirLink );
 		VersionMovePlan evilPlan = new(
 			new FileInfo( stagedTempFile ), new FileInfo( Path.Combine( escapeDirLink, "pwned_move.txt" ) ), ToTemp: false );
-		await entryFiles.ExecuteMoveAsync( moveTarget, evilPlan );
+		Assert.False( ( await entryFiles.ExecuteMoveAsync( moveTarget, evilPlan ) ).Ok );
 		Assert.False( File.Exists( Path.Combine( scope.Outside, "pwned_move.txt" ) ) );
 		Assert.True( File.Exists( stagedTempFile ) );
 
@@ -217,5 +217,83 @@ public class WorkingFolderTests
 		Assert.True( PwaPaths.ContainsTraversalSegment( @"root / sub/..\../outside" ) );
 		Assert.Equal( Path.Combine( "a", "b" ), PwaPaths.ToRelative( @"root / a\b" ) );
 		Assert.True( PwaPaths.SameTreePath( @"root / a\b", @"root\a\b" ) );
+	}
+
+	[SymlinkFact]
+	public void PwaPaths_ResolveInsideRoot_RejectsTraversalBeforeGetFullPath()
+	{
+		using SymlinkVaultScope scope = new( "resolve-root" );
+		Directory.CreateDirectory( Path.Combine( scope.Vault, "RealSub" ) );
+		string outsideSub = Directory.CreateDirectory( Path.Combine( scope.Outside, "sub" ) ).FullName;
+		scope.WriteVault( "normal.txt", "NORMAL" );
+		scope.RequireLinkDir( "EscapeSub", outsideSub );
+
+		Assert.Null( PwaPaths.ResolveInsideRoot( scope.Vault, "EscapeSub/../normal.txt", allowRoot: false ) );
+		Assert.Null( PwaPaths.ResolveInsideRoot( scope.Vault, @"EscapeSub\..\normal.txt", allowRoot: false ) );
+		Assert.Null( PwaPaths.ResolveInsideRoot( scope.Vault, "RealSub/../normal.txt", allowRoot: false ) );
+		Assert.Equal( Path.Combine( scope.Vault, "normal.txt" ), PwaPaths.ResolveInsideRoot( scope.Vault, "normal.txt", allowRoot: false ) );
+	}
+
+	[Fact]
+	public void PwaPaths_ResolveVaultFilePath_NormalizesAndBlocksEscapesAcrossPlatforms()
+	{
+		using TempDir root = new( "vault-file" );
+		string vaultDir = Directory.CreateDirectory( Path.Combine( root.Path, "vault" ) ).FullName;
+		string subDir = Directory.CreateDirectory( Path.Combine( vaultDir, "Sub", "Dir" ) ).FullName;
+		string existingPart = Path.Combine( subDir, "Part.txt" );
+		File.WriteAllText( existingPart, "PART" );
+
+		string previousVault = HackDefaults.Instance.PwaPathAbsolute;
+		try
+		{
+			HackDefaults.Instance.PwaPathAbsolute = "";
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", "Part.txt" ) );
+
+			HackDefaults.Instance.PwaPathAbsolute = vaultDir;
+			Assert.Equal( existingPart, PwaPaths.ResolveVaultFilePath( @"Sub\Dir", "Part.txt" ) );
+			Assert.Equal( existingPart, PwaPaths.ResolveVaultFilePath( "Sub/Dir", "Part.txt" ) );
+			Assert.Equal( existingPart, PwaPaths.ResolveVaultFilePath( "root / Sub / Dir", "Part.txt" ) );
+			Assert.Equal( existingPart, PwaPaths.ResolveVaultFilePath( @"root\sub\dir", "part.txt" ) );
+			Assert.Equal( Path.Combine( vaultDir, "top.txt" ), PwaPaths.ResolveVaultFilePath( null, "top.txt" ) );
+			Assert.Equal( Path.Combine( vaultDir, "top.txt" ), PwaPaths.ResolveVaultFilePath( "", "top.txt" ) );
+
+			Assert.Null( PwaPaths.ResolveVaultFilePath( @"C:\Windows", "win.ini" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "C:/Windows", "win.ini" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "C:Windows", "win.ini" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( @"\\srv\share", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "//srv/share", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( @" \\srv\share", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "../", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( @"Sub\..\Outside", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "root / .. / outside", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "/etc", "passwd" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( @"\Windows", "win.ini" ) );
+
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", null ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", "" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", "../x.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", "/etc/passwd" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", @"a\b.txt" ) );
+		}
+		finally
+		{
+			HackDefaults.Instance.PwaPathAbsolute = previousVault;
+		}
+	}
+
+	[SymlinkFact]
+	public void PwaPaths_ResolveVaultFilePath_And_ClearReadOnlyIfPresent_RejectSymlinks()
+	{
+		using SymlinkVaultScope scope = new( "vault-file-sym" );
+		string outsideSecret = scope.WriteOutside( "secret.txt", "KEEP_READONLY" );
+		File.SetAttributes( outsideSecret, File.GetAttributes( outsideSecret ) | FileAttributes.ReadOnly );
+		scope.RequireLinkDir( "EscapeDir", scope.Outside );
+		scope.RequireLinkFile( "link.txt", outsideSecret );
+
+		Assert.Null( PwaPaths.ResolveVaultFilePath( "EscapeDir", "secret.txt" ) );
+		Assert.Null( PwaPaths.ResolveVaultFilePath( "", "link.txt" ) );
+
+		FileOps.ClearReadOnlyIfPresent( Path.Combine( scope.Vault, "link.txt" ) );
+		Assert.True( ( File.GetAttributes( outsideSecret ) & FileAttributes.ReadOnly ) != 0 );
 	}
 }

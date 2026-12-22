@@ -272,11 +272,13 @@ public sealed class RpcAndWorkflowProductionTests
 			dir_id = new Many2One { id = 3, name = "root / Projects / Parts" }, file_contents = "abc"u8.ToArray(),
 		};
 		EntryFileService files = new();
-		string writtenTempDir = await files.DownloadVersionAsync( toTemp, toTemp: true );
+		Result<string> writtenTempDir = await files.DownloadVersionAsync( toTemp, toTemp: true );
+		Assert.True( writtenTempDir.Ok, writtenTempDir.Error );
 		Assert.Equal( expectedPathway, toTemp.WinPathway );
-		VersionMovePlan moveToWorking = files.PlanMove( toTemp, toTemp: true );
-		Assert.Equal( Path.Combine( writtenTempDir, "part.txt" ), moveToWorking.To.FullName );
-		Assert.True( moveToWorking.To.Exists );
+		Result<VersionMovePlan> moveToWorking = files.PlanMove( toTemp, toTemp: true );
+		Assert.True( moveToWorking.Ok, moveToWorking.Error );
+		Assert.Equal( Path.Combine( writtenTempDir.Value!, "part.txt" ), moveToWorking.Value!.To.FullName );
+		Assert.True( moveToWorking.Value.To.Exists );
 	}
 
 	[Fact]

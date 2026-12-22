@@ -60,6 +60,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Checkout wyrmpdm-odoo
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -67,6 +69,7 @@ jobs:
           repository: moonxbears/wyrmpdm-odoo
           ref: 6af970946ac1d92ed312c64e447762b0638c33c2 # moonxbears/wyrmpdm-odoo main as of 2026-12-15
           path: deps/odoo
+          persist-credentials: false
 
       - name: Build wyrmpdm-odoo CI image
         run: docker build -f deps/odoo/ci/Dockerfile --target ci -t "$ODOO_IMAGE" deps/odoo

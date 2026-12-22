@@ -69,6 +69,7 @@ public sealed partial class HackFileManagerView : Page
 	private bool _loaded;
 	private bool _left;
 	private bool _restorePending = true;
+	private bool _manageTypesOpening;
 	private int _copyFeedbackVersion;
 	private bool _changesTabWired;
 	private bool _modelEventsWired;
@@ -138,39 +139,44 @@ public sealed partial class HackFileManagerView : Page
 		ViewModel.Dispose();
 	}
 
-	private async Task LoadHackManAsync()
+	private Task LoadHackManAsync()
 	{
-		if( _loaded || _left )
-			return;
-		_loaded = true;
+		if( this._loaded || this._left ) {
+			return Task.CompletedTask;
+		}
+		this._loaded = true;
 
-		Action[] startupStages =
-		[
-			() =>
-			{
-				ViewModel.IsFlatTableLoaded = true;
-				EnsureFound( OdooEntryList, nameof( OdooEntryList ) );
+		return this.RunLeaveGuardedAsync( "File manager initialization", async token => {
+			Action[] startupStages =
+			[
+				() =>
+				{
+					this.ViewModel.IsFlatTableLoaded = true;
+					this.EnsureFound( this.OdooEntryList, nameof( this.OdooEntryList ) );
 #if !WINDOWS
-				OdooEntryList.ItemsSource = ViewModel.FlatEntries;
+					this.OdooEntryList.ItemsSource = this.ViewModel.FlatEntries;
 #endif
-			},
-			EnsureInspectorLoaded,
-			InitializeHistoryAndDetailTabs,
-			OnGroupingChanged,
-			ApplyWorkspaceLayout,
-			WireEvents,
-		];
+				},
+				this.EnsureInspectorLoaded,
+				this.InitializeHistoryAndDetailTabs,
+				this.OnGroupingChanged,
+				this.ApplyWorkspaceLayout,
+				this.WireEvents,
+			];
 
-		if( !await PageHelpers.RunPhasedLoadAsync( _leaveCts.Token, () => _left, startupStages ) )
-			return;
+			if( !await PageHelpers.RunPhasedLoadAsync( token, () => this._left, startupStages ) ) {
+				return;
+			}
 
-		FoldersPaneCard.SyncThemeBranchLines();
-		if( HackApp.Window?.AppWindow.Presenter is OverlappedPresenter presenter )
-			Anchor.IsChecked = presenter.IsAlwaysOnTop;
+			this.FoldersPaneCard.SyncThemeBranchLines();
+			if( HackApp.Window?.AppWindow.Presenter is OverlappedPresenter presenter ) {
+				this.Anchor.IsChecked = presenter.IsAlwaysOnTop;
+			}
 
-		ViewModel.IsTreeLoading = true;
-		(IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate = this.ViewModel.Activate();
-		await this.LoadTreeAfterLayoutAsync( pendingLocate );
+			this.ViewModel.IsTreeLoading = true;
+			(IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate = this.ViewModel.Activate();
+			await this.LoadTreeAfterLayoutAsync( pendingLocate );
+		} );
 	}
 
 	private void InitializeHistoryAndDetailTabs()
@@ -444,9 +450,7 @@ public sealed partial class HackFileManagerView : Page
 				return;
 			}
 			(int version, string? basePath, string? rowName) = extract( row );
-			string? localPath = !string.IsNullOrEmpty( rowName ) && !string.IsNullOrWhiteSpace( PwaPaths.Vault )
-				? Path.Combine( PwaPaths.Vault, string.IsNullOrEmpty( basePath ) ? rowName : Path.Combine( basePath, rowName ) )
-				: null;
+			string? localPath = PwaPaths.ResolveVaultFilePath( basePath, rowName );
 			_ = ViewModel.PreviewVersionAsync( version, localPath );
 		} );
 		EntryTableView.OnRowDoubleTapped( table, async () => {
@@ -627,15 +631,30 @@ public sealed partial class HackFileManagerView : Page
 
 	private async void ManageTypes_Click( object sender, RoutedEventArgs e )
 	{
-		await this.RunLeaveGuardedAsync( "Opening file type manager", async token => {
-			(OdooFileTypeManagerView Page, Window Window)? created = await WindowHelper.TryCreateWindowAndPageAsync<OdooFileTypeManagerView>(
-				presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: token );
-			if( created is not (OdooFileTypeManagerView page, Window window) ) {
-				return;
-			}
-			window.Title = "File Types & Filters";
-			page.StoreWindowInstance( window );
-		} );
+		if( this._left || this._manageTypesOpening ) {
+			return;
+		}
+		this._manageTypesOpening = true;
+		try {
+			await this.RunLeaveGuardedAsync( "Opening file type manager", async token => {
+				(OdooFileTypeManagerView Page, Window Window)? created = await WindowHelper.TryCreateWindowAndPageAsync<OdooFileTypeManagerView>(
+					presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: token );
+				if( created is not (OdooFileTypeManagerView page, Window window) ) {
+					return;
+				}
+				if( this._left || token.IsCancellationRequested ) {
+					WindowHelper.UnregisterPageWindow( page );
+					try {
+						window.Close();
+					} catch { }
+					return;
+				}
+				window.Title = "File Types & Filters";
+				page.StoreWindowInstance( window );
+			} );
+		} finally {
+			this._manageTypesOpening = false;
+		}
 	}
 
 	private void FocusEntryFromChanges( EntryRow? entry )

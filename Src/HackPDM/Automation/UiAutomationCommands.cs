@@ -303,7 +303,7 @@ internal static partial class UiAutomationCommands
 				? UiInspector.Resolve( id )
 				: UiInspector.Find( QueryFrom( a, false ) with { IncludeHidden = false }, 1 ).FirstOrDefault()
 					?? throw AutomationException.NotFound( "no element matches the selector" );
-			EnforceUiActElementPolicy( policy, fe, action, isAutoAccept );
+			EnforceUiActElementPolicy( ctx, policy, fe, action, isAutoAccept );
 			return UiInspector.PerformAsync( fe, action, value );
 		}, token );
 
@@ -338,7 +338,7 @@ internal static partial class UiAutomationCommands
 	}
 
 	private static void EnforceUiActElementPolicy(
-		AutomationPolicy policy, FrameworkElement fe, string action, bool isAutoAccept )
+		AutomationContext ctx, AutomationPolicy policy, FrameworkElement fe, string action, bool isAutoAccept )
 	{
 		string? feName = fe.Name is { Length: > 0 } n ? n : null;
 		string? autoId = AutomationSafe.TryGet( () => AutomationProperties.GetAutomationId( fe ) ) is { Length: > 0 } aid
@@ -352,6 +352,9 @@ internal static partial class UiAutomationCommands
 		};
 		string? vmCommandTarget = ViewModelAutomation.FindCommandTarget( command );
 		string? vmCommandShort = vmCommandTarget is not null ? ViewModelAutomation.TrimCommandSuffix( vmCommandTarget ) : null;
+		if( vmCommandTarget is not null && vmCommandTarget.IndexOf( '.' ) is int dot and > 0 ) {
+			CheckViewModelCommandPolicy( ctx, vmCommandTarget[ ..dot ], vmCommandTarget[ ( dot + 1 ).. ] );
+		}
 		bool isActionControl = fe is ButtonBase or MenuFlyoutItemBase;
 		bool isDestructive = isAutoAccept
 			|| AutomationPolicy.IsDestructiveTarget( feName )
@@ -560,9 +563,12 @@ internal static partial class UiAutomationCommands
 				string vmKey = a.RequiredString( "vm" );
 				string command = a.RequiredString( "command" );
 				return RunVmMemberInScopeAsync( a, ctx, token, "vm.invoke", vmKey, command,
-					vm => ViewModelAutomation.InvokeCommandAsync(
-						vm, command, a.OptionalJson( "parameter" ), a.Bool( "wait", true ),
-						ctx.Registry.Policy, a, "vm.invoke" ) );
+					vm => {
+						CheckViewModelCommandPolicy( ctx, vm.Instance.GetType().Name, command );
+						return ViewModelAutomation.InvokeCommandAsync(
+							vm, command, a.OptionalJson( "parameter" ), a.Bool( "wait", true ),
+							ctx.Registry.Policy, a, "vm.invoke" );
+					} );
 			}, UiAct );
 
 		vm.Add( "call", "Call a view-model method",
@@ -617,6 +623,150 @@ internal static partial class UiAutomationCommands
 					.ToList(),
 				openDialogs = MessageBox.OpenDialogs.Select( DescribeDialog ).ToList(),
 			}, UiRead );
+	}
+
+	private static readonly Dictionary<string, Dictionary<string, string[]>> ViewModelCommandPolicyMap = new( StringComparer.Ordinal )
+	{
+		[ nameof( Login.ProfileManagerViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Login" ] = [ "session.login" ],
+			[ "Logout" ] = [ "session.logout" ],
+			[ "LoadProfile" ] = [ "session.apply_profile" ],
+			[ "SaveProfileWithoutPassword" ] = [ "settings.set" ],
+			[ "CreateTemplate" ] = [ "settings.set" ],
+			[ "CheckStatus" ] = [],
+			[ "ClearStatus" ] = [],
+			[ "CancelOperation" ] = [ "operations.cancel" ],
+			[ "TestConnection" ] = [],
+			[ "OpenSettings" ] = [],
+		},
+		[ nameof( Search.SearchOdooViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Search" ] = [ "search.entries" ],
+			[ "Checkout" ] = [ "pdm.checkout" ],
+			[ "UndoCheckout" ] = [ "pdm.undo_checkout" ],
+			[ "CheckoutAndOpen" ] = [ "pdm.checkout", "files.open" ],
+			[ "Open" ] = [ "files.open" ],
+			[ "Locate" ] = [],
+			[ "AddProperty" ] = [],
+			[ "DeleteProperties" ] = [],
+			[ "ResetProperties" ] = [],
+			[ "Reset" ] = [],
+		},
+		[ nameof( Settings.OdooSettingsViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Submit" ] = [ "settings.set" ],
+		},
+		[ nameof( Settings.HackSettingsViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Submit" ] = [ "settings.set" ],
+			[ "BrowsePwa" ] = [ "settings.set" ],
+			[ "BrowseTemp" ] = [ "settings.set" ],
+		},
+		[ nameof( Settings.StatusSettingsViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Submit" ] = [ "settings.set" ],
+			[ "ClearSavedDownload" ] = [ "pdm.clear_resumable_download" ],
+			[ "ClearLogs" ] = [ "logs.clear" ],
+		},
+		[ nameof( Settings.OdooFileTypeManagerViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Refresh" ] = [],
+		},
+		[ nameof( Status.StatusDialogViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Cancel" ] = [ "operations.cancel" ],
+			[ "TogglePause" ] = [ "operations.toggle_pause" ],
+			[ "ResumeSavedDownload" ] = [ "pdm.resume_download" ],
+			[ "ClearSavedDownload" ] = [ "pdm.clear_resumable_download" ],
+			[ "OpenLogsFolder" ] = [ "files.open_folder" ],
+		},
+		[ nameof( Settings.AboutUpdatesViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "CheckUpdates" ] = [],
+			[ "ExportDiagnostics" ] = [ "settings.set" ],
+			[ "OpenReleaseNotes" ] = [ "files.open" ],
+			[ "OpenRepo" ] = [ "files.open" ],
+			[ "OpenLogs" ] = [ "files.open_folder" ],
+		},
+		[ nameof( Themes.ThemeEditorViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Save" ] = [ "settings.set" ],
+			[ "Revert" ] = [],
+			[ "ResetSelected" ] = [],
+			[ "ResetAll" ] = [],
+		},
+	};
+
+	private static string NormalizeCommandName( string raw )
+	{
+		string trimmed = raw.Trim();
+		if( trimmed.EndsWith( "Command", StringComparison.OrdinalIgnoreCase ) )
+			trimmed = trimmed[ ..^"Command".Length ];
+		if( trimmed.EndsWith( "Async", StringComparison.OrdinalIgnoreCase ) )
+			trimmed = trimmed[ ..^"Async".Length ];
+		return trimmed;
+	}
+
+	private static bool IsDestructiveVmCommand( string normalizedCommand )
+		=> normalizedCommand.Equals( "Submit", StringComparison.OrdinalIgnoreCase )
+			|| normalizedCommand.Equals( "Save", StringComparison.OrdinalIgnoreCase )
+			|| normalizedCommand.Equals( "LoadProfile", StringComparison.OrdinalIgnoreCase )
+			|| normalizedCommand.Equals( "SaveProfileWithoutPassword", StringComparison.OrdinalIgnoreCase )
+			|| normalizedCommand.Equals( "CreateTemplate", StringComparison.OrdinalIgnoreCase )
+			|| normalizedCommand.StartsWith( "Open", StringComparison.OrdinalIgnoreCase )
+			|| normalizedCommand.StartsWith( "DownloadHistory", StringComparison.OrdinalIgnoreCase );
+
+	private static void CheckSemanticPolicy( AutomationContext ctx, IReadOnlyList<string> canonicalCommands )
+	{
+		foreach( string canonical in canonicalCommands ) {
+			AutomationCommandInfo info = ctx.Registry.TryGet( canonical, out IAutomationCommand cmd )
+				? cmd.Info
+				: new AutomationCommandInfo(
+					canonical,
+					canonical,
+					"",
+					canonical.Contains( '.' ) ? canonical[ ..canonical.IndexOf( '.' ) ] : "general",
+					new JsonObject(),
+					AutomationHints.Destructive );
+			if( ctx.Registry.Policy.Refusal( info ) is { } refusal )
+				throw new AutomationException( AutomationErrorCodes.Disabled, refusal );
+		}
+	}
+
+	private static void CheckViewModelCommandPolicy( AutomationContext ctx, string vmTypeName, string command )
+	{
+		int hashIndex = vmTypeName.IndexOf( '#' );
+		string baseVm = hashIndex > 0 ? vmTypeName[ ..hashIndex ] : vmTypeName;
+		string fullVm = baseVm.EndsWith( "ViewModel", StringComparison.OrdinalIgnoreCase )
+			? baseVm
+			: $"{baseVm}ViewModel";
+		string normalized = NormalizeCommandName( command );
+
+		if( string.Equals( fullVm, nameof( FileManager.HackFileManagerViewModel ), StringComparison.OrdinalIgnoreCase ) ) {
+			CheckFileManagerActionPolicy( ctx, normalized );
+			return;
+		}
+		if( string.Equals( fullVm, nameof( Login.ProfileManagerViewModel ), StringComparison.OrdinalIgnoreCase )
+			&& string.Equals( normalized, "SaveProfile", StringComparison.OrdinalIgnoreCase ) ) {
+			throw new AutomationException(
+				AutomationErrorCodes.Disabled,
+				"ProfileManagerViewModel.SaveProfile exports plaintext passwords and is disabled via automation" );
+		}
+		if( string.Equals( fullVm, nameof( Settings.AboutUpdatesViewModel ), StringComparison.OrdinalIgnoreCase )
+			&& string.Equals( normalized, "InstallUpdate", StringComparison.OrdinalIgnoreCase ) ) {
+			throw new AutomationException(
+				AutomationErrorCodes.Disabled,
+				"AboutUpdatesViewModel.InstallUpdate launches an installer and is disabled via automation" );
+		}
+		if( IsDestructiveVmCommand( normalized ) ) {
+			ctx.Registry.Policy.ThrowIfRefused(
+				$"{fullVm}.{normalized}", isReadOnly: false, isDestructive: true, normalized );
+		}
+		if( ViewModelCommandPolicyMap.TryGetValue( fullVm, out Dictionary<string, string[]>? map )
+			&& map.TryGetValue( normalized, out string[]? canonicalCommands ) ) {
+			CheckSemanticPolicy( ctx, canonicalCommands );
+		}
 	}
 
 	private static void ThrowIfOperationLocked( string actionName )

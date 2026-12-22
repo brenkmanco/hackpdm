@@ -279,6 +279,11 @@ public sealed class AuditAutomationFixTests
 		JsonNode ok = await registry.InvokeOkAsync( "files.open", """{"entry_id":103}""" );
 		Assert.True( ok[ "opened" ]!.GetValue<bool>() );
 		Assert.Equal( [ 103 ], entryFiles.OpenedRemoteEntryIds );
+
+		entryFiles.NextRemoteResult = Result<bool>.Fail( "download failed" );
+		JsonNode failed = await registry.InvokeOkAsync( "files.open", """{"entry_id":103}""" );
+		Assert.False( failed[ "opened" ]!.GetValue<bool>() );
+		Assert.Equal( "download failed", failed[ "error" ]!.GetValue<string>() );
 	}
 
 	// ------------------------------------------------------------------ H-07
@@ -323,8 +328,18 @@ public sealed class AuditAutomationFixTests
 		Type type = typeof( SampleVmForRedaction );
 		Assert.True( ViewModelRules.IsSensitiveProperty( type.GetProperty( nameof( SampleVmForRedaction.OdooPass ) )! ) );
 		Assert.True( ViewModelRules.IsSensitiveProperty( type.GetProperty( nameof( SampleVmForRedaction.ApiKey ) )! ) );
+		Assert.True( ViewModelRules.IsSensitiveProperty( type.GetProperty( nameof( SampleVmForRedaction.CustomSecret ) )! ) );
 		Assert.False( ViewModelRules.IsSensitiveProperty( type.GetProperty( nameof( SampleVmForRedaction.HasPassword ) )! ) );
 		Assert.False( ViewModelRules.IsSensitiveProperty( type.GetProperty( nameof( SampleVmForRedaction.KeyGesture ) )! ) );
+
+		SampleVmForRedaction vm = new();
+		JsonObject obj = Assert.IsType<JsonObject>( AutomationJson.ToNode( vm ) );
+		Assert.Equal( AutomationJson.RedactedValue, obj[ nameof( SampleVmForRedaction.OdooPass ) ]?.GetValue<string>() );
+		Assert.Equal( AutomationJson.RedactedValue, obj[ nameof( SampleVmForRedaction.ApiKey ) ]?.GetValue<string>() );
+		Assert.Equal( AutomationJson.RedactedValue, obj[ nameof( SampleVmForRedaction.CustomSecret ) ]?.GetValue<string>() );
+		Assert.Equal( 0, vm.CustomSecretGetterCalls );
+		Assert.True( obj[ nameof( SampleVmForRedaction.HasPassword ) ]?.GetValue<bool>() );
+		Assert.Equal( "Ctrl+S", obj[ nameof( SampleVmForRedaction.KeyGesture ) ]?.GetValue<string>() );
 	}
 
 	// ------------------------------------------------------------------ H-08
@@ -579,58 +594,88 @@ public sealed class AuditAutomationFixTests
 	// ------------------------------------------------------------------ M-19
 
 	[Fact]
-	public async Task ScreenshotSavePath_RejectsOverwriteWhenAllowDestructiveFalse_AndAllowsNewOrDestructiveOverwrite()
+	public async Task ScreenshotSavePath_EnforcesAllowedDirPngExtensionAndAllowDestructiveForNewAndExistingFiles()
 	{
 		using TempDir dir = new( "auto-shot" );
-		string newFile = dir.Combine( "new-shot.png" );
-		string existingFile = dir.Combine( "existing-shot.png" );
-		byte[] original = "original-bytes"u8.ToArray();
-		await File.WriteAllBytesAsync( existingFile, original );
+		using TempDir outsideDir = new( "auto-shot-outside" );
+		string? prevDir = Environment.GetEnvironmentVariable( AutomationOptions.ScreenshotDirVariable );
+		Environment.SetEnvironmentVariable( AutomationOptions.ScreenshotDirVariable, dir.Path );
+		try {
+			string newFile = dir.Combine( "new-shot.png" );
+			string existingFile = dir.Combine( "existing-shot.png" );
+			string outsideFile = outsideDir.Combine( "escape.png" );
+			string nonPngFile = dir.Combine( "shot.txt" );
+			byte[] original = "original-bytes"u8.ToArray();
+			await File.WriteAllBytesAsync( existingFile, original );
 
-		AutomationPolicy readOnly = new() { ReadOnly = true, AllowDestructive = true };
-		AutomationException roEx = Assert.Throws<AutomationException>( () =>
-			AutomationPathGuard.EnforceScreenshotSavePolicy( readOnly, newFile ) );
-		Assert.Equal( AutomationErrorCodes.Disabled, roEx.Code );
+			AutomationPolicy readOnly = new() { ReadOnly = true, AllowDestructive = true };
+			AutomationException roEx = Assert.Throws<AutomationException>( () =>
+				AutomationPathGuard.EnforceScreenshotSavePolicy( readOnly, newFile ) );
+			Assert.Equal( AutomationErrorCodes.Disabled, roEx.Code );
 
-		AutomationPolicy noDestructive = new() { ReadOnly = false, AllowDestructive = false };
-		string validatedNew = AutomationPathGuard.EnforceScreenshotSavePolicy( noDestructive, newFile );
-		await AutomationPathGuard.WriteScreenshotFileAsync( validatedNew, TestKit.MinimalPng, noDestructive, CancellationToken.None );
-		Assert.Equal( TestKit.MinimalPng, await File.ReadAllBytesAsync( validatedNew ) );
+			AutomationPolicy noDestructive = new() { ReadOnly = false, AllowDestructive = false };
+			AutomationException newBlockedEx = Assert.Throws<AutomationException>( () =>
+				AutomationPathGuard.EnforceScreenshotSavePolicy( noDestructive, newFile ) );
+			Assert.Equal( AutomationErrorCodes.Disabled, newBlockedEx.Code );
 
-		AutomationException overwriteEx = Assert.Throws<AutomationException>( () =>
-			AutomationPathGuard.EnforceScreenshotSavePolicy( noDestructive, existingFile ) );
-		Assert.Equal( AutomationErrorCodes.Disabled, overwriteEx.Code );
+			AutomationException writeBlockedEx = await Assert.ThrowsAsync<AutomationException>( () =>
+				AutomationPathGuard.WriteScreenshotFileAsync( newFile, TestKit.MinimalPng, noDestructive, CancellationToken.None ) );
+			Assert.Equal( AutomationErrorCodes.Disabled, writeBlockedEx.Code );
+			Assert.False( File.Exists( newFile ) );
 
-		AutomationException toctouEx = await Assert.ThrowsAsync<AutomationException>( () =>
-			AutomationPathGuard.WriteScreenshotFileAsync( existingFile, TestKit.MinimalPng, noDestructive, CancellationToken.None ) );
-		Assert.Equal( AutomationErrorCodes.Disabled, toctouEx.Code );
-		Assert.Equal( original, await File.ReadAllBytesAsync( existingFile ) );
+			AutomationException overwriteEx = Assert.Throws<AutomationException>( () =>
+				AutomationPathGuard.EnforceScreenshotSavePolicy( noDestructive, existingFile ) );
+			Assert.Equal( AutomationErrorCodes.Disabled, overwriteEx.Code );
+			Assert.Equal( original, await File.ReadAllBytesAsync( existingFile ) );
 
-		AutomationPolicy allowDestructive = new() { ReadOnly = false, AllowDestructive = true };
-		string validatedExisting = AutomationPathGuard.EnforceScreenshotSavePolicy( allowDestructive, existingFile );
-		await AutomationPathGuard.WriteScreenshotFileAsync( validatedExisting, TestKit.MinimalPng, allowDestructive, CancellationToken.None );
-		Assert.Equal( TestKit.MinimalPng, await File.ReadAllBytesAsync( validatedExisting ) );
+			AutomationPolicy allowDestructive = new() { ReadOnly = false, AllowDestructive = true };
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, Assert.Throws<AutomationException>( () =>
+				AutomationPathGuard.EnforceScreenshotSavePolicy( allowDestructive, outsideFile ) ).Code );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, Assert.Throws<AutomationException>( () =>
+				AutomationPathGuard.EnforceScreenshotSavePolicy( allowDestructive, nonPngFile ) ).Code );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, Assert.Throws<AutomationException>( () =>
+				AutomationPathGuard.EnforceScreenshotSavePolicy( allowDestructive, dir.Combine( "bad\n.png" ) ) ).Code );
+
+			string validatedNew = AutomationPathGuard.EnforceScreenshotSavePolicy( allowDestructive, newFile );
+			await AutomationPathGuard.WriteScreenshotFileAsync( validatedNew, TestKit.MinimalPng, allowDestructive, CancellationToken.None );
+			Assert.Equal( TestKit.MinimalPng, await File.ReadAllBytesAsync( validatedNew ) );
+			if( !OperatingSystem.IsWindows() ) {
+				Assert.Equal( UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode( validatedNew ) );
+			}
+
+			string validatedExisting = AutomationPathGuard.EnforceScreenshotSavePolicy( allowDestructive, existingFile );
+			await AutomationPathGuard.WriteScreenshotFileAsync( validatedExisting, TestKit.MinimalPng, allowDestructive, CancellationToken.None );
+			Assert.Equal( TestKit.MinimalPng, await File.ReadAllBytesAsync( validatedExisting ) );
+		} finally {
+			Environment.SetEnvironmentVariable( AutomationOptions.ScreenshotDirVariable, prevDir );
+		}
 	}
 
 	[SymlinkFact]
 	public void ScreenshotSavePath_RejectsFileAndAncestorDirectorySymlinks()
 	{
 		using TempDir dir = new( "auto-shot-sym" );
-		string targetDir = dir.SubDir( "target-dir" );
-		string targetFile = dir.WriteText( "target.png", "target" );
-		string linkedFile = dir.Combine( "link.png" );
-		string linkedDir = dir.Combine( "link-dir" );
-		File.CreateSymbolicLink( linkedFile, targetFile );
-		Directory.CreateSymbolicLink( linkedDir, targetDir );
+		string? prevDir = Environment.GetEnvironmentVariable( AutomationOptions.ScreenshotDirVariable );
+		Environment.SetEnvironmentVariable( AutomationOptions.ScreenshotDirVariable, dir.Path );
+		try {
+			string targetDir = dir.SubDir( "target-dir" );
+			string targetFile = dir.WriteText( "target.png", "target" );
+			string linkedFile = dir.Combine( "link.png" );
+			string linkedDir = dir.Combine( "link-dir" );
+			File.CreateSymbolicLink( linkedFile, targetFile );
+			Directory.CreateSymbolicLink( linkedDir, targetDir );
 
-		AutomationPolicy policy = AutomationPolicy.Default;
-		AutomationException fileSymEx = Assert.Throws<AutomationException>( () =>
-			AutomationPathGuard.EnforceScreenshotSavePolicy( policy, linkedFile ) );
-		Assert.Equal( AutomationErrorCodes.InvalidArguments, fileSymEx.Code );
+			AutomationPolicy policy = AutomationPolicy.Default;
+			AutomationException fileSymEx = Assert.Throws<AutomationException>( () =>
+				AutomationPathGuard.EnforceScreenshotSavePolicy( policy, linkedFile ) );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, fileSymEx.Code );
 
-		AutomationException dirSymEx = Assert.Throws<AutomationException>( () =>
-			AutomationPathGuard.EnforceScreenshotSavePolicy( policy, Path.Combine( linkedDir, "nested", "shot.png" ) ) );
-		Assert.Equal( AutomationErrorCodes.InvalidArguments, dirSymEx.Code );
+			AutomationException dirSymEx = Assert.Throws<AutomationException>( () =>
+				AutomationPathGuard.EnforceScreenshotSavePolicy( policy, Path.Combine( linkedDir, "nested", "shot.png" ) ) );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, dirSymEx.Code );
+		} finally {
+			Environment.SetEnvironmentVariable( AutomationOptions.ScreenshotDirVariable, prevDir );
+		}
 	}
 
 	// ------------------------------------------------------------------ M-21
@@ -663,8 +708,18 @@ public sealed class AuditAutomationFixTests
 
 	private sealed class SampleVmForRedaction
 	{
+		public int CustomSecretGetterCalls { get; private set; }
 		public string OdooPass { get; set; } = "top-secret";
 		public string ApiKey { get; set; } = "api-secret";
+		[AutomationSensitive]
+		public string CustomSecret
+		{
+			get
+			{
+				CustomSecretGetterCalls++;
+				return "never-read";
+			}
+		}
 		public bool HasPassword { get; set; } = true;
 		public string KeyGesture { get; set; } = "Ctrl+S";
 	}
@@ -723,22 +778,23 @@ public sealed class AuditAutomationFixTests
 	{
 		public List<string> OpenedFiles { get; } = [];
 		public List<int> OpenedRemoteEntryIds { get; } = [];
+		public Result<bool> NextRemoteResult { get; set; } = Result<bool>.Success( true );
 
 		public string? ResolveLocalDirectory( string? nodePath ) => PwaPaths.ToAbsolute( nodePath );
 		public Task<IReadOnlyList<string>> OpenEntriesAsync(
 			IEnumerable<EntryRow> entries, EntryOpenMode mode, CancellationToken token = default )
 			=> Task.FromResult<IReadOnlyList<string>>( [] );
-		public void OpenContainingFolders( IEnumerable<EntryRow> entries ) { }
+		public IReadOnlyList<string> OpenContainingFolders( IEnumerable<EntryRow> entries ) => [];
 		public bool OpenFolder( string path ) => true;
 		public bool OpenFile( string path )
 		{
 			this.OpenedFiles.Add( path );
 			return true;
 		}
-		public Task OpenLatestRemoteAsync( int entryId, CancellationToken token = default )
+		public Task<Result<bool>> OpenLatestRemoteAsync( int entryId, CancellationToken token = default )
 		{
 			this.OpenedRemoteEntryIds.Add( entryId );
-			return Task.CompletedTask;
+			return Task.FromResult( this.NextRemoteResult );
 		}
 		public List<FileInfo> FindLocalFiles( string directory, IEnumerable<EntryRow> entries ) => [];
 		public void DeleteFiles( IEnumerable<FileInfo> files ) { }
@@ -746,9 +802,12 @@ public sealed class AuditAutomationFixTests
 		public void DeleteDirectory( string directory ) { }
 		public Task<HpVersion?> GetVersionAsync( int versionId ) => Task.FromResult<HpVersion?>( null );
 		public bool HasConflictingLocalCopy( HpVersion version ) => false;
-		public Task<string> DownloadVersionAsync( HpVersion version, bool toTemp ) => Task.FromResult( string.Empty );
-		public VersionMovePlan PlanMove( HpVersion version, bool toTemp ) => throw new NotSupportedException();
-		public Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan ) => Task.CompletedTask;
+		public Task<Result<string>> DownloadVersionAsync( HpVersion version, bool toTemp, CancellationToken token = default )
+			=> Task.FromResult( Result<string>.Fail( "stub" ) );
+		public Result<VersionMovePlan> PlanMove( HpVersion version, bool toTemp )
+			=> Result<VersionMovePlan>.Fail( "stub" );
+		public Task<Result<bool>> ExecuteMoveAsync( HpVersion version, VersionMovePlan plan, CancellationToken token = default )
+			=> Task.FromResult( Result<bool>.Success( true ) );
 	}
 
 	private sealed class RecordingEntryDetails : IQueryEntryDetails

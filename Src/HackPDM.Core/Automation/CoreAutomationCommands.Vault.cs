@@ -41,6 +41,7 @@ public static partial class CoreAutomationCommands
 		"OdooDb",
 		"OdooUrl",
 		"OdooCredentialTarget",
+		"OdooCredentialScope",
 		"OdooUser",
 		"OdooPass",
 		nameof( SavedProfileData.PWAPathAbsolute ),
@@ -62,16 +63,6 @@ public static partial class CoreAutomationCommands
 		"licensekey",
 		"swdocmgr",
 	];
-
-	private static readonly HashSet<string> s_blockedOpenExtensions = new( StringComparer.OrdinalIgnoreCase )
-	{
-		".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".psd1",
-		".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta",
-		".msi", ".msp", ".mst", ".msc", ".scr", ".pif", ".cpl",
-		".lnk", ".url", ".reg", ".inf", ".jar", ".appref-ms", ".application",
-		".sh", ".bash", ".zsh", ".command", ".run",
-		".dll", ".ocx", ".sys",
-	};
 
 	// ------------------------------------------------------------------ session
 
@@ -200,13 +191,29 @@ public static partial class CoreAutomationCommands
 		entries.Add( "preview", "Preview image",
 			"The preview image stored for a version (or extracted from a local file), base64-encoded, or null when there is none.",
 			static s => s.VersionId().String( "local_path", "Instead: an absolute local file path" ),
-			async ( a, _, token ) =>
+			async ( a, ctx, token ) =>
 			{
-				byte[]? bytes = a.NonEmpty( "local_path" ) is { } local
-					? await services.EntryDetails.GetLocalPreviewImageAsync( local, token ).ConfigureAwait( false )
-					: await services.EntryDetails
+				byte[]? bytes;
+				if( a.NonEmpty( "local_path" ) is { } local ) {
+					if( ShellLauncher.HasControlChars( local )
+						|| !Path.IsPathFullyQualified( local )
+						|| !( PwaPaths.IsInsideDirectory( local, PwaPaths.Vault, allowRoot: false )
+							|| PwaPaths.IsInsideDirectory( local, PdmConstants.TemporaryPath, allowRoot: false ) )
+						|| PwaPaths.IsReparsePointOrSymlink( local ) ) {
+						throw AutomationException.Invalid(
+							$"'{local}' must be a non-symlink file inside the vault or temporary directory" );
+					}
+					bytes = await services.EntryDetails
+						.GetLocalPreviewImageAsync( Path.GetFullPath( local ), token )
+						.ConfigureAwait( false );
+				} else {
+					if( !ctx.Registry.IsLoggedIn() ) {
+						throw AutomationException.NotLoggedIn( "not signed in to Odoo; call session.login first" );
+					}
+					bytes = await services.EntryDetails
 						.GetPreviewImageAsync( a.RequiredInt( "version_id" ), token )
 						.ConfigureAwait( false );
+				}
 				return bytes is null ? null : new { mimeType = SniffImageType( bytes ), size = bytes.Length, base64 = Convert.ToBase64String( bytes ) };
 			}, Read | AutomationHints.OpenWorld );
 
@@ -236,11 +243,14 @@ public static partial class CoreAutomationCommands
 		files.Add( "open", "Open a file",
 			"Opens a local file inside the vault with the desktop's default application (e.g. SolidWorks for .sldprt), or the latest remote version of an entry. Executable and script extensions are refused.",
 			static s => s.Path( "Absolute local file path inside the vault" ).Integer( "entry_id", "Instead: hp.entry id to open the latest remote version of" ),
-			async ( a, _, token ) =>
+			async ( a, ctx, token ) =>
 			{
 				token.ThrowIfCancellationRequested();
 				int? entryId = a.Int( "entry_id" );
 				if( entryId is int id ) {
+					if( !ctx.Registry.IsLoggedIn() ) {
+						throw AutomationException.NotLoggedIn( "not signed in to Odoo; call session.login first" );
+					}
 					LockWorkflow( services, "Preview Latest Remote" );
 					List<VersionRow> versions = await services.EntryDetails
 						.GetVersionInfoAsync( new EntryRow { Id = id }, token )
@@ -252,23 +262,31 @@ public static partial class CoreAutomationCommands
 					if( !LocalFileWriter.IsSingleSafeFileName( remoteName ) ) {
 						throw AutomationException.Invalid( $"remote file name '{remoteName}' is not a safe file name" );
 					}
-					if( IsBlockedOpenExtension( remoteName ) ) {
+					if( SafeOpenPolicy.IsBlockedExtension( remoteName ) ) {
 						throw new AutomationException(
 							AutomationErrorCodes.Disabled,
 							$"opening executable or script file '{remoteName}' is not allowed via automation" );
 					}
-					await services.EntryFiles.OpenLatestRemoteAsync( id, token ).ConfigureAwait( false );
-					return new { opened = true };
+					Result<bool> res = await services.EntryFiles.OpenLatestRemoteAsync( id, token ).ConfigureAwait( false );
+					return res.Ok && res.Value
+						? (object)new { opened = true, error = (string?)null }
+						: new { opened = false, error = (string?)( res.Error ?? $"could not open entry {id}" ) };
 				}
-				string path = ValidateVaultPath( a.RequiredString( "path" ) );
-				if( IsBlockedOpenExtension( path ) ) {
+				string rawPath = a.RequiredString( "path" );
+				string path = ValidateVaultPath( rawPath );
+				if( SafeOpenPolicy.IsBlockedExtension( rawPath ) || SafeOpenPolicy.IsBlockedExtension( path ) ) {
 					throw new AutomationException(
 						AutomationErrorCodes.Disabled,
 						$"opening executable or script file '{Path.GetFileName( path )}' is not allowed via automation" );
 				}
+				if( File.Exists( path ) && SafeOpenPolicy.HasDisallowedUnixExecuteBit( path ) ) {
+					throw new AutomationException(
+						AutomationErrorCodes.Disabled,
+						$"opening file '{Path.GetFileName( path )}' with Unix execute permission is not allowed via automation" );
+				}
 				LockWorkflow( services, "Open File" );
 				token.ThrowIfCancellationRequested();
-				return new { opened = services.EntryFiles.OpenFile( path ) };
+				return (object)new { opened = services.EntryFiles.OpenFile( path ) };
 			}, AutomationHints.OpenWorld | AutomationHints.Destructive );
 
 		files.Add( "open_folder", "Open a folder",
@@ -279,11 +297,11 @@ public static partial class CoreAutomationCommands
 				string path = ValidateVaultPath( a.RequiredString( "path" ) );
 				LockWorkflow( services, "Open Folder" );
 				return new { opened = services.EntryFiles.OpenFolder( path ) };
-			} );
+			}, AutomationHints.OpenWorld | AutomationHints.Destructive );
 
 		files.Add( "list_local", "List local folder",
 			"Files and subfolders physically present in a local folder inside the vault (no server call).",
-			static s => s.Path( "Absolute local folder path inside the vault (default: vault root)" ).Limit( 1000, "Maximum items", min: null ),
+			static s => s.Path( "Absolute local folder path inside the vault (default: vault root)" ).Limit( 1000, "Maximum items", max: 10_000, min: 1 ),
 			static ( a, _ ) =>
 			{
 				string path = ValidateVaultPath( a.NonEmpty( "path" ) ?? PwaPaths.Vault );
@@ -291,11 +309,9 @@ public static partial class CoreAutomationCommands
 				if( !dir.Exists ) {
 					throw AutomationException.NotFound( $"'{path}' does not exist" );
 				}
-				int limit = a.Int( "limit", 1000 );
-				if( limit <= 0 ) {
-					throw AutomationArgs.Invalid( "limit", "a positive integer" );
-				}
-				return dir.EnumerateFileSystemInfos()
+				int limit = Math.Clamp( a.Int( "limit", 1000 ), 1, 10_000 );
+				return dir.EnumerateFileSystemInfos( "*", FileOps.ShallowEnumOptions )
+					.Where( static i => !PwaPaths.IsReparsePointOrSymlink( i.FullName ) )
 					.Take( limit )
 					.Select( static i => new
 					{
@@ -499,10 +515,7 @@ public static partial class CoreAutomationCommands
 	}
 
 	internal static bool IsBlockedOpenExtension( string path )
-	{
-		string ext = Path.GetExtension( path );
-		return ext.Length > 0 && s_blockedOpenExtensions.Contains( ext );
-	}
+		=> SafeOpenPolicy.IsBlockedExtension( path );
 
 	private static async Task<byte[]> ReadPreviewBytesAsync( AutomationArgs a, CancellationToken token )
 	{

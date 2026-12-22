@@ -123,9 +123,6 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 				await _dialogs.ShowMessageAsync( endpoint.ErrorMessage!, endpoint.ErrorTitle!, MessageBoxButtons.OK, MessageBoxIcon.Warning );
 				return;
 			}
-			OdooAddress = endpoint.NormalizedAddress;
-			OdooPort = endpoint.EffectivePort;
-			OdooUseHttps = endpoint.EffectiveUseHttps;
 
 			string db = OdooDb.Trim();
 			string uiUser = OdooUser;
@@ -134,8 +131,8 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 			bool passDirty = _passDirty;
 			bool cancelledPlainHttp = false;
 
-			(bool Changed, string User, CredentialPersistenceAction Action, bool? CredSaved, string? CredError) result =
-				(false, string.Empty, CredentialPersistenceAction.None, null, null);
+			(bool Changed, string User, CredentialPersistenceAction Action, bool? CredSaved, string? CredError, bool ClearedCredsForTargetChange, bool ClearUserInUi) result =
+				(false, string.Empty, CredentialPersistenceAction.None, null, null, false, false);
 			bool locked = await RunWithLockAsync( _dialogs, "Save Odoo Settings", async () =>
 			{
 				if( OdooSettingsRules.RequiresPlainHttpConfirmation( endpoint.BuiltUrl, endpoint.EffectiveUseHttps ) )
@@ -155,6 +152,10 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 						ProfileStatusCategory.Connection,
 						$"Plain HTTP enabled for {endpoint.BuiltUrl}; Odoo password will be transmitted unencrypted." );
 				}
+
+				OdooAddress = endpoint.NormalizedAddress;
+				OdooPort = endpoint.EffectivePort;
+				OdooUseHttps = endpoint.EffectiveUseHttps;
 
 				if( ( !userDirty || !passDirty ) && _credentialsLoadTask is { IsCompleted: false } pending )
 				{
@@ -182,6 +183,17 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 				return;
 			}
 
+			if( result.ClearedCredsForTargetChange ) {
+				UiGuards.RunSuppressed( ref _loadingCredentials, () => {
+					OdooPass = string.Empty;
+					if( result.ClearUserInUi )
+						OdooUser = string.Empty;
+				} );
+				_session?.LogWarning(
+					ProfileStatusCategory.Configuration,
+					"Server, database, or user changed without a new password; stored credentials were not copied to the new target. Enter credentials and save again." );
+			}
+
 			ReportSavedSettings( result.User, result.Action, result.CredSaved, db, endpoint.BuiltUrl );
 			await _dialogs.ShowMessageAsync( "Odoo settings saved.", "Saved", MessageBoxButtons.OK, MessageBoxIcon.Information );
 		} catch( Exception ex ) {
@@ -192,7 +204,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 		}
 	}
 
-	private static (bool Changed, string User, CredentialPersistenceAction Action, bool? CredSaved, string? CredError) PersistSettings(
+	private static (bool Changed, string User, CredentialPersistenceAction Action, bool? CredSaved, string? CredError, bool ClearedCredsForTargetChange, bool ClearUserInUi) PersistSettings(
 		EndpointValidationResult endpoint,
 		string db,
 		string uiUser,
@@ -213,10 +225,22 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 			}
 		}
 
-		CredentialSavePlan plan = OdooSettingsRules.ResolveCredentials(
-			uiUser, uiPass, userDirty, passDirty, loadSucceeded, existingUser, existingPass );
+		bool endpointOrDbChanged = !string.Equals( defaults.OdooUrl, endpoint.BuiltUrl, StringComparison.OrdinalIgnoreCase )
+			|| !string.Equals( defaults.OdooDb?.Trim() ?? string.Empty, db, StringComparison.Ordinal );
+		bool userChangedWithoutPass = !endpointOrDbChanged
+			&& loadSucceeded
+			&& userDirty
+			&& !passDirty
+			&& uiUser.Trim().Length > 0
+			&& !string.Equals( existingUser ?? string.Empty, uiUser.Trim(), StringComparison.Ordinal );
+		bool suppressPasswordCarryover = !passDirty
+			&& ( ( endpointOrDbChanged && ( loadSucceeded || !userDirty ) ) || userChangedWithoutPass );
+
+		CredentialSavePlan plan = suppressPasswordCarryover
+			? new CredentialSavePlan( userDirty ? uiUser.Trim() : string.Empty, string.Empty, CredentialPersistenceAction.None )
+			: OdooSettingsRules.ResolveCredentials( uiUser, uiPass, userDirty, passDirty, loadSucceeded, existingUser, existingPass );
 		if( plan.ErrorMessage is not null )
-			return (false, string.Empty, CredentialPersistenceAction.None, null, plan.ErrorMessage);
+			return (false, string.Empty, CredentialPersistenceAction.None, null, plan.ErrorMessage, false, false);
 
 		bool changed = OdooSettingsRules.HasConnectionChanged(
 			defaults.OdooUrl, endpoint.BuiltUrl, defaults.OdooDb, db,
@@ -236,14 +260,28 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 			defaults.Lookups = OdooLookupCache.Empty;
 		}
 
+		string? applyUser = suppressPasswordCarryover
+			? ( userDirty && plan.EffectiveUser.Length > 0 ? plan.EffectiveUser : null )
+			: ( canUpdateCreds && ( loadSucceeded || userDirty ) ? plan.EffectiveUser : null );
+		string? applyPass = suppressPasswordCarryover
+			? null
+			: ( canUpdateCreds && ( loadSucceeded || passDirty ) ? plan.EffectivePass : null );
+
 		List<KeyValuePair<string, object?>> inMemoryBatch = new( 4 );
-		defaults.Connection.ApplyBatch(
-			endpoint.NormalizedAddress, endpoint.EffectivePort, db, endpoint.EffectiveUseHttps,
-			credentialTarget: null, inMemoryBatch );
+		defaults.Connection.ApplyConnectionAndCredentials(
+			endpoint.NormalizedAddress,
+			endpoint.EffectivePort,
+			db,
+			endpoint.EffectiveUseHttps,
+			credentialTarget: null,
+			hasExplicitDedicatedTarget: false,
+			username: applyUser,
+			password: applyPass,
+			persistBatch: inMemoryBatch );
 		defaults.OdooUrl = endpoint.BuiltUrl;
 
 		bool? persisted = null;
-		if( canUpdateCreds ) {
+		if( canUpdateCreds && !suppressPasswordCarryover ) {
 			if( loadSucceeded || userDirty )
 				defaults.OdooUser = plan.EffectiveUser;
 			if( loadSucceeded || passDirty )
@@ -255,7 +293,8 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 				persisted = true;
 			}
 		}
-		return (changed, plan.EffectiveUser, plan.Action, persisted, null);
+		bool clearUserField = suppressPasswordCarryover && endpointOrDbChanged && !userDirty;
+		return (changed, plan.EffectiveUser, plan.Action, persisted, null, suppressPasswordCarryover, clearUserField);
 	}
 
 	private async Task ResetSessionAfterConnectionChangeAsync()

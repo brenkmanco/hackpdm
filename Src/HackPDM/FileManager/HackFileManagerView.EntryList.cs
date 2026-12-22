@@ -39,7 +39,7 @@ public sealed partial class HackFileManagerView
 	private List<EntryGroupHeader> _groups = [];
 	private bool? _groupDefaultCollapsed;
 	private bool _syncingGroupedSelection;
-	private bool _suppressEntrySelectionSync;
+	private readonly SuppressionCounter _suppressEntrySelectionSync = new();
 	private bool _pendingHeaderToggle;
 	private bool _applyingColumns;
 	private bool _columnTrackingAttached;
@@ -351,7 +351,14 @@ public sealed partial class HackFileManagerView
 		}
 	}
 
-	private void OnLiveBatchApplying( bool applying ) => _suppressEntrySelectionSync = applying;
+	private void OnLiveBatchApplying( bool applying )
+	{
+		if( applying ) {
+			this._suppressEntrySelectionSync.Begin();
+		} else {
+			this._suppressEntrySelectionSync.End();
+		}
+	}
 
 	private void OnGroupingChanged()
 	{
@@ -390,13 +397,8 @@ public sealed partial class HackFileManagerView
 			if( this.ViewModel.FlatEntries.Count != this.ViewModel.Entries.Count ) {
 				this._flatSyncTask = this.SyncFlatViewAndSelectionAsync();
 			} else if( this.ViewModel.SelectedEntries.Count > 0 || this.OdooEntryList.SelectedItems.Count > 0 ) {
-				bool wasSuppressed = this._suppressEntrySelectionSync;
-				this._suppressEntrySelectionSync = true;
-				try {
-					this.OdooEntryList.SetSelectionBatch( this.ViewModel.SelectedEntries );
-				} finally {
-					this._suppressEntrySelectionSync = wasSuppressed;
-				}
+				using IDisposable suppression = this._suppressEntrySelectionSync.Enter();
+				this.OdooEntryList.SetSelectionBatch( this.ViewModel.SelectedEntries );
 			}
 		}
 #endif
@@ -406,16 +408,11 @@ public sealed partial class HackFileManagerView
 	private async Task SyncFlatViewAndSelectionAsync()
 	{
 		IReadOnlyList<EntryRow> selectedSnapshot = this.ViewModel.SelectedEntries;
-		bool wasSuppressed = this._suppressEntrySelectionSync;
-		this._suppressEntrySelectionSync = true;
-		try {
-			await this.ViewModel.SyncFlatEntriesSlicedAsync();
-			if( !this._left && this.ViewModel.ActiveGroupKey is null
-				&& ( selectedSnapshot.Count > 0 || this.OdooEntryList.SelectedItems.Count > 0 ) ) {
-				this.OdooEntryList.SetSelectionBatch( selectedSnapshot );
-			}
-		} finally {
-			this._suppressEntrySelectionSync = wasSuppressed;
+		using IDisposable suppression = this._suppressEntrySelectionSync.Enter();
+		bool completed = await this.ViewModel.SyncFlatEntriesSlicedAsync();
+		if( completed && !this._left && this.ViewModel.ActiveGroupKey is null
+			&& ( selectedSnapshot.Count > 0 || this.OdooEntryList.SelectedItems.Count > 0 ) ) {
+			this.OdooEntryList.SetSelectionBatch( selectedSnapshot );
 		}
 	}
 #endif
@@ -503,6 +500,7 @@ public sealed partial class HackFileManagerView
 
 	private void RefreshGroupedFlatList( IReadOnlyCollection<EntryRow>? selectionToKeep = null )
 	{
+		CtsHelper.CancelAndDispose( ref this._groupingCts );
 		HashSet<EntryRow> previousSelection = [ .. ( selectionToKeep ?? this.ViewModel.SelectedEntries ) ];
 		this.WithSyncingGroupedSelection( () => this._groupedItems.ReplaceAll( EntryListGrouping.FlattenVisible( this._groups ) ) );
 		this.RestoreGroupedSelectionAndDetails( previousSelection );
@@ -687,13 +685,13 @@ public sealed partial class HackFileManagerView
 
 	private void HandleFlatSelectionChanged()
 	{
-		if( !OdooEntryList.IsUpdatingSelection && !_suppressEntrySelectionSync )
+		if( !OdooEntryList.IsUpdatingSelection && !this._suppressEntrySelectionSync.IsSuppressed )
 			SyncEntryListSelection();
 	}
 
 	private void SyncEntryListSelection()
 	{
-		if( this._suppressEntrySelectionSync )
+		if( this._suppressEntrySelectionSync.IsSuppressed )
 			return;
 		List<EntryRow> selected = this.OdooEntryList.SelectedItems.ExtractSelected<EntryRow>();
 		IReadOnlyList<EntryRow> previous = this.ViewModel.SelectedEntries;
@@ -866,15 +864,11 @@ public sealed partial class HackFileManagerView
 		if( !EntryListRules.AreSameSelection( selected, target ) )
 			this.ViewModel.SelectedEntries = target;
 
-		bool wasSuppressed = this._suppressEntrySelectionSync;
-		this._suppressEntrySelectionSync = true;
-		try {
+		using( this._suppressEntrySelectionSync.Enter() ) {
 			if( target.Count == 0 )
 				this.OdooEntryList.SetSelectionBatch( [] );
 			else
 				this.SelectEntryRows( target, scroll: false );
-		} finally {
-			this._suppressEntrySelectionSync = wasSuppressed;
 		}
 
 		if( target.Count == 0 )

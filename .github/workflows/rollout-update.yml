@@ -38,14 +38,11 @@ permissions:
 jobs:
   rollout:
     runs-on: ubuntu-latest
-    env:
-      ODOO_URL: ${{ secrets.ODOO_URL }}
-      ODOO_DB: ${{ secrets.ODOO_DB }}
-      ODOO_USER: ${{ secrets.ODOO_USER }}
-      ODOO_PASSWORD: ${{ secrets.ODOO_PASSWORD }}
-      GH_TOKEN: ${{ github.token }}
+    environment: production
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Checkout release publisher from wyrmpdm-odoo
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -54,9 +51,15 @@ jobs:
           ref: 6af970946ac1d92ed312c64e447762b0638c33c2 # moonxbears/wyrmpdm-odoo main as of 2026-12-15
           path: deps/odoo
           sparse-checkout: deploy/publish_client_release.py
+          persist-credentials: false
 
       - name: Validate secrets and download release checksums
         env:
+          ODOO_URL: ${{ secrets.ODOO_URL }}
+          ODOO_DB: ${{ secrets.ODOO_DB }}
+          ODOO_USER: ${{ secrets.ODOO_USER }}
+          ODOO_PASSWORD: ${{ secrets.ODOO_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_ROLLOUT_MODE: ${{ inputs.rollout_mode }}
           INPUT_CUSTOM_VERSION_RULE: ${{ inputs.custom_version_rule }}
@@ -95,6 +98,11 @@ jobs:
                 echo "::error::custom_version_rule is required when rollout_mode is 'custom'."
                 exit 1
               fi
+              VERSION_RULE_RE='^[0-9<>=][0-9.<>=,; -]*$'
+              if [[ ! "$VERSION_RULE" =~ $VERSION_RULE_RE ]]; then
+                echo "::error::Invalid custom_version_rule format (expected e.g. '>=1.1.0, <2.0.0')."
+                exit 1
+              fi
               ;;
             *)
               echo "::error::Unsupported rollout_mode '${INPUT_ROLLOUT_MODE}'."
@@ -131,19 +139,28 @@ jobs:
               echo "::warning::Skipping ${rid} (${pkg_name}.sha256 not present in release ${TAG}; allow_partial=true)."
               return 0
             fi
+            if [ ! -s "$sha_path" ]; then
+              echo "::error::Checksum file '${pkg_name}.sha256' is empty."
+              exit 1
+            fi
             local pkg_sha pkg_url
             pkg_sha="$(awk '{print $1}' "$sha_path" | tr -d '[:space:]')"
+            if [[ ! "$pkg_sha" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "::error::Invalid SHA-256 digest in '${pkg_name}.sha256' (expected 64 hex characters)."
+              exit 1
+            fi
             pkg_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${pkg_name}"
             echo "Publishing ${rid} (HackPDM ${VERSION}, rule: '${VERSION_RULE}')..."
             python3 deps/odoo/deploy/publish_client_release.py \
-              "${VERSION_RULE}" \
-              "${pkg_url}" \
-              "${pkg_sha}" \
               --edition lite \
               --rid "${rid}" \
               --latest-version "${VERSION}" \
               --release-notes-url "${RELEASE_NOTES_URL}" \
-              ${extra_flag:+"$extra_flag"}
+              ${extra_flag:+"$extra_flag"} \
+              -- \
+              "${VERSION_RULE}" \
+              "${pkg_url}" \
+              "${pkg_sha}"
           }
 
           publish_rid win-x64 "${WIN_PKG}" --update-legacy-scalars

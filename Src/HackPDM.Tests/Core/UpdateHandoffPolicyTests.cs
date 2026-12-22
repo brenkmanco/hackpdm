@@ -22,18 +22,39 @@ public sealed class UpdateHandoffPolicyTests
 
 	[Theory]
 	[InlineData( "https://example.com/setup.exe", true, UpdateDownloadAction.LaunchWindowsInstaller )]
+	[InlineData( "https://example.com/setup.msi", true, UpdateDownloadAction.LaunchWindowsInstaller )]
+	[InlineData( "https://example.com/setup.exe?token=abc", true, UpdateDownloadAction.LaunchWindowsInstaller )]
+	[InlineData( "https://example.com/app.zip", true, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
+	[InlineData( "https://example.com/script.bat", true, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
+	[InlineData( "https://example.com/script.ps1", true, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
 	[InlineData( "https://example.com/app.tar.gz", true, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
 	[InlineData( "https://example.com/app.tgz", true, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
 	[InlineData( "https://example.com/setup.exe", false, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
 	[InlineData( "https://example.com/app.tar.gz", false, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
 	[InlineData( null, true, UpdateDownloadAction.LaunchWindowsInstaller )]
 	[InlineData( null, false, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
-	public void GetDownloadAction_SelectsInstallerOnlyOnWindowsNonArchive(
+	public void GetDownloadAction_SelectsInstallerOnlyOnWindowsExeOrMsi(
 		string? pathOrUrl,
 		bool isWindows,
 		UpdateDownloadAction expected )
 	{
 		Assert.Equal( expected, UpdateHandoffPolicy.GetDownloadAction( pathOrUrl, isWindows ) );
+	}
+
+	[Theory]
+	[InlineData( "HackPDM-setup.exe", true )]
+	[InlineData( "HackPDM-setup.msi", true )]
+	[InlineData( "https://example.com/HackPDM-setup.exe?sig=1", true )]
+	[InlineData( "https://example.com/HackPDM-setup.msi#top", true )]
+	[InlineData( "CON.exe", false )]
+	[InlineData( "HackPDM-setup.bat", false )]
+	[InlineData( "HackPDM-setup.zip", false )]
+	[InlineData( "HackPDM-setup.tar.gz", false )]
+	[InlineData( null, false )]
+	[InlineData( "", false )]
+	public void IsAllowedWindowsInstallerExtension_AllowsOnlySafeExeAndMsi( string? pathOrUrl, bool expected )
+	{
+		Assert.Equal( expected, UpdateHandoffPolicy.IsAllowedWindowsInstallerExtension( pathOrUrl ) );
 	}
 
 	[Theory]

@@ -40,6 +40,7 @@
     <Compile Include="..\HackPDM\Controls\EntrySelectionRules.cs" Link="LinkedRules\EntrySelectionRules.cs" />
     <Compile Include="..\HackPDM\Dialogs\DialogRules.cs" Link="LinkedRules\DialogRules.cs" />
     <Compile Include="..\HackPDM\FileManager\ActionRules.cs" Link="LinkedRules\ActionRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\CollectionBatchCoordinator.cs" Link="LinkedRules\CollectionBatchCoordinator.cs" />
     <Compile Include="..\HackPDM\FileManager\ColumnRules.cs" Link="LinkedRules\ColumnRules.cs" />
     <Compile Include="..\HackPDM\FileManager\EntryListRules.cs" Link="LinkedRules\EntryListRules.cs" />
     <Compile Include="..\HackPDM\FileManager\FolderBadgeRules.cs" Link="LinkedRules\FolderBadgeRules.cs" />

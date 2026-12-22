@@ -1,11 +1,14 @@
 using System.Buffers;
 using System.ComponentModel;
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
@@ -19,14 +22,21 @@ public sealed record UpdateInfo(
 	string Version, string DownloadUrl, string Sha256, string? ReleaseNotesUrl, string Source, bool IsMandatory );
 
 /// <summary>Checks client version against Odoo's client_version/client_releases_json policy and downloads SHA-256 verified installers.</summary>
-public static class ClientUpdate
+public static partial class ClientUpdate
 {
 	public const string DefaultReleaseNotesUrl = "https://github.com/moonxbears/wyrmpdm/releases";
 	public const string DefaultEdition = "lite";
 	public const int SupportedManifestSchema = 1;
 	public const int SupportedProtocolVersion = 1;
+	public const string AllowUncUpdatesEnvVar = "HACKPDM_ALLOW_UNC_UPDATES";
+	public const int MaxMetadataBytes = 2 * 1024 * 1024;
+	public const int MaxChecksumBytes = 4 * 1024;
+	public const long MaxInstallerBytes = 512L * 1024 * 1024;
+	internal const int MaxRedirects = 5;
 	private const string UpdateTempDirectoryPrefix = "hackpdm-update-";
 	private static readonly TimeSpan s_defaultTempDirectoryMaxAge = TimeSpan.FromHours( 1 );
+	private static readonly TimeSpan MetadataTimeout = TimeSpan.FromSeconds( 30 );
+	private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes( 30 );
 
 	private readonly record struct ParsedVersion( Version Core, string[] Prerelease ) : IComparable<ParsedVersion>
 	{
@@ -66,9 +76,50 @@ public static class ClientUpdate
 		string Sha256,
 		string? ReleaseNotesUrl );
 
-	private static readonly HttpClient s_http = new() { Timeout = TimeSpan.FromMinutes( 30 ) };
+	private static readonly HttpClient s_http = new( CreateSocketsHandler() )
+	{
+		Timeout = Timeout.InfiniteTimeSpan,
+	};
+
+	public static IReadOnlySet<string> AllowedGitHubApiHosts { get; } =
+		new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { "api.github.com" };
+
+	public static IReadOnlySet<string> AllowedGitHubWebHosts { get; } =
+		new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { "github.com" };
+
+	public static IReadOnlySet<string> AllowedGitHubAssetHosts { get; } =
+		new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { "github.com", "objects.githubusercontent.com", ".githubusercontent.com" };
+
+	private static readonly HashSet<string> ReservedWindowsNames = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+	};
+
+	private static readonly SearchValues<char> ForbiddenFileNameChars = BuildForbiddenFileNameChars();
 	private static readonly char[] s_clauseSeparators = [ ',', ';' ];
 	private static readonly SearchValues<char> s_whitespaceChars = SearchValues.Create( " \t\r\n" );
+
+	[GeneratedRegex( @"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", RegexOptions.CultureInvariant )]
+	private static partial Regex OwnerRepoRegex();
+
+	private static SocketsHttpHandler CreateSocketsHandler() => new()
+	{
+		AllowAutoRedirect = false,
+		AutomaticDecompression = DecompressionMethods.None,
+		ConnectTimeout = TimeSpan.FromSeconds( 15 ),
+		PooledConnectionLifetime = TimeSpan.FromMinutes( 2 ),
+	};
+
+	private static SearchValues<char> BuildForbiddenFileNameChars()
+	{
+		HashSet<char> chars = [ .. Path.GetInvalidFileNameChars() ];
+		foreach( char c in new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*', '%' } ) {
+			chars.Add( c );
+		}
+		return SearchValues.Create( [ .. chars ] );
+	}
 	private static readonly (string Op, Func<ParsedVersion, ParsedVersion, bool> Match)[] s_versionOperators =
 	[
 		( ">=", static ( c, b ) => c.CompareTo( b ) >= 0 ),
@@ -247,6 +298,10 @@ public static class ClientUpdate
 		if( string.IsNullOrWhiteSpace( downloadUrl ) || sha is null ) {
 			return null;
 		}
+		if( ValidateDownloadSource( downloadUrl, allowUnc: IsUncUpdatesAllowed() ) is { } urlError ) {
+			rejectionReason = urlError;
+			return null;
+		}
 
 		string? latest = latestVersion?.Trim();
 		if( !string.IsNullOrWhiteSpace( latest ) ) {
@@ -326,34 +381,349 @@ public static class ClientUpdate
 		return null;
 	}
 
-	public static async Task<Result<string>> DownloadInstallerAsync(
-		string? source, string? sha256, string? targetDirectory = null, CancellationToken token = default )
+	public static bool IsUncUpdatesAllowed()
+	{
+		string? value = Environment.GetEnvironmentVariable( AllowUncUpdatesEnvVar );
+		return value is not null
+			&& ( value.Trim().Equals( "1", StringComparison.Ordinal )
+				|| value.Trim().Equals( "true", StringComparison.OrdinalIgnoreCase ) );
+	}
+
+	public static string RedactUrlForLog( string? raw )
+	{
+		if( string.IsNullOrWhiteSpace( raw ) ) {
+			return "(unset)";
+		}
+		string trimmed = raw.Trim();
+		if( Uri.TryCreate( trimmed, UriKind.Absolute, out Uri? uri )
+			&& ( uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps )
+			&& !string.IsNullOrEmpty( uri.Host ) ) {
+			return uri.GetComponents( UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped );
+		}
+		int cut = trimmed.IndexOfAny( [ '?', '#' ] );
+		string withoutQuery = cut >= 0 ? trimmed[ ..cut ] : trimmed;
+		return LogRedactor.Redact( withoutQuery );
+	}
+
+	public static bool IsSafeHttpsUrl(
+		string? raw,
+		out Uri? uri,
+		IReadOnlySet<string>? allowedHosts = null )
+	{
+		uri = null;
+		if( string.IsNullOrWhiteSpace( raw ) || ContainsControlChars( raw ) ) {
+			return false;
+		}
+
+		string trimmed = raw.Trim();
+		if( HasBackslashInAuthority( trimmed ) || OdooEndpoint.HasAtInAuthority( trimmed ) ) {
+			return false;
+		}
+		if( !Uri.TryCreate( trimmed, UriKind.Absolute, out Uri? parsed ) ) {
+			return false;
+		}
+		if( parsed.Scheme != Uri.UriSchemeHttps ) {
+			return false;
+		}
+		if( !string.IsNullOrEmpty( parsed.UserInfo ) ) {
+			return false;
+		}
+		if( string.IsNullOrEmpty( parsed.Host )
+			|| Uri.CheckHostName( parsed.Host ) == UriHostNameType.Unknown
+			|| parsed.Port <= 0 ) {
+			return false;
+		}
+		if( ContainsControlChars( parsed.AbsoluteUri ) ) {
+			return false;
+		}
+		if( allowedHosts is not null && !HostMatchesAllowlist( parsed.Host, allowedHosts ) ) {
+			return false;
+		}
+
+		uri = parsed;
+		return true;
+	}
+
+	public static bool IsAllowedUncPath( string? raw )
+	{
+		if( string.IsNullOrWhiteSpace( raw ) || ContainsControlChars( raw ) ) {
+			return false;
+		}
+
+		string trimmed = raw.Trim();
+		if( trimmed.Length < 5
+			|| trimmed[ 0 ] != '\\'
+			|| trimmed[ 1 ] != '\\'
+			|| trimmed[ 2 ] is '\\' or '?' or '.' ) {
+			return false;
+		}
+		if( trimmed.Contains( '/' ) ) {
+			return false;
+		}
+
+		string[] segments = trimmed[ 2.. ].Split( '\\' );
+		if( segments.Length < 3 ) {
+			return false;
+		}
+
+		string server = segments[ 0 ];
+		if( string.IsNullOrWhiteSpace( server )
+			|| server is "." or ".."
+			|| server.Contains( ' ' )
+			|| server.IndexOfAny( [ ':', '*', '?', '"', '<', '>', '|', '%', '@' ] ) >= 0
+			|| ContainsControlChars( server ) ) {
+			return false;
+		}
+
+		string share = segments[ 1 ];
+		if( !IsSafePathSegment( share ) ) {
+			return false;
+		}
+		if( share.Length == 2 && char.IsAsciiLetter( share[ 0 ] ) && share[ 1 ] == '$' ) {
+			return false;
+		}
+
+		for( int i = 2; i < segments.Length; i++ ) {
+			if( !IsSafePathSegment( segments[ i ] ) ) {
+				return false;
+			}
+		}
+
+		string fileName = segments[ ^1 ];
+		return IsSafeInstallerFileName( fileName, isWindows: true ) || IsSafeInstallerFileName( fileName, isWindows: false );
+	}
+
+	public static bool IsSafeInstallerFileName( string? name, bool isWindows )
+	{
+		if( !LocalFileWriter.IsSingleSafeFileName( name ) ) {
+			return false;
+		}
+		if( name.EndsWith( '.' ) || name.EndsWith( ' ' ) ) {
+			return false;
+		}
+		if( ContainsControlChars( name ) || name.AsSpan().IndexOfAny( ForbiddenFileNameChars ) >= 0 ) {
+			return false;
+		}
+
+		int firstDot = name.IndexOf( '.' );
+		ReadOnlySpan<char> baseName = ( firstDot >= 0 ? name.AsSpan( 0, firstDot ) : name.AsSpan() ).TrimEnd( ' ' );
+		if( baseName.Length == 0 || ReservedWindowsNames.Contains( baseName.ToString() ) ) {
+			return false;
+		}
+
+		if( isWindows ) {
+			return ( name.EndsWith( ".exe", StringComparison.OrdinalIgnoreCase ) || name.EndsWith( ".msi", StringComparison.OrdinalIgnoreCase ) )
+				&& name.Length > 4;
+		}
+
+		return name.EndsWith( ".tar.gz", StringComparison.OrdinalIgnoreCase ) && name.Length > 7;
+	}
+
+	public static string? ValidateDownloadSource( string? source, bool allowUnc = false )
 	{
 		if( string.IsNullOrWhiteSpace( source ) ) {
-			return Result<string>.Fail( "the server does not say where to download the client (hp.settings client_download_url)" );
+			return "the server does not say where to download the client (hp.settings client_download_url)";
 		}
+		if( ContainsControlChars( source ) ) {
+			return "the download URL contains invalid control characters";
+		}
+
+		string trimmed = source.Trim();
+		if( IsSafeHttpsUrl( trimmed, out Uri? httpsUri ) ) {
+			string fileName = ExtractFileNameFromUrlPath( httpsUri!.AbsolutePath );
+			if( !string.IsNullOrEmpty( fileName )
+				&& !IsSafeInstallerFileName( fileName, isWindows: true )
+				&& !IsSafeInstallerFileName( fileName, isWindows: false ) ) {
+				return $"the download URL points to an unsupported or unsafe installer filename '{fileName}'";
+			}
+			return null;
+		}
+
+		if( trimmed.StartsWith( @"\\", StringComparison.Ordinal ) ) {
+			if( !allowUnc ) {
+				return $"refusing UNC share update path (HTTPS is required unless local opt-in {AllowUncUpdatesEnvVar}=1 is enabled)";
+			}
+			return IsAllowedUncPath( trimmed )
+				? null
+				: "the UNC update path is invalid or unsafe";
+		}
+
+		if( Uri.TryCreate( trimmed, UriKind.Absolute, out Uri? otherUri ) ) {
+			if( otherUri.Scheme == Uri.UriSchemeHttp ) {
+				return "refusing insecure http:// download URL (HTTPS is required)";
+			}
+			if( otherUri.Scheme == Uri.UriSchemeHttps ) {
+				return "the HTTPS download URL is invalid or must not include credentials";
+			}
+			if( otherUri.IsFile ) {
+				return "refusing file:// download URL (HTTPS is required)";
+			}
+			return $"refusing unsupported download URL scheme '{otherUri.Scheme}' (HTTPS is required)";
+		}
+
+		return "refusing local or invalid download source (HTTPS is required)";
+	}
+
+	public static Task<Result<string>> DownloadInstallerAsync(
+		string? source,
+		string? sha256,
+		string? targetDirectory = null,
+		CancellationToken token = default,
+		bool allowUncUpdates = false )
+	{
+		bool effectiveAllowUnc = allowUncUpdates || IsUncUpdatesAllowed();
+		if( ValidateDownloadSource( source, effectiveAllowUnc ) is { } sourceError ) {
+			return Task.FromResult( Result<string>.Fail( sourceError ) );
+		}
+
 		string expected = ( sha256 ?? "" ).Trim().ToLowerInvariant();
+		if( !Checksums.IsHexDigest( expected.AsSpan(), 64 ) ) {
+			return Task.FromResult( Result<string>.Fail( "the server gives no valid SHA-256 for the installer (hp.settings client_download_sha256), so it cannot be checked" ) );
+		}
+
+		string trimmed = source!.Trim();
+		if( IsSafeHttpsUrl( trimmed, out Uri? uri ) ) {
+			string fileName = ResolveTargetFileName( uri!.AbsolutePath );
+			if( fileName.Length == 0 ) {
+				return Task.FromResult( Result<string>.Fail( "the download URL points to an unsupported or unsafe installer filename for this platform" ) );
+			}
+			return DownloadInstallerCoreAsync( uri, expected, s_http, fileName, targetDirectory, MaxInstallerBytes, token );
+		}
+
+		return DownloadFromUncAsync( trimmed, expected, targetDirectory, MaxInstallerBytes, token );
+	}
+
+	internal static Task<Result<string>> DownloadInstallerWithHandlerAsync(
+		string? source,
+		string? sha256,
+		HttpMessageHandler handler,
+		string? targetDirectory = null,
+		long maxBytes = MaxInstallerBytes,
+		CancellationToken token = default )
+	{
+		if( ValidateDownloadSource( source, allowUnc: false ) is { } sourceError ) {
+			return Task.FromResult( Result<string>.Fail( sourceError ) );
+		}
+
+		string expected = ( sha256 ?? "" ).Trim().ToLowerInvariant();
+		if( !Checksums.IsHexDigest( expected.AsSpan(), 64 ) ) {
+			return Task.FromResult( Result<string>.Fail( "the server gives no valid SHA-256 for the installer (hp.settings client_download_sha256), so it cannot be checked" ) );
+		}
+
+		string trimmed = source!.Trim();
+		if( !IsSafeHttpsUrl( trimmed, out Uri? uri ) ) {
+			return Task.FromResult( Result<string>.Fail( "refusing non-HTTPS download URL" ) );
+		}
+
+		string fileName = ResolveTargetFileName( uri!.AbsolutePath );
+		if( fileName.Length == 0 ) {
+			return Task.FromResult( Result<string>.Fail( "the download URL points to an unsupported or unsafe installer filename for this platform" ) );
+		}
+
+		return DownloadInstallerWithTemporaryClientAsync( uri, expected, handler, fileName, targetDirectory, maxBytes, token );
+	}
+
+	private static async Task<Result<string>> DownloadInstallerWithTemporaryClientAsync(
+		Uri uri,
+		string expectedSha256,
+		HttpMessageHandler handler,
+		string fileName,
+		string? targetDirectory,
+		long maxBytes,
+		CancellationToken token )
+	{
+		using HttpClient client = new( handler, disposeHandler: false ) { Timeout = Timeout.InfiniteTimeSpan };
+		return await DownloadInstallerCoreAsync( uri, expectedSha256, client, fileName, targetDirectory, maxBytes, token ).ConfigureAwait( false );
+	}
+
+	private static async Task<Result<string>> DownloadInstallerCoreAsync(
+		Uri initialUri,
+		string expectedSha256,
+		HttpClient client,
+		string fileName,
+		string? targetDirectory,
+		long maxBytes,
+		CancellationToken token )
+	{
+		string safeLogUrl = RedactUrlForLog( initialUri.AbsoluteUri );
+		using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource( token );
+		timeoutCts.CancelAfter( DownloadTimeout );
+
+		try {
+			using HttpResponseMessage response = await SendWithSafeRedirectsAsync(
+				client,
+				initialUri,
+				validateUri: static u => IsSafeHttpsUrl( u.AbsoluteUri, out _ ),
+				blockPrivatePivot: true,
+				token: timeoutCts.Token ).ConfigureAwait( false );
+
+			if( !response.IsSuccessStatusCode ) {
+				return Result<string>.Fail( $"could not download the installer from {safeLogUrl}: HTTP {(int)response.StatusCode}" );
+			}
+
+			if( response.Content.Headers.ContentLength is { } contentLength && contentLength > maxBytes ) {
+				return Result<string>.Fail( $"could not download the installer from {safeLogUrl}: installer exceeds maximum allowed size of {maxBytes} bytes" );
+			}
+
+			Stream input = await response.Content.ReadAsStreamAsync( timeoutCts.Token ).ConfigureAwait( false );
+			await using( input.ConfigureAwait( false ) ) {
+				return await CopyVerifyAndCommitAsync( input, fileName, expectedSha256, targetDirectory, maxBytes, safeLogUrl, timeoutCts.Token ).ConfigureAwait( false );
+			}
+		} catch( Exception e ) when( e is IOException or InvalidDataException or UnauthorizedAccessException or HttpRequestException or OperationCanceledException && !token.IsCancellationRequested ) {
+			HackLogger.Error( "Updater", $"Installer download from '{safeLogUrl}' failed: {e.Message}", e );
+			return Result<string>.Fail( $"could not download the installer from {safeLogUrl}: {e.Message}" );
+		}
+	}
+
+	private static async Task<Result<string>> DownloadFromUncAsync(
+		string uncPath,
+		string expectedSha256,
+		string? targetDirectory,
+		long maxBytes,
+		CancellationToken token )
+	{
+		string safeLogSource = RedactUrlForLog( uncPath );
+		string fileName = uncPath[ ( uncPath.LastIndexOf( '\\' ) + 1 ).. ];
+		if( !IsSafeInstallerFileName( fileName, OperatingSystem.IsWindows() ) ) {
+			return Result<string>.Fail( $"the UNC update path points to an unsupported or unsafe installer filename '{fileName}' for this platform" );
+		}
+
+		try {
+			FileStream input = new( uncPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true );
+			await using( input.ConfigureAwait( false ) ) {
+				if( input.Length > maxBytes ) {
+					return Result<string>.Fail( $"could not download the installer from {safeLogSource}: installer exceeds maximum allowed size of {maxBytes} bytes" );
+				}
+
+				return await CopyVerifyAndCommitAsync( input, fileName, expectedSha256, targetDirectory, maxBytes, safeLogSource, token ).ConfigureAwait( false );
+			}
+		} catch( Exception e ) when( e is IOException or InvalidDataException or UnauthorizedAccessException or OperationCanceledException && !token.IsCancellationRequested ) {
+			HackLogger.Error( "Updater", $"Installer download from '{safeLogSource}' failed: {e.Message}", e );
+			return Result<string>.Fail( $"could not download the installer from {safeLogSource}: {e.Message}" );
+		}
+	}
+
+	internal static async Task<Result<string>> CopyVerifyAndCommitAsync(
+		Stream input,
+		string fileName,
+		string expectedSha256,
+		string? targetDirectory,
+		long maxBytes,
+		string sourceLabel,
+		CancellationToken token )
+	{
+		string expected = ( expectedSha256 ?? "" ).Trim().ToLowerInvariant();
 		if( !Checksums.IsHexDigest( expected.AsSpan(), 64 ) ) {
 			return Result<string>.Fail( "the server gives no valid SHA-256 for the installer (hp.settings client_download_sha256), so it cannot be checked" );
 		}
-
-		source = source.Trim();
-		bool hasUri = Uri.TryCreate( source, UriKind.Absolute, out Uri? uri );
-		if( hasUri && string.Equals( uri!.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase ) && !uri.IsLoopback ) {
-			HackLogger.Warn( "Updater", $"Refusing insecure plaintext HTTP installer URL '{source}'." );
-			return Result<string>.Fail(
-				$"refusing insecure HTTP installer URL '{source}'; installer downloads require HTTPS (http:// is allowed only for loopback hosts)" );
+		if( !IsSafeInstallerFileName( fileName, isWindows: true ) && !IsSafeInstallerFileName( fileName, isWindows: false ) ) {
+			return Result<string>.Fail( $"unsupported or unsafe installer filename '{fileName}'" );
 		}
 
-		bool web = hasUri && ( string.Equals( uri!.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase )
-			|| string.Equals( uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase ) );
-		string localSource = uri is { IsFile: true } ? uri.LocalPath : source;
-		string fileName = Path.GetFileName( web ? uri!.AbsolutePath : localSource );
-		if( string.IsNullOrEmpty( fileName ) ) {
-			fileName = OperatingSystem.IsWindows() ? "HackPDM-setup.exe" : "HackPDM-setup";
-		}
-
+		string safeLogSource = RedactUrlForLog( sourceLabel );
 		bool createdTempDir = targetDirectory is null;
+		bool tempDirCreatedOnDisk = false;
+		bool partialCreated = false;
 		if( targetDirectory is null ) {
 			_ = CleanupStaleUpdateDirectories();
 			targetDirectory = Path.Combine( Path.GetTempPath(), $"{UpdateTempDirectoryPrefix}{Guid.NewGuid():N}" );
@@ -362,26 +732,48 @@ public static class ClientUpdate
 		string partial = target + ".download";
 
 		try {
-			Directory.CreateDirectory( targetDirectory );
-			string actual = await DownloadAndHashAsync( web ? uri : null, localSource, partial, token ).ConfigureAwait( false );
-			if( actual != expected ) {
-				CleanupFailedDownload( partial, createdTempDir ? targetDirectory : null );
-				HackLogger.Error( "Updater",
-					$"SHA-256 mismatch for installer from '{source}': expected={expected}, actual={actual}; file deleted." );
+			if( createdTempDir ) {
+				if( !OperatingSystem.IsWindows() ) {
+					Directory.CreateDirectory( targetDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
+				} else {
+					Directory.CreateDirectory( targetDirectory );
+				}
+				tempDirCreatedOnDisk = true;
+			} else {
+				Directory.CreateDirectory( targetDirectory );
+			}
+
+			byte[] expectedBytes = Convert.FromHexString( expected );
+			byte[] actualDigest = new byte[ SHA256.HashSizeInBytes ];
+			using( IncrementalHash hasher = IncrementalHash.CreateHash( HashAlgorithmName.SHA256 ) ) {
+				FileStream output = new( partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true );
+				partialCreated = true;
+				await using( output.ConfigureAwait( false ) ) {
+					await CopyAndHashAsync( input, output, hasher, maxBytes, token ).ConfigureAwait( false );
+					hasher.GetHashAndReset( actualDigest );
+				}
+			}
+
+			string actual = Convert.ToHexStringLower( actualDigest );
+			if( !CryptographicOperations.FixedTimeEquals( actualDigest, expectedBytes ) ) {
+				CleanupFailedDownload( partialCreated ? partial : null, tempDirCreatedOnDisk ? targetDirectory : null );
+				HackLogger.Error( "Updater", $"SHA-256 mismatch for installer from '{safeLogSource}': expected={expected}, actual={actual}; file deleted." );
 				return Result<string>.Fail( $"the downloaded installer does not match the server's SHA-256 (got {actual}); it was deleted" );
+			}
+
+			if( PwaPaths.IsReparsePointOrSymlink( target ) ) {
+				throw new IOException( "Refusing to overwrite symlink or reparse point target." );
 			}
 
 			File.Move( partial, target, overwrite: true );
 			HackLogger.Info( "Updater", $"Downloaded and verified installer '{fileName}' (sha256={actual})." );
 			return Result<string>.Success( target );
-		} catch( Exception e ) when(
-			e is IOException or UnauthorizedAccessException or HttpRequestException or TaskCanceledException
-			&& !token.IsCancellationRequested ) {
-			CleanupFailedDownload( partial, createdTempDir ? targetDirectory : null );
-			HackLogger.Error( "Updater", $"Installer download from '{source}' failed: {e.Message}", e );
-			return Result<string>.Fail( $"could not download the installer from {source}: {e.Message}" );
+		} catch( Exception e ) when( e is IOException or InvalidDataException or UnauthorizedAccessException or HttpRequestException or OperationCanceledException && !token.IsCancellationRequested ) {
+			CleanupFailedDownload( partialCreated ? partial : null, tempDirCreatedOnDisk ? targetDirectory : null );
+			HackLogger.Error( "Updater", $"Installer download from '{safeLogSource}' failed: {e.Message}", e );
+			return Result<string>.Fail( $"could not download the installer from {safeLogSource}: {e.Message}" );
 		} catch {
-			CleanupFailedDownload( partial, createdTempDir ? targetDirectory : null );
+			CleanupFailedDownload( partialCreated ? partial : null, tempDirCreatedOnDisk ? targetDirectory : null );
 			throw;
 		}
 	}
@@ -431,22 +823,69 @@ public static class ClientUpdate
 				? ( RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "-osx-arm64.tar.gz" : "-osx-x64.tar.gz" )
 				: "-linux-x64.tar.gz";
 
-	public static async Task<Result<UpdateInfo?>> CheckGitHubLatestReleaseAsync(
+	public static Task<Result<UpdateInfo?>> CheckGitHubLatestReleaseAsync(
 		string ownerRepo = "moonxbears/wyrmpdm", CancellationToken token = default )
+		=> CheckGitHubLatestReleaseCoreAsync( ownerRepo, s_http, MaxMetadataBytes, MaxChecksumBytes, token );
+
+	internal static async Task<Result<UpdateInfo?>> CheckGitHubLatestReleaseWithHandlerAsync(
+		string ownerRepo,
+		HttpMessageHandler handler,
+		int maxMetadataBytes = MaxMetadataBytes,
+		int maxChecksumBytes = MaxChecksumBytes,
+		CancellationToken token = default )
 	{
+		using HttpClient client = new( handler, disposeHandler: false ) { Timeout = Timeout.InfiniteTimeSpan };
+		return await CheckGitHubLatestReleaseCoreAsync( ownerRepo, client, maxMetadataBytes, maxChecksumBytes, token ).ConfigureAwait( false );
+	}
+
+	private static async Task<Result<UpdateInfo?>> CheckGitHubLatestReleaseCoreAsync(
+		string ownerRepo,
+		HttpClient client,
+		int maxMetadataBytes,
+		int maxChecksumBytes,
+		CancellationToken token )
+	{
+		if( !IsValidOwnerRepo( ownerRepo ) ) {
+			return Result<UpdateInfo?>.Fail( $"Invalid GitHub repository identifier '{ownerRepo}'." );
+		}
+
+		using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource( token );
+		timeoutCts.CancelAfter( MetadataTimeout );
+
 		try {
-			string apiUrl = $"https://api.github.com/repos/{ownerRepo}/releases/latest";
-			using HttpResponseMessage resp = await SendGitHubGetAsync( apiUrl, acceptJson: true, token ).ConfigureAwait( false );
+			Uri releaseUri = new( $"https://api.github.com/repos/{ownerRepo}/releases/latest" );
+			using HttpResponseMessage resp = await SendWithSafeRedirectsAsync(
+				client,
+				releaseUri,
+				validateUri: static u => IsSafeHttpsUrl( u.AbsoluteUri, out _, AllowedGitHubApiHosts ),
+				blockPrivatePivot: true,
+				token: timeoutCts.Token,
+				configureRequest: static req =>
+				{
+					req.Headers.UserAgent.Add( new ProductInfoHeaderValue( "HackPDM", CurrentText ) );
+					req.Headers.Accept.Add( new MediaTypeWithQualityHeaderValue( "application/vnd.github+json" ) );
+				} ).ConfigureAwait( false );
+
 			if( !resp.IsSuccessStatusCode ) {
 				return Result<UpdateInfo?>.Fail( $"GitHub release check returned HTTP {(int)resp.StatusCode}." );
 			}
 
-			await using Stream stream = await resp.Content.ReadAsStreamAsync( token ).ConfigureAwait( false );
-			using JsonDocument doc = await JsonDocument.ParseAsync( stream, cancellationToken: token ).ConfigureAwait( false );
+			byte[] jsonBytes = await ReadBoundedBytesAsync( resp, maxMetadataBytes, timeoutCts.Token ).ConfigureAwait( false );
+			using JsonDocument doc = JsonDocument.Parse( jsonBytes );
 			JsonElement root = doc.RootElement;
+
+			if( root.TryGetProperty( "draft", out JsonElement draftEl ) && draftEl.ValueKind == JsonValueKind.True ) {
+				return Result<UpdateInfo?>.Success( null );
+			}
+			if( root.TryGetProperty( "prerelease", out JsonElement preEl ) && preEl.ValueKind == JsonValueKind.True ) {
+				return Result<UpdateInfo?>.Success( null );
+			}
 
 			string tag = OdooTransport.OptionalString( root, "tag_name" ) ?? "";
 			string versionText = tag.Trim().TrimStart( 'v', 'V' );
+			if( ContainsWhitespace( versionText ) ) {
+				return Result<UpdateInfo?>.Fail( $"Release tag '{tag}' is not a valid version." );
+			}
 			bool isOutdated = TryParseVersion( CurrentText, out _ )
 				? IsOutdated( CurrentText, versionText )
 				: IsOutdated( Current, versionText );
@@ -454,25 +893,42 @@ public static class ClientUpdate
 				return Result<UpdateInfo?>.Success( null );
 			}
 
+			string? rawHtmlUrl = OdooTransport.OptionalString( root, "html_url" );
+			string? htmlUrl = IsSafeHttpsUrl( rawHtmlUrl, out Uri? safeHtmlUri, AllowedGitHubWebHosts )
+				? safeHtmlUri!.AbsoluteUri
+				: null;
+
 			string suffix = GetPlatformAssetSuffix();
-			(string? downloadUrl, string? shaUrl) = FindReleaseAssets( root, suffix );
-			if( string.IsNullOrWhiteSpace( downloadUrl ) || string.IsNullOrWhiteSpace( shaUrl ) ) {
+			(string? downloadUrl, Uri? safeShaUri, string? assetError) = FindReleaseAssets( root, suffix, tag );
+			if( assetError is not null ) {
+				return Result<UpdateInfo?>.Fail( assetError );
+			}
+			if( string.IsNullOrWhiteSpace( downloadUrl ) || safeShaUri is null ) {
 				return Result<UpdateInfo?>.Fail( $"Release {tag} does not include a verified package for this platform ({suffix})." );
 			}
 
-			using HttpResponseMessage shaResp = await SendGitHubGetAsync( shaUrl, acceptJson: false, token )
-				.ConfigureAwait( false );
-			shaResp.EnsureSuccessStatusCode();
-			string? sha256 = ParseSha256File( await shaResp.Content.ReadAsStringAsync( token ).ConfigureAwait( false ) );
+			using HttpResponseMessage shaResp = await SendWithSafeRedirectsAsync(
+				client,
+				safeShaUri,
+				validateUri: static u => IsSafeHttpsUrl( u.AbsoluteUri, out _, AllowedGitHubAssetHosts ),
+				blockPrivatePivot: true,
+				token: timeoutCts.Token,
+				configureRequest: static req => req.Headers.UserAgent.Add( new ProductInfoHeaderValue( "HackPDM", CurrentText ) ) ).ConfigureAwait( false );
+
+			if( !shaResp.IsSuccessStatusCode ) {
+				return Result<UpdateInfo?>.Fail( $"Release {tag} checksum download returned HTTP {(int)shaResp.StatusCode}." );
+			}
+
+			byte[] shaBytes = await ReadBoundedBytesAsync( shaResp, maxChecksumBytes, timeoutCts.Token ).ConfigureAwait( false );
+			string? sha256 = ParseSha256File( Encoding.UTF8.GetString( shaBytes ) );
 			if( sha256 is null ) {
 				return Result<UpdateInfo?>.Fail( $"Release {tag} checksum file could not be parsed." );
 			}
 
-			string? htmlUrl = OdooTransport.OptionalString( root, "html_url" );
 			return Result<UpdateInfo?>.Success(
 				new UpdateInfo( versionText, downloadUrl, sha256, htmlUrl, "GitHub Releases", IsMandatory: false ) );
 		} catch( Exception e ) when(
-			e is HttpRequestException or IOException or TaskCanceledException or JsonException && !token.IsCancellationRequested ) {
+			e is HttpRequestException or IOException or InvalidDataException or OperationCanceledException or JsonException && !token.IsCancellationRequested ) {
 			return Result<UpdateInfo?>.Fail( $"Could not check GitHub Releases: {e.Message}" );
 		}
 	}
@@ -523,8 +979,8 @@ public static class ClientUpdate
 				matched.Sha256,
 				isMandatory,
 				out rejectionReason );
-			if( info is not null && TryNormalizeHttpUrl( matched.ReleaseNotesUrl, out string? safeNotes ) ) {
-				info = info with { ReleaseNotesUrl = safeNotes };
+			if( info is not null && IsSafeHttpsUrl( matched.ReleaseNotesUrl, out Uri? safeNotesUri ) ) {
+				info = info with { ReleaseNotesUrl = safeNotesUri!.AbsoluteUri };
 			}
 			return true;
 		} catch( JsonException ex ) {
@@ -598,7 +1054,9 @@ public static class ClientUpdate
 
 		string? url = OdooTransport.OptionalString( pkg, "url" );
 		string? rawSha = OdooTransport.OptionalString( pkg, "sha256" );
-		if( string.IsNullOrWhiteSpace( url ) || ParseSha256File( rawSha ) is not { } sha ) {
+		if( string.IsNullOrWhiteSpace( url )
+			|| ParseSha256File( rawSha ) is not { } sha
+			|| ValidateDownloadSource( url, allowUnc: IsUncUpdatesAllowed() ) is not null ) {
 			return false;
 		}
 
@@ -785,38 +1243,257 @@ public static class ClientUpdate
 			? $"{v.Major}.{v.Minor}.{Math.Max( 0, v.Build )}.{v.Revision}"
 			: $"{v.Major}.{v.Minor}.{Math.Max( 0, v.Build )}";
 
-	private static async Task<string> DownloadAndHashAsync(
-		Uri? webUri, string localSource, string partialPath, CancellationToken token )
+	private static async Task CopyAndHashAsync( Stream input, Stream output, IncrementalHash hasher, long maxBytes, CancellationToken token )
 	{
-		using IncrementalHash hasher = IncrementalHash.CreateHash( HashAlgorithmName.SHA256 );
-		await using FileStream output = new(
-			partialPath, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true );
-		using HttpResponseMessage? response = webUri is not null
-			? await s_http.GetAsync( webUri, HttpCompletionOption.ResponseHeadersRead, token ).ConfigureAwait( false )
-			: null;
-		response?.EnsureSuccessStatusCode();
-		await using Stream input = response is not null
-			? await response.Content.ReadAsStreamAsync( token ).ConfigureAwait( false )
-			: new FileStream( localSource, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true );
-
 		byte[] buffer = ArrayPool<byte>.Shared.Rent( 64 * 1024 );
+		long total = 0;
 		try {
 			int read;
 			while( ( read = await input.ReadAsync( buffer.AsMemory( 0, buffer.Length ), token ).ConfigureAwait( false ) ) > 0 ) {
+				if( read > maxBytes - total ) {
+					throw new InvalidDataException( $"Installer exceeds maximum allowed size of {maxBytes} bytes." );
+				}
+				total += read;
 				hasher.AppendData( buffer.AsSpan( 0, read ) );
 				await output.WriteAsync( buffer.AsMemory( 0, read ), token ).ConfigureAwait( false );
 			}
 		} finally {
 			ArrayPool<byte>.Shared.Return( buffer );
 		}
-		Span<byte> digest = stackalloc byte[ SHA256.HashSizeInBytes ];
-		hasher.GetHashAndReset( digest );
-		return Convert.ToHexStringLower( digest );
 	}
 
-	private static void CleanupFailedDownload( string partialPath, string? autoCreatedDirectory )
+	private static async Task<byte[]> ReadBoundedBytesAsync( HttpResponseMessage response, int maxBytes, CancellationToken token )
 	{
-		AtomicFileStore.TryDelete( partialPath );
+		if( response.Content.Headers.ContentLength is { } contentLength && contentLength > maxBytes ) {
+			throw new InvalidDataException( $"Response exceeds maximum allowed size of {maxBytes} bytes." );
+		}
+
+		Stream stream = await response.Content.ReadAsStreamAsync( token ).ConfigureAwait( false );
+		await using( stream.ConfigureAwait( false ) ) {
+			byte[] buffer = ArrayPool<byte>.Shared.Rent( Math.Min( 16 * 1024, Math.Max( 1, maxBytes ) ) );
+			using MemoryStream ms = new();
+			long total = 0;
+			try {
+				int read;
+				while( ( read = await stream.ReadAsync( buffer.AsMemory( 0, buffer.Length ), token ).ConfigureAwait( false ) ) > 0 ) {
+					if( read > maxBytes - total ) {
+						throw new InvalidDataException( $"Response exceeds maximum allowed size of {maxBytes} bytes." );
+					}
+					total += read;
+					ms.Write( buffer, 0, read );
+				}
+				return ms.ToArray();
+			} finally {
+				ArrayPool<byte>.Shared.Return( buffer );
+			}
+		}
+	}
+
+	private static async Task<HttpResponseMessage> SendWithSafeRedirectsAsync(
+		HttpClient client,
+		Uri initialUri,
+		Func<Uri, bool> validateUri,
+		bool blockPrivatePivot,
+		CancellationToken token,
+		Action<HttpRequestMessage>? configureRequest = null,
+		int maxRedirects = MaxRedirects )
+	{
+		if( !validateUri( initialUri ) ) {
+			throw new HttpRequestException( $"Refused request to disallowed URL '{RedactUrlForLog( initialUri.AbsoluteUri )}'." );
+		}
+
+		bool initialIsLoopback = IsLoopbackHost( initialUri );
+		bool initialIsPrivateOrLoopback = IsLoopbackOrPrivateHost( initialUri );
+		Uri current = initialUri;
+
+		for( int hop = 0; ; hop++ ) {
+			using HttpRequestMessage req = new( HttpMethod.Get, current );
+			configureRequest?.Invoke( req );
+
+			HttpResponseMessage resp = await client.SendAsync( req, HttpCompletionOption.ResponseHeadersRead, token ).ConfigureAwait( false );
+			if( !IsRedirectStatus( resp.StatusCode ) ) {
+				return resp;
+			}
+
+			using( resp ) {
+				if( hop >= maxRedirects ) {
+					throw new HttpRequestException( $"Too many redirects (exceeded {maxRedirects}) for '{RedactUrlForLog( initialUri.AbsoluteUri )}'." );
+				}
+
+				string? location = resp.Headers.Location?.OriginalString;
+				if( string.IsNullOrWhiteSpace( location ) || ContainsControlChars( location ) ) {
+					throw new HttpRequestException( "Redirect response is missing a valid Location header." );
+				}
+				if( OdooEndpoint.HasAtInAuthority( location ) || HasBackslashInAuthority( location ) ) {
+					throw new HttpRequestException( "Refused redirect with invalid authority or credentials." );
+				}
+				if( !Uri.TryCreate( current, location, out Uri? next ) ) {
+					throw new HttpRequestException( "Redirect response contains an invalid Location URI." );
+				}
+				if( !IsSafeHttpsUrl( next.AbsoluteUri, out Uri? validatedNext ) || !validateUri( validatedNext! ) ) {
+					throw new HttpRequestException( $"Refused redirect to disallowed URL '{RedactUrlForLog( next.AbsoluteUri )}'." );
+				}
+
+				if( blockPrivatePivot ) {
+					if( !initialIsLoopback && IsLoopbackHost( validatedNext! ) ) {
+						throw new HttpRequestException( $"Refused redirect to loopback host '{validatedNext!.Host}'." );
+					}
+					if( !initialIsPrivateOrLoopback && IsLoopbackOrPrivateHost( validatedNext! ) ) {
+						throw new HttpRequestException( $"Refused redirect to private or link-local address '{validatedNext!.Host}'." );
+					}
+				}
+
+				current = validatedNext!;
+			}
+		}
+	}
+
+	private static bool IsRedirectStatus( HttpStatusCode status )
+		=> status is HttpStatusCode.MovedPermanently
+			or HttpStatusCode.Found
+			or HttpStatusCode.SeeOther
+			or HttpStatusCode.TemporaryRedirect
+			or HttpStatusCode.PermanentRedirect;
+
+	private static bool IsLoopbackHost( Uri uri )
+		=> uri.IsLoopback
+			|| uri.DnsSafeHost.EndsWith( ".localhost", StringComparison.OrdinalIgnoreCase )
+			|| ( IPAddress.TryParse( uri.DnsSafeHost, out IPAddress? ip )
+				&& IPAddress.IsLoopback( ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip ) );
+
+	private static bool IsLoopbackOrPrivateHost( Uri uri )
+	{
+		if( IsLoopbackHost( uri ) ) {
+			return true;
+		}
+		if( !IPAddress.TryParse( uri.DnsSafeHost, out IPAddress? ip ) ) {
+			return false;
+		}
+		if( ip.IsIPv4MappedToIPv6 ) {
+			ip = ip.MapToIPv4();
+		}
+
+		byte[] bytes = ip.GetAddressBytes();
+		if( ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ) {
+			return bytes[ 0 ] switch
+			{
+				0 => true,
+				10 => true,
+				127 => true,
+				169 when bytes[ 1 ] == 254 => true,
+				172 when bytes[ 1 ] is >= 16 and <= 31 => true,
+				192 when bytes[ 1 ] == 168 => true,
+				100 when bytes[ 1 ] is >= 64 and <= 127 => true,
+				_ => false,
+			};
+		}
+
+		if( ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ) {
+			return IPAddress.IsLoopback( ip )
+				|| ip.Equals( IPAddress.IPv6Any )
+				|| ip.IsIPv6LinkLocal
+				|| ip.IsIPv6SiteLocal
+				|| ( bytes[ 0 ] & 0xFE ) == 0xFC;
+		}
+
+		return false;
+	}
+
+	private static bool HostMatchesAllowlist( string host, IReadOnlySet<string> allowedHosts )
+	{
+		if( allowedHosts.Contains( host ) ) {
+			return true;
+		}
+		foreach( string entry in allowedHosts ) {
+			if( entry.Length > 1
+				&& entry[ 0 ] == '.'
+				&& host.Length > entry.Length
+				&& host.EndsWith( entry, StringComparison.OrdinalIgnoreCase ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static bool HasBackslashInAuthority( string url )
+	{
+		int schemeSep = url.IndexOf( "://", StringComparison.Ordinal );
+		if( schemeSep < 0 ) {
+			return false;
+		}
+		string afterScheme = url[ ( schemeSep + 3 ).. ];
+		int authorityEnd = afterScheme.IndexOfAny( [ '/', '?', '#' ] );
+		ReadOnlySpan<char> authority = authorityEnd >= 0 ? afterScheme.AsSpan( 0, authorityEnd ) : afterScheme.AsSpan();
+		return authority.Contains( '\\' );
+	}
+
+	private static bool ContainsControlChars( string value )
+	{
+		for( int i = 0; i < value.Length; i++ ) {
+			if( char.IsControl( value[ i ] ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static bool ContainsWhitespace( string value )
+	{
+		for( int i = 0; i < value.Length; i++ ) {
+			if( char.IsWhiteSpace( value[ i ] ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static bool IsSafePathSegment( string segment )
+	{
+		if( string.IsNullOrEmpty( segment )
+			|| segment is "." or ".."
+			|| segment.EndsWith( '.' )
+			|| segment.EndsWith( ' ' )
+			|| ContainsControlChars( segment )
+			|| segment.AsSpan().IndexOfAny( ForbiddenFileNameChars ) >= 0 ) {
+			return false;
+		}
+
+		int firstDot = segment.IndexOf( '.' );
+		ReadOnlySpan<char> baseName = ( firstDot >= 0 ? segment.AsSpan( 0, firstDot ) : segment.AsSpan() ).TrimEnd( ' ' );
+		return baseName.Length > 0 && !ReservedWindowsNames.Contains( baseName.ToString() );
+	}
+
+	private static string ExtractFileNameFromUrlPath( string absolutePath )
+	{
+		int slash = absolutePath.LastIndexOf( '/' );
+		return slash >= 0 ? absolutePath[ ( slash + 1 ).. ] : absolutePath;
+	}
+
+	private static string ResolveTargetFileName( string absolutePath )
+	{
+		string fileName = ExtractFileNameFromUrlPath( absolutePath );
+		if( string.IsNullOrEmpty( fileName ) ) {
+			return OperatingSystem.IsWindows() ? "HackPDM-setup.exe" : "HackPDM-setup.tar.gz";
+		}
+		return IsSafeInstallerFileName( fileName, OperatingSystem.IsWindows() ) ? fileName : "";
+	}
+
+	private static bool IsValidOwnerRepo( string? ownerRepo )
+	{
+		if( string.IsNullOrWhiteSpace( ownerRepo ) || !OwnerRepoRegex().IsMatch( ownerRepo ) ) {
+			return false;
+		}
+		int slash = ownerRepo.IndexOf( '/' );
+		string owner = ownerRepo[ ..slash ];
+		string repo = ownerRepo[ ( slash + 1 ).. ];
+		return owner is not ( "." or ".." ) && repo is not ( "." or ".." );
+	}
+
+	private static void CleanupFailedDownload( string? partialPath, string? autoCreatedDirectory )
+	{
+		if( partialPath is not null ) {
+			AtomicFileStore.TryDelete( partialPath );
+		}
 		if( autoCreatedDirectory is null ) {
 			return;
 		}
@@ -841,36 +1518,56 @@ public static class ClientUpdate
 		}
 	}
 
-	private static async Task<HttpResponseMessage> SendGitHubGetAsync( string url, bool acceptJson, CancellationToken token )
+	private static (string? DownloadUrl, Uri? ShaUri, string? Error) FindReleaseAssets( JsonElement root, string suffix, string tag )
 	{
-		using HttpRequestMessage req = new( HttpMethod.Get, url );
-		req.Headers.UserAgent.Add( new ProductInfoHeaderValue( "HackPDM", CurrentText ) );
-		if( acceptJson ) {
-			req.Headers.Accept.Add( new MediaTypeWithQualityHeaderValue( "application/vnd.github+json" ) );
-		}
-		return await s_http.SendAsync( req, HttpCompletionOption.ResponseHeadersRead, token ).ConfigureAwait( false );
-	}
-
-	private static (string? DownloadUrl, string? ShaUrl) FindReleaseAssets( JsonElement root, string suffix )
-	{
-		string shaSuffix = suffix + ".sha256";
+		string? downloadName = null;
 		string? downloadUrl = null;
-		string? shaUrl = null;
-		if( !OdooTransport.TryKind( root, "assets", JsonValueKind.Array, out JsonElement assetsEl ) ) {
-			return ( null, null );
-		}
-		foreach( JsonElement asset in assetsEl.EnumerateArray() ) {
-			string name = OdooTransport.OptionalString( asset, "name" ) ?? "";
-			string url = OdooTransport.OptionalString( asset, "browser_download_url" ) ?? "";
-			if( string.IsNullOrEmpty( url ) ) {
-				continue;
+		Dictionary<string, string?> shaAssets = new( StringComparer.OrdinalIgnoreCase );
+		HashSet<string> duplicateShaAssets = new( StringComparer.OrdinalIgnoreCase );
+
+		if( OdooTransport.TryKind( root, "assets", JsonValueKind.Array, out JsonElement assetsEl ) ) {
+			foreach( JsonElement asset in assetsEl.EnumerateArray() ) {
+				string name = OdooTransport.OptionalString( asset, "name" ) ?? "";
+				string url = OdooTransport.OptionalString( asset, "browser_download_url" ) ?? "";
+				if( string.IsNullOrEmpty( name ) || string.IsNullOrEmpty( url ) ) {
+					continue;
+				}
+
+				if( name.EndsWith( suffix, StringComparison.OrdinalIgnoreCase ) ) {
+					if( downloadName is not null ) {
+						return ( null, null, $"Release {tag} contains multiple ambiguous packages for this platform ({suffix})." );
+					}
+					if( !IsSafeInstallerFileName( name, OperatingSystem.IsWindows() ) ) {
+						return ( null, null, $"Release {tag} package filename '{name}' is unsafe." );
+					}
+					if( !IsSafeHttpsUrl( url, out Uri? safeAssetUri, AllowedGitHubAssetHosts ) ) {
+						return ( null, null, $"Release {tag} package URL is not an allowed GitHub HTTPS URL." );
+					}
+					downloadName = name;
+					downloadUrl = safeAssetUri!.AbsoluteUri;
+				} else if( name.EndsWith( ".sha256", StringComparison.OrdinalIgnoreCase ) ) {
+					if( !shaAssets.TryAdd( name, url ) ) {
+						duplicateShaAssets.Add( name );
+					}
+				}
 			}
-			if( name.EndsWith( suffix, StringComparison.OrdinalIgnoreCase ) ) {
-				downloadUrl = url;
-			} else if( name.EndsWith( shaSuffix, StringComparison.OrdinalIgnoreCase ) ) {
-				shaUrl = url;
-			}
 		}
-		return ( downloadUrl, shaUrl );
+
+		if( downloadName is null || downloadUrl is null ) {
+			return ( null, null, $"Release {tag} does not include a verified package for this platform ({suffix})." );
+		}
+
+		string expectedShaName = downloadName + ".sha256";
+		if( duplicateShaAssets.Contains( expectedShaName ) ) {
+			return ( null, null, $"Release {tag} contains duplicate checksum files for '{downloadName}'." );
+		}
+		if( !shaAssets.TryGetValue( expectedShaName, out string? rawShaUrl ) || string.IsNullOrWhiteSpace( rawShaUrl ) ) {
+			return ( null, null, $"Release {tag} does not include a matching checksum file ({expectedShaName})." );
+		}
+		if( !IsSafeHttpsUrl( rawShaUrl, out Uri? safeShaUri, AllowedGitHubAssetHosts ) ) {
+			return ( null, null, $"Release {tag} checksum URL is not an allowed GitHub HTTPS URL." );
+		}
+
+		return ( downloadUrl, safeShaUri, null );
 	}
 }

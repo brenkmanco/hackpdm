@@ -130,30 +130,37 @@ public static partial class WindowHelper
 			return null;
 
 		Window window = new();
-		WindowPreset preset = InitializeWindowCore(
-			window, presetName ?? PresetKeyFor( page ), withFrame: true, page: null, persistBounds );
+		bool completed = false;
+		try {
+			WindowPreset preset = InitializeWindowCore(
+				window, presetName ?? PresetKeyFor( page ), withFrame: true, page: null, persistBounds );
 
-		if( !await UiDispatcher.TryYieldSliceAsync( ct ) ) {
-			window.Close();
-			return null;
-		}
-		if( window.Content is Frame frame )
-			frame.Content = page;
-		PageWindows.AddOrUpdate( page, window );
-		UiLockCoordinator.RefreshWindow( window );
-		Automation.AutomationWindows.Track( window );
+			if( !await UiDispatcher.TryYieldSliceAsync( ct ) )
+				return null;
+			if( window.Content is Frame frame )
+				frame.Content = page;
+			PageWindows.AddOrUpdate( page, window );
+			UiLockCoordinator.RefreshWindow( window );
+			Automation.AutomationWindows.Track( window );
 
-		if( !await UiDispatcher.TryYieldSliceAsync( ct ) ) {
-			window.Close();
-			return null;
+			if( !await UiDispatcher.TryYieldSliceAsync( ct ) )
+				return null;
+			window.Activate();
+			if( !await UiDispatcher.TryYieldSliceAsync( ct ) )
+				return null;
+			FinishActivation( window, preset );
+			if( ct.IsCancellationRequested )
+				return null;
+			completed = true;
+			return (page, window);
+		} finally {
+			if( !completed ) {
+				if( window.Content is Frame f )
+					try { f.Content = null; } catch { }
+				UnregisterPageWindow( page );
+				try { window.Close(); } catch { }
+			}
 		}
-		window.Activate();
-		if( !await UiDispatcher.TryYieldSliceAsync( ct ) ) {
-			window.Close();
-			return null;
-		}
-		FinishActivation( window, preset );
-		return (page, window);
 	}
 
 	public static Window CreateWindowForExistingPage(

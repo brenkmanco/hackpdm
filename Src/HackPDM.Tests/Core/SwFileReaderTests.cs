@@ -580,6 +580,188 @@ public sealed class SwHardeningTests : IDisposable
 			SolidWorksUtil.Reset();
 		}
 	}
+
+	private static byte[] BuildZlbPayload( byte[] uncompressed, uint hintedSize )
+	{
+		using MemoryStream compressed = new();
+		using( ZLibStream zlib = new( compressed, CompressionLevel.Optimal, leaveOpen: true ) )
+			zlib.Write( uncompressed );
+		byte[] body = compressed.ToArray();
+		byte[] raw = new byte[ 24 + body.Length ];
+		BinaryPrimitives.WriteUInt32LittleEndian( raw.AsSpan( 16 ), hintedSize );
+		BinaryPrimitives.WriteUInt32LittleEndian( raw.AsSpan( 20 ), (uint)body.Length );
+		body.CopyTo( raw, 24 );
+		return raw;
+	}
+
+	private static void WriteOleDirEntry( Span<byte> entry, string name, byte type, uint left, uint right, uint child, uint start, uint size )
+	{
+		byte[] utf16 = Encoding.Unicode.GetBytes( name + "\0" );
+		utf16.CopyTo( entry );
+		BinaryPrimitives.WriteUInt16LittleEndian( entry[ 0x40.. ], (ushort)utf16.Length );
+		entry[ 0x42 ] = type;
+		BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x44.. ], left );
+		BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x48.. ], right );
+		BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x4C.. ], child );
+		BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x74.. ], start );
+		BinaryPrimitives.WriteUInt32LittleEndian( entry[ 0x78.. ], size );
+	}
+
+	private static byte[] BuildOleFile(
+		IReadOnlyList<(string Name, byte Type, uint Left, uint Right, uint Child, byte[] Data)> dirEntries )
+	{
+		const int sectorSize = 512;
+		const uint endOfChain = 0xFFFFFFFE;
+		const uint freeSector = 0xFFFFFFFF;
+		const uint fatSectTag = 0xFFFFFFFD;
+
+		int dirSectors = (int)Math.Ceiling( dirEntries.Count / 4.0 );
+		int dataSectors = 0;
+		foreach( var e in dirEntries )
+			dataSectors += e.Type == 2 && e.Data.Length > 0 ? (int)Math.Ceiling( e.Data.Length / (double)sectorSize ) : 0;
+
+		int nonFatSectors = dirSectors + dataSectors;
+		int fatSectors = 1;
+		while( fatSectors * 128 < nonFatSectors + fatSectors )
+			fatSectors++;
+		Assert.True( fatSectors <= 109, "helper supports up to 109 inline FAT sectors" );
+
+		int totalSectors = fatSectors + dirSectors + dataSectors;
+		byte[] data = new byte[ ( 1 + totalSectors ) * sectorSize ];
+		new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 }.CopyTo( data, 0 );
+		BinaryPrimitives.WriteUInt16LittleEndian( data.AsSpan( 0x1E ), 9 );
+		BinaryPrimitives.WriteUInt16LittleEndian( data.AsSpan( 0x20 ), 6 );
+		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x2C ), (uint)fatSectors );
+		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x30 ), (uint)fatSectors );
+		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x38 ), 0 );
+		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x3C ), endOfChain );
+		BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x44 ), endOfChain );
+		for( int i = 0; i < 109; i++ )
+			BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( 0x4C + i * 4 ), i < fatSectors ? (uint)i : freeSector );
+
+		uint[] fat = new uint[ fatSectors * 128 ];
+		Array.Fill( fat, freeSector );
+		for( int s = 0; s < fatSectors; s++ )
+			fat[ s ] = fatSectTag;
+		for( int s = 0; s < dirSectors; s++ )
+		{
+			uint id = (uint)( fatSectors + s );
+			fat[ id ] = s + 1 < dirSectors ? id + 1 : endOfChain;
+		}
+
+		uint nextDataSector = (uint)( fatSectors + dirSectors );
+		int dirOffsetBase = ( 1 + fatSectors ) * sectorSize;
+		for( int i = 0; i < dirEntries.Count; i++ )
+		{
+			var e = dirEntries[ i ];
+			uint start = endOfChain;
+			uint size = 0;
+			if( e.Type == 2 && e.Data.Length > 0 )
+			{
+				start = nextDataSector;
+				size = (uint)e.Data.Length;
+				int count = (int)Math.Ceiling( e.Data.Length / (double)sectorSize );
+				for( int s = 0; s < count; s++ )
+				{
+					uint id = nextDataSector++;
+					fat[ id ] = s + 1 < count ? id + 1 : endOfChain;
+					int srcOff = s * sectorSize;
+					int take = Math.Min( sectorSize, e.Data.Length - srcOff );
+					e.Data.AsSpan( srcOff, take ).CopyTo( data.AsSpan( ( 1 + (int)id ) * sectorSize ) );
+				}
+			}
+			WriteOleDirEntry( data.AsSpan( dirOffsetBase + i * 128, 128 ), e.Name, e.Type, e.Left, e.Right, e.Child, start, size );
+		}
+
+		for( int i = 0; i < fat.Length; i++ )
+			BinaryPrimitives.WriteUInt32LittleEndian( data.AsSpan( sectorSize + i * 4 ), fat[ i ] );
+
+		return data;
+	}
+
+	[Fact]
+	public void SwStreamStore_ExceedsDeflateRatio_AndModernForgedHeader_EnforceCaps()
+	{
+		Assert.False( SwStreamStore.ExceedsDeflateRatio( 1024 * 1024, compressedLength: 10 ) );
+		Assert.True( SwStreamStore.ExceedsDeflateRatio( 2 * 1024 * 1024, compressedLength: 100 ) );
+		Assert.True( SwStreamStore.ExceedsDeflateRatio( 16, compressedLength: 0 ) );
+		Assert.True( SwStreamStore.ExceedsDeflateRatio( 16, compressedLength: -5 ) );
+
+		// Modern chunk claiming 50 MiB uncompressed from a tiny payload must return null without allocating.
+		byte[] crafted = Chunk( "PreviewPNG", "tiny"u8.ToArray() );
+		U32s( crafted, ( 18, 50u * 1024u * 1024u ) );
+		SwStreamStore store = StoreFrom( crafted );
+		Assert.Null( store.Get( "PreviewPNG" ) );
+	}
+
+	[Fact]
+	public void SwStreamStore_ZlbBomb_ReturnsNullWithoutOom_AndUntrustedHintStillInflates()
+	{
+		byte[] bombRaw;
+		using( MemoryStream compressed = new() )
+		{
+			using( ZLibStream zlib = new( compressed, CompressionLevel.Optimal, leaveOpen: true ) )
+			{
+				byte[] zeros = new byte[ 65536 ];
+				for( int i = 0; i < 64; i++ )
+					zlib.Write( zeros );
+			}
+			byte[] body = compressed.ToArray();
+			bombRaw = new byte[ 24 + body.Length ];
+			BinaryPrimitives.WriteUInt32LittleEndian( bombRaw.AsSpan( 16 ), 16 );
+			BinaryPrimitives.WriteUInt32LittleEndian( bombRaw.AsSpan( 20 ), (uint)body.Length );
+			body.CopyTo( bombRaw, 24 );
+		}
+
+		Assert.Null( SwStreamStore.InflateZlb( bombRaw, maxOutputBytes: 1024 * 1024 ) );
+		Assert.Null( SwStreamStore.InflateZlb( new byte[ 24 ], maxOutputBytes: 1024 * 1024 ) );
+
+		byte[] expectedZero = "hello-zero"u8.ToArray();
+		byte[] expectedMax = "hello-max"u8.ToArray();
+		byte[] ole = BuildOleFile(
+		[
+			( "Root Entry", 5, 0xFFFFFFFF, 0xFFFFFFFF, 1, [] ),
+			( "HintZero__ZLB", 2, 0xFFFFFFFF, 2, 0xFFFFFFFF, BuildZlbPayload( expectedZero, hintedSize: 0 ) ),
+			( "HintMax__ZLB", 2, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, BuildZlbPayload( expectedMax, hintedSize: uint.MaxValue ) ),
+		] );
+
+		SwStreamStore store = SwStreamStore.FromBytes( ole );
+		Assert.Equal( expectedZero, store.Get( "HintZero" ) );
+		Assert.Equal( expectedMax, store.Get( "HintMax" ) );
+	}
+
+	[Fact]
+	public void SwStreamStore_SkewedRbTreeWith10kSiblings_ParsesInOrderWithoutStackOverflow()
+	{
+		const int count = 10_000;
+		List<(string, byte, uint, uint, uint, byte[])> entries = new( count + 1 )
+		{
+			( "Root Entry", 5, 0xFFFFFFFF, 0xFFFFFFFF, 1, [] ),
+		};
+		for( int i = 1; i <= count; i++ )
+			entries.Add( ( $"S{i:D5}", 2, 0xFFFFFFFF, i < count ? (uint)( i + 1 ) : 0xFFFFFFFF, 0xFFFFFFFF, [] ) );
+
+		SwStreamStore store = SwStreamStore.FromBytes( BuildOleFile( entries ) );
+		string[] names = store.Names.ToArray();
+		Assert.Equal( count, names.Length );
+		Assert.Equal( "S00001", names[ 0 ] );
+		Assert.Equal( "S10000", names[ ^1 ] );
+	}
+
+	[Fact]
+	public void SwStreamStore_DeeplyNestedStorages_ThrowsInvalidDataException()
+	{
+		const int depth = 100;
+		List<(string, byte, uint, uint, uint, byte[])> entries = new( depth + 2 )
+		{
+			( "Root Entry", 5, 0xFFFFFFFF, 0xFFFFFFFF, 1, [] ),
+		};
+		for( int i = 1; i <= depth; i++ )
+			entries.Add( ( $"D{i:D3}", 1, 0xFFFFFFFF, 0xFFFFFFFF, (uint)( i + 1 ), [] ) );
+		entries.Add( ( "leaf", 2, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, [] ) );
+
+		Assert.Throws<InvalidDataException>( () => SwStreamStore.FromBytes( BuildOleFile( entries ) ) );
+	}
 }
 
 /// <summary>

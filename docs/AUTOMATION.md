@@ -24,11 +24,13 @@ Nothing listens unless the bridge is enabled. The in-process registry always exi
 | Environment variable | Setting key (`settings.json`) | Effect |
 |---|---|---|
 | `HACKPDM_AUTOMATION=1` | `AutomationBridgeEnabled` | Start the bridge (`1`, `true`, or `yes`, case-insensitive; env overrides `settings.json`) |
-| `HACKPDM_AUTOMATION_PIPE` | | Pipe name (default `hackpdm-automation-<pid>`) |
+| `HACKPDM_AUTOMATION_PIPE` | | Pipe name (default `hackpdm-automation-<pid>-<12-hex>`) |
 | `HACKPDM_AUTOMATION_TOKEN` | | Fixed auth token, at least 16 characters (shorter values are ignored and a random 32-byte lowercase hex token is generated) |
 | `HACKPDM_AUTOMATION_READONLY=1` | `AutomationReadOnly` | Only `readOnly` commands are allowed (`1`, `true`, or `yes`, case-insensitive) |
 | `HACKPDM_AUTOMATION_NO_DESTRUCTIVE=1` | `AutomationNoDestructive` | `destructive` commands are refused (`1`, `true`, or `yes`, case-insensitive) |
 | `HACKPDM_AUTOMATION_DENY` | | Comma- or semicolon-separated list of command names or `category.*` patterns to refuse (case-insensitive) |
+| `HACKPDM_AUTOMATION_SCREENSHOT_DIR` | | Allowed absolute directory for `ui.screenshot` `save_path` (env-only; defaults to `<data dir>/screenshots`) |
+| `HACKPDM_AUTOMATION_PROFILE_DIR` | | Allowed absolute directory for `session.apply_profile` `path` (env-only; defaults to `<config dir>/profiles`) |
 | `HACKPDM_AUTOMATION_PLUGINS` | | In-process plugin assemblies or folders separated by the OS path separator (see [In-process plugins](#in-process-plugins)) |
 
 ### Launching & testing with the bridge
@@ -57,9 +59,9 @@ When the bridge starts, it writes `<data dir>/automation/bridge-<pid>.json`, whe
   "protocolVersion": "1.0",
   "clientVersion": "…",
   "pid": 12345,
-  "pipeName": "hackpdm-automation-12345",
-  "unixSocketPath": "/tmp/CoreFxPipe_hackpdm-automation-12345",
-  "windowsPipePath": "\\\\.\\pipe\\hackpdm-automation-12345",
+  "pipeName": "hackpdm-automation-12345-0123456789ab",
+  "unixSocketPath": "/tmp/CoreFxPipe_hackpdm-automation-12345-0123456789ab",
+  "windowsPipePath": "\\\\.\\pipe\\hackpdm-automation-12345-0123456789ab",
   "token": "…",
   "framing": "ndjson",
   "startedAt": "…",
@@ -75,26 +77,27 @@ The pipe is created with `CurrentUserOnly`, so only the same OS user can connect
 
 ## Wire protocol
 
-JSON-RPC 2.0. Each message is one UTF-8 JSON object per `\n`-terminated line (max `32 MiB` / `33,554,432` chars per line). Requests on a connection run concurrently, responses may arrive out of order (match them by `id`), and writes are serialized. A client accepts at most `8` concurrent connections.
+JSON-RPC 2.0. Each message is one UTF-8 JSON object per `\n`-terminated line (UTF-8 byte caps: `64 KiB` / `MaxPreAuthLineBytes` before `initialize`, `32 MiB` / `MaxLineBytes` after authentication). The first message must complete `initialize` within `10 s` or the server replies `-32001` and closes the connection. Requests on a connection run concurrently (capped at `16` per connection and `64` globally across connections), responses may arrive out of order (match them by `id`), and writes are serialized. `$/cancelRequest` runs inline (never consumes a request slot), and `events.unsubscribe` uses a dedicated single-slot lane (`-32003` if already in progress). A client accepts at most `8` concurrent connections.
 
 | Method | Params | Result |
 |---|---|---|
-| `initialize` | `{ token, clientName? }` | `{ protocolVersion, product, clientVersion, pid, commandCount }`. **Must be first.** |
+| `initialize` | `{ token, clientName? }` | `{ protocolVersion, product, clientVersion, pid, commandCount }`. **Must be first** (within `10 s`). |
 | `ping` | | `{ pong: true, time }` (ISO-8601 timestamp) |
 | `commands.list` | `{ category?, search? }` | `{ commands: [CommandInfo] }` |
 | `commands.invoke` | `{ name, arguments?, timeoutMs? }` | `AutomationResult` (below). Concurrent calls on one connection must use distinct `id` values; `timeoutMs` must be `> 0`. |
 | `events.subscribe` | `{ kindPrefix? }` | `{ subscribed: true, lastSequence }`. After this, the server pushes `{"jsonrpc":"2.0","method":"event","params":Event}` notifications (per-connection bounded queue of `2000` events, drops oldest when slow). |
-| `events.unsubscribe` | | `{ subscribed: false }` |
-| `$/cancelRequest` | `{ id }` | `{ cancelled: bool }`. Cancels an in-flight `commands.invoke` (its result becomes `cancelled`). |
+| `events.unsubscribe` | | `{ subscribed: false }` (dedicated single slot; `-32003` if busy) |
+| `$/cancelRequest` | `{ id }` | `{ cancelled: bool }`. Executed inline; cancels an in-flight `commands.invoke` (its result becomes `cancelled`). |
 
 Protocol-level errors use JSON-RPC `error`:
 
 | Code | Meaning |
 |---|---|
 | `-32700` | JSON parse error |
+| `-32003` | Too many concurrent requests (per-connection, global, or concurrent `events.unsubscribe`) |
 | `-32002` | Not initialized |
-| `-32001` | Bad token (the connection is then closed) |
-| `-32600` | Invalid request (non-object payload, message > 32 MiB, already initialized, or duplicate in-flight `id`) |
+| `-32001` | Bad token or `10 s` handshake timeout (the connection is then closed) |
+| `-32600` | Invalid request (non-object payload, message > `64 KiB` pre-auth / > `32 MiB` post-auth, already initialized, or duplicate in-flight `id`) |
 | `-32601` | Unknown method |
 | `-32602` | Bad params |
 | `-32603` | Internal error |
@@ -181,7 +184,7 @@ You can consume events in three ways:
 
 Many client operations finish with a modal box such as `"Completed!"` or `"Overwrite local changes?"`. Left alone, those boxes would block an automated call.
 
-- Commands that run operations (`pdm.get_latest`, `pdm.checkout`, `pdm.undo_checkout`, `pdm.commit`, `pdm.delete`, `pdm.restore`, `pdm.permanent_delete`, `pdm.download_versions`, `pdm.resume_download`, `file_manager.action`, `vm.invoke`, `vm.call`, `session.login`) take a `dialogs` argument (`auto_ok` by default):
+- Commands that run operations (`pdm.get_latest`, `pdm.checkout`, `pdm.undo_checkout`, `pdm.commit`, `pdm.delete`, `pdm.restore`, `pdm.permanent_delete`, `pdm.download_versions`, `pdm.resume_download`, `file_manager.action`, `vm.invoke`, `vm.call`, `session.login`, `session.logout`) take a `dialogs` argument (`auto_ok` by default):
 
   | Value | Behavior |
   |---|---|
@@ -200,8 +203,9 @@ Many client operations finish with a modal box such as `"Completed!"` or `"Overw
 - **Off by default.** The bridge opens only when you opt in (`HACKPDM_AUTOMATION=1` or `AutomationBridgeEnabled`).
 - **Local only.** The pipe/socket is `CurrentUserOnly` and the discovery file is `0600` on Linux/macOS, with no network listener.
 - **Token handshake.** A random per-run token (or fixed >= 16-char `HACKPDM_AUTOMATION_TOKEN`) verified with constant-time comparison (`CryptographicOperations.FixedTimeEquals`) is required before any other method.
-- **Policy.** Enforced in the client (`AutomationPolicy`), not in the MCP server: read-only mode, no-destructive mode, and a deny list. Refused calls return `disabled` with the reason.
-- **Your own credentials.** Commands run as the signed-in user, with that user's Odoo rights. `odoo.*` uses the session's credentials and never returns the password. `config.get` and `session.status` omit it too.
+- **Policy & semantic `DENY`.** Enforced in the client (`AutomationPolicy`), not in the MCP server: read-only mode, no-destructive mode, and a deny list. UI dispatchers (`file_manager.action`, `vm.invoke`, `ui.act`, `session.login`, `session.logout`) map actions/commands onto canonical automation command names and enforce `DENY` / `ReadOnly` / `AllowDestructive` semantically. `ProfileManagerViewModel.SaveProfile` and `AboutUpdatesViewModel.InstallUpdate` are unconditionally disabled via automation, and mutating/opening VM commands (`Submit`, `Save`, `LoadProfile`, `SaveProfileWithoutPassword`, `CreateTemplate`, `Open*`, `DownloadHistory*`) require `AllowDestructive`. `vm.call` only allows explicitly allowlisted safe methods (`ViewModelAutomation.IsMethodAllowed`); `vm.describe` filters `methods` to that same allowlist. Refused calls return `disabled` with the reason.
+- **Path containment & safe open.** `ui.screenshot` `save_path` must be a `.png` inside `HACKPDM_AUTOMATION_SCREENSHOT_DIR` (defaults to `<data dir>/screenshots`), requires `AllowDestructive`, rejects symlinks/reparse points, and writes atomically with Unix mode `0600`. `session.apply_profile` `path` must be a `.json` file (`<= 64 KiB`) inside `HACKPDM_AUTOMATION_PROFILE_DIR` (defaults to `<config dir>/profiles`) without symlinks. File/folder opening goes through `SafeOpenPolicy` (vault/temp containment, symlink rejection, expanded executable/launcher blocklist including trailing space/dot stripping, and Unix `+x` rejection on non-CAD extensions).
+- **Secret redaction & credentials.** Commands run as the signed-in user, with that user's Odoo rights. `odoo.*` uses the session's credentials and never returns the password. `AutomationJson.IsSensitive` (shared with `ViewModelRules`) redacts properties marked `[AutomationSensitive]`, `[JsonIgnore(Condition = Always)]`, or matching sensitive token heuristics *before* invoking getters, returning `"[REDACTED]"`; `PropertiesOf` continues skipping `[JsonIgnore(Condition = Always)]`. `config.get` and `session.status` omit passwords.
 - **Audit trail.** Every invocation is logged to the client log (`Automation` category) with the caller name. Non-read-only calls also emit `automation.invoked`.
 - Recommendation for the MCP server: surface `destructiveHint` tools behind user confirmation in the host, and offer a read-only launch mode that sets `HACKPDM_AUTOMATION_READONLY=1`.
 
@@ -281,7 +285,7 @@ All **87 commands** across **21 categories** (`4` built-ins in `AutomationRegist
 | `entries.history` | readOnly, idempotent, openWorld, requiresLogin | All committed versions of an entry: version id, author, modified date, size. |
 | `entries.list` | readOnly, idempotent, openWorld, requiresLogin | Lists files in a vault folder (`directory_id` or `path`) merged with the local working folder: id, name, status, checkout user, size, type, category, local/remote dates, latest version id, and full path. |
 | `entries.parents` | readOnly, idempotent, openWorld, requiresLogin | Versions that reference (use) the entry's latest version — the assemblies/drawings it is used in. |
-| `entries.preview` | readOnly, idempotent, openWorld | Preview image stored for a `version_id` (or extracted from a `local_path`), base64-encoded with `mimeType` and `size`, or `null` when none exists. |
+| `entries.preview` | readOnly, idempotent, openWorld | Preview image stored for a `version_id` (requires login) or extracted from a non-symlink `local_path` inside the vault or temp directory, base64-encoded with `mimeType` and `size`, or `null` when none exists. |
 | `entries.properties` | readOnly, idempotent, openWorld, requiresLogin | Custom property values of the entry's versions (configuration, property name, value). |
 | `entries.upload_preview` | destructive, openWorld, requiresLogin | Replaces the preview image of a `version_id` with PNG/JPEG/BMP/GIF/WebP (`base64` or `file`). |
 | `entries.versions` | readOnly, idempotent, openWorld, requiresLogin | Detailed fields of the entry's versions. |
@@ -307,9 +311,9 @@ All **87 commands** across **21 categories** (`4` built-ins in `AutomationRegist
 
 | Command | Hints | Description |
 |---|---|---|
-| `files.list_local` | readOnly, idempotent | Files and subfolders physically present in a local folder (`path`, defaulting to vault root) with no server call. |
-| `files.open` | openWorld | Opens a local file (`path`) with the desktop's default application, or opens the latest remote version of an `entry_id`. |
-| `files.open_folder` | openWorld | Opens a local folder (`path`) in the desktop's file manager. |
+| `files.list_local` | readOnly, idempotent | Files and subfolders physically present in a local folder (`path`, defaulting to vault root; skips symlinks/reparse points; `limit` clamped to `1`–`10000`) with no server call. |
+| `files.open` | destructive, openWorld | Opens a local file (`path`) with the desktop's default application, or opens the latest remote version of an `entry_id` (requires login), gated by `SafeOpenPolicy`. |
+| `files.open_folder` | destructive, openWorld | Opens a local folder (`path`) in the desktop's file manager, gated by `SafeOpenPolicy`. |
 
 ### graph (1)
 
@@ -375,8 +379,8 @@ All **87 commands** across **21 categories** (`4` built-ins in `AutomationRegist
 | Command | Hints | Description |
 |---|---|---|
 | `pdm.checkout` | openWorld, requiresLogin | Checks out `entry_ids` or `directory_id` (`recursive` default `true`, `latest` default `true`, `include_dependencies` default `false`, `dialogs`). |
-| `pdm.clear_resumable_download` | idempotent | Discards any saved interrupted-download state. |
-| `pdm.commit` | openWorld, requiresLogin | Commits local files/folders (`paths` inside the vault) as new versions, scanning SolidWorks dependencies. |
+| `pdm.clear_resumable_download` | destructive, idempotent | Discards any saved interrupted-download state. |
+| `pdm.commit` | destructive, openWorld, requiresLogin | Commits local files/folders (`paths` inside the vault) as new versions, scanning SolidWorks dependencies. |
 | `pdm.commit_preview` | readOnly, openWorld, requiresLogin | Lists the files `pdm.commit` would send for `paths` (including scanned dependencies) without committing. |
 | `pdm.delete` | destructive, openWorld, requiresLogin | Logically deletes `entry_ids` or `directory_id` on the server (restorable with `pdm.restore`). |
 | `pdm.download_versions` | destructive, openWorld, requiresLogin | Downloads specific `version_ids` into the vault, overwriting local copies. |
@@ -401,9 +405,9 @@ All **87 commands** across **21 categories** (`4` built-ins in `AutomationRegist
 
 | Command | Hints | Description |
 |---|---|---|
-| `session.apply_profile` | requiresUi | Applies a saved HackPDM profile JSON file (`path`). Call `session.login` afterwards. |
-| `session.login` | openWorld, requiresUi | Signs in to Odoo with optional overrides (`address`, `port`, `https`, `database`, `user`, `password`, `vault_path`, `timeout_ms`, `dialogs`). |
-| `session.logout` | requiresUi, changesUi | Signs out of the current Odoo session. |
+| `session.apply_profile` | destructive, requiresUi | Applies a saved HackPDM profile JSON file (`path`, `<= 64 KiB`) inside `HACKPDM_AUTOMATION_PROFILE_DIR`. Call `session.login` afterwards. |
+| `session.login` | openWorld, requiresUi | Signs in to Odoo with optional overrides (`address`, `port`, `https`, `database`, `user`, `password`, `vault_path`, `timeout_ms`, `dialogs`); endpoint/database/vault overrides require `AllowDestructive` and persist only after login succeeds. |
+| `session.logout` | destructive, requiresUi, changesUi | Signs out of the current Odoo session (accepts `dialogs`). |
 | `session.lookups` | readOnly, idempotent, requiresLogin | Returns loaded lookup tables (`types`, `categories`, `properties`, `users`, `nodes`, `filters`, `settings`). |
 | `session.status` | readOnly, idempotent | Current sign-in status, server connection info (no password), node, root directory, vault path, client version, version mismatch, lookup counts, and recent messages. |
 
@@ -412,7 +416,7 @@ All **87 commands** across **21 categories** (`4` built-ins in `AutomationRegist
 | Command | Hints | Description |
 |---|---|---|
 | `settings.get` | readOnly, idempotent | Reads one `key` from `settings.json` via `ISettingsProvider`. |
-| `settings.set` | idempotent | Writes one `key`/`value` to `settings.json` (serialized under `IPdmOperationLock`). |
+| `settings.set` | destructive, idempotent | Writes one `key`/`value` to `settings.json` (serialized under `IPdmOperationLock`; security-sensitive keys are blocked). |
 
 ### ui (7)
 
@@ -422,7 +426,7 @@ All **87 commands** across **21 categories** (`4` built-ins in `AutomationRegist
 | `ui.close_window` | requiresUi, changesUi | Closes a secondary window (`window_id`); refuses to close the main window. |
 | `ui.element` | readOnly, requiresUi | Full description of one element by `id`, including data context type and ancestor chain. |
 | `ui.find` | readOnly, requiresUi | Finds elements matching `name`, `type`, `text`, `automation_id`, `window_id`, `root_id`, `interactive_only`, `include_hidden`. |
-| `ui.screenshot` | readOnly, requiresUi | Captures a window or `element_id` as a PNG, returning base64 data (`include_data`) and/or writing to `save_path`. |
+| `ui.screenshot` | readOnly, requiresUi | Captures a window or `element_id` as a PNG, returning base64 data (`include_data`) and/or writing a `.png` inside `HACKPDM_AUTOMATION_SCREENSHOT_DIR` to `save_path` (requires `AllowDestructive`; written atomically with mode `0600` on Unix). |
 | `ui.snapshot` | readOnly, requiresUi | Describes the current visual tree (`mode`: `flat` or `tree`, `interactive_only`, `include_text`, `include_hidden`, `max_depth`, `max_nodes`). |
 | `ui.wait_for` | readOnly, requiresUi | Waits until an element matching the selector appears (or disappears when `gone: true`). |
 
@@ -430,8 +434,8 @@ All **87 commands** across **21 categories** (`4` built-ins in `AutomationRegist
 
 | Command | Hints | Description |
 |---|---|---|
-| `vm.call` | requiresUi | Calls a public method on a live view model (`vm`, `method`, `args`, `dialogs`). |
-| `vm.describe` | readOnly, requiresUi | Lists a live view model's commands, properties, and public methods. |
+| `vm.call` | requiresUi | Calls an allowlisted public method on a live view model (`vm`, `method`, `args`, `dialogs`). |
+| `vm.describe` | readOnly, requiresUi | Lists a live view model's commands, properties (redacting sensitive values), and allowlisted public methods. |
 | `vm.get` | readOnly, requiresUi | Reads one property of a live view model (collections paged with `offset`/`max_items`). |
 | `vm.invoke` | requiresUi | Executes a `[RelayCommand]` on a live view model (`vm`, `command`, `parameter`, `wait`, `dialogs`), returning result, dialogs, and log lines. |
 | `vm.list` | readOnly, requiresUi | Lists live view models (plus always-present `StatusDialogViewModel` and `SearchOdooViewModel`) and their exposed commands. |

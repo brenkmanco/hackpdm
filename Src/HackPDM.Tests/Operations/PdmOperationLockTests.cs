@@ -316,7 +316,7 @@ public sealed class PdmOperationLockTests
 					() => entryFiles.OpenEntriesAsync( [ remoteEntry ], EntryOpenMode.LatestRemote ),
 					() => entryFiles.OpenLatestRemoteAsync( 101 ),
 					() => entryFiles.DownloadVersionAsync( sampleVersion, toTemp: true ),
-					() => entryFiles.ExecuteMoveAsync( sampleVersion, entryFiles.PlanMove( sampleVersion, toTemp: true ) ),
+					() => entryFiles.ExecuteMoveAsync( sampleVersion, entryFiles.PlanMove( sampleVersion, toTemp: true ).Value! ),
 					() => entryDetails.UploadPreviewImageAsync( 201, [ 0x89, 0x50, 0x4E, 0x47 ] ),
 				] )
 					await Assert.ThrowsAsync<PdmOperationInProgressException>( action );
@@ -492,7 +492,7 @@ public sealed class PdmOperationLockTests
 			"Download Version",
 			opLock => new EntryFileService( opLock ).DownloadVersionAsync( version, toTemp: false ),
 			wf => [ () => wf.LogicalDeleteAsync( [ 1 ] ), () => wf.GetLatestAsync( [ 1 ] ) ],
-			path => Assert.False( string.IsNullOrEmpty( path ) ) );
+			path => Assert.True( path.Ok && !string.IsNullOrEmpty( path.Value ), path.Error ) );
 	}
 
 	[Fact]

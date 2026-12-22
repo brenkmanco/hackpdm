@@ -578,13 +578,19 @@ public sealed class AuditCorePdmOpsFixTests
 			Assert.Equal( "charlie", odoo.OdooUser );
 			Assert.True( string.IsNullOrEmpty( odoo.OdooPass ) );
 
-			// 3) Same host and same user partial update preserves password.
+			// 3) Database-only change without password must clear credentials (CP-04), while vault-only change preserves password.
 			odoo.OdooPass = "secret-charlie-b";
+			ProfileStore.Apply( new SavedProfileData
+			{
+				PWAPathAbsolute = env.Vault,
+			} );
+			Assert.Equal( "secret-charlie-b", odoo.OdooPass );
+
 			ProfileStore.Apply( new SavedProfileData
 			{
 				OdooDb = "other_db",
 			} );
-			Assert.Equal( "secret-charlie-b", odoo.OdooPass );
+			Assert.True( string.IsNullOrEmpty( odoo.OdooPass ) );
 
 			// 4) Explicitly switching to a distinct credential target loads that target's stored credential.
 			ProfileStore.Apply( new SavedProfileData
@@ -603,6 +609,100 @@ public sealed class AuditCorePdmOpsFixTests
 			CrossPlatformCredentialManager.ClearSessionStore();
 			CrossPlatformCredentialManager.PlatformStore = previousStore;
 		}
+	}
+
+	[Fact]
+	public async Task OpCommit_SegmentCommitFilesAsync_SkipsLocalCaseCollisionsAndAmbiguousRemoteEntries()
+	{
+		if( OperatingSystem.IsWindows() )
+			return;
+
+		await using OdooTestHost host = OdooMock.Create()
+			.OnRows( HpEntry.ModelName, "search_read",
+				new
+				{
+					id = 101,
+					name = "Ambig.txt",
+					windows_complete_name = @"root\Ambig.txt",
+					deleted = false,
+				},
+				new
+				{
+					id = 102,
+					name = "ambig.txt",
+					windows_complete_name = @"root\ambig.txt",
+					deleted = false,
+				} )
+			.Host();
+		OdooDefaults.Instance.Lookups = OdooDefaults.Instance.Lookups with { RestrictTypes = false };
+
+		string upper = host.WriteVaultText( "Part.txt", "upper" );
+		string lower = host.WriteVaultText( "part.txt", "lower" );
+		string ambig = host.WriteVaultText( "Ambig.txt", "ambig" );
+		string unique = host.WriteVaultText( "Unique.txt", "unique" );
+
+		HackFile upperFile = new( upper );
+		HackFile lowerFile = new( lower );
+		HackFile ambigFile = new( ambig );
+		HackFile uniqueFile = new( unique );
+		MockStatusLogger log = new();
+
+		var (localOnly, remoteExisting, unchanged, _) = await OpCommit.SegmentCommitFilesAsync(
+			[ upperFile, upperFile, lowerFile, ambigFile, uniqueFile ], log.Log );
+
+		Assert.Single( localOnly );
+		Assert.Same( uniqueFile, localOnly[ 0 ] );
+		Assert.Empty( remoteExisting );
+		Assert.Empty( unchanged );
+		Assert.True( log.HasMessageContaining( "case collision detected" ) );
+		Assert.True( log.HasMessageContaining( "ambiguous remote entries" ) );
+	}
+
+	[Fact]
+	public async Task OpCommit_CommitRecordInternalAsync_DoesNotMutateSharedCachedHpEntry()
+	{
+		await using OdooTestHost host = OdooMock.Commit( commitId: 920 )
+			.On( HpRecordStaged.ModelName, "create", 5001 )
+			.Host();
+		OdooDefaults.Instance.Lookups = OdooDefaults.Instance.Lookups with { RestrictTypes = false };
+
+		string localFile = host.WriteVaultText( "cached.txt", "hello-version" );
+		HackFile hack = new( localFile );
+		HpEntry cached = new()
+		{
+			id = 77,
+			name = "cached.txt",
+			windows_complete_name = @"root\cached.txt",
+			dir_id = new Many2One { id = 1, name = "root" },
+			checkout_user = new Many2One { id = 10, name = "testuser" },
+			checkout_node = new Many2One { id = 9, name = "workstation-1" },
+			returnType = default,
+			commit_id = null,
+			LocalFile = null,
+		};
+		Dictionary<string, HpEntry> cache = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ @"root\cached.txt" ] = cached,
+		};
+
+		bool ok = await OpCommit.CommitRecordInternalAsync(
+			hack,
+			new HpPDMCommit { id = 920 },
+			inOdoo: true,
+			log: null,
+			onRecordStaged: null,
+			onBytesUploaded: null,
+			directoryCache: null,
+			remoteEntryCache: cache,
+			clearOnFailure: false,
+			token: CancellationToken.None );
+
+		Assert.True( ok );
+		Assert.Equal( default, cached.returnType );
+		Assert.Null( cached.commit_id );
+		// HpEntry.LocalFile lazily resolves from windows_complete_name on read; verify it was not assigned `hack`.
+		Assert.NotSame( hack, cached.LocalFile );
+		Assert.Equal( 9, cached.checkout_node?.id );
 	}
 
 	private sealed class InMemoryCredentialStore : ICredentialStore

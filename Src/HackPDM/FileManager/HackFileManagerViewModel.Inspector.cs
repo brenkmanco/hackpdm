@@ -78,7 +78,12 @@ public sealed partial class HackFileManagerViewModel
 			async token => {
 				(byte[]? bytes, _) = await FetchPreviewBytesAsync(
 					versionId,
-					() => !string.IsNullOrEmpty( localPath ) && File.Exists( localPath ) ? localPath : null,
+					() => !string.IsNullOrEmpty( localPath )
+						&& PwaPaths.IsInside( localPath )
+						&& !PwaPaths.IsReparsePointOrSymlink( localPath )
+						&& File.Exists( localPath )
+						? localPath
+						: null,
 					token );
 				return bytes is { Length: > 0 } ? new EntryPreview( bytes, null ) : null;
 			},
@@ -90,7 +95,11 @@ public sealed partial class HackFileManagerViewModel
 			async token => {
 				(byte[]? image, string? localPath) = await FetchPreviewBytesAsync(
 					entry!.LatestId,
-					() => entry.LocalFile is { Exists: true } local ? local.FullName : null,
+					() => entry.LocalFile is { Exists: true } local
+						&& PwaPaths.IsInside( local.FullName )
+						&& !PwaPaths.IsReparsePointOrSymlink( local.FullName )
+						? local.FullName
+						: null,
 					token );
 				if( !token.IsCancellationRequested && ReferenceEquals( _currentDetailEntry, entry ) )
 					_previewLoadedForCurrent = true;

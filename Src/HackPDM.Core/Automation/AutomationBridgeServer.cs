@@ -39,9 +39,12 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 	/// <summary>Bumped when the wire protocol changes incompatibly.</summary>
 	public const string ProtocolVersion = "1.0";
 
-	private const int DefaultMaxLineBytes = 32 * 1024 * 1024;
+	internal const int MaxPreAuthLineBytes = 64 * 1024;
+	internal const int MaxLineBytes = 32 * 1024 * 1024;
+	internal const int MaxGlobalConcurrentRequests = 64;
+	private const int DefaultMaxLineBytes = MaxLineBytes;
 	private const int DefaultMaxConnections = 8;
-	private const int DefaultMaxConcurrentRequests = 32;
+	private const int DefaultMaxConcurrentRequests = 16;
 	private static readonly TimeSpan DefaultHandshakeTimeout = TimeSpan.FromSeconds( 10 );
 	private const int ErrParse = -32700;
 	private const int ErrInvalidRequest = -32600;
@@ -62,7 +65,9 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 	private readonly TimeSpan _handshakeTimeout;
 	private readonly CancellationTokenSource _shutdown = new();
 	private readonly SemaphoreSlim _connectionSlots;
+	private readonly SemaphoreSlim _globalInvokeSlots;
 	private readonly ConcurrentDictionary<int, Task> _connections = new();
+	private readonly Lock _lifecycleGate = new();
 	private readonly Lock _discoveryGate = new();
 	private Task? _acceptLoop;
 	private int _connectionIds;
@@ -81,7 +86,8 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		int maxLineBytes = DefaultMaxLineBytes,
 		int maxConnections = DefaultMaxConnections,
 		int maxConcurrentRequests = DefaultMaxConcurrentRequests,
-		TimeSpan? handshakeTimeout = null )
+		TimeSpan? handshakeTimeout = null,
+		int maxGlobalConcurrentRequests = MaxGlobalConcurrentRequests )
 	{
 		ArgumentNullException.ThrowIfNull( registry );
 		ArgumentNullException.ThrowIfNull( options );
@@ -89,6 +95,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		ArgumentOutOfRangeException.ThrowIfNegativeOrZero( maxLineBytes );
 		ArgumentOutOfRangeException.ThrowIfNegativeOrZero( maxConnections );
 		ArgumentOutOfRangeException.ThrowIfNegativeOrZero( maxConcurrentRequests );
+		ArgumentOutOfRangeException.ThrowIfNegativeOrZero( maxGlobalConcurrentRequests );
 		TimeSpan effectiveHandshakeTimeout = handshakeTimeout ?? DefaultHandshakeTimeout;
 		ArgumentOutOfRangeException.ThrowIfLessThanOrEqual( effectiveHandshakeTimeout, TimeSpan.Zero );
 
@@ -100,6 +107,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		this._maxConcurrentRequests = maxConcurrentRequests;
 		this._handshakeTimeout = effectiveHandshakeTimeout;
 		this._connectionSlots = new SemaphoreSlim( maxConnections, maxConnections );
+		this._globalInvokeSlots = new SemaphoreSlim( maxGlobalConcurrentRequests, maxGlobalConcurrentRequests );
 		this.DiscoveryFile = Path.Combine( discoveryDirectory, $"bridge-{Environment.ProcessId}.json" );
 	}
 
@@ -113,12 +121,23 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 	/// <summary>Starts accepting connections in the background and writes the discovery file.</summary>
 	public void Start()
 	{
-		ObjectDisposedException.ThrowIf( Volatile.Read( ref _disposed ) != 0, this );
-		if( Interlocked.Exchange( ref _started, 1 ) != 0 )
-			return;
+		CancellationToken shutdownToken;
+		lock( _lifecycleGate )
+		{
+			ObjectDisposedException.ThrowIf( _disposed != 0, this );
+			if( _started != 0 )
+				return;
+			_started = 1;
+			shutdownToken = _shutdown.Token;
+		}
 		CleanStaleDiscoveryFiles( _discoveryDirectory );
 		WriteDiscoveryFile();
-		_acceptLoop = Task.Run( () => AcceptLoopAsync( _shutdown.Token ) );
+		lock( _lifecycleGate )
+		{
+			if( _disposed != 0 )
+				return;
+			_acceptLoop = Task.Run( () => AcceptLoopAsync( shutdownToken ) );
+		}
 		HackLogger.Info( "Automation", $"Automation bridge listening on pipe '{PipeName}' (discovery: {DiscoveryFile})" );
 		_registry.Events.Publish( "bridge.started", new { pipe = PipeName, protocolVersion = ProtocolVersion } );
 	}
@@ -189,15 +208,30 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 	public async ValueTask DisposeAsync()
 	{
-		if( Interlocked.Exchange( ref this._disposed, 1 ) != 0 )
-			return;
+		Task? acceptLoop;
+		Task[] connectionTasks;
+		lock( this._lifecycleGate )
+		{
+			if( this._disposed != 0 )
+				return;
+			this._disposed = 1;
+			acceptLoop = this._acceptLoop;
+			connectionTasks = [ .. this._connections.Values ];
+			AutomationSafe.RunQuiet( this._shutdown.Cancel );
+		}
 		this.DeleteDiscoveryFile();
-		AutomationSafe.RunQuiet( this._shutdown.Cancel );
-		await AutomationSafe.WaitQuietAsync( this._acceptLoop, 2 ).ConfigureAwait( false );
-		await AutomationSafe.WaitQuietAsync( Task.WhenAll( this._connections.Values ), 2 ).ConfigureAwait( false );
+		await AutomationSafe.WaitQuietAsync( acceptLoop, 2 ).ConfigureAwait( false );
+		await AutomationSafe.WaitQuietAsync( Task.WhenAll( connectionTasks ), 2 ).ConfigureAwait( false );
 		this.DeleteDiscoveryFile();
-		this._connectionSlots.Dispose();
-		this._shutdown.Dispose();
+
+		bool allExited = ( acceptLoop is null || acceptLoop.IsCompleted )
+			&& connectionTasks.All( static t => t.IsCompleted );
+		if( allExited )
+		{
+			this._connectionSlots.Dispose();
+			this._globalInvokeSlots.Dispose();
+			this._shutdown.Dispose();
+		}
 	}
 
 	internal void CleanupDiscoveryFile() => DeleteDiscoveryFile();
@@ -289,6 +323,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 	{
 		private readonly SemaphoreSlim _writeLock = new( 1, 1 );
 		private readonly SemaphoreSlim _requestSlots = new( server._maxConcurrentRequests, server._maxConcurrentRequests );
+		private readonly SemaphoreSlim _unsubscribeSlot = new( 1, 1 );
 		private readonly ConcurrentDictionary<string, InFlightRequest> _inFlight = new();
 		private readonly Lock _subGate = new();
 		private CancellationTokenSource? _connCts;
@@ -303,7 +338,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 			CancellationTokenSource connCts = CancellationTokenSource.CreateLinkedTokenSource( token );
 			this._connCts = connCts;
 			CancellationToken connToken = connCts.Token;
-			using CancellationTokenSource handshakeCts = CancellationTokenSource.CreateLinkedTokenSource( connToken );
+			CancellationTokenSource? handshakeCts = CancellationTokenSource.CreateLinkedTokenSource( connToken );
 			handshakeCts.CancelAfter( server._handshakeTimeout );
 			List<Task> pending = [];
 			try
@@ -311,13 +346,14 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 				BoundedLineReader reader = new( pipe, server._maxLineBytes );
 				while( !connToken.IsCancellationRequested && pipe.IsConnected )
 				{
-					CancellationToken readToken = this._authenticated ? connToken : handshakeCts.Token;
+					CancellationToken readToken = this._authenticated ? connToken : handshakeCts!.Token;
+					int lineLimit = this._authenticated ? server._maxLineBytes : Math.Min( server._maxLineBytes, MaxPreAuthLineBytes );
 					string? line;
 					try
 					{
-						line = await reader.ReadLineAsync( readToken ).ConfigureAwait( false );
+						line = await reader.ReadLineAsync( lineLimit, readToken ).ConfigureAwait( false );
 					}
-					catch( OperationCanceledException ) when( !this._authenticated && handshakeCts.IsCancellationRequested && !connToken.IsCancellationRequested )
+					catch( OperationCanceledException ) when( !this._authenticated && handshakeCts is { IsCancellationRequested: true } && !connToken.IsCancellationRequested )
 					{
 						HackLogger.Warn( "Automation", $"Bridge connection #{id} timed out waiting for initialize; closing" );
 						await this.SendErrorAsync( null, ErrUnauthorized, "handshake timed out", connToken ).ConfigureAwait( false );
@@ -350,8 +386,10 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					if( !this._authenticated )
 					{
 						// the handshake runs inline so nothing else can slip in before it
-						if( !await this.HandshakeAsync( request, handshakeCts.Token ).ConfigureAwait( false ) )
+						if( !await this.HandshakeAsync( request, handshakeCts!.Token ).ConfigureAwait( false ) )
 							break;
+						handshakeCts!.Dispose();
+						handshakeCts = null;
 						continue;
 					}
 
@@ -359,12 +397,54 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					string? method = request[ "method" ] is JsonValue mv && mv.TryGetValue( out string? m ) ? m : null;
 					if( string.Equals( method, "$/cancelRequest", StringComparison.Ordinal ) )
 					{
-						pending.Add( this.HandleAsync( request, connToken, releaseSlot: false ) );
+						JsonNode? reqId = request[ "id" ]?.DeepClone();
+						JsonObject cancelParams;
+						try
+						{
+							cancelParams = ParamsObject( request );
+						}
+						catch( RpcErrorException e )
+						{
+							await this.SendErrorAsync( reqId, e.Code, e.Message, connToken ).ConfigureAwait( false );
+							continue;
+						}
+						bool cancelled = cancelParams[ "id" ]?.ToJsonString() is { } key
+							&& this._inFlight.TryGetValue( key, out InFlightRequest? req )
+							&& req.TryCancel( byRequest: true );
+						await this.SendResultAsync( reqId, new JsonObject { [ "cancelled" ] = cancelled }, connToken ).ConfigureAwait( false );
+						continue;
+					}
+
+					if( string.Equals( method, "events.unsubscribe", StringComparison.Ordinal ) )
+					{
+						JsonNode? reqId = request[ "id" ]?.DeepClone();
+						try
+						{
+							_ = ParamsObject( request );
+						}
+						catch( RpcErrorException e )
+						{
+							await this.SendErrorAsync( reqId, e.Code, e.Message, connToken ).ConfigureAwait( false );
+							continue;
+						}
+						if( !this._unsubscribeSlot.Wait( 0 ) )
+						{
+							await this.SendErrorAsync( reqId, ErrTooManyRequests, "unsubscribe already in progress", connToken ).ConfigureAwait( false );
+							continue;
+						}
+						pending.Add( this.RunUnsubscribeAsync( reqId, connToken ) );
 						continue;
 					}
 
 					if( !this._requestSlots.Wait( 0 ) )
 					{
+						JsonNode? reqId = request[ "id" ]?.DeepClone();
+						await this.SendErrorAsync( reqId, ErrTooManyRequests, "too many concurrent requests", connToken ).ConfigureAwait( false );
+						continue;
+					}
+					if( !server._globalInvokeSlots.Wait( 0 ) )
+					{
+						ReleaseSlot( this._requestSlots );
 						JsonNode? reqId = request[ "id" ]?.DeepClone();
 						await this.SendErrorAsync( reqId, ErrTooManyRequests, "too many concurrent requests", connToken ).ConfigureAwait( false );
 						continue;
@@ -375,7 +455,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 			}
 			catch( Exception e ) when(
 				e is IOException
-				|| ( e is OperationCanceledException && ( connToken.IsCancellationRequested || ( !this._authenticated && handshakeCts.IsCancellationRequested ) ) ) )
+				|| ( e is OperationCanceledException && ( connToken.IsCancellationRequested || ( !this._authenticated && handshakeCts is { IsCancellationRequested: true } ) ) ) )
 			{
 			}
 			catch( Exception e )
@@ -384,6 +464,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 			}
 			finally
 			{
+				handshakeCts?.Dispose();
 				AutomationSafe.RunQuiet( connCts.Cancel );
 				foreach( InFlightRequest req in this._inFlight.Values )
 					req.TryCancel();
@@ -391,10 +472,46 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 				if( pending.Count > 0 )
 					await AutomationSafe.WaitQuietAsync( Task.WhenAll( pending ), 1 ).ConfigureAwait( false );
 				await pipe.DisposeAsync().ConfigureAwait( false );
-				this._requestSlots.Dispose();
-				this._writeLock.Dispose();
-				connCts.Dispose();
+				if( pending.All( static t => t.IsCompleted ) )
+				{
+					this._unsubscribeSlot.Dispose();
+					this._requestSlots.Dispose();
+					this._writeLock.Dispose();
+					connCts.Dispose();
+				}
 				HackLogger.Info( "Automation", $"Bridge connection #{id} ({this._clientName}) closed" );
+			}
+		}
+
+		private static void ReleaseSlot( SemaphoreSlim semaphore )
+		{
+			try
+			{
+				semaphore.Release();
+			}
+			catch( ObjectDisposedException )
+			{
+			}
+		}
+
+		private async Task RunUnsubscribeAsync( JsonNode? reqId, CancellationToken token )
+		{
+			try
+			{
+				await this.SwapSubscriptionAsync( null ).ConfigureAwait( false );
+				await this.SendResultAsync( reqId, new JsonObject { [ "subscribed" ] = false }, token ).ConfigureAwait( false );
+			}
+			catch( OperationCanceledException ) when( token.IsCancellationRequested )
+			{
+			}
+			catch( Exception e )
+			{
+				HackLogger.Warn( "Automation", $"Bridge request 'events.unsubscribe' failed: {e.Message}", e );
+				await this.SendErrorAsync( reqId, ErrInternal, e.Message, token ).ConfigureAwait( false );
+			}
+			finally
+			{
+				ReleaseSlot( this._unsubscribeSlot );
 			}
 		}
 
@@ -474,7 +591,10 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 			finally
 			{
 				if( releaseSlot )
-					AutomationSafe.RunQuiet( () => this._requestSlots.Release() );
+				{
+					ReleaseSlot( server._globalInvokeSlots );
+					ReleaseSlot( this._requestSlots );
+				}
 			}
 		}
 
@@ -740,7 +860,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		private int _pos;
 		private int _len;
 
-		public async ValueTask<string?> ReadLineAsync( CancellationToken token )
+		public async ValueTask<string?> ReadLineAsync( int maxBytes, CancellationToken token )
 		{
 			MemoryStream? overflow = null;
 			try
@@ -754,8 +874,8 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 						if( nlIndex >= 0 )
 						{
 							long totalBytes = ( overflow?.Length ?? 0 ) + nlIndex;
-							if( totalBytes > maxLineBytes )
-								throw new FrameTooLargeException( maxLineBytes );
+							if( totalBytes > maxBytes )
+								throw new FrameTooLargeException( maxBytes );
 
 							if( overflow is null )
 							{
@@ -773,10 +893,10 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 						}
 
 						long newTotal = ( overflow?.Length ?? 0 ) + available.Length;
-						if( newTotal > maxLineBytes )
-							throw new FrameTooLargeException( maxLineBytes );
+						if( newTotal > maxBytes )
+							throw new FrameTooLargeException( maxBytes );
 
-						overflow ??= new MemoryStream( Math.Min( Math.Max( 256, available.Length * 2 ), maxLineBytes ) );
+						overflow ??= new MemoryStream( Math.Min( Math.Max( 256, available.Length * 2 ), maxBytes ) );
 						overflow.Write( available );
 						this._pos = 0;
 						this._len = 0;

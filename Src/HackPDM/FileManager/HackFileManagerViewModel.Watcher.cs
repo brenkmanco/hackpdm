@@ -327,23 +327,20 @@ public sealed partial class HackFileManagerViewModel
 		int generation )
 	{
 		this.InvalidateInFlightSort();
-		this.LiveBatchApplying?.Invoke( true );
-		try {
-			this.Entries.ReplaceAll( result.Rows );
+		this.CancelEntriesApplyAndFlat();
+		using IDisposable suppression = this._liveBatchSuppression.Enter();
+		this.Entries.ReplaceAll( result.Rows );
 #if !WINDOWS
-			if( !this.IsGroupingEnabled ) {
-				this.FlatEntries.ReplaceAll( result.Rows );
-			}
+		if( !this.IsGroupingEnabled ) {
+			this.FlatEntries.ReplaceAll( result.Rows );
+		}
 #endif
-			this._state.RememberEntries( this.LastSelectedNodePath, this.ShowInactive, result );
-			this.ApplyEntryLabels( result, localPending, remotePending, modifiedCount, generation, immediate: true );
-			this.IsEmptyDirectory = this.IsListLoaded && this.SelectedDirectory is not null && result.Rows.Count == 0;
-			this.RowsReplaced?.Invoke( replacements );
-			if( this.IsGroupingEnabled ) {
-				this.GroupingChanged?.Invoke();
-			}
-		} finally {
-			this.LiveBatchApplying?.Invoke( false );
+		this._state.RememberEntries( this.LastSelectedNodePath, this.ShowInactive, result );
+		this.ApplyEntryLabels( result, localPending, remotePending, modifiedCount, generation, immediate: true );
+		this.IsEmptyDirectory = this.IsListLoaded && this.SelectedDirectory is not null && result.Rows.Count == 0;
+		this.RowsReplaced?.Invoke( replacements );
+		if( this.IsGroupingEnabled ) {
+			this.GroupingChanged?.Invoke();
 		}
 	}
 

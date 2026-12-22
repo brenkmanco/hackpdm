@@ -382,7 +382,13 @@ public sealed partial class HackFileManagerViewModel
 			? Task.CompletedTask
 			: GuardAsync( "Open folder", () => RunSerializedOperationAsync(
 				"Open Directory",
-				() => Task.Run( () => _files.OpenFolder( localDirectory ) ) ) );
+				async () => {
+					if( !await Task.Run( () => _files.OpenFolder( localDirectory ) ) ) {
+						string message = $"Could not open folder '{localDirectory}'.";
+						Reporter.Log( StatusMessage.ERROR, message );
+						await Dialogs.ShowMessageAsync( message, "Open Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
+					}
+				} ) );
 	}
 
 	[RelayCommand( CanExecute = nameof( CanLocalDeleteDirectory ) )]
@@ -513,14 +519,23 @@ public sealed partial class HackFileManagerViewModel
 			? Task.CompletedTask
 			: GuardAsync( "Open containing folder", () => RunSerializedOperationAsync(
 				"Open Containing Folder",
-				() => Task.Run( () => _files.OpenContainingFolders( targets ) ) ) );
+				async () => {
+					IReadOnlyList<string> errors = await Task.Run( () => _files.OpenContainingFolders( targets ) );
+					if( errors.Count > 0 ) {
+						string message = string.Join( Environment.NewLine, errors );
+						Reporter.Log( StatusMessage.ERROR, message );
+						await Dialogs.ShowMessageAsync( message, "Open Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
+					}
+				} ) );
 	}
 
 	[RelayCommand( CanExecute = nameof( CanLocalDeleteSelected ) )]
 	private Task LocalDeleteSelectedAsync() => GuardAsync( "Delete local files", () => RunSerializedOperationAsync( "Delete Local Files", async () => {
 		string? localDirectory = SelectedLocalDirectory;
 		EntryRow[] targets = [ .. SelectedEntries.Where( EntryActionRules.IsLocalDeleteEligible ) ];
-		if( string.IsNullOrWhiteSpace( localDirectory ) || targets.Length == 0 )
+		if( string.IsNullOrWhiteSpace( localDirectory )
+			|| !PwaPaths.IsInsideDirectory( localDirectory, PwaPaths.Vault, allowRoot: true )
+			|| targets.Length == 0 )
 			return;
 		List<FileInfo> foundFiles = await Task.Run( () => _files.FindLocalFiles( localDirectory, targets ) );
 		if( foundFiles.Count == 0 )
@@ -600,20 +615,57 @@ public sealed partial class HackFileManagerViewModel
 		=> GuardAsync( "Version history", () => RunSerializedOperationAsync( operationName, async () => {
 			if( SelectedHistory?.Version is not > 0 )
 				return;
-			if( await _files.GetVersionAsync( SelectedHistory.Version ) is { } version )
+			if( await _files.GetVersionAsync( SelectedHistory.Version ) is { } version ) {
 				await act( version );
+			} else {
+				string message = $"Could not load version {SelectedHistory.Version}.";
+				Reporter.Log( StatusMessage.ERROR, message );
+				await Dialogs.ShowMessageAsync( message, "Version Unavailable", MessageBoxButtons.OK, MessageBoxIcon.Error );
+			}
 		} ) );
 
 	private Task RunHistoryActionAsync( HpVersion version, bool toTemp, bool open )
-		=> RunTrackedSerializedAsync(
+	{
+		string? failure = null;
+		return RunTrackedSerializedAsync(
 			open ? "Open Version" : "Download Version",
-			async _ => {
-				string folder = await Task.Run( () => _files.DownloadVersionAsync( version, toTemp ) );
-				if( open )
-					await Task.Run( () => _files.OpenFile( Path.Combine( folder, version.name ?? string.Empty ) ) );
+			async token => {
+				Result<string> download = await Task.Run( () => _files.DownloadVersionAsync( version, toTemp, token ), token );
+				if( !download.Ok || string.IsNullOrWhiteSpace( download.Value ) ) {
+					failure = download.Error ?? $"Could not download version '{version.name}'.";
+					Reporter.Log( StatusMessage.ERROR, failure );
+					return;
+				}
+				if( open ) {
+					string allowedRoot = toTemp ? PdmConstants.TemporaryPath : PwaPaths.Vault;
+					string folder = download.Value;
+					string? targetPath = LocalFileWriter.IsSingleSafeFileName( version.name )
+						&& Path.IsPathFullyQualified( folder )
+						&& PwaPaths.IsInsideDirectory( folder, allowedRoot, allowRoot: true )
+						&& PwaPaths.ResolveInsideRoot( folder, version.name, allowRoot: false ) is { } resolved
+						&& PwaPaths.IsInsideDirectory( resolved, allowedRoot, allowRoot: false )
+						? resolved
+						: null;
+					if( targetPath is null ) {
+						failure = $"Refused opening '{version.name}' outside allowed directory.";
+						Reporter.Log( StatusMessage.ERROR, failure );
+						return;
+					}
+					if( !await Task.Run( () => _files.OpenFile( targetPath ), token ) ) {
+						failure = $"Could not open '{version.name}'.";
+						Reporter.Log( StatusMessage.ERROR, failure );
+					}
+				}
 			},
 			suspendWatcher: true,
-			refresh: toTemp ? FileManagerRefresh.None : FileManagerRefresh.Entries );
+			refresh: toTemp ? FileManagerRefresh.None : FileManagerRefresh.Entries,
+			buildOutcome: ( cancelled, hasErrors ) =>
+				failure is not null
+					? (failure, open ? "Open Failed" : "Download Failed", MessageBoxIcon.Error)
+					: ActionRules.BuildOperationOutcomeMessage( cancelled, hasErrors, string.Empty ) is { Length: > 0 } msg
+						? (msg, "Status", MessageBoxIcon.Information)
+						: null );
+	}
 
 	private async Task RunHistoryOverwriteAsync( HpVersion version, bool open )
 	{
@@ -628,10 +680,15 @@ public sealed partial class HackFileManagerViewModel
 
 	private async Task MoveHistoryCoreAsync( HpVersion version, bool toTemp )
 	{
-		(VersionMovePlan plan, bool fromExists, bool toExists) = await Task.Run( () => {
-			VersionMovePlan movePlan = _files.PlanMove( version, toTemp );
-			return (movePlan, movePlan.From.Exists, movePlan.To.Exists);
-		}, _pageCancellation.Token );
+		Result<VersionMovePlan> moveResult = await Task.Run( () => _files.PlanMove( version, toTemp ), _pageCancellation.Token );
+		if( !moveResult.Ok || moveResult.Value is not { } plan ) {
+			string err = moveResult.Error ?? $"Could not plan move for '{version.name}'.";
+			Reporter.Log( StatusMessage.ERROR, err );
+			await Dialogs.ShowMessageAsync( err, "Move Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
+			return;
+		}
+		(bool fromExists, bool toExists) = await Task.Run(
+			() => (plan.From.Exists, plan.To.Exists), _pageCancellation.Token );
 
 		string target = toTemp ? "temporary" : "current";
 		string prefix = fromExists ? string.Empty : $"File doesn't exist in {plan.From.DirectoryName}.\n";
@@ -640,9 +697,26 @@ public sealed partial class HackFileManagerViewModel
 		string message = $"{prefix}Would you like to {verb} this version to {target}{overwriteNote}?";
 		string caption = ( fromExists ? "Move" : "Download" ) + ( toExists ? " & Overwrite" : string.Empty );
 
-		if( await Dialogs.ConfirmAsync( message, caption, toExists ? MessageBoxIcon.Warning : MessageBoxIcon.Question ) )
-			await RunTrackedSerializedAsync( "Move Version", _ => Task.Run( () => _files.ExecuteMoveAsync( version, plan ) ),
-				suspendWatcher: true, refresh: FileManagerRefresh.Entries );
+		if( await Dialogs.ConfirmAsync( message, caption, toExists ? MessageBoxIcon.Warning : MessageBoxIcon.Question ) ) {
+			string? failure = null;
+			await RunTrackedSerializedAsync(
+				"Move Version",
+				async token => {
+					Result<bool> res = await Task.Run( () => _files.ExecuteMoveAsync( version, plan, token ), token );
+					if( !res.Ok || !res.Value ) {
+						failure = res.Error ?? $"Could not move '{version.name}'.";
+						Reporter.Log( StatusMessage.ERROR, failure );
+					}
+				},
+				suspendWatcher: true,
+				refresh: FileManagerRefresh.Entries,
+				buildOutcome: ( cancelled, hasErrors ) =>
+					failure is not null
+						? (failure, "Move Failed", MessageBoxIcon.Error)
+						: ActionRules.BuildOperationOutcomeMessage( cancelled, hasErrors, string.Empty ) is { Length: > 0 } msg
+							? (msg, "Status", MessageBoxIcon.Information)
+							: null );
+		}
 	}
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]

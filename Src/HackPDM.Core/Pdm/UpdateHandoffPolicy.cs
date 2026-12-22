@@ -39,10 +39,28 @@ public static class UpdateHandoffPolicy
 			|| cleaned.EndsWith( ".tgz", StringComparison.OrdinalIgnoreCase );
 	}
 
+	public static bool IsAllowedWindowsInstallerExtension( string? pathOrUrl )
+	{
+		if( string.IsNullOrWhiteSpace( pathOrUrl ) ) {
+			return false;
+		}
+		string cleaned = pathOrUrl.Trim();
+		int cut = cleaned.IndexOfAny( [ '?', '#' ] );
+		if( cut >= 0 ) {
+			cleaned = cleaned[ ..cut ];
+		}
+		int sep = cleaned.LastIndexOfAny( [ '/', '\\' ] );
+		string fileName = sep >= 0 ? cleaned[ ( sep + 1 ).. ] : cleaned;
+		return ClientUpdate.IsSafeInstallerFileName( fileName, isWindows: true );
+	}
+
 	public static UpdateDownloadAction GetDownloadAction( string? packagePathOrUrl = null, bool? isWindows = null )
 	{
 		bool windows = isWindows ?? OperatingSystem.IsWindows();
-		return windows && !IsArchivePackage( packagePathOrUrl )
+		if( !windows || IsArchivePackage( packagePathOrUrl ) ) {
+			return UpdateDownloadAction.OpenArchiveFolderForManualInstall;
+		}
+		return packagePathOrUrl is null || IsAllowedWindowsInstallerExtension( packagePathOrUrl )
 			? UpdateDownloadAction.LaunchWindowsInstaller
 			: UpdateDownloadAction.OpenArchiveFolderForManualInstall;
 	}

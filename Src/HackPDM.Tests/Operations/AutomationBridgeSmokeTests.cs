@@ -741,6 +741,76 @@ public sealed class AutomationBridgeSmokeTests
 		Assert.NotEqual( optA.PipeName, optB.PipeName );
 	}
 
+	[Fact]
+	public async Task Unauthenticated_OversizedPreAuthLine_IsRejectedAndClosesConnection()
+	{
+		AutomationRegistry registry = CreateRegistry();
+		await using ServerHost host = StartServer( registry, "preauthcap" );
+
+		using NamedPipeClientStream rawPipe = new( ".", host.Options.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous );
+		await rawPipe.ConnectAsync().Wait5s();
+		using StreamReader reader = new( rawPipe );
+
+		byte[] oversized = new byte[ AutomationBridgeServer.MaxPreAuthLineBytes + 1 ];
+		Array.Fill( oversized, (byte)'a' );
+		await rawPipe.WriteAsync( oversized );
+		await rawPipe.FlushAsync();
+
+		string? errorLine = await reader.ReadLineAsync().Wait5s();
+		Assert.NotNull( errorLine );
+		JsonObject errorReply = JsonNode.Parse( errorLine )!.AsObject();
+		AutomationTestKit.AssertRpcError( errorReply, RpcInvalidRequest );
+		Assert.Contains( "too large", errorReply[ "error" ]![ "message" ]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase );
+		Assert.Null( await reader.ReadLineAsync().Wait5s() );
+	}
+
+	[Fact]
+	public async Task Concurrency_GlobalInvokeCap_RejectsExcessAcrossConnections()
+	{
+		TaskCompletionSource gate = TestKit.Tcs();
+		int entered = 0;
+		TaskCompletionSource twoEntered = TestKit.Tcs();
+
+		AutomationRegistry registry = CreateRegistry();
+		registry.Register(
+			"test.slow_global", "Slow command", "Waits on test gate.", null, AutomationHints.ReadOnly,
+			async ( _, _, ct ) => {
+				if( Interlocked.Increment( ref entered ) == 2 ) {
+					twoEntered.TrySetResult();
+				}
+				await gate.Task.WaitAsync( ct );
+				return new { status = "slow-ok" };
+			} );
+
+		AutomationOptions options = AutomationPipeClient.CreateOptions( "globalcap" );
+		using TempDir discoveryDir = new( "disc" );
+		await using AutomationBridgeServer server = new(
+			registry, options, discoveryDir.Path, maxConnections: 3, maxConcurrentRequests: 2, maxGlobalConcurrentRequests: 2 );
+		server.Start();
+
+		await using AutomationPipeClient c1 = await AutomationPipeClient.ConnectAsync( options.PipeName );
+		await c1.InitializeAsync( options.Token, "c1" );
+		await using AutomationPipeClient c2 = await AutomationPipeClient.ConnectAsync( options.PipeName );
+		await c2.InitializeAsync( options.Token, "c2" );
+
+		await c1.SendInvokeAsync( 1, "test.slow_global" );
+		await c2.SendInvokeAsync( 2, "test.slow_global" );
+		await twoEntered.Task.Wait5s();
+
+		await c2.SendInvokeAsync( 3, "test.slow_global" );
+		Dictionary<int, JsonObject> rejected = await c2.ReadRepliesAsync( 3 );
+		AutomationTestKit.AssertRpcError( rejected[ 3 ], RpcTooManyRequests );
+
+		await c1.SendCancelAsync( 1, cancelId: 4 );
+		Dictionary<int, JsonObject> cancelReplies = await c1.ReadRepliesAsync( 1, 4 );
+		Assert.True( cancelReplies[ 4 ][ "result" ]![ "cancelled" ]!.GetValue<bool>() );
+		AutomationTestKit.AssertInvokeError( cancelReplies[ 1 ], AutomationErrorCodes.Cancelled );
+
+		gate.TrySetResult();
+		Dictionary<int, JsonObject> okReply = await c2.ReadRepliesAsync( 2 );
+		AssertInvokeOk( okReply[ 2 ], "slow-ok" );
+	}
+
 	private static AutomationRegistry CreateRegistry()
 	{
 		return new() {
@@ -926,6 +996,48 @@ public sealed class AutomationVaultBoundaryTests
 		Assert.Empty( entryFiles.OpenedFolders );
 	}
 
+	[Fact]
+	public async Task EntriesPreview_FilesListLocal_CommitPreview_AndDestructiveHints_AreHardened()
+	{
+		using SymlinkVaultScope scope = new( "auto-hardening" );
+		string outsidePart = scope.WriteOutside( "outside.sldprt", "cad" );
+		scope.WriteVault( "part.sldprt", "cad" );
+
+		AutomationRegistry loggedOut = AutomationTestKit.CreateCoreRegistry( isLoggedIn: false );
+		Assert.True( loggedOut.TryGet( "pdm.commit", out IAutomationCommand commitCmd ) );
+		Assert.True( commitCmd.Info.IsDestructive );
+		Assert.True( loggedOut.TryGet( "pdm.clear_resumable_download", out IAutomationCommand clearCmd ) );
+		Assert.True( clearCmd.Info.IsDestructive );
+		Assert.True( loggedOut.TryGet( "files.open_folder", out IAutomationCommand openFolderCmd ) );
+		Assert.True( openFolderCmd.Info.IsDestructive );
+
+		await loggedOut.InvokeErrorAsync(
+			"entries.preview",
+			JsonSerializer.Serialize( new { local_path = outsidePart } ),
+			AutomationErrorCodes.InvalidArguments );
+		await loggedOut.InvokeErrorAsync(
+			"entries.preview",
+			"""{"version_id":1}""",
+			AutomationErrorCodes.NotLoggedIn );
+		await loggedOut.InvokeErrorAsync(
+			"files.open",
+			"""{"entry_id":1}""",
+			AutomationErrorCodes.NotLoggedIn );
+
+		JsonNode listed = await loggedOut.InvokeOkAsync( "files.list_local", """{"limit":999999}""" );
+		Assert.Contains( listed.AsArray(), static n => n?[ "name" ]?.GetValue<string>() == "part.sldprt" );
+
+		AutomationRegistry loggedIn = AutomationTestKit.CreateCoreRegistry( isLoggedIn: true );
+		await loggedIn.InvokeErrorAsync(
+			"pdm.commit_preview",
+			JsonSerializer.Serialize( new { paths = new[] { Path.Combine( scope.Vault, "..", "outside", "outside.sldprt" ) } } ),
+			AutomationErrorCodes.InvalidArguments );
+		await loggedIn.InvokeErrorAsync(
+			"pdm.commit_preview",
+			"""{"paths":["relative.sldprt"]}""",
+			AutomationErrorCodes.InvalidArguments );
+	}
+
 	private sealed class RecordingEntryFileService : IEntryFileService
 	{
 		public List<string> OpenedFiles { get; } = [];
@@ -935,7 +1047,7 @@ public sealed class AutomationVaultBoundaryTests
 		public Task<IReadOnlyList<string>> OpenEntriesAsync(
 			IEnumerable<EntryRow> entries, EntryOpenMode mode, CancellationToken token = default )
 			=> Task.FromResult<IReadOnlyList<string>>( [] );
-		public void OpenContainingFolders( IEnumerable<EntryRow> entries ) { }
+		public IReadOnlyList<string> OpenContainingFolders( IEnumerable<EntryRow> entries ) => [];
 		public bool OpenFolder( string path )
 		{
 			this.OpenedFolders.Add( path );
@@ -946,15 +1058,19 @@ public sealed class AutomationVaultBoundaryTests
 			this.OpenedFiles.Add( path );
 			return true;
 		}
-		public Task OpenLatestRemoteAsync( int entryId, CancellationToken token = default ) => Task.CompletedTask;
+		public Task<Result<bool>> OpenLatestRemoteAsync( int entryId, CancellationToken token = default )
+			=> Task.FromResult( Result<bool>.Success( true ) );
 		public List<FileInfo> FindLocalFiles( string directory, IEnumerable<EntryRow> entries ) => [];
 		public void DeleteFiles( IEnumerable<FileInfo> files ) { }
 		public int? CountFiles( string directory ) => 0;
 		public void DeleteDirectory( string directory ) { }
 		public Task<HpVersion?> GetVersionAsync( int versionId ) => Task.FromResult<HpVersion?>( null );
 		public bool HasConflictingLocalCopy( HpVersion version ) => false;
-		public Task<string> DownloadVersionAsync( HpVersion version, bool toTemp ) => Task.FromResult( string.Empty );
-		public VersionMovePlan PlanMove( HpVersion version, bool toTemp ) => throw new NotSupportedException();
-		public Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan ) => Task.CompletedTask;
+		public Task<Result<string>> DownloadVersionAsync( HpVersion version, bool toTemp, CancellationToken token = default )
+			=> Task.FromResult( Result<string>.Fail( "stub" ) );
+		public Result<VersionMovePlan> PlanMove( HpVersion version, bool toTemp )
+			=> Result<VersionMovePlan>.Fail( "stub" );
+		public Task<Result<bool>> ExecuteMoveAsync( HpVersion version, VersionMovePlan plan, CancellationToken token = default )
+			=> Task.FromResult( Result<bool>.Success( true ) );
 	}
 }

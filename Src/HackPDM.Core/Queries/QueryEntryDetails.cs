@@ -98,9 +98,17 @@ public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null )
 
 	public async ValueTask<byte[]?> GetLocalPreviewImageAsync( string? filePath, CancellationToken token = default )
 	{
-		if( token.IsCancellationRequested || filePath is null || !SwDocumentTypes.IsSolidWorks( filePath ) || SolidWorksUtil.DocMgr is not { } reader )
+		if( token.IsCancellationRequested
+			|| filePath is null
+			|| ShellLauncher.HasControlChars( filePath )
+			|| !Path.IsPathFullyQualified( filePath )
+			|| !( PwaPaths.IsInsideDirectory( filePath, PwaPaths.Vault, allowRoot: false )
+				|| PwaPaths.IsInsideDirectory( filePath, PdmConstants.TemporaryPath, allowRoot: false ) )
+			|| !SwDocumentTypes.IsSolidWorks( filePath )
+			|| SolidWorksUtil.DocMgr is not { } reader )
 			return null;
-		return await Task.Run( () => token.IsCancellationRequested ? null : reader.GetPreviewPng( filePath ) ).ConfigureAwait( false );
+		string fullPath = Path.GetFullPath( filePath );
+		return await Task.Run( () => token.IsCancellationRequested ? null : reader.GetPreviewPng( fullPath ) ).ConfigureAwait( false );
 	}
 
 	public async Task<Result<bool>> UploadPreviewImageAsync( int versionId, byte[] imageBytes, CancellationToken token = default )

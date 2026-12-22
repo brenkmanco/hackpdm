@@ -18,7 +18,9 @@ public static class FileOps
 
 	internal static void SetReadOnly( string? path, bool readOnly )
 	{
-		if( string.IsNullOrEmpty( path ) || !( readOnly ? File.Exists( path ) : Path.Exists( path ) ) )
+		if( string.IsNullOrEmpty( path )
+			|| PwaPaths.IsReparsePointOrSymlink( path )
+			|| !( readOnly ? File.Exists( path ) : Path.Exists( path ) ) )
 			return;
 		try
 		{
@@ -192,7 +194,8 @@ public static class LocalFileWriter
 	private static void PrepareDestination( string targetPath )
 	{
 		AtomicFileStore.EnsureDirectory( targetPath );
-		FileOps.ClearReadOnlyIfPresent( targetPath );
+		if( !PwaPaths.IsReparsePointOrSymlink( targetPath ) )
+			FileOps.ClearReadOnlyIfPresent( targetPath );
 	}
 
 	private static void FinalizePlacement( HackFile file, string targetPath )

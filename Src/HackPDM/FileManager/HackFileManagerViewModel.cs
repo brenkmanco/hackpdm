@@ -41,6 +41,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private readonly ILocalFileWatcher _localFiles;
 	private readonly IFilePickerService? _pickers;
 	private readonly Lock _treeLock;
+	private readonly MutationEpoch _entriesApplyEpoch = new();
+	private readonly MutationEpoch _flatSyncEpoch = new();
+	private readonly MutationEpoch _changesSyncEpoch = new();
+	private readonly SuppressionCounter _liveBatchSuppression;
 	private readonly CancellationTokenSource _pageCancellation = new();
 	private readonly Timer _settingsSaveTimer;
 	private readonly bool _restoring;
@@ -48,7 +52,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	private CancellationTokenSource? _treeLoadCancellation;
 	private CancellationTokenSource? _sortCancellation;
+	private CancellationTokenSource? _entriesApplyCts;
 	private CancellationTokenSource? _flatSyncCancellation;
+	private CancellationTokenSource? _changesSyncCts;
 	private TaskCompletionSource _treeLoadedTcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
 	private TaskCompletionSource _listLoadedTcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
 	private IReadOnlyList<string> _selectionToRestore;
@@ -90,6 +96,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		_pickers = pickers;
 		this._treeLock = state.TreeLock;
 		DetailStore = new EntryDetailStore( details );
+		_liveBatchSuppression = new SuppressionCounter( applying => LiveBatchApplying?.Invoke( applying ) );
 
 		_settingsSaveTimer = new Timer(
 			static s => UiDispatcher.Post( ( ( HackFileManagerViewModel )s! ).FlushPendingSettingsSave ),
@@ -559,7 +566,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		_listLoadedTcs.TrySetCanceled();
 		CtsHelper.CancelAndDispose( ref _treeLoadCancellation );
 		CtsHelper.CancelAndDispose( ref _sortCancellation );
+		CtsHelper.CancelAndDispose( ref _entriesApplyCts );
 		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
+		CtsHelper.CancelAndDispose( ref _changesSyncCts );
 		DisposeInspector();
 		DisposeWatcher();
 		base.Dispose();
@@ -697,6 +706,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		}
 		this.IsListLoaded = false;
 		this.InvalidateInFlightSort();
+		this.CancelEntriesApplyAndFlat();
+		this.CancelChangesSync();
+		this._changesListsPopulated = false;
 		int generation = Interlocked.Increment( ref this._entriesLoadGeneration );
 		this._pendingChangesDuringLoad.Clear();
 		this.ClearLoadError();
@@ -756,7 +768,13 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 				directory, includeDeleted, progress: null, preserveSelection: true, generation, linkedToken );
 		}
 
+		this.CancelEntriesApplyAndFlat();
 		this.Entries.ClearIfNonEmpty();
+#if !WINDOWS
+		if( !this.IsGroupingEnabled ) {
+			this.FlatEntries.ClearIfNonEmpty();
+		}
+#endif
 		this.BeginEntriesLoadingBanner( $"Fetching {directory.Name}…", resetPercent: false );
 
 		IProgress<EntryLoadProgress> progress = new UiThreadProgress<EntryLoadProgress>( p => {
@@ -776,7 +794,13 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	private void ResetEmptySelectionState()
 	{
+		this.CancelEntriesApplyAndFlat();
 		this.Entries.ClearIfNonEmpty();
+#if !WINDOWS
+		if( !this.IsGroupingEnabled ) {
+			this.FlatEntries.ClearIfNonEmpty();
+		}
+#endif
 		this.SelectedEntries = [];
 		this.ClearDetails();
 		this.Preview = null;
@@ -839,6 +863,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		if( prepared is null || !this.IsLoadCurrent( generation, linkedToken ) ) {
 			return;
 		}
+		this.InvalidateInFlightSort();
 
 		bool flatInSync =
 #if WINDOWS
@@ -860,26 +885,28 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 			? EntryListRules.BuildRowReplacementMap( this.SelectedEntries, prepared.Rows )
 			: null;
 
-		if( preserveSelection )
-			this.LiveBatchApplying?.Invoke( true );
-		try {
-			await this.ApplyEntriesSlicedAsync( prepared.Rows, generation, linkedToken );
-			if( !this.IsLoadCurrent( generation, linkedToken ) ) {
-				return;
-			}
-
-			this.IsEmptyDirectory = this.Entries.Count == 0;
-			this.ApplyEntryLabels( result, prepared.LocalPending, prepared.RemotePending, prepared.ModifiedCount, generation, immediate: false );
-			if( replacements is not null )
-				this.RowsReplaced?.Invoke( replacements );
-			this.GroupingChanged?.Invoke();
-
-			if( this.IsChangesTabSelected )
-				await this.PopulateChangesListsSlicedAsync( prepared.LocalPending, prepared.RemotePending, generation, linkedToken );
-		} finally {
-			if( preserveSelection )
-				this.LiveBatchApplying?.Invoke( false );
+		using IDisposable? suppression = preserveSelection ? this._liveBatchSuppression.Enter() : null;
+		long applyEpoch = this._entriesApplyEpoch.Advance();
+		CancellationTokenSource applyCts = CtsHelper.Replace( ref this._entriesApplyCts );
+		long flatEpoch = this._flatSyncEpoch.Advance();
+		CtsHelper.CancelAndDispose( ref this._flatSyncCancellation );
+		using CancellationTokenSource? applyLinked = TryLinkTokens( applyCts.Token, linkedToken );
+		if( applyLinked is null ) {
+			return;
 		}
+		await this.ApplyEntriesSlicedAsync( prepared.Rows, generation, applyEpoch, flatEpoch, applyLinked.Token );
+		if( !this.IsLoadCurrent( generation, linkedToken ) || !this._entriesApplyEpoch.IsCurrent( applyEpoch ) ) {
+			return;
+		}
+
+		this.IsEmptyDirectory = this.Entries.Count == 0;
+		this.ApplyEntryLabels( result, prepared.LocalPending, prepared.RemotePending, prepared.ModifiedCount, generation, immediate: false );
+		if( replacements is not null )
+			this.RowsReplaced?.Invoke( replacements );
+		this.GroupingChanged?.Invoke();
+
+		if( this.IsChangesTabSelected )
+			await this.PopulateChangesListsSlicedAsync( prepared.LocalPending, prepared.RemotePending, generation, linkedToken );
 	}
 
 	private (List<string> ExpandedPaths, string? SelectedPath) SnapshotExpansionTargets()
@@ -991,23 +1018,29 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public void ClearFlatEntries()
 	{
-		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
-		FlatEntries.ClearIfNonEmpty();
+		this._flatSyncEpoch.Advance();
+		CtsHelper.CancelAndDispose( ref this._flatSyncCancellation );
+		this.FlatEntries.ClearIfNonEmpty();
 	}
 
-	public Task SyncFlatEntriesSlicedAsync()
+	public async Task<bool> SyncFlatEntriesSlicedAsync()
 	{
 		if( this.IsDisposed || this.IsGroupingEnabled )
-			return Task.CompletedTask;
+			return false;
+		long flatEpoch = this._flatSyncEpoch.Advance();
 		CtsHelper.CancelAndDispose( ref this._flatSyncCancellation );
 		if( this.Entries.Count <= FlatImmediateReplaceThreshold ) {
 			this.FlatEntries.ReplaceAll( this.Entries );
-			return Task.CompletedTask;
+			return !this.IsDisposed && !this.IsGroupingEnabled && this._flatSyncEpoch.IsCurrent( flatEpoch );
 		}
 		List<EntryRow> snapshot = [ .. this.Entries ];
-		return this.RunSlotLoadAsync( ref this._flatSyncCancellation, token => this.FlatEntries.ReplaceSlicedAsync(
-			snapshot, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
-			shouldContinue: () => !this.IsDisposed && !this.IsGroupingEnabled, token: token ) );
+		bool completed = false;
+		await this.RunSlotLoadAsync( ref this._flatSyncCancellation, async token =>
+			completed = await this.FlatEntries.ReplaceSlicedAsync(
+				snapshot, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
+				shouldContinue: () => !this.IsDisposed && !this.IsGroupingEnabled && this._flatSyncEpoch.IsCurrent( flatEpoch ),
+				token: token ) );
+		return completed && !this.IsDisposed && !this.IsGroupingEnabled && this._flatSyncEpoch.IsCurrent( flatEpoch );
 	}
 
 	[RelayCommand( CanExecute = nameof( IsNotOperationBusy ) )]
@@ -1032,31 +1065,43 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		}
 
 		this._state.Sort = (fieldName!, descending);
+		if( !this.IsListLoaded ) {
+			return Task.CompletedTask;
+		}
+
 		int generation = Volatile.Read( ref this._entriesLoadGeneration );
 		int mutationEpoch = Volatile.Read( ref this._entriesMutationEpoch );
+		long snapshotApplyEpoch = this._entriesApplyEpoch.Current;
 		List<EntryRow> snapshot = [ .. this.Entries ];
 
 		return this.RunSlotLoadAsync( ref this._sortCancellation, async token => {
 			List<EntryRow>? sorted = await Task.Run( () =>
 				token.IsCancellationRequested ? null : EntryListRules.SortRows( snapshot, key!, descending ) );
-			if( sorted is null || !this.IsSortCurrent( generation, mutationEpoch, token ) ) {
+			if( sorted is null
+				|| !this.IsSortCurrent( generation, mutationEpoch, token )
+				|| !this._entriesApplyEpoch.IsCurrent( snapshotApplyEpoch ) ) {
 				return;
 			}
 
-			this.LiveBatchApplying?.Invoke( true );
-			try {
-				await this.ApplyEntriesSlicedAsync( sorted, generation, token );
-				if( !this.IsSortCurrent( generation, mutationEpoch, token ) ) {
-					return;
-				}
-				if( this.SelectedEntries.Count > 0 ) {
-					this.RowsReplaced?.Invoke( new Dictionary<EntryRow, EntryRow?>() );
-				}
-				if( this.IsGroupingEnabled ) {
-					this.GroupingChanged?.Invoke();
-				}
-			} finally {
-				this.LiveBatchApplying?.Invoke( false );
+			using IDisposable suppression = this._liveBatchSuppression.Enter();
+			long applyEpoch = this._entriesApplyEpoch.Advance();
+			CancellationTokenSource applyCts = CtsHelper.Replace( ref this._entriesApplyCts );
+			long flatEpoch = this._flatSyncEpoch.Advance();
+			CtsHelper.CancelAndDispose( ref this._flatSyncCancellation );
+			using CancellationTokenSource? applyLinked = TryLinkTokens( applyCts.Token, token );
+			if( applyLinked is null ) {
+				return;
+			}
+			await this.ApplyEntriesSlicedAsync( sorted, generation, applyEpoch, flatEpoch, applyLinked.Token );
+			if( !this.IsSortCurrent( generation, mutationEpoch, token )
+				|| !this._entriesApplyEpoch.IsCurrent( applyEpoch ) ) {
+				return;
+			}
+			if( this.SelectedEntries.Count > 0 ) {
+				this.RowsReplaced?.Invoke( new Dictionary<EntryRow, EntryRow?>() );
+			}
+			if( this.IsGroupingEnabled ) {
+				this.GroupingChanged?.Invoke();
 			}
 		}, $"Sorting entries by '{fieldName}'" );
 	}
@@ -1065,6 +1110,29 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	{
 		CtsHelper.CancelAndDispose( ref this._sortCancellation );
 		Interlocked.Increment( ref this._entriesMutationEpoch );
+	}
+
+	private void CancelEntriesApplyAndFlat()
+	{
+		this._entriesApplyEpoch.Advance();
+		CtsHelper.CancelAndDispose( ref this._entriesApplyCts );
+		this._flatSyncEpoch.Advance();
+		CtsHelper.CancelAndDispose( ref this._flatSyncCancellation );
+	}
+
+	private void CancelChangesSync()
+	{
+		this._changesSyncEpoch.Advance();
+		CtsHelper.CancelAndDispose( ref this._changesSyncCts );
+	}
+
+	private static CancellationTokenSource? TryLinkTokens( CancellationToken first, CancellationToken second )
+	{
+		try {
+			return CancellationTokenSource.CreateLinkedTokenSource( first, second );
+		} catch( ObjectDisposedException ) {
+			return null;
+		}
 	}
 
 	private bool IsLoadCurrent( int generation, CancellationToken token = default )
@@ -1205,10 +1273,15 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		return linked.IsCancellationRequested;
 	}
 
-	private Task ApplyEntriesSlicedAsync( List<EntryRow> rows, int generation, CancellationToken token )
+	private Task ApplyEntriesSlicedAsync(
+		List<EntryRow> rows,
+		int generation,
+		long applyEpoch,
+		long flatEpoch,
+		CancellationToken token )
 	{
 		token.ThrowIfCancellationRequested();
-		if( !this.IsLoadCurrent( generation ) ) {
+		if( !this.IsLoadCurrent( generation ) || !this._entriesApplyEpoch.IsCurrent( applyEpoch ) ) {
 			return Task.CompletedTask;
 		}
 #if WINDOWS
@@ -1217,8 +1290,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		this.Entries.ReplaceAll( rows );
 		return Task.CompletedTask;
 #else
-		CtsHelper.CancelAndDispose( ref this._flatSyncCancellation );
 		this.Entries.ReplaceAll( rows );
+		if( !this._flatSyncEpoch.IsCurrent( flatEpoch ) ) {
+			return Task.CompletedTask;
+		}
 		if( this.IsGroupingEnabled ) {
 			this.FlatEntries.ClearIfNonEmpty();
 			return Task.CompletedTask;
@@ -1229,7 +1304,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		}
 		return this.FlatEntries.ReplaceSlicedAsync(
 			rows, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
-			shouldContinue: () => !this.IsGroupingEnabled && this.IsLoadCurrent( generation ),
+			shouldContinue: () => !this.IsGroupingEnabled
+				&& this.IsLoadCurrent( generation )
+				&& this._flatSyncEpoch.IsCurrent( flatEpoch ),
 			token: token );
 #endif
 	}
@@ -1240,15 +1317,24 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		int generation,
 		CancellationToken token )
 	{
-		if( ( localPending.Count > 0 || remotePending.Count > 0 ) && !await UiDispatcher.TryYieldSliceAsync( token ) ) {
+		long changesEpoch = this._changesSyncEpoch.Advance();
+		CancellationTokenSource changesCts = CtsHelper.Replace( ref this._changesSyncCts );
+		using CancellationTokenSource? linked = TryLinkTokens( changesCts.Token, token );
+		if( linked is null ) {
 			return;
 		}
-		Func<bool> isCurrent = () => this.IsLoadCurrent( generation );
-		if( !await ReplaceChangesListAsync( this.LocalChanges, localPending, isCurrent, token )
-			|| !await ReplaceChangesListAsync( this.RemoteChanges, remotePending, isCurrent, token ) ) {
+		CancellationToken linkedToken = linked.Token;
+		this._changesListsPopulated = false;
+
+		if( ( localPending.Count > 0 || remotePending.Count > 0 ) && !await UiDispatcher.TryYieldSliceAsync( linkedToken ) ) {
 			return;
 		}
-		if( this.IsLoadCurrent( generation, token ) ) {
+		Func<bool> isCurrent = () => this.IsLoadCurrent( generation ) && this._changesSyncEpoch.IsCurrent( changesEpoch );
+		if( !await ReplaceChangesListAsync( this.LocalChanges, localPending, isCurrent, linkedToken )
+			|| !await ReplaceChangesListAsync( this.RemoteChanges, remotePending, isCurrent, linkedToken ) ) {
+			return;
+		}
+		if( this.IsLoadCurrent( generation, linkedToken ) && this._changesSyncEpoch.IsCurrent( changesEpoch ) ) {
 			this._changesListsPopulated = true;
 		}
 	}
@@ -1278,6 +1364,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		int generation,
 		bool immediate )
 	{
+		this.CancelChangesSync();
 		EntryLabelsSnapshot labels = EntryListRules.FormatLabels( result, localPending.Count, remotePending.Count, modifiedCount );
 		EntriesLabel = labels.EntriesLabel;
 		EntriesLabelLocal = labels.EntriesLabelLocal;

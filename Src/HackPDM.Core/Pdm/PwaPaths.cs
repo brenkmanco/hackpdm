@@ -85,12 +85,47 @@ public static class PwaPaths
 			: ResolveExistingSegmentsCaseInsensitive( rootDirectory, relativePath, resolved, allowRoot );
 	}
 
+	private static bool HasDisallowedRootOrDrivePrefix( string path )
+	{
+		string trimmed = path.TrimStart();
+		return path.Contains( ':' )
+			|| trimmed.StartsWith( @"\\", StringComparison.Ordinal )
+			|| trimmed.StartsWith( "//", StringComparison.Ordinal )
+			|| trimmed.StartsWith( '\\' )
+			|| trimmed.StartsWith( '/' )
+			|| Path.IsPathRooted( path )
+			|| Path.IsPathFullyQualified( path );
+	}
+
+	public static string? ResolveVaultFilePath( string? basePath, string? name )
+	{
+		if( !LocalFileWriter.IsSingleSafeFileName( name ) )
+			return null;
+		string vault = Vault;
+		if( string.IsNullOrWhiteSpace( vault ) )
+			return null;
+
+		string relativeDir = "";
+		if( !string.IsNullOrWhiteSpace( basePath ) )
+		{
+			if( HasDisallowedRootOrDrivePrefix( basePath ) || ContainsTraversalSegment( basePath ) )
+				return null;
+			relativeDir = ToRelative( basePath );
+		}
+
+		string relative = relativeDir.Length == 0 ? name : Path.Combine( relativeDir, name );
+		string? resolved = ResolveRelativeInRoot( vault, relative, matchExistingCase: true, allowRoot: false );
+		return resolved is null || IsReparsePointOrSymlink( resolved ) ? null : resolved;
+	}
+
 	internal static string? ResolveVaultSubpath( string? directory, string? fileName = null, bool allowRoot = false )
 	{
 		if( string.IsNullOrWhiteSpace( Vault ) || directory is null )
 			return null;
+		if( !string.IsNullOrWhiteSpace( directory ) && HasDisallowedRootOrDrivePrefix( directory ) )
+			return null;
 		string rel = directory.Replace( '\\', Path.DirectorySeparatorChar )
-			.Replace( '/', Path.DirectorySeparatorChar ).TrimStart( Path.DirectorySeparatorChar );
+			.Replace( '/', Path.DirectorySeparatorChar );
 		if( Path.IsPathRooted( rel ) )
 			return null;
 		if( fileName is not null )
@@ -149,13 +184,15 @@ public static class PwaPaths
 
 	internal static string? ResolveInsideRoot( string rootDirectory, string relativePath, bool allowRoot = false )
 	{
-		if( string.IsNullOrWhiteSpace( rootDirectory ) )
+		if( string.IsNullOrWhiteSpace( rootDirectory ) || ContainsTraversalSegment( relativePath ) )
 			return null;
 		try
 		{
 			string normalizedRoot = NormalizeFull( rootDirectory );
 			string combined = string.IsNullOrEmpty( relativePath )
 				? normalizedRoot : Path.Combine( normalizedRoot, relativePath );
+			if( !IsInsideDirectory( combined, normalizedRoot, allowRoot ) )
+				return null;
 			string normalizedTarget = NormalizeFull( combined );
 			return IsInsideDirectory( normalizedTarget, normalizedRoot, allowRoot ) ? normalizedTarget : null;
 		}
@@ -196,7 +233,9 @@ public static class PwaPaths
 			.Replace( "_", "\\_", StringComparison.Ordinal );
 
 	internal static string[] DirectorySegments( HackFile hack )
-		=> LocalSegments( hack.FullPath is { Length: > 0 } full ? Path.GetDirectoryName( full ) : hack.DirectoryName ) ?? [];
+		=> LocalSegments( hack.FullPath is { Length: > 0 } full ? Path.GetDirectoryName( full ) : hack.DirectoryName )
+			?? throw new InvalidOperationException(
+				$"Cannot commit '{hack.Name ?? hack.FullPath}': path is outside the working folder or traverses a symlink." );
 
 	internal static string ServerWindowsName( HackFile hack )
 		=> ToServerName( [ .. DirectorySegments( hack ), hack.Name ?? "" ] );

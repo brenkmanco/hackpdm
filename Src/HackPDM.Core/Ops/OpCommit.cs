@@ -129,6 +129,9 @@ public static class OpCommit
 		CancellationToken token = default, OperationPauseController? pause = null )
 	{
 		List<(HackFile Hack, string FilePath, string ServerName)> allowed = [];
+		HashSet<HackFile> seenExact = [];
+		Dictionary<string, HackFile> byServerNameCI = new( StringComparer.OrdinalIgnoreCase );
+		HashSet<string> collidingNames = new( StringComparer.OrdinalIgnoreCase );
 		OdooDefaults defaults = OdooDefaults.Instance;
 		OdooLookupCache lookups = defaults.Lookups;
 		bool restrictTypes = lookups.RestrictTypes is true;
@@ -141,13 +144,38 @@ public static class OpCommit
 				log?.Invoke( StatusMessage.SKIP, $"not a file type the vault accepts, not committed: {hack.Name}" );
 				continue;
 			}
-			string dirPath = PwaPaths.ToServerDirectory( hack.DirectoryName ) ?? hack.DirectoryName ?? "";
-			allowed.Add( ( hack, dirPath, PwaPaths.ServerWindowsName( hack ) ) );
+			if( !seenExact.Add( hack ) )
+				continue;
+			string[] segments = PwaPaths.DirectorySegments( hack );
+			string filePath = segments.Length == 0
+				? PwaPaths.Root
+				: string.Concat( PwaPaths.Root, PwaPaths.DirectorySeparator, string.Join( PwaPaths.DirectorySeparator, segments ) );
+			string serverName = PwaPaths.ToServerName( [ .. segments, hack.Name ?? "" ] );
+			if( byServerNameCI.TryGetValue( serverName, out HackFile? first ) )
+			{
+				if( collidingNames.Add( serverName ) )
+				{
+					log?.Invoke(
+						StatusMessage.ERROR,
+						$"case collision detected for '{serverName}': '{first.Name ?? first.FullPath}' and '{hack.Name ?? hack.FullPath}' map to the same server entry; skipping both" );
+				}
+				else
+				{
+					log?.Invoke(
+						StatusMessage.ERROR,
+						$"case collision detected for '{serverName}': '{hack.Name ?? hack.FullPath}' also maps to the same server entry; skipping" );
+				}
+				continue;
+			}
+			byServerNameCI[ serverName ] = hack;
+			allowed.Add( ( hack, filePath, serverName ) );
 		}
+		if( collidingNames.Count > 0 )
+			allowed.RemoveAll( item => collidingNames.Contains( item.ServerName ) );
 		if( allowed.Count == 0 )
 			return ( [], [], [], new( StringComparer.OrdinalIgnoreCase ) );
 
-		Dictionary<string, HpEntry> entryByServerName = await FetchRemoteEntriesByNameAsync( allowed, pause, token )
+		var (entryByServerName, ambiguousRemote) = await FetchRemoteEntriesByNameAsync( allowed, pause, log, token )
 			.ConfigureAwait( false );
 		int[] latestIds = [ .. entryByServerName.Values
 			.Where( static e => e.deleted is not true && e.latest_version_id?.id is not ( null or 0 ) )
@@ -159,6 +187,7 @@ public static class OpCommit
 
 		List<HackFile> toHash = [ .. allowed
 			.Where( a => a.Hack.Checksum is null
+				&& !ambiguousRemote.Contains( a.ServerName )
 				&& !( entryByServerName.TryGetValue( a.ServerName, out HpEntry? e ) && e.deleted is true ) )
 			.Select( static a => a.Hack )
 			.Distinct() ];
@@ -173,6 +202,8 @@ public static class OpCommit
 		int? myNodeId = lookups.MyNode?.id;
 
 		foreach( (HackFile hack, string filePath, string serverName) in allowed ) {
+			if( ambiguousRemote.Contains( serverName ) )
+				continue;
 			if( entryByServerName.TryGetValue( serverName, out HpEntry? entry )
 				&& string.Equals( entry.name, hack.Name, StringComparison.OrdinalIgnoreCase ) ) {
 				if( entry.deleted is true ) {
@@ -398,9 +429,9 @@ public static class OpCommit
 		await context.Reporter.NotifyAsync( "Completed!" ).ConfigureAwait( false );
 	}
 
-	private static async Task<Dictionary<string, HpEntry>> FetchRemoteEntriesByNameAsync(
+	private static async Task<(Dictionary<string, HpEntry> Map, HashSet<string> AmbiguousRemote)> FetchRemoteEntriesByNameAsync(
 		List<(HackFile Hack, string FilePath, string ServerName)> allowed,
-		OperationPauseController? pause, CancellationToken token )
+		OperationPauseController? pause, Action<StatusMessage, string>? log, CancellationToken token )
 	{
 		List<string> distinctNames =
 			[ .. allowed.Select( static a => a.ServerName ).Distinct( StringComparer.OrdinalIgnoreCase ) ];
@@ -412,14 +443,29 @@ public static class OpCommit
 			pause: pause, parallelism: OdooRpc.ChunkParallelism, token: token ).ConfigureAwait( false );
 
 		Dictionary<string, HpEntry> map = new( StringComparer.OrdinalIgnoreCase );
+		HashSet<string> ambiguousRemote = new( StringComparer.OrdinalIgnoreCase );
 		foreach( HpEntry found in foundEntries )
 		{
-			if( found.id is not null and not 0 && found.windows_complete_name is { Length: > 0 } wcn
-				&& ( !map.TryGetValue( wcn, out HpEntry? existing )
-					|| ( existing.deleted is true && found.deleted is not true ) ) )
-				map[ wcn ] = found;
+			if( found.id is not null and not 0 && found.windows_complete_name is { Length: > 0 } wcn )
+			{
+				if( ambiguousRemote.Contains( wcn ) )
+					continue;
+				if( !map.TryGetValue( wcn, out HpEntry? existing )
+					|| ( existing.deleted is true && found.deleted is not true ) )
+				{
+					map[ wcn ] = found;
+				}
+				else if( existing.deleted is not true && found.deleted is not true && existing.id != found.id )
+				{
+					map.Remove( wcn );
+					ambiguousRemote.Add( wcn );
+					log?.Invoke(
+						StatusMessage.ERROR,
+						$"ambiguous remote entries match '{wcn}' case-insensitively (ids {existing.id} and {found.id}); skipping commit" );
+				}
+			}
 		}
-		return map;
+		return ( map, ambiguousRemote );
 	}
 
 	private static async Task<(HpEntry Entry, HpRecordStaged? Staged)> ResolveAndStageEntryAsync(
@@ -435,11 +481,22 @@ public static class OpCommit
 			if( remoteEntryCache is not null && remoteEntryCache.TryGetValue( serverName, out HpEntry? cached )
 				&& cached.id is not null and not 0 )
 			{
-				cached.returnType = EntryReturnType.GotExisting;
-				cached.commit_id = new Many2One { id = commit.id };
-				cached.windows_complete_name ??= serverName;
-				cached.LocalFile = hack;
-				entry = cached;
+				entry = new HpEntry
+				{
+					id = cached.id,
+					name = cached.name,
+					dir_id = cached.dir_id,
+					deleted = cached.deleted,
+					is_checked_out = cached.is_checked_out,
+					checkout_user = cached.checkout_user,
+					checkout_node = cached.checkout_node,
+					latest_version_id = cached.latest_version_id,
+					windows_complete_name = cached.windows_complete_name ?? serverName,
+					IsRecord = cached.IsRecord,
+					returnType = EntryReturnType.GotExisting,
+					commit_id = new Many2One { id = commit.id },
+					LocalFile = hack,
+				};
 			}
 			else
 			{

@@ -24,6 +24,11 @@ internal static class UpdateRules
 		return UpdateHandoffPolicy.IsArchivePackage( packagePathOrUrl );
 	}
 
+	public static bool IsAllowedWindowsInstallerExtension( string? pathOrUrl )
+	{
+		return UpdateHandoffPolicy.IsAllowedWindowsInstallerExtension( pathOrUrl );
+	}
+
 	public static UpdateDownloadAction GetDownloadAction( string? packagePathOrUrl = null, bool? isWindows = null )
 	{
 		return UpdateHandoffPolicy.GetDownloadAction( packagePathOrUrl, isWindows );

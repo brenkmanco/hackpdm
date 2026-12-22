@@ -64,8 +64,6 @@ public static class ProfileStore
 		lock( ApplyGate ) {
 			OdooDefaults odoo = OdooDefaults.Instance;
 			OdooConnectionSettings conn = odoo.Connection;
-			string? previousUrl = conn.OdooUrl;
-			string? previousTarget = conn.OdooCredentialTarget;
 
 			EndpointValidationResult? endpoint = null;
 			if( profile.OdooAddress is not null || profile.OdooPort is not null || profile.OdooUseHttps is not null ) {
@@ -89,25 +87,23 @@ public static class ProfileStore
 				normalizedPwa = validatedPwa;
 			}
 
+			bool hasExplicitDedicatedTarget = !string.IsNullOrEmpty( profile.OdooCredentialTarget );
 			string? credTarget = profile.OdooCredentialTarget is null
 				? null
-				: profile.OdooCredentialTarget.Length == 0 ? PdmConstants.DefaultOdooCredentials : profile.OdooCredentialTarget;
-			bool targetChanged = credTarget is not null
-				&& !string.Equals( previousTarget, credTarget, StringComparison.Ordinal );
-			string? previousUser = targetChanged ? null : conn.OdooUser;
-			bool endpointChanged = endpoint is not null
-				&& !string.Equals( previousUrl, endpoint.BuiltUrl, StringComparison.OrdinalIgnoreCase );
-			bool userChanged = !targetChanged
-				&& !string.IsNullOrEmpty( profile.Username )
-				&& !string.Equals( previousUser, profile.Username, StringComparison.Ordinal );
+				: string.IsNullOrEmpty( profile.OdooCredentialTarget )
+					? PdmConstants.DefaultOdooCredentials
+					: profile.OdooCredentialTarget;
 
-			List<KeyValuePair<string, object?>> batch = new( 6 );
-			conn.ApplyBatch(
+			List<KeyValuePair<string, object?>> batch = new( 7 );
+			conn.ApplyConnectionAndCredentials(
 				endpoint?.NormalizedAddress,
 				endpoint?.EffectivePort,
 				profile.OdooDb,
 				endpoint?.EffectiveUseHttps,
 				credTarget,
+				hasExplicitDedicatedTarget,
+				profile.Username,
+				profile.Password,
 				batch );
 
 			ISettingsProvider? odooSettings = conn.Settings;
@@ -127,46 +123,7 @@ public static class ProfileStore
 			conn.OdooUrl = endpoint?.BuiltUrl;
 			odoo.OdooId = 0;
 			odoo.Lookups = OdooLookupCache.Empty;
-
-			ApplyCredentials( conn, profile, targetChanged, endpointChanged, userChanged, previousUser );
 		}
-	}
-
-	private static void ApplyCredentials(
-		OdooConnectionSettings conn,
-		SavedProfileData profile,
-		bool targetChanged,
-		bool endpointChanged,
-		bool userChanged,
-		string? previousUser )
-	{
-		if( !string.IsNullOrEmpty( profile.Password ) ) {
-			if( FirstNonEmpty( profile.Username, conn.OdooUser ) is { } username )
-				conn.OdooUser = username;
-			conn.OdooPass = profile.Password;
-			return;
-		}
-		if( targetChanged ) {
-			string? targetUser = conn.OdooUser;
-			if( !string.IsNullOrEmpty( profile.Username ) ) {
-				if( !string.IsNullOrEmpty( targetUser )
-					&& !string.Equals( targetUser, profile.Username, StringComparison.Ordinal ) ) {
-					conn.OdooPass = "";
-				}
-				conn.OdooUser = profile.Username;
-			}
-			return;
-		}
-		if( endpointChanged || userChanged ) {
-			if( FirstNonEmpty( profile.Username, previousUser ) is { } username )
-				conn.OdooUser = username;
-			conn.OdooPass = "";
-			return;
-		}
-		if( FirstNonEmpty( profile.Username, previousUser ) is { } keptUser )
-			conn.OdooUser = keptUser;
-		if( FirstNonEmpty( profile.Password, conn.OdooPass ) is { } keptPass )
-			conn.OdooPass = keptPass;
 	}
 
 	public static Task ApplyAsync( SavedProfileData profile, CancellationToken token = default )
@@ -185,7 +142,4 @@ public static class ProfileStore
 		UnixFileMode? mode = string.IsNullOrEmpty( profile.Password ) ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite;
 		await AtomicFileStore.WriteAtomicAsync( Path.GetFullPath( path ), payload, unixMode: mode ).ConfigureAwait( false );
 	}
-
-	private static string? FirstNonEmpty( string? first, string? second )
-		=> !string.IsNullOrEmpty( first ) ? first : !string.IsNullOrEmpty( second ) ? second : null;
 }

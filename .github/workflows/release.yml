@@ -122,6 +122,7 @@ jobs:
     if: ${{ needs.release.outputs.is_prerelease != 'true' }}
     needs: release
     runs-on: ubuntu-latest
+    environment: production
     permissions:
       contents: read
     env:
@@ -144,6 +145,8 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.check.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
 
       - name: Checkout release publisher from wyrmpdm-odoo
         if: steps.check.outputs.enabled == 'true'
@@ -153,6 +156,7 @@ jobs:
           ref: 6af970946ac1d92ed312c64e447762b0638c33c2 # moonxbears/wyrmpdm-odoo main as of 2026-12-15
           path: deps/odoo
           sparse-checkout: deploy/publish_client_release.py
+          persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: steps.check.outputs.enabled == 'true'
@@ -191,34 +195,53 @@ jobs:
               ;;
             *)
               VERSION_RULE="${CLIENT_VERSION_RULE}"
+              VERSION_RULE_RE='^[0-9<>=][0-9.<>=,; -]*$'
+              if [[ ! "$VERSION_RULE" =~ $VERSION_RULE_RE ]]; then
+                echo "::error::Invalid CLIENT_VERSION_RULE format (expected e.g. '>=1.1.0, <2.0.0')."
+                exit 1
+              fi
               ;;
           esac
 
           publish_rid() {
             local rid="$1" pkg_path="$2" extra_flag="${3:-}"
+            local sha_path="${pkg_path}.sha256"
+            if [ ! -s "$sha_path" ]; then
+              echo "::error::Checksum file '${sha_path}' is missing or empty."
+              exit 1
+            fi
             local pkg_file pkg_sha pkg_url
             pkg_file="$(basename "${pkg_path}")"
-            pkg_sha="$(awk '{print $1}' "${pkg_path}.sha256" | tr -d '[:space:]')"
+            pkg_sha="$(awk '{print $1}' "$sha_path" | tr -d '[:space:]')"
+            if [[ ! "$pkg_sha" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "::error::Invalid SHA-256 digest in '${sha_path}' (expected 64 hex characters)."
+              exit 1
+            fi
             pkg_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${pkg_file}"
             echo "Publishing ${rid} release metadata..."
             python3 deps/odoo/deploy/publish_client_release.py \
-              "${VERSION_RULE}" \
-              "${pkg_url}" \
-              "${pkg_sha}" \
               --edition lite \
               --rid "${rid}" \
               --latest-version "${SEMVER}" \
               --release-notes-url "${RELEASE_NOTES_URL}" \
-              ${extra_flag:+"$extra_flag"}
+              ${extra_flag:+"$extra_flag"} \
+              -- \
+              "${VERSION_RULE}" \
+              "${pkg_url}" \
+              "${pkg_sha}"
           }
 
-          SETUP_PATH="$(ls "artifacts/HackPDM-${SEMVER}-win-x64-setup.exe" | head -n1)"
+          SETUP_PATH="artifacts/HackPDM-${SEMVER}-win-x64-setup.exe"
+          if [ ! -f "${SETUP_PATH}" ] || [ ! -s "${SETUP_PATH}.sha256" ]; then
+            echo "::error::Required Windows installer or non-empty .sha256 missing: '${SETUP_PATH}'."
+            exit 1
+          fi
           publish_rid win-x64 "${SETUP_PATH}" --update-legacy-scalars
 
           for RID in linux-x64 osx-arm64 osx-x64; do
-            PKG_PATH="$(ls "artifacts/HackPDM-${SEMVER}-${RID}.tar.gz" 2>/dev/null | head -n1 || true)"
-            if [ -z "${PKG_PATH}" ] || [ ! -f "${PKG_PATH}.sha256" ]; then
-              echo "Skipping ${RID} (artifact or .sha256 missing in artifacts/)."
+            PKG_PATH="artifacts/HackPDM-${SEMVER}-${RID}.tar.gz"
+            if [ ! -f "${PKG_PATH}" ] || [ ! -s "${PKG_PATH}.sha256" ]; then
+              echo "Skipping ${RID} (artifact or non-empty .sha256 missing in artifacts/)."
               continue
             fi
             publish_rid "${RID}" "${PKG_PATH}"

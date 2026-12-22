@@ -424,7 +424,7 @@ public static partial class CoreAutomationCommands
 						a, ctx, services, () => wf.CommitAsync( files, token ),
 						new { fileCount = files.Count, files = files.Select( static f => f.FullPath ).ToList() },
 						token, "Commit" ).ConfigureAwait( false );
-			} );
+			}, Op | AutomationHints.Destructive );
 
 		pdm.Add( "commit_preview", "Preview a commit",
 			"Lists the files pdm.commit would send for 'paths' (including scanned dependencies) without committing anything.",
@@ -502,7 +502,7 @@ public static partial class CoreAutomationCommands
 			{
 				LockWorkflow( services, "Clear Saved Download" ).ClearResumableDownload();
 				return new { cleared = true };
-			}, AutomationHints.Idempotent );
+			}, AutomationHints.Idempotent | AutomationHints.Destructive );
 
 		pdm.Add( "has_active_commit", "Commit in progress?",
 			"Whether a commit is running or paused right now.",
@@ -537,7 +537,17 @@ public static partial class CoreAutomationCommands
 		foreach( string raw in a.StringList( "paths", required: true ) )
 		{
 			token.ThrowIfCancellationRequested();
-			string path = Path.GetFullPath( raw );
+			if( string.IsNullOrWhiteSpace( raw ) || !Path.IsPathFullyQualified( raw ) || !PwaPaths.IsInside( raw ) )
+				throw AutomationException.Invalid( $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
+			string path;
+			try
+			{
+				path = Path.GetFullPath( raw );
+			}
+			catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException )
+			{
+				throw AutomationException.Invalid( $"'{raw}' is not a valid vault path: {ex.Message}" );
+			}
 			if( !PwaPaths.IsInside( path ) )
 				throw AutomationException.Invalid( $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
 			if( Directory.Exists( path ) )

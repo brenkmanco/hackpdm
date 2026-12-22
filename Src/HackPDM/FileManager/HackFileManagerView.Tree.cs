@@ -661,13 +661,8 @@ public sealed partial class HackFileManagerView
 			return;
 		}
 		if( this.OdooEntryList is { SelectedItems.Count: > 0 } flat ) {
-			bool wasSuppressed = this._suppressEntrySelectionSync;
-			this._suppressEntrySelectionSync = true;
-			try {
-				flat.SetSelectionBatch( [] );
-			} finally {
-				this._suppressEntrySelectionSync = wasSuppressed;
-			}
+			using IDisposable suppression = this._suppressEntrySelectionSync.Enter();
+			flat.SetSelectionBatch( [] );
 		}
 	}
 

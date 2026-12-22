@@ -25,6 +25,14 @@ public sealed class SwStreamStore
 	/// <summary>Maximum aggregate decoded bytes cached across all streams in a single store instance.</summary>
 	internal const long DefaultMaxTotalDecodedBytes = 128L * 1024 * 1024;
 
+	private const ulong RatioGraceBytes = 1024 * 1024;
+	private const ulong MaxDeflateExpansionRatio = 1032UL;
+	private const int MaxOleDepth = 64;
+
+	internal static bool ExceedsDeflateRatio( ulong decoded, int compressedLength )
+		=> compressedLength <= 0
+			|| ( decoded > RatioGraceBytes && decoded > (ulong)compressedLength * MaxDeflateExpansionRatio + 1024 );
+
 	private readonly byte[]? _data;
 	private readonly string? _filePath;
 	private readonly long _length;
@@ -372,7 +380,7 @@ public sealed class SwStreamStore
 			return null;
 		}
 		// DEFLATE max theoretical expansion ratio is ~1032:1
-		if( expectedSize > 1024 * 1024 && (ulong)expectedSize > (ulong)length * 1032 + 1024 ) {
+		if( ExceedsDeflateRatio( expectedSize, length ) ) {
 			return null;
 		}
 
@@ -398,7 +406,7 @@ public sealed class SwStreamStore
 		int expected = (int)expectedSize;
 		using MemoryStream input = new( sourceBuffer, sourceOffset, length, writable: false );
 		using DeflateStream inflater = new( input, CompressionMode.Decompress );
-		using MemoryStream ms = new( Math.Min( expected, Math.Max( length * 4, 65536 ) ) );
+		using MemoryStream ms = new( (int)Math.Min( expected, Math.Max( (long)length * 4, 65536L ) ) );
 		byte[] buf = new byte[ Math.Clamp( expected, 1, 65536 ) ];
 		long total = 0;
 		int chunk;
@@ -480,27 +488,30 @@ public sealed class SwStreamStore
 
 		// Walk the red-black tree of each storage iteratively to build "Storage/Stream" paths without recursion overflow.
 		HashSet<uint> visited = [];
-		Stack<(uint Index, string Prefix)> stack = new();
+		Stack<(uint Index, string Prefix, int Depth)> stack = new();
 		if( root.Child < (uint)entries.Count ) {
-			stack.Push( (root.Child, "") );
+			stack.Push( (root.Child, "", 0) );
 		}
 		while( stack.Count > 0 ) {
-			(uint index, string prefix) = stack.Pop();
+			(uint index, string prefix, int depth) = stack.Pop();
+			if( depth > MaxOleDepth ) {
+				throw new InvalidDataException( $"OLE storage nesting exceeds maximum depth ({MaxOleDepth})" );
+			}
 			if( index >= (uint)entries.Count || !visited.Add( index ) ) {
 				continue;
 			}
 			DirEntry entry = entries[ (int)index ];
 			string path = prefix + entry.Name;
 			if( entry.Right < (uint)entries.Count ) {
-				stack.Push( (entry.Right, prefix) );
+				stack.Push( (entry.Right, prefix, depth) );
 			}
 			if( entry.Type == 1 && entry.Child < (uint)entries.Count ) {
-				stack.Push( (entry.Child, path + "/") );
+				stack.Push( (entry.Child, path + "/", depth + 1) );
 			} else if( entry.Type == 2 ) {
 				this.AddOleStream( path, entry );
 			}
 			if( entry.Left < (uint)entries.Count ) {
-				stack.Push( (entry.Left, prefix) );
+				stack.Push( (entry.Left, prefix, depth) );
 			}
 		}
 	}
@@ -593,10 +604,14 @@ public sealed class SwStreamStore
 		return (int)Math.Min( maxOutputBytes, Math.Min( (long)rawLength * 2, 65536L ) );
 	}
 
-	private static byte[]? InflateZlb( byte[] raw, long maxOutputBytes )
+	internal static byte[]? InflateZlb( byte[] raw, long maxOutputBytes )
 	{
 		// 24-byte header (uncompressed size at 16, compressed size at 20), then an RFC 1950 zlib stream
 		if( raw.Length < 26 || maxOutputBytes < 0 ) {
+			return null;
+		}
+		int compressedLength = raw.Length - 24;
+		if( compressedLength <= 0 ) {
 			return null;
 		}
 		byte cmf = raw[ 24 ];
@@ -606,7 +621,7 @@ public sealed class SwStreamStore
 		}
 		uint hinted = U32( raw, 16 );
 		int capacity = ComputeZlbInitialCapacity( hinted, raw.Length, maxOutputBytes );
-		using MemoryStream input = new( raw, 24, raw.Length - 24, writable: false );
+		using MemoryStream input = new( raw, 24, compressedLength, writable: false );
 		using ZLibStream inflater = new( input, CompressionMode.Decompress );
 		using MemoryStream output = new( capacity );
 		byte[] buffer = new byte[ 65536 ];
@@ -614,7 +629,7 @@ public sealed class SwStreamStore
 		int read;
 		while( ( read = inflater.Read( buffer, 0, buffer.Length ) ) > 0 ) {
 			total += read;
-			if( total > maxOutputBytes ) {
+			if( total > maxOutputBytes || ExceedsDeflateRatio( (ulong)total, compressedLength ) ) {
 				return null;
 			}
 			output.Write( buffer, 0, read );

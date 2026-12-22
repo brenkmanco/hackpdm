@@ -15,13 +15,20 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 	private ISettingsProvider? _settings = settings;
 	private string? _user;
 	private string? _pass;
+	private bool _suppressUserFallback;
+	private bool _suppressPassFallback;
 	private string? _address;
 	private string? _port;
 	private string? _db;
 	private string? _url;
 	private string? _credentialTarget;
+	private string? _credentialScope;
 	private bool? _useHttps;
 	private long _epoch;
+
+	internal const string CredentialScopeSettingKey = nameof( OdooCredentialScope );
+
+	internal readonly record struct CredentialChangeOutcome( bool CredentialsCleared, bool TargetSwitchedToDedicated );
 
 	public long Epoch => Volatile.Read( ref this._epoch );
 
@@ -43,25 +50,99 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 				this._settings = value;
 				this._user = null;
 				this._pass = null;
+				this._suppressUserFallback = false;
+				this._suppressPassFallback = false;
 				this._address = null;
 				this._port = null;
 				this._db = null;
 				this._url = null;
 				this._credentialTarget = null;
+				this._credentialScope = null;
 				this._useHttps = null;
 				Interlocked.Increment( ref this._epoch );
 			}
 		}
 	}
 
+	internal string? OdooCredentialScope
+	{
+		get
+		{
+			lock( this._gate )
+			{
+				return this.GetSettingLocked( ref this._credentialScope, CredentialScopeSettingKey );
+			}
+		}
+		set
+		{
+			lock( this._gate )
+			{
+				this.ApplySettingLocked( ref this._credentialScope, value, CredentialScopeSettingKey );
+			}
+		}
+	}
+
+	internal static string BuildCredentialScopeFromUrl( string? url, string? db )
+	{
+		string normalizedUrl = ( url ?? "" ).Trim().TrimEnd( '/' ).ToLowerInvariant();
+		string normalizedDb = ( db ?? "" ).Trim();
+		return $"{normalizedUrl}|{normalizedDb}";
+	}
+
+	private static bool ScopesMatch( string recorded, string current )
+	{
+		int recSep = recorded.LastIndexOf( '|' );
+		int curSep = current.LastIndexOf( '|' );
+		if( recSep < 0 || curSep < 0 )
+			return string.Equals( recorded.Trim(), current, StringComparison.Ordinal );
+		string recUrl = recorded[ ..recSep ].Trim().TrimEnd( '/' );
+		string recDb = recorded[ ( recSep + 1 ).. ].Trim();
+		string curUrl = current[ ..curSep ].Trim().TrimEnd( '/' );
+		string curDb = current[ ( curSep + 1 ).. ].Trim();
+		return string.Equals( recUrl, curUrl, StringComparison.OrdinalIgnoreCase )
+			&& string.Equals( recDb, curDb, StringComparison.Ordinal );
+	}
+
+	private string EffectiveCredentialTargetLocked()
+	{
+		string? target = this.GetCredentialTargetLocked();
+		return string.IsNullOrEmpty( target ) ? PdmConstants.DefaultOdooCredentials : target;
+	}
+
+	private string GetUrlLocked()
+		=> this._url ??= OdooEndpoint.BuildUrl( this.GetAddressLocked(), this.GetPortLocked(), this.GetUseHttpsLocked() );
+
+	private string CurrentCredentialScopeLocked()
+		=> BuildCredentialScopeFromUrl( this.GetUrlLocked(), this.GetSettingLocked( ref this._db, nameof( this.OdooDb ) ) );
+
+	private bool IsCredentialScopeMismatchLocked()
+	{
+		string? recorded = this.GetSettingLocked( ref this._credentialScope, CredentialScopeSettingKey );
+		if( string.IsNullOrWhiteSpace( recorded ) )
+			return false;
+		return !ScopesMatch( recorded, this.CurrentCredentialScopeLocked() );
+	}
+
 	private (string? UserName, string? Password)? ReadCredsLocked()
-		=> CrossPlatformCredentialManager.ReadCredential( this.GetCredentialTargetLocked() ?? PdmConstants.DefaultOdooCredentials );
+		=> CrossPlatformCredentialManager.ReadCredential( this.EffectiveCredentialTargetLocked() );
 
 	private string? GetUserLocked()
-		=> !string.IsNullOrEmpty( this._user ) ? this._user : this._user = this.ReadCredsLocked()?.UserName;
+	{
+		if( !string.IsNullOrEmpty( this._user ) )
+			return this._user;
+		if( this._suppressUserFallback || this.IsCredentialScopeMismatchLocked() )
+			return "";
+		return this._user = this.ReadCredsLocked()?.UserName;
+	}
 
 	private string? GetPassLocked()
-		=> this._pass ??= this.ReadCredsLocked()?.Password;
+	{
+		if( this._pass is not null )
+			return this._pass;
+		if( this._suppressPassFallback || this.IsCredentialScopeMismatchLocked() )
+			return "";
+		return this._pass = this.ReadCredsLocked()?.Password;
+	}
 
 	private string? GetAddressLocked()
 		=> this.GetSettingLocked( ref this._address, nameof( this.OdooAddress ) );
@@ -89,6 +170,8 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 			lock( this._gate )
 			{
 				this._user = value;
+				if( !string.IsNullOrEmpty( value ) )
+					this._suppressUserFallback = false;
 				Interlocked.Increment( ref this._epoch );
 			}
 		}
@@ -108,6 +191,8 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 			lock( this._gate )
 			{
 				this._pass = value;
+				if( !string.IsNullOrEmpty( value ) )
+					this._suppressPassFallback = false;
 				Interlocked.Increment( ref this._epoch );
 			}
 		}
@@ -117,14 +202,25 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 	{
 		string? user;
 		string? pass;
-		string? target;
+		string target;
+		string scope;
 		lock( this._gate )
 		{
 			user = this.GetUserLocked();
 			pass = this.GetPassLocked();
-			target = this.GetCredentialTargetLocked();
+			target = this.EffectiveCredentialTargetLocked();
+			scope = this.CurrentCredentialScopeLocked();
 		}
-		return SaveCredentials( user, pass, target );
+		if( !SaveCredentials( user, pass, target ) )
+			return false;
+		if( scope != "|" )
+		{
+			lock( this._gate )
+			{
+				this.ApplySettingLocked( ref this._credentialScope, scope, CredentialScopeSettingKey );
+			}
+		}
+		return true;
 	}
 
 	public static bool SaveCredentials( string? username, string? password, string? credentialName = null )
@@ -153,10 +249,27 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 
 	private void UpdateCredentialTargetLocked( string? value, List<KeyValuePair<string, object?>>? batch = null )
 	{
-		string? currentTarget = this.GetCredentialTargetLocked();
-		if( !string.Equals( currentTarget, value, StringComparison.Ordinal ) ) {
+		string? rawPrev = this.GetCredentialTargetLocked();
+		string effectivePrev = string.IsNullOrEmpty( rawPrev ) ? PdmConstants.DefaultOdooCredentials : rawPrev;
+		string effectiveNext = string.IsNullOrEmpty( value ) ? PdmConstants.DefaultOdooCredentials : value;
+		bool changed = !string.Equals( effectivePrev, effectiveNext, StringComparison.Ordinal );
+		bool switchedToDistinctNonEmpty = !string.IsNullOrEmpty( value )
+			&& !string.Equals( effectivePrev, value, StringComparison.Ordinal );
+
+		if( switchedToDistinctNonEmpty )
+		{
 			this._user = null;
 			this._pass = null;
+			this._suppressUserFallback = false;
+			this._suppressPassFallback = false;
+			this.ApplySettingLocked( ref this._credentialScope, "", CredentialScopeSettingKey, batch: batch );
+		}
+		else if( changed )
+		{
+			this._user = "";
+			this._pass = "";
+			this._suppressUserFallback = true;
+			this._suppressPassFallback = true;
 		}
 		this.ApplySettingLocked( ref this._credentialTarget, value, nameof( this.OdooCredentialTarget ), batch: batch );
 	}
@@ -239,7 +352,7 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 		{
 			lock( this._gate )
 			{
-				return this._url ??= OdooEndpoint.BuildUrl( this.GetAddressLocked(), this.GetPortLocked(), this.GetUseHttpsLocked() );
+				return this.GetUrlLocked();
 			}
 		}
 		set
@@ -305,6 +418,148 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 			if( !applied )
 				Interlocked.Increment( ref this._epoch );
 		}
+	}
+
+	internal CredentialChangeOutcome ApplyConnectionAndCredentials(
+		string? address,
+		string? port,
+		string? db,
+		bool? useHttps,
+		string? credentialTarget,
+		bool hasExplicitDedicatedTarget,
+		string? username,
+		string? password,
+		List<KeyValuePair<string, object?>>? persistBatch )
+	{
+		bool credentialsCleared = false;
+		bool dedicatedTargetChanged;
+		lock( this._gate )
+		{
+			string? curAddr = this.GetAddressLocked();
+			string? curPort = this.GetPortLocked();
+			string? curDb = this.GetSettingLocked( ref this._db, nameof( this.OdooDb ) );
+			bool curHttps = this.GetUseHttpsLocked();
+			string prevUrl = this.GetUrlLocked();
+			string prevDb = curDb?.Trim() ?? "";
+			string prevTarget = this.EffectiveCredentialTargetLocked();
+
+			string? nextAddr = address ?? curAddr;
+			string? nextPort = port ?? curPort;
+			string? nextDbVal = db ?? curDb;
+			bool nextHttps = useHttps ?? curHttps;
+			bool urlInputsChanged = address is not null || port is not null || useHttps is not null;
+			string nextUrl = urlInputsChanged ? OdooEndpoint.BuildUrl( nextAddr, nextPort, nextHttps ) : prevUrl;
+			string nextDb = nextDbVal?.Trim() ?? "";
+
+			bool endpointOrDbChanged = !string.Equals( prevUrl, nextUrl, StringComparison.OrdinalIgnoreCase )
+				|| !string.Equals( prevDb, nextDb, StringComparison.Ordinal );
+			dedicatedTargetChanged = hasExplicitDedicatedTarget
+				&& !string.IsNullOrEmpty( credentialTarget )
+				&& !string.Equals( prevTarget, credentialTarget, StringComparison.Ordinal );
+			string? effectiveNextTarget = credentialTarget is null
+				? null
+				: string.IsNullOrEmpty( credentialTarget )
+					? PdmConstants.DefaultOdooCredentials
+					: credentialTarget;
+			bool targetChangedToNonDedicated = !dedicatedTargetChanged
+				&& effectiveNextTarget is not null
+				&& !string.Equals( prevTarget, effectiveNextTarget, StringComparison.Ordinal );
+
+			bool hasUser = !string.IsNullOrEmpty( username );
+			bool hasPass = !string.IsNullOrEmpty( password );
+			string? prevUser = hasUser && !dedicatedTargetChanged && !endpointOrDbChanged && !targetChangedToNonDedicated
+				? this.GetUserLocked()
+				: null;
+			bool userChanged = hasUser && !string.Equals( prevUser, username, StringComparison.Ordinal );
+
+			if( address is not null )
+			{
+				this._address = address;
+				this._url = null;
+				persistBatch?.Add( new( nameof( this.OdooAddress ), address ) );
+			}
+			if( port is not null )
+			{
+				this._port = port;
+				this._url = null;
+				persistBatch?.Add( new( nameof( this.OdooPort ), port ) );
+			}
+			if( db is not null )
+			{
+				this._db = db;
+				persistBatch?.Add( new( nameof( this.OdooDb ), db ) );
+			}
+			if( useHttps is bool https )
+			{
+				this._useHttps = https;
+				this._url = null;
+				persistBatch?.Add( new( nameof( this.OdooUseHttps ), https ) );
+			}
+			if( credentialTarget is not null )
+			{
+				this._credentialTarget = credentialTarget;
+				persistBatch?.Add( new( nameof( this.OdooCredentialTarget ), credentialTarget ) );
+			}
+
+			if( dedicatedTargetChanged )
+			{
+				this._suppressUserFallback = false;
+				this._suppressPassFallback = false;
+				this._user = hasUser ? username : null;
+				this._pass = hasPass ? password : null;
+				this._credentialScope = "";
+				persistBatch?.Add( new( CredentialScopeSettingKey, "" ) );
+				credentialsCleared = true;
+			}
+			else if( endpointOrDbChanged || targetChangedToNonDedicated )
+			{
+				if( hasUser )
+				{
+					this._user = username;
+					this._suppressUserFallback = false;
+				}
+				else
+				{
+					this._user = "";
+					this._suppressUserFallback = true;
+					credentialsCleared = true;
+				}
+
+				if( hasPass )
+				{
+					this._pass = password;
+					this._suppressPassFallback = false;
+				}
+				else
+				{
+					this._pass = "";
+					this._suppressPassFallback = true;
+					credentialsCleared = true;
+				}
+			}
+			else
+			{
+				if( hasUser )
+				{
+					this._user = username;
+					this._suppressUserFallback = false;
+				}
+				if( hasPass )
+				{
+					this._pass = password;
+					this._suppressPassFallback = false;
+				}
+				else if( userChanged )
+				{
+					this._pass = "";
+					this._suppressPassFallback = true;
+					credentialsCleared = true;
+				}
+			}
+			Interlocked.Increment( ref this._epoch );
+		}
+
+		return new CredentialChangeOutcome( credentialsCleared, dedicatedTargetChanged );
 	}
 }
 

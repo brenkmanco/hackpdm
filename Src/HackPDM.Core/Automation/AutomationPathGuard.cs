@@ -1,14 +1,31 @@
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Services;
 
 namespace HackPDM.Core.Automation;
 
-/// <summary>Validates automation screenshot save paths against symlinks/reparse points and enforces overwrite policy.</summary>
+/// <summary>Validates automation screenshot save paths against containment, extensions, and symlinks/reparse points and enforces policy.</summary>
 internal static class AutomationPathGuard
 {
 	public static string ValidateScreenshotSavePath( string rawPath )
 	{
-		if( string.IsNullOrWhiteSpace( rawPath ) ) {
-			throw AutomationException.Invalid( "'save_path' must not be empty or whitespace" );
+		if( string.IsNullOrWhiteSpace( rawPath ) || ShellLauncher.HasControlChars( rawPath ) ) {
+			throw AutomationException.Invalid( "'save_path' must not be empty, whitespace, or contain control characters" );
+		}
+		if( !Path.IsPathFullyQualified( rawPath ) ) {
+			throw AutomationException.Invalid( "'save_path' must be a fully qualified absolute path" );
+		}
+		if( Path.EndsInDirectorySeparator( rawPath ) ) {
+			throw AutomationException.Invalid( "'save_path' must specify a .png file path, not a directory" );
+		}
+		if( !string.Equals( Path.GetExtension( rawPath ), ".png", StringComparison.OrdinalIgnoreCase ) ) {
+			throw AutomationException.Invalid( "'save_path' must have a .png extension" );
+		}
+
+		string allowedRoot = AutomationOptions.ScreenshotDir;
+		if( !PwaPaths.IsInsideDirectory( rawPath, allowedRoot, allowRoot: false ) ) {
+			throw AutomationException.Invalid(
+				$"'save_path' must be inside the allowed screenshot directory '{allowedRoot}' and must not traverse symlinks" );
 		}
 
 		string fullPath;
@@ -22,6 +39,13 @@ internal static class AutomationPathGuard
 		string fileName = Path.GetFileName( fullPath );
 		if( string.IsNullOrEmpty( directory ) || string.IsNullOrEmpty( fileName ) ) {
 			throw AutomationException.Invalid( "'save_path' must specify a file path with a parent directory" );
+		}
+		if( !string.Equals( Path.GetExtension( fullPath ), ".png", StringComparison.OrdinalIgnoreCase ) ) {
+			throw AutomationException.Invalid( "'save_path' must have a .png extension" );
+		}
+		if( !PwaPaths.IsInsideDirectory( fullPath, allowedRoot, allowRoot: false ) ) {
+			throw AutomationException.Invalid(
+				$"'save_path' must be inside the allowed screenshot directory '{allowedRoot}' and must not traverse symlinks" );
 		}
 		if( Directory.Exists( fullPath ) ) {
 			throw AutomationException.Invalid( "'save_path' points to a directory, not a file" );
@@ -37,7 +61,7 @@ internal static class AutomationPathGuard
 	public static string EnforceScreenshotSavePolicy( AutomationPolicy policy, string rawSavePath )
 	{
 		ArgumentNullException.ThrowIfNull( policy );
-		policy.ThrowIfRefused( "ui.screenshot.save_path", isReadOnly: false, isDestructive: false, "ui.screenshot" );
+		policy.ThrowIfRefused( "ui.screenshot.save_path", isReadOnly: false, isDestructive: true, "ui.screenshot" );
 
 		string savePath = ValidateScreenshotSavePath( rawSavePath );
 		if( File.Exists( savePath ) ) {
@@ -57,28 +81,14 @@ internal static class AutomationPathGuard
 		ArgumentNullException.ThrowIfNull( png );
 		ArgumentNullException.ThrowIfNull( policy );
 
+		policy.ThrowIfRefused( "ui.screenshot.save_path", isReadOnly: false, isDestructive: true, "ui.screenshot" );
 		string validated = ValidateScreenshotSavePath( savePath );
 		string directory = Path.GetDirectoryName( validated )!;
 		Directory.CreateDirectory( directory );
+		validated = ValidateScreenshotSavePath( validated );
 
-		if( policy.AllowDestructive ) {
-			await File.WriteAllBytesAsync( validated, png, token ).ConfigureAwait( false );
-			return;
-		}
-
-		try {
-			await using FileStream stream = new(
-				validated, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 16 * 1024, useAsync: true );
-			await stream.WriteAsync( png.AsMemory(), token ).ConfigureAwait( false );
-		} catch( IOException ) when( File.Exists( validated ) ) {
-			policy.ThrowIfRefused(
-				"ui.screenshot.save_path.overwrite",
-				isReadOnly: false,
-				isDestructive: true,
-				"ui.screenshot.save_path",
-				"ui.screenshot" );
-			throw;
-		}
+		UnixFileMode? unixMode = OperatingSystem.IsWindows() ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+		await AtomicFileStore.WriteAtomicAsync( validated, png, unixMode: unixMode, token: token ).ConfigureAwait( false );
 	}
 
 	private static void ValidateAncestorDirectoriesNotSymlinks( string directory, string? root )

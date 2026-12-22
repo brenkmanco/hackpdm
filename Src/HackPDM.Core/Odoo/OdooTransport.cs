@@ -134,6 +134,16 @@ public static class OdooTransport
 			message,
 			HttpCompletionOption.ResponseHeadersRead,
 			cts.Token ).ConfigureAwait( false );
+		if( (int)response.StatusCode is >= 300 and < 400 )
+		{
+			string dest = response.Headers.Location is { } loc
+				? ( loc.IsAbsoluteUri ? $"{loc.Scheme}://{loc.Authority}" : "a relative location" )
+				: "an unknown location";
+			throw new HttpRequestException(
+				$"Server responded with redirect HTTP {(int)response.StatusCode} to {dest}; redirects are disabled to protect credentials. Update the server URL and HTTPS setting.",
+				inner: null,
+				response.StatusCode );
+		}
 		response.EnsureSuccessStatusCode();
 		NoteConnectionReuse( url, response );
 		Stream stream = await response.Content.ReadAsStreamAsync( cts.Token ).ConfigureAwait( false );
