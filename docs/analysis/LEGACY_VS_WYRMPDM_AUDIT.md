@@ -568,7 +568,7 @@ flowchart LR
   1. Verify live CI runs (including `odoo-integration.yml`) on `origin/main`.
   2. Provision/verify production `wyrmpdm-odoo` server and execute PostgreSQL + filestore backup/restore drill.
   3. Populate GitHub Actions signing & Odoo secrets (`WINDOWS_CERT_PFX_BASE64`, `REQUIRE_WINDOWS_SIGNING`, `MACOS_CERT_P12_BASE64`, `APPLE_*`, `ODOO_*`).
-  4. Resolve legal/redistribution status of `Src\HackPDM.Core\lib\SolidWorks.Interop.swdocumentmgr.dll` (`FileVersion 28.1.0.74`, blank company/copyright metadata; cleanly removable via `-p:EnableSwDocMgr=false`).
+  4. **Resolved:** Stripped `Src\HackPDM.Core\lib\SolidWorks.Interop.swdocumentmgr.dll` from the repository; builds and releases default to `EnableSwDocMgr=false` (`SwFileReader` only; explicit opt-in via `-p:EnableSwDocMgr=true` with a user-supplied DLL).
   5. Execute manual Windows + SolidWorks workstation smoke pass (installer/upgrade, COM vs. CFBF, DPI/theme/Accessibility, Diagnostics Bundle export).
 
 ### 5.7 Verified Documentation Drift Across Existing WyrmPDM Docs (`HEAD @ 97d7a5f` vs. Working Tree)
@@ -635,7 +635,7 @@ Every `.cs`, `.sql`, `.py`, `.config`, `.csproj`, `.sln`, and `.settings` file i
 | Group | Files | Disposition in `wyrmpdm` |
 | :--- | :--- | :--- |
 | **WinForms `.resx` resources** | `FileTypeManager.resx`, `MainForm.resx`, `ProfileManager.resx`, `SearchDialog.resx`, `StatusDialog.resx` (5 files) | Retired; replaced by XAML resources, `HackControls.xaml`, and `Assets/` SVGs. |
-| **SolidWorks Interop DLLs (`lib\`)** | `sldworks.dll`, `swcommands.dll`, `swconst.dll`, `swdocumentmgr.dll` (4 files) | 3 dropped completely; only `SolidWorks.Interop.swdocumentmgr.dll` retained optionally at `Src\HackPDM.Core\lib\` behind `HAS_SWDOCMGR` (see Section 5.6 legal review note). |
+| **SolidWorks Interop DLLs (`lib\`)** | `sldworks.dll`, `swcommands.dll`, `swconst.dll`, `swdocumentmgr.dll` (4 files) | All 4 dropped from the repository (no bundled SolidWorks interop DLLs); `#if HAS_SWDOCMGR` remains strictly opt-in if a developer supplies `SolidWorks.Interop.swdocumentmgr.dll` locally with `-p:EnableSwDocMgr=true`. |
 | **Legacy icons & overlays (`support\icons\`, `hackpdm-icon.ico`)** | 41 `.gif`/`.png`/`.svg`/`.ico`/`.xcf`/`.psd` files | Replaced by 270 curated assets in `Src\HackPDM\Assets\` (222 file-type SVGs, 10 status SVGs, 10 status PNGs, 16 `.ttf` fonts + 4 manifests, 8 root assets). |
 | **Binary CAD / `librsync` fixtures (`test\`)** | `old/new/synced.{SLDASM,SLDPRT}`, `asm/prt.{delta,signature}` (10 files, ~192 MB) | 6 files (`asm.delta`, `asm.signature`, `new/old.SLDASM`, `new/old.SLDPRT`) carried over into `wyrmpdm\support_files\`; `prt.delta`, `prt.signature`, `synced.SLDASM`, and `synced.SLDPRT` dropped. Automated tests use synthetic in-memory fixtures and gitignored KitBot samples. |
 | **Repo metadata** | `.gitattributes`, `.gitignore`, `LICENSE`, `README.md` | Superseded by WyrmPDM root metadata (`GPL-3.0-only`, `README.md`, `AGENTS.md`, `API.md`, `ARCHITECTURE.md`, `CODEBASE_MAP.md`, `docs\`). |

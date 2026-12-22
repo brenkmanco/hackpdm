@@ -89,6 +89,7 @@ jobs:
       - name: Unit tests (Windows)
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          -p:EnableSwDocMgr=false
           "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
@@ -96,6 +97,7 @@ jobs:
       - name: Publish (Release, self-contained single-file win-x64)
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
+          -p:EnableSwDocMgr=false
           -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true
           -p:PublishSingleFile=true -p:WindowsPackageType=None
           "-p:HackPdmVersion=$env:HACKPDM_VERSION"
@@ -192,6 +194,7 @@ jobs:
       - name: Unit tests (Windows)
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          -p:EnableSwDocMgr=false
           "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
@@ -199,6 +202,7 @@ jobs:
       - name: Publish (Release, self-contained single-file win-x64)
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
+          -p:EnableSwDocMgr=false
           -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true
           -p:PublishSingleFile=true -p:WindowsPackageType=None
           "-p:HackPdmVersion=$env:HACKPDM_VERSION"

@@ -67,11 +67,12 @@ jobs:
           global-json-file: global.json
 
       - name: Build cross-platform desktop head (net10.0-desktop)
-        run: dotnet build Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
+        run: dotnet build Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop -p:EnableSwDocMgr=false
 
       - name: Unit tests (Linux)
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          -p:EnableSwDocMgr=false
           --logger "console;verbosity=minimal"
 
   build:
@@ -147,6 +148,7 @@ jobs:
       - name: Unit tests
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
+          -p:EnableSwDocMgr=false
           -p:HackPdmVersion="$HACKPDM_VERSION"
           -p:HackPdmNumericVersion="$HACKPDM_NUMERIC_VERSION"
           --logger "console;verbosity=minimal"
@@ -154,6 +156,7 @@ jobs:
       - name: Publish (Release, self-contained single-file ${{ matrix.rid }})
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop
+          -p:EnableSwDocMgr=false
           -p:Platform="$MATRIX_PLATFORM" -r "$MATRIX_RID" --self-contained true
           -p:PublishSingleFile=true
           -p:HackPdmVersion="$HACKPDM_VERSION"
