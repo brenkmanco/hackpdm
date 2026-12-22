@@ -152,13 +152,11 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 	private async Task AcceptLoopAsync( CancellationToken token )
 	{
-		while( !token.IsCancellationRequested )
-		{
+		while( !token.IsCancellationRequested ) {
 			NamedPipeServerStream? pipe = null;
 			bool slotAcquired = false;
 			bool slotHandedOff = false;
-			try
-			{
+			try {
 				await this._connectionSlots.WaitAsync( token ).ConfigureAwait( false );
 				slotAcquired = true;
 				pipe = new NamedPipeServerStream(
@@ -169,43 +167,30 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 				NamedPipeServerStream connected = pipe;
 				pipe = null;
 				TaskCompletionSource gate = new( TaskCreationOptions.RunContinuationsAsynchronously );
-				this._connections[ id ] = Task.Run( async () =>
-				{
+				this._connections[ id ] = Task.Run( async () => {
 					await gate.Task.ConfigureAwait( false );
-					try
-					{
+					try {
 						await new Connection( this, connected, id ).RunAsync( token ).ConfigureAwait( false );
-					}
-					finally
-					{
+					} finally {
 						this._connections.TryRemove( id, out _ );
 						AutomationSafe.RunQuiet( () => this._connectionSlots.Release() );
 					}
 				}, CancellationToken.None );
 				slotHandedOff = true;
 				gate.SetResult();
-			}
-			catch( OperationCanceledException ) when( token.IsCancellationRequested )
-			{
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 				break;
-			}
-			catch( Exception e )
-			{
+			} catch( Exception e ) {
 				if( e is IOException )
 					HackLogger.Debug( "Automation", $"Bridge accept error: {e.Message}" );
 				else
 					HackLogger.Warn( "Automation", $"Bridge accept loop error: {e.Message}", e );
-				try
-				{
+				try {
 					await Task.Delay( e is IOException ? 500 : 1000, token ).ConfigureAwait( false );
-				}
-				catch( OperationCanceledException ) when( token.IsCancellationRequested )
-				{
+				} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 					break;
 				}
-			}
-			finally
-			{
+			} finally {
 				if( pipe is not null )
 					await pipe.DisposeAsync().ConfigureAwait( false );
 				if( slotAcquired && !slotHandedOff )
@@ -276,8 +261,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 	private void DeleteDiscoveryFile()
 	{
-		lock( _discoveryGate )
-		{
+		lock( _discoveryGate ) {
 			AtomicFileStore.TryDelete( DiscoveryFile );
 			AtomicFileStore.TryDelete( DiscoveryFile + ".tmp" );
 		}
@@ -285,12 +269,10 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 	private void WriteDiscoveryFile()
 	{
-		lock( _discoveryGate )
-		{
+		lock( _discoveryGate ) {
 			if( Volatile.Read( ref _disposed ) != 0 )
 				return;
-			try
-			{
+			try {
 				bool isWin = OperatingSystem.IsWindows();
 				if( !isWin && !Directory.Exists( this._discoveryDirectory ) )
 					Directory.CreateDirectory( this._discoveryDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
@@ -320,9 +302,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 				};
 				UnixFileMode? unixMode = isWin ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite;
 				AtomicFileStore.WriteAtomic( DiscoveryFile, info.ToJsonString( IndentedJson ), Encoding.UTF8, unixMode: unixMode );
-			}
-			catch( Exception e )
-			{
+			} catch( Exception e ) {
 				HackLogger.Warn( "Automation", $"Could not write the automation discovery file '{DiscoveryFile}': {e.Message}", e );
 			}
 		}
@@ -330,12 +310,10 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 	/// <summary>Removes discovery files whose process is gone (left behind by a crash).</summary>
 	private static void CleanStaleDiscoveryFiles( string discoveryDirectory )
-		=> AutomationSafe.RunQuiet( () =>
-		{
+		=> AutomationSafe.RunQuiet( () => {
 			if( !Directory.Exists( discoveryDirectory ) )
 				return;
-			foreach( string file in Directory.EnumerateFiles( discoveryDirectory, "bridge-*.json" ) )
-			{
+			foreach( string file in Directory.EnumerateFiles( discoveryDirectory, "bridge-*.json" ) ) {
 				string stem = Path.GetFileNameWithoutExtension( file )[ "bridge-".Length.. ];
 				if( int.TryParse( stem, out int pid ) && pid != Environment.ProcessId && !IsProcessAlive( pid ) )
 					AtomicFileStore.TryDelete( file );
@@ -343,8 +321,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		} );
 
 	private static bool IsProcessAlive( int pid )
-		=> AutomationSafe.TryGet( () =>
-		{
+		=> AutomationSafe.TryGet( () => {
 			using Process p = Process.GetProcessById( pid );
 			return !p.HasExited;
 		} );
@@ -379,26 +356,19 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 			CancellationTokenSource? handshakeCts = CancellationTokenSource.CreateLinkedTokenSource( connToken );
 			handshakeCts.CancelAfter( server._handshakeTimeout );
 			List<Task> pending = [];
-			try
-			{
+			try {
 				BoundedLineReader reader = new( pipe, server._maxLineBytes );
-				while( !connToken.IsCancellationRequested && pipe.IsConnected )
-				{
+				while( !connToken.IsCancellationRequested && pipe.IsConnected ) {
 					CancellationToken readToken = this._authenticated ? connToken : handshakeCts!.Token;
 					int lineLimit = this._authenticated ? server._maxLineBytes : Math.Min( server._maxLineBytes, MaxPreAuthLineBytes );
 					string? line;
-					try
-					{
+					try {
 						line = await reader.ReadLineAsync( lineLimit, readToken ).ConfigureAwait( false );
-					}
-					catch( OperationCanceledException ) when( !this._authenticated && handshakeCts is { IsCancellationRequested: true } && !connToken.IsCancellationRequested )
-					{
+					} catch( OperationCanceledException ) when( !this._authenticated && handshakeCts is { IsCancellationRequested: true } && !connToken.IsCancellationRequested ) {
 						HackLogger.Warn( "Automation", $"Bridge connection #{id} timed out waiting for initialize; closing" );
 						await this.SendErrorAsync( null, ErrUnauthorized, "handshake timed out", connToken ).ConfigureAwait( false );
 						break;
-					}
-					catch( FrameTooLargeException e )
-					{
+					} catch( FrameTooLargeException e ) {
 						await this.SendErrorAsync( null, ErrInvalidRequest, e.Message, connToken ).ConfigureAwait( false );
 						break;
 					}
@@ -409,20 +379,16 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 						continue;
 
 					JsonObject request;
-					try
-					{
+					try {
 						request = ParseRequestLine( line );
-					}
-					catch( RpcErrorException e )
-					{
+					} catch( RpcErrorException e ) {
 						await this.SendErrorAsync( null, e.Code, e.Message, connToken ).ConfigureAwait( false );
 						if( !this._authenticated )
 							break;
 						continue;
 					}
 
-					if( !this._authenticated )
-					{
+					if( !this._authenticated ) {
 						// the handshake runs inline so nothing else can slip in before it
 						if( !await this.HandshakeAsync( request, handshakeCts!.Token ).ConfigureAwait( false ) )
 							break;
@@ -433,16 +399,12 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 					pending.RemoveAll( static t => t.IsCompleted );
 					string? method = request[ "method" ] is JsonValue mv && mv.TryGetValue( out string? m ) ? m : null;
-					if( string.Equals( method, "$/cancelRequest", StringComparison.Ordinal ) )
-					{
+					if( string.Equals( method, "$/cancelRequest", StringComparison.Ordinal ) ) {
 						JsonNode? reqId = request[ "id" ]?.DeepClone();
 						JsonObject cancelParams;
-						try
-						{
+						try {
 							cancelParams = ParamsObject( request );
-						}
-						catch( RpcErrorException e )
-						{
+						} catch( RpcErrorException e ) {
 							await this.SendErrorAsync( reqId, e.Code, e.Message, connToken ).ConfigureAwait( false );
 							continue;
 						}
@@ -453,20 +415,15 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 						continue;
 					}
 
-					if( string.Equals( method, "events.unsubscribe", StringComparison.Ordinal ) )
-					{
+					if( string.Equals( method, "events.unsubscribe", StringComparison.Ordinal ) ) {
 						JsonNode? reqId = request[ "id" ]?.DeepClone();
-						try
-						{
+						try {
 							_ = ParamsObject( request );
-						}
-						catch( RpcErrorException e )
-						{
+						} catch( RpcErrorException e ) {
 							await this.SendErrorAsync( reqId, e.Code, e.Message, connToken ).ConfigureAwait( false );
 							continue;
 						}
-						if( !this._unsubscribeSlot.Wait( 0 ) )
-						{
+						if( !this._unsubscribeSlot.Wait( 0 ) ) {
 							await this.SendErrorAsync( reqId, ErrTooManyRequests, "unsubscribe already in progress", connToken ).ConfigureAwait( false );
 							continue;
 						}
@@ -474,14 +431,12 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 						continue;
 					}
 
-					if( !this._requestSlots.Wait( 0 ) )
-					{
+					if( !this._requestSlots.Wait( 0 ) ) {
 						JsonNode? reqId = request[ "id" ]?.DeepClone();
 						await this.SendErrorAsync( reqId, ErrTooManyRequests, "too many concurrent requests", connToken ).ConfigureAwait( false );
 						continue;
 					}
-					if( !server._globalInvokeSlots.Wait( 0 ) )
-					{
+					if( !server._globalInvokeSlots.Wait( 0 ) ) {
 						ReleaseSlot( this._requestSlots );
 						JsonNode? reqId = request[ "id" ]?.DeepClone();
 						await this.SendErrorAsync( reqId, ErrTooManyRequests, "too many concurrent requests", connToken ).ConfigureAwait( false );
@@ -490,18 +445,12 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 					pending.Add( this.HandleAsync( request, connToken, releaseSlot: true ) );
 				}
-			}
-			catch( Exception e ) when(
-				e is IOException
-				|| ( e is OperationCanceledException && ( connToken.IsCancellationRequested || ( !this._authenticated && handshakeCts is { IsCancellationRequested: true } ) ) ) )
-			{
-			}
-			catch( Exception e )
-			{
+			} catch( Exception e ) when(
+				  e is IOException
+				  || ( e is OperationCanceledException && ( connToken.IsCancellationRequested || ( !this._authenticated && handshakeCts is { IsCancellationRequested: true } ) ) ) ) {
+			} catch( Exception e ) {
 				HackLogger.Warn( "Automation", $"Bridge connection #{id} failed: {e.Message}", e );
-			}
-			finally
-			{
+			} finally {
 				handshakeCts?.Dispose();
 				AutomationSafe.RunQuiet( connCts.Cancel );
 				foreach( InFlightRequest req in this._inFlight.Values )
@@ -510,8 +459,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 				if( pending.Count > 0 )
 					await AutomationSafe.WaitQuietAsync( Task.WhenAll( pending ), 1 ).ConfigureAwait( false );
 				await pipe.DisposeAsync().ConfigureAwait( false );
-				if( pending.All( static t => t.IsCompleted ) )
-				{
+				if( pending.All( static t => t.IsCompleted ) ) {
 					this._unsubscribeSlot.Dispose();
 					this._requestSlots.Dispose();
 					this._writeLock.Dispose();
@@ -523,45 +471,32 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 		private static void ReleaseSlot( SemaphoreSlim semaphore )
 		{
-			try
-			{
+			try {
 				semaphore.Release();
-			}
-			catch( ObjectDisposedException )
-			{
+			} catch( ObjectDisposedException ) {
 			}
 		}
 
 		private async Task RunUnsubscribeAsync( JsonNode? reqId, CancellationToken token )
 		{
-			try
-			{
+			try {
 				await this.SwapSubscriptionAsync( null ).ConfigureAwait( false );
 				await this.SendResultAsync( reqId, new JsonObject { [ "subscribed" ] = false }, token ).ConfigureAwait( false );
-			}
-			catch( OperationCanceledException ) when( token.IsCancellationRequested )
-			{
-			}
-			catch( Exception e )
-			{
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+			} catch( Exception e ) {
 				HackLogger.Warn( "Automation", $"Bridge request 'events.unsubscribe' failed: {e.Message}", e );
 				await this.SendErrorAsync( reqId, ErrInternal, e.Message, token ).ConfigureAwait( false );
-			}
-			finally
-			{
+			} finally {
 				ReleaseSlot( this._unsubscribeSlot );
 			}
 		}
 
 		private static JsonObject ParseRequestLine( string line )
 		{
-			try
-			{
+			try {
 				return JsonNode.Parse( line ) as JsonObject
 					?? throw new RpcErrorException( ErrInvalidRequest, "request must be a JSON object" );
-			}
-			catch( JsonException e )
-			{
+			} catch( JsonException e ) {
 				throw new RpcErrorException( ErrParse, $"parse error: {e.Message}" );
 			}
 		}
@@ -569,16 +504,14 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		private async Task<bool> HandshakeAsync( JsonObject request, CancellationToken token )
 		{
 			JsonNode? reqId = request[ "id" ]?.DeepClone();
-			try
-			{
+			try {
 				const string InitRequired = "the first request must be 'initialize' with the token from the discovery file";
 				if( OptionalString( request, "method", ErrNotInitialized, InitRequired ) != "initialize" )
 					throw new RpcErrorException( ErrNotInitialized, InitRequired );
 				JsonObject parameters = ParamsObject( request );
 				string? supplied = OptionalString( parameters, "token" );
 				if( supplied is null || !CryptographicOperations.FixedTimeEquals(
-					Encoding.UTF8.GetBytes( supplied ), Encoding.UTF8.GetBytes( server._options.Token ) ) )
-				{
+					Encoding.UTF8.GetBytes( supplied ), Encoding.UTF8.GetBytes( server._options.Token ) ) ) {
 					HackLogger.Warn( "Automation", $"Bridge connection #{id} sent a wrong token; closing" );
 					throw new RpcErrorException( ErrUnauthorized, "invalid token" );
 				}
@@ -586,8 +519,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 				if( OptionalString( parameters, "clientName" ) is { Length: > 0 } name )
 					_clientName = $"bridge:{name}#{id}";
 				server._registry.Events.Publish( "bridge.connected", new { client = _clientName } );
-				await SendResultAsync( reqId, new JsonObject
-				{
+				await SendResultAsync( reqId, new JsonObject {
 					[ "protocolVersion" ] = ProtocolVersion,
 					[ "product" ] = "HackPDM",
 					[ "clientVersion" ] = Pdm.ClientUpdate.CurrentText,
@@ -595,9 +527,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					[ "commandCount" ] = server._registry.Count,
 				}, token ).ConfigureAwait( false );
 				return true;
-			}
-			catch( RpcErrorException e )
-			{
+			} catch( RpcErrorException e ) {
 				await SendErrorAsync( reqId, e.Code, e.Message, token ).ConfigureAwait( false );
 				return false;
 			}
@@ -607,29 +537,19 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		{
 			JsonNode? reqId = request[ "id" ]?.DeepClone();
 			string? method = null;
-			try
-			{
+			try {
 				method = OptionalString( request, "method", ErrInvalidRequest );
 				JsonNode? result = await this.DispatchAsync( method, reqId, ParamsObject( request ), token ).ConfigureAwait( false );
 				if( result is not null )
 					await this.SendResultAsync( reqId, result, token ).ConfigureAwait( false );
-			}
-			catch( RpcErrorException e )
-			{
+			} catch( RpcErrorException e ) {
 				await this.SendErrorAsync( reqId, e.Code, e.Message, token ).ConfigureAwait( false );
-			}
-			catch( OperationCanceledException ) when( token.IsCancellationRequested )
-			{
-			}
-			catch( Exception e )
-			{
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+			} catch( Exception e ) {
 				HackLogger.Warn( "Automation", $"Bridge request '{method}' failed: {e.Message}", e );
 				await this.SendErrorAsync( reqId, ErrInternal, e.Message, token ).ConfigureAwait( false );
-			}
-			finally
-			{
-				if( releaseSlot )
-				{
+			} finally {
+				if( releaseSlot ) {
 					ReleaseSlot( server._globalInvokeSlots );
 					ReleaseSlot( this._requestSlots );
 				}
@@ -637,20 +557,17 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		}
 
 		private async Task<JsonNode?> DispatchAsync( string? method, JsonNode? reqId, JsonObject parameters, CancellationToken token )
-			=> method switch
-			{
+			=> method switch {
 				"ping" => new JsonObject { [ "pong" ] = true, [ "time" ] = DateTimeOffset.Now.ToString( "O" ) },
-				"commands.list" => new JsonObject
-				{
+				"commands.list" => new JsonObject {
 					[ "commands" ] = AutomationJson.ToJsonArray( server._registry
 						.List( OptionalString( parameters, "category" ), OptionalString( parameters, "search" ) )
-						.Select( static i => (JsonNode)i.ToJson() ) ),
+						.Select( static i => ( JsonNode )i.ToJson() ) ),
 				},
 				"commands.invoke" => await InvokeAsync( reqId, parameters, token ).ConfigureAwait( false ),
 				"events.subscribe" => await SubscribeAsync( parameters, token ).ConfigureAwait( false ),
 				"events.unsubscribe" => await UnsubscribeAsync().ConfigureAwait( false ),
-				"$/cancelRequest" => new JsonObject
-				{
+				"$/cancelRequest" => new JsonObject {
 					[ "cancelled" ] = parameters[ "id" ]?.ToJsonString() is { } key
 						&& _inFlight.TryGetValue( key, out InFlightRequest? req )
 						&& req.TryCancel( byRequest: true ),
@@ -684,13 +601,11 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 			InFlightRequest inFlight = new( token, timeoutMs );
 			string? key = reqId?.ToJsonString();
-			if( key is not null && !_inFlight.TryAdd( key, inFlight ) )
-			{
+			if( key is not null && !_inFlight.TryAdd( key, inFlight ) ) {
 				inFlight.Dispose();
 				throw new RpcErrorException( ErrInvalidRequest, $"duplicate request id {key}" );
 			}
-			try
-			{
+			try {
 				AutomationResult result = await server._registry
 					.InvokeAsync( name, argsJson, _clientName, inFlight.Token )
 					.ConfigureAwait( false );
@@ -700,14 +615,11 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					&& !token.IsCancellationRequested
 					&& inFlight.Token.IsCancellationRequested
 					&& !inFlight.WasCancelledByRequest
-					&& result.ElapsedMs >= timeoutMs.Value - 50 )
-				{
+					&& result.ElapsedMs >= timeoutMs.Value - 50 ) {
 					result = result with { ErrorCode = AutomationErrorCodes.Timeout, ErrorMessage = $"timed out after {timeoutMs} ms" };
 				}
 				return result.ToJson();
-			}
-			finally
-			{
+			} finally {
 				if( key is not null )
 					_inFlight.TryRemove( key, out _ );
 				inFlight.Dispose();
@@ -718,8 +630,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		{
 			EventSubscriptionPump? toDispose;
 			bool accepted;
-			lock( _subGate )
-			{
+			lock( _subGate ) {
 				if( close )
 					_closed = true;
 				accepted = !( _closed && next is not null );
@@ -734,8 +645,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 		private static bool TryProp( JsonObject obj, string property, out JsonNode node )
 		{
-			if( obj.TryGetPropertyValue( property, out JsonNode? raw ) && raw is not null )
-			{
+			if( obj.TryGetPropertyValue( property, out JsonNode? raw ) && raw is not null ) {
 				node = raw;
 				return true;
 			}
@@ -778,21 +688,16 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		{
 			byte[] bytes = Encoding.UTF8.GetBytes( message.ToJsonString( AutomationJson.Options ) + "\n" );
 			bool entered = false;
-			try
-			{
+			try {
 				await _writeLock.WaitAsync( token ).ConfigureAwait( false );
 				entered = true;
 				if( !pipe.IsConnected )
 					return;
 				await pipe.WriteAsync( bytes, token ).ConfigureAwait( false );
 				await pipe.FlushAsync( token ).ConfigureAwait( false );
-			}
-			catch( Exception e ) when( e is IOException or ObjectDisposedException
-				|| ( e is OperationCanceledException && token.IsCancellationRequested ) )
-			{
-			}
-			finally
-			{
+			} catch( Exception e ) when( e is IOException or ObjectDisposedException
+				  || ( e is OperationCanceledException && token.IsCancellationRequested ) ) {
+			} finally {
 				if( entered )
 					AutomationSafe.RunQuiet( () => _writeLock.Release() );
 			}
@@ -817,8 +722,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 			public bool TryCancel( bool byRequest = false )
 			{
-				lock( _gate )
-				{
+				lock( _gate ) {
 					if( _completed || _cts.IsCancellationRequested )
 						return false;
 					if( byRequest )
@@ -830,8 +734,7 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 			public void Dispose()
 			{
-				lock( _gate )
-				{
+				lock( _gate ) {
 					if( _completed )
 						return;
 					_completed = true;
@@ -850,14 +753,12 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 			public EventSubscriptionPump( Connection conn, AutomationEventHub hub, string? prefix, CancellationToken token )
 			{
-				_channel = Channel.CreateBounded<AutomationEvent>( new BoundedChannelOptions( ChannelCapacity )
-				{
+				_channel = Channel.CreateBounded<AutomationEvent>( new BoundedChannelOptions( ChannelCapacity ) {
 					FullMode = BoundedChannelFullMode.DropOldest,
 					SingleReader = true,
 					SingleWriter = false,
 				} );
-				_subscription = hub.Subscribe( e =>
-				{
+				_subscription = hub.Subscribe( e => {
 					if( Volatile.Read( ref _disposed ) == 0
 						&& ( prefix is null || e.Kind.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ) )
 						_channel.Writer.TryWrite( e );
@@ -867,16 +768,11 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 
 			private async Task PumpAsync( Connection conn, CancellationToken token )
 			{
-				try
-				{
+				try {
 					await foreach( AutomationEvent e in _channel.Reader.ReadAllAsync( token ).ConfigureAwait( false ) )
 						await conn.SendNotificationAsync( "event", e.ToJson(), token ).ConfigureAwait( false );
-				}
-				catch( OperationCanceledException ) when( token.IsCancellationRequested )
-				{
-				}
-				catch( Exception ex )
-				{
+				} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+				} catch( Exception ex ) {
 					HackLogger.Debug( "Automation", $"Bridge event pump stopped: {ex.Message}" );
 				}
 			}
@@ -901,24 +797,19 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 		public async ValueTask<string?> ReadLineAsync( int maxBytes, CancellationToken token )
 		{
 			MemoryStream? overflow = null;
-			try
-			{
-				while( true )
-				{
-					if( this._pos < this._len )
-					{
+			try {
+				while( true ) {
+					if( this._pos < this._len ) {
 						ReadOnlySpan<byte> available = this._buffer.AsSpan( this._pos, this._len - this._pos );
 						int nlIndex = available.IndexOf( (byte)'\n' );
-						if( nlIndex >= 0 )
-						{
+						if( nlIndex >= 0 ) {
 							long totalBytes = ( overflow?.Length ?? 0 ) + nlIndex;
 							if( totalBytes > maxBytes )
 								throw new FrameTooLargeException( maxBytes );
 
-							if( overflow is null )
-							{
+							if( overflow is null ) {
 								ReadOnlySpan<byte> lineBytes = available[ ..nlIndex ];
-								if( lineBytes.Length > 0 && lineBytes[ ^1 ] == (byte)'\r' )
+								if( lineBytes.Length > 0 && lineBytes[ ^1 ] == ( byte )'\r' )
 									lineBytes = lineBytes[ ..^1 ];
 								this._pos += nlIndex + 1;
 								return Encoding.UTF8.GetString( lineBytes );
@@ -945,19 +836,16 @@ public sealed class AutomationBridgeServer : IAsyncDisposable
 					if( this._len == 0 )
 						return overflow is null || overflow.Length == 0 ? null : DecodeAndTrimCr( overflow );
 				}
-			}
-			finally
-			{
+			} finally {
 				overflow?.Dispose();
 			}
 		}
 
 		private static string DecodeAndTrimCr( MemoryStream overflow )
 		{
-			if( overflow.TryGetBuffer( out ArraySegment<byte> seg ) )
-			{
+			if( overflow.TryGetBuffer( out ArraySegment<byte> seg ) ) {
 				ReadOnlySpan<byte> span = seg.AsSpan();
-				if( span.Length > 0 && span[ ^1 ] == (byte)'\r' )
+				if( span.Length > 0 && span[ ^1 ] == ( byte )'\r' )
 					span = span[ ..^1 ];
 				return Encoding.UTF8.GetString( span );
 			}

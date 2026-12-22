@@ -62,12 +62,9 @@ public static class PwaPaths
 
 	internal static string TryFullPath( string path )
 	{
-		try
-		{
+		try {
 			return Path.GetFullPath( path );
-		}
-		catch
-		{
+		} catch {
 			return path;
 		}
 	}
@@ -106,8 +103,7 @@ public static class PwaPaths
 			return null;
 
 		string relativeDir = "";
-		if( !string.IsNullOrWhiteSpace( basePath ) )
-		{
+		if( !string.IsNullOrWhiteSpace( basePath ) ) {
 			if( HasDisallowedRootOrDrivePrefix( basePath ) || ContainsTraversalSegment( basePath ) )
 				return null;
 			relativeDir = ToRelative( basePath );
@@ -128,8 +124,7 @@ public static class PwaPaths
 			.Replace( '/', Path.DirectorySeparatorChar );
 		if( Path.IsPathRooted( rel ) )
 			return null;
-		if( fileName is not null )
-		{
+		if( fileName is not null ) {
 			if( !LocalFileWriter.IsSingleSafeFileName( fileName ) )
 				return null;
 			rel = rel.Length == 0 ? fileName : Path.Combine( rel, fileName );
@@ -155,20 +150,15 @@ public static class PwaPaths
 
 	internal static bool IsReparsePointOrSymlink( string path )
 	{
-		try
-		{
+		try {
 			FileInfo info = new( path );
 			if( info.LinkTarget is not null )
 				return true;
 			FileAttributes attrs = info.Attributes;
-			return attrs != (FileAttributes)( -1 ) && ( attrs & FileAttributes.ReparsePoint ) != 0;
-		}
-		catch( Exception ex ) when( ex is FileNotFoundException or DirectoryNotFoundException )
-		{
+			return attrs != ( FileAttributes )( -1 ) && ( attrs & FileAttributes.ReparsePoint ) != 0;
+		} catch( Exception ex ) when( ex is FileNotFoundException or DirectoryNotFoundException ) {
 			return false;
-		}
-		catch
-		{
+		} catch {
 			return true;
 		}
 	}
@@ -257,8 +247,7 @@ public static class PwaPaths
 
 		SegmentEnumerator ea = new( a.AsSpan() );
 		SegmentEnumerator eb = new( b.AsSpan() );
-		while( ea.MoveNext() )
-		{
+		while( ea.MoveNext() ) {
 			if( !eb.MoveNext() || !ea.Current.Equals( eb.Current, StringComparison.OrdinalIgnoreCase ) )
 				return false;
 		}
@@ -279,8 +268,7 @@ public static class PwaPaths
 		StringBuilder sb = new( serverPath.Length );
 		sb.Append( prev );
 		prev = e.Current;
-		while( e.MoveNext() )
-		{
+		while( e.MoveNext() ) {
 			sb.Append( Path.DirectorySeparatorChar ).Append( prev );
 			prev = e.Current;
 		}
@@ -310,8 +298,7 @@ public static class PwaPaths
 	{
 		normalizedRoot = string.Empty;
 		relative = string.Empty;
-		try
-		{
+		try {
 			normalizedRoot = GetNormalizedRoot( rootDirectory, useVaultCache );
 			string normalizedTarget = NormalizeFull( candidatePath );
 			if( string.Equals( normalizedTarget, normalizedRoot, PathComparison ) )
@@ -322,9 +309,7 @@ public static class PwaPaths
 				return false;
 			relative = normalizedTarget[ prefix.Length.. ];
 			return true;
-		}
-		catch
-		{
+		} catch {
 			return false;
 		}
 	}
@@ -346,28 +331,23 @@ public static class PwaPaths
 		bool caseSensitiveFs = !OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS();
 		if( caseSensitiveFs && Path.Exists( exactTarget ) )
 			return exactTarget;
-		try
-		{
+		try {
 			string current = NormalizeFull( rootDirectory );
 			if( !Directory.Exists( current ) )
 				return exactTarget;
 
 			string[] segments = relativePath.Split( AnySeparator, StringSplitOptions.RemoveEmptyEntries );
 			bool stillExists = true;
-			for( int i = 0; i < segments.Length; i++ )
-			{
+			for( int i = 0; i < segments.Length; i++ ) {
 				string seg = segments[ i ];
 				bool isLast = i == segments.Length - 1;
-				if( stillExists )
-				{
+				if( stillExists ) {
 					string exactSeg = Path.Combine( current, seg );
-					if( caseSensitiveFs && ( isLast ? Path.Exists( exactSeg ) : Directory.Exists( exactSeg ) ) )
-					{
+					if( caseSensitiveFs && ( isLast ? Path.Exists( exactSeg ) : Directory.Exists( exactSeg ) ) ) {
 						current = exactSeg;
 						continue;
 					}
-					if( Directory.Exists( current ) && FindCaseInsensitiveEntry( current, seg, !isLast ) is { } matched )
-					{
+					if( Directory.Exists( current ) && FindCaseInsensitiveEntry( current, seg, !isLast ) is { } matched ) {
 						current = matched;
 						continue;
 					}
@@ -376,9 +356,7 @@ public static class PwaPaths
 				current = Path.Combine( current, seg );
 			}
 			return IsInsideDirectory( current, rootDirectory, allowRoot ) ? NormalizeFull( current ) : null;
-		}
-		catch
-		{
+		} catch {
 			return exactTarget;
 		}
 	}
@@ -408,19 +386,15 @@ public static class PwaPaths
 		string trimmedRoot = Path.TrimEndingDirectorySeparator( root );
 		int ri = 0;
 		int ci = 0;
-		while( ri < trimmedRoot.Length && ci < candidatePath.Length )
-		{
-			if( IsOsSeparator( trimmedRoot[ ri ] ) )
-			{
+		while( ri < trimmedRoot.Length && ci < candidatePath.Length ) {
+			if( IsOsSeparator( trimmedRoot[ ri ] ) ) {
 				if( !IsOsSeparator( candidatePath[ ci ] ) )
 					return false;
 				while( ri < trimmedRoot.Length && IsOsSeparator( trimmedRoot[ ri ] ) )
 					ri++;
 				while( ci < candidatePath.Length && IsOsSeparator( candidatePath[ ci ] ) )
 					ci++;
-			}
-			else if( !trimmedRoot.AsSpan( ri++, 1 ).Equals( candidatePath.AsSpan( ci++, 1 ), PathComparison ) )
-			{
+			} else if( !trimmedRoot.AsSpan( ri++, 1 ).Equals( candidatePath.AsSpan( ci++, 1 ), PathComparison ) ) {
 				return false;
 			}
 		}
@@ -441,15 +415,12 @@ public static class PwaPaths
 			return true;
 
 		if( TryExtractUncollapsedSuffix( candidatePath, normalizedRoot, out string suffix )
-			|| TryExtractUncollapsedSuffix( candidatePath, rawRoot, out suffix ) )
-		{
+			|| TryExtractUncollapsedSuffix( candidatePath, rawRoot, out suffix ) ) {
 			List<string> stack = [];
-			foreach( string seg in suffix.Split( OsSeparators, StringSplitOptions.RemoveEmptyEntries ) )
-			{
+			foreach( string seg in suffix.Split( OsSeparators, StringSplitOptions.RemoveEmptyEntries ) ) {
 				if( seg == "." )
 					continue;
-				if( seg == ".." )
-				{
+				if( seg == ".." ) {
 					if( stack.Count == 0 )
 						return true;
 					stack.RemoveAt( stack.Count - 1 );
@@ -467,8 +438,7 @@ public static class PwaPaths
 			return true;
 
 		string walk = normalizedRoot;
-		foreach( string seg in fallbackRelative.Split( AnySeparator, StringSplitOptions.RemoveEmptyEntries ) )
-		{
+		foreach( string seg in fallbackRelative.Split( AnySeparator, StringSplitOptions.RemoveEmptyEntries ) ) {
 			walk = Path.Combine( walk, seg );
 			if( IsReparsePointOrSymlink( walk ) )
 				return true;

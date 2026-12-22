@@ -31,7 +31,7 @@ public sealed class SwStreamStore
 
 	internal static bool ExceedsDeflateRatio( ulong decoded, int compressedLength )
 		=> compressedLength <= 0
-			|| ( decoded > RatioGraceBytes && decoded > (ulong)compressedLength * MaxDeflateExpansionRatio + 1024 );
+			|| ( decoded > RatioGraceBytes && decoded > ( ulong )compressedLength * MaxDeflateExpansionRatio + 1024 );
 
 	private readonly byte[]? _data;
 	private readonly string? _filePath;
@@ -179,11 +179,11 @@ public sealed class SwStreamStore
 
 	private byte[]? ReadSource( StreamSource src, long maxOutputBytes ) => src.Kind switch {
 		SourceKind.Modern => this.InflateChecked( src.Start, src.Length, src.UncompressedOrSize, src.Crc, maxOutputBytes ),
-		SourceKind.OleRaw => src.UncompressedOrSize <= (ulong)maxOutputBytes
-			? this.ReadOleRaw( (uint)src.Start, src.UncompressedOrSize )
+		SourceKind.OleRaw => src.UncompressedOrSize <= ( ulong )maxOutputBytes
+			? this.ReadOleRaw( ( uint )src.Start, src.UncompressedOrSize )
 			: null,
-		SourceKind.OleZlb => src.UncompressedOrSize <= (ulong)this._maxStreamDecodedBytes
-			&& this.ReadOleRaw( (uint)src.Start, src.UncompressedOrSize ) is { Length: > 24 } raw
+		SourceKind.OleZlb => src.UncompressedOrSize <= ( ulong )this._maxStreamDecodedBytes
+			&& this.ReadOleRaw( ( uint )src.Start, src.UncompressedOrSize ) is { Length: > 24 } raw
 			? InflateZlb( raw, maxOutputBytes )
 			: null,
 		_ => null,
@@ -275,11 +275,11 @@ public sealed class SwStreamStore
 				out uint crc, out uint compressed, out uint uncompressed, out uint nameSize, out long nameStart, out long payloadStart ) ) {
 				continue;
 			}
-			if( DecodeName( data.Slice( (int)nameStart, (int)nameSize ), key ) is not { } name )
+			if( DecodeName( data.Slice( ( int )nameStart, ( int )nameSize ), key ) is not { } name )
 				continue;
 
-			this.Add( name, new StreamSource( SourceKind.Modern, payloadStart, (int)compressed, uncompressed, crc ) );
-			pos = (int)( payloadStart + compressed );
+			this.Add( name, new StreamSource( SourceKind.Modern, payloadStart, ( int )compressed, uncompressed, crc ) );
+			pos = ( int )( payloadStart + compressed );
 		}
 	}
 
@@ -319,12 +319,12 @@ public sealed class SwStreamStore
 			}
 
 			ReadOnlySpan<byte> nameBytes = ReadMetadataSlice( stream, nameStart, (int)nameSize, scanBuf, bufFileStart, bufLen, metaBuf );
-			if( nameBytes.Length < (int)nameSize )
+			if( nameBytes.Length < ( int )nameSize )
 				continue;
 			if( DecodeName( nameBytes, key ) is not { } name )
 				continue;
 
-			this.Add( name, new StreamSource( SourceKind.Modern, payloadStart, (int)compressed, uncompressed, crc ) );
+			this.Add( name, new StreamSource( SourceKind.Modern, payloadStart, ( int )compressed, uncompressed, crc ) );
 			pos = payloadStart + compressed;
 		}
 	}
@@ -357,7 +357,7 @@ public sealed class SwStreamStore
 		FileStream stream, long offset, int length, byte[] scanBuf, long bufFileStart, int bufLen, byte[] metaBuf )
 	{
 		if( bufFileStart >= 0 && offset >= bufFileStart && offset + length <= bufFileStart + bufLen )
-			return scanBuf.AsSpan( (int)( offset - bufFileStart ), length );
+			return scanBuf.AsSpan( ( int )( offset - bufFileStart ), length );
 		return TryReadExactAt( stream, offset, metaBuf.AsSpan( 0, length ) )
 			? metaBuf.AsSpan( 0, length )
 			: [];
@@ -370,14 +370,14 @@ public sealed class SwStreamStore
 			byte b = (byte)( ( encoded[ i ] << key ) | ( encoded[ i ] >> ( 8 - key ) ) );
 			if( b is < 0x20 or >= 0x7F )
 				return null;
-			chars[ i ] = (char)b;
+			chars[ i ] = ( char )b;
 		}
 		return new string( chars );
 	}
 
 	private byte[]? InflateChecked( long start, int length, uint expectedSize, uint expectedCrc, long maxOutputBytes )
 	{
-		if( expectedSize > (ulong)maxOutputBytes ) {
+		if( expectedSize > ( ulong )maxOutputBytes ) {
 			return null;
 		}
 		if( expectedSize == 0 ) {
@@ -395,7 +395,7 @@ public sealed class SwStreamStore
 		int sourceOffset;
 		if( this._data is not null ) {
 			sourceBuffer = this._data;
-			sourceOffset = (int)start;
+			sourceOffset = ( int )start;
 		} else {
 			byte[]? loaded = this.ReadFileRange( start, length );
 			if( loaded is null )
@@ -405,7 +405,7 @@ public sealed class SwStreamStore
 		}
 
 		ReadOnlySpan<byte> payload = sourceBuffer.AsSpan( sourceOffset, length );
-		if( (uint)length == expectedSize && Crc32.HashToUInt32( payload ) == expectedCrc )
+		if( ( uint )length == expectedSize && Crc32.HashToUInt32( payload ) == expectedCrc )
 			return this._data is null ? sourceBuffer : payload.ToArray();
 		if( !HasValidDeflateHeader( payload ) )
 			return null;
@@ -442,7 +442,7 @@ public sealed class SwStreamStore
 				return false;
 			ushort len = U16( payload, 1 );
 			ushort nlen = U16( payload, 3 );
-			return (ushort)~len == nlen && 5 + len <= payload.Length;
+			return ( ushort )~len == nlen && 5 + len <= payload.Length;
 		}
 		return true;
 	}
@@ -489,7 +489,7 @@ public sealed class SwStreamStore
 
 		List<DirEntry> entries = ParseDirectory( this.Chain( U32( header, 0x30 ), stream, sectorBuf, ref structuralBytesUsed ) );
 		if( entries.Count == 0 ) {
-			this._retainedStructuralBytes = (long)this._miniFat.Length * sizeof( uint );
+			this._retainedStructuralBytes = ( long )this._miniFat.Length * sizeof( uint );
 			return;
 		}
 
@@ -497,12 +497,12 @@ public sealed class SwStreamStore
 		if( root.Start < EndOfChain ) {
 			this._miniStream = this.Chain( root.Start, stream, sectorBuf, ref structuralBytesUsed, root.Size );
 		}
-		this._retainedStructuralBytes = (long)this._miniFat.Length * sizeof( uint ) + this._miniStream.Length;
+		this._retainedStructuralBytes = ( long )this._miniFat.Length * sizeof( uint ) + this._miniStream.Length;
 
 		// Walk the red-black tree of each storage iteratively to build "Storage/Stream" paths without recursion overflow.
 		HashSet<uint> visited = [];
 		Stack<(uint Index, string Prefix, int Depth)> stack = new();
-		if( root.Child < (uint)entries.Count ) {
+		if( root.Child < ( uint )entries.Count ) {
 			stack.Push( (root.Child, "", 0) );
 		}
 		while( stack.Count > 0 ) {
@@ -510,20 +510,20 @@ public sealed class SwStreamStore
 			if( depth > MaxOleDepth ) {
 				throw new InvalidDataException( $"OLE storage nesting exceeds maximum depth ({MaxOleDepth})" );
 			}
-			if( index >= (uint)entries.Count || !visited.Add( index ) ) {
+			if( index >= ( uint )entries.Count || !visited.Add( index ) ) {
 				continue;
 			}
 			DirEntry entry = entries[ (int)index ];
 			string path = prefix + entry.Name;
-			if( entry.Right < (uint)entries.Count ) {
+			if( entry.Right < ( uint )entries.Count ) {
 				stack.Push( (entry.Right, prefix, depth) );
 			}
-			if( entry.Type == 1 && entry.Child < (uint)entries.Count ) {
+			if( entry.Type == 1 && entry.Child < ( uint )entries.Count ) {
 				stack.Push( (entry.Child, path + "/", depth + 1) );
 			} else if( entry.Type == 2 ) {
 				this.AddOleStream( path, entry );
 			}
-			if( entry.Left < (uint)entries.Count ) {
+			if( entry.Left < ( uint )entries.Count ) {
 				stack.Push( (entry.Left, prefix, depth) );
 			}
 		}
@@ -539,17 +539,17 @@ public sealed class SwStreamStore
 		uint difat = difatStart;
 		HashSet<uint> visitedDifat = [];
 		int perSector = this._sectorSize / 4;
-		for( uint n = 0; n < difatSectors && difat < EndOfChain && (uint)fatSectorIds.Count < fatSectors; n++ ) {
+		for( uint n = 0; n < difatSectors && difat < EndOfChain && ( uint )fatSectorIds.Count < fatSectors; n++ ) {
 			if( !visitedDifat.Add( difat ) )
 				throw new InvalidDataException( "cyclic DIFAT chain in OLE header" );
 			ReadOnlySpan<byte> sector = this.Sector( difat, stream, sectorBuf );
-			for( int i = 0; i < perSector - 1 && (uint)fatSectorIds.Count < fatSectors; i++ )
+			for( int i = 0; i < perSector - 1 && ( uint )fatSectorIds.Count < fatSectors; i++ )
 				fatSectorIds.Add( U32( sector, i * 4 ) );
 			difat = U32( sector, ( perSector - 1 ) * 4 );
 		}
 
 		int fatCount = (int)Math.Min( fatSectors, (uint)fatSectorIds.Count );
-		if( (long)fatCount * perSector > int.MaxValue / 4 || fatCount > ( this._length / this._sectorSize ) + 109 )
+		if( ( long )fatCount * perSector > int.MaxValue / 4 || fatCount > ( this._length / this._sectorSize ) + 109 )
 			throw new InvalidDataException( "OLE FAT table exceeds file bounds" );
 		this._fat = new uint[ fatCount * perSector ];
 		int fatIdx = 0;
@@ -612,9 +612,9 @@ public sealed class SwStreamStore
 		}
 		long boundedHintCap = Math.Min( maxOutputBytes, Math.Max( (long)rawLength * 4, 65536L ) );
 		if( hinted > 0 ) {
-			return (int)Math.Min( hinted, boundedHintCap );
+			return ( int )Math.Min( hinted, boundedHintCap );
 		}
-		return (int)Math.Min( maxOutputBytes, Math.Min( (long)rawLength * 2, 65536L ) );
+		return ( int )Math.Min( maxOutputBytes, Math.Min( ( long )rawLength * 2, 65536L ) );
 	}
 
 	internal static byte[]? InflateZlb( byte[] raw, long maxOutputBytes )
@@ -642,7 +642,7 @@ public sealed class SwStreamStore
 		int read;
 		while( ( read = inflater.Read( buffer, 0, buffer.Length ) ) > 0 ) {
 			total += read;
-			if( total > maxOutputBytes || ExceedsDeflateRatio( (ulong)total, compressedLength ) ) {
+			if( total > maxOutputBytes || ExceedsDeflateRatio( ( ulong )total, compressedLength ) ) {
 				return null;
 			}
 			output.Write( buffer, 0, read );
@@ -661,7 +661,7 @@ public sealed class SwStreamStore
 	private ReadOnlySpan<byte> ReadSpanAt( long offset, int length, FileStream? stream, byte[]? scratch, string errorMessage )
 	{
 		if( this._data is not null )
-			return this._data.AsSpan( (int)offset, length );
+			return this._data.AsSpan( ( int )offset, length );
 		if( stream is null || scratch is null || !TryReadExactAt( stream, offset, scratch.AsSpan( 0, length ) ) )
 			throw new InvalidDataException( errorMessage );
 		return scratch.AsSpan( 0, length );
@@ -701,12 +701,12 @@ public sealed class SwStreamStore
 
 	private byte[]? ReadChainExactFromFile( uint start, uint size )
 	{
-		if( this._filePath is null || size > (ulong)this._length || size > int.MaxValue )
+		if( this._filePath is null || size > ( ulong )this._length || size > int.MaxValue )
 			return null;
 		int total = (int)size;
 		try {
 			using FileStream stream = OpenReadStream( this._filePath );
-			if( size > (ulong)stream.Length )
+			if( size > ( ulong )stream.Length )
 				return null;
 			byte[] output = new byte[ total ];
 			int written = 0;
@@ -733,7 +733,7 @@ public sealed class SwStreamStore
 	private static byte[]? ReadChainExact(
 		byte[] backing, uint[] fat, int sectorSize, int sectorBase, uint start, uint size, bool requireFullSector )
 	{
-		if( size > (uint)backing.Length )
+		if( size > ( uint )backing.Length )
 			return null;
 		int total = (int)size;
 		byte[] output = new byte[ total ];
@@ -748,7 +748,7 @@ public sealed class SwStreamStore
 			int needed = requireFullSector ? sectorSize : take;
 			if( offset < 0 || offset + needed > backing.Length )
 				return null;
-			backing.AsSpan( (int)offset, take ).CopyTo( output.AsSpan( written ) );
+			backing.AsSpan( ( int )offset, take ).CopyTo( output.AsSpan( written ) );
 			written += take;
 			sector = sector < fat.Length ? fat[ sector ] : EndOfChain;
 		}

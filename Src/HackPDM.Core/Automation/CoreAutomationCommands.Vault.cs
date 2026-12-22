@@ -79,12 +79,10 @@ public static partial class CoreAutomationCommands
 				+ "root, any client/server version mismatch, and the most recent profile/connection status messages. Never returns the password.",
 			static s => s.Integer(
 				"messages", "How many recent status messages to include", @default: 20, minimum: 0, maximum: 200 ),
-			( a, _ ) =>
-			{
+			( a, _ ) => {
 				OdooDefaults odoo = OdooDefaults.Instance;
 				int messages = a.Int( "messages", 20 );
-				return new
-				{
+				return new {
 					loggedIn = odoo.OdooId > 0 && ( services.Session?.IsLoggedIn ?? true ),
 					account = services.Session?.Account ?? odoo.OdooUser,
 					uid = odoo.OdooId,
@@ -95,8 +93,7 @@ public static partial class CoreAutomationCommands
 					rootDirectory = odoo.HpDirectoryRoot is { } d ? new { id = d.id, name = d.name } : null,
 					vault = PwaPaths.Vault,
 					clientVersion = ClientUpdate.CurrentText,
-					lookups = new
-					{
+					lookups = new {
 						types = odoo.HpTypes?.Length ?? 0,
 						categories = odoo.HpCategories?.Length ?? 0,
 						properties = odoo.HpProperties?.Length ?? 0,
@@ -104,9 +101,11 @@ public static partial class CoreAutomationCommands
 						nodes = odoo.HpNodes?.Length ?? 0,
 					},
 					recentMessages = services.Session?.LastErrors.TakeLast( messages )
-						.Select( static m => new
-						{
-							time = m.Timestamp, status = m.Status.ToString(), category = m.Category, message = m.Message,
+						.Select( static m => new {
+							time = m.Timestamp,
+							status = m.Status.ToString(),
+							category = m.Category,
+							message = m.Message,
 						} )
 						.ToList(),
 				};
@@ -116,8 +115,7 @@ public static partial class CoreAutomationCommands
 			"The lookup tables loaded at sign-in: file types (hp.type), categories (hp.category), properties (hp.property), users, nodes (workstations), "
 				+ "entry name filters and server settings. Use them to interpret ids in other results.",
 			static s => s.StringArray( "tables", "Subset of: types, categories, properties, users, nodes, filters, settings (default all)" ),
-			static ( a, _ ) =>
-			{
+			static ( a, _ ) => {
 				OdooDefaults odoo = OdooDefaults.Instance;
 				HashSet<string> want = new( a.StringList( "tables" ), StringComparer.OrdinalIgnoreCase );
 				return LookupTables
@@ -137,8 +135,7 @@ public static partial class CoreAutomationCommands
 				+ "Use 'path' (segments below the root joined with '/') to start lower and 'max_depth' to limit size.",
 			static s => s.Path( "Start at this folder, relative to the vault root, '/'-separated" )
 				.Integer( "max_depth", "Levels of children to include", @default: 3, minimum: 0, maximum: 64 ),
-			async ( a, _, token ) =>
-			{
+			async ( a, _, token ) => {
 				(DirectoryNode _, DirectoryNode start, string[] segments) = await LoadTreeNodeAsync( a, services, token ).ConfigureAwait( false );
 				return TreeToJson( start, string.Join( '/', segments ), a.Int( "max_depth", 3 ) );
 			} );
@@ -163,8 +160,7 @@ public static partial class CoreAutomationCommands
 				.Boolean( "include_deleted", "Include logically deleted entries", @default: false )
 				.String( "name_filter", "Only names containing this (case-insensitive)" )
 				.Limit( 500, "Maximum rows", 50_000 ),
-			async ( a, _, token ) =>
-			{
+			async ( a, _, token ) => {
 				(int? dirId, string treePath) = await ResolveDirectoryAsync( a, services, token ).ConfigureAwait( false );
 				EntryListResult result = await services.EntryList
 					.LoadAsync( dirId, treePath, a.Bool( "include_deleted", false ), filterUnknownTypes: true, token )
@@ -195,8 +191,7 @@ public static partial class CoreAutomationCommands
 		entries.Add( "preview", "Preview image",
 			"The preview image stored for a version (or extracted from a local file), base64-encoded, or null when there is none.",
 			static s => s.VersionId().String( "local_path", "Instead: an absolute local file path" ),
-			async ( a, ctx, token ) =>
-			{
+			async ( a, ctx, token ) => {
 				byte[]? bytes;
 				if( a.NonEmpty( "local_path" ) is { } local ) {
 					string safeLocal = ValidateLocalPreviewPath( local );
@@ -218,8 +213,7 @@ public static partial class CoreAutomationCommands
 			"Replaces the preview image of a version with the given PNG/JPEG/BMP/GIF/WebP (base64 or a local file path).",
 			static s => s.VersionId( required: true )
 				.Strings( ("base64", "Image bytes, base64"), ("file", "Or: absolute path of an image file") ),
-			async ( a, _, token ) =>
-			{
+			async ( a, _, token ) => {
 				LockWorkflow( services, "Upload Preview Image" );
 				byte[] bytes = await ReadPreviewBytesAsync( a, token ).ConfigureAwait( false );
 				Result<bool> uploaded = await services.EntryDetails
@@ -240,8 +234,7 @@ public static partial class CoreAutomationCommands
 		files.Add( "open", "Open a file",
 			"Opens a local file inside the vault with the desktop's default application (e.g. SolidWorks for .sldprt), or the latest remote version of an entry. Executable and script extensions are refused.",
 			static s => s.Path( "Absolute local file path inside the vault" ).Integer( "entry_id", "Instead: hp.entry id to open the latest remote version of" ),
-			async ( a, ctx, token ) =>
-			{
+			async ( a, ctx, token ) => {
 				token.ThrowIfCancellationRequested();
 				int? entryId = a.Int( "entry_id" );
 				if( entryId is int id ) {
@@ -266,8 +259,8 @@ public static partial class CoreAutomationCommands
 					}
 					Result<bool> res = await services.EntryFiles.OpenLatestRemoteAsync( id, token ).ConfigureAwait( false );
 					return res.Ok && res.Value
-						? (object)new { opened = true, error = (string?)null }
-						: new { opened = false, error = (string?)( res.Error ?? $"could not open entry {id}" ) };
+						? ( object )new { opened = true, error = ( string? )null }
+						: new { opened = false, error = ( string? )( res.Error ?? $"could not open entry {id}" ) };
 				}
 				string rawPath = a.RequiredString( "path" );
 				string path = ValidateVaultPath( rawPath );
@@ -283,14 +276,13 @@ public static partial class CoreAutomationCommands
 				}
 				LockWorkflow( services, "Open File" );
 				token.ThrowIfCancellationRequested();
-				return (object)new { opened = services.EntryFiles.OpenFile( path ) };
+				return ( object )new { opened = services.EntryFiles.OpenFile( path ) };
 			}, AutomationHints.OpenWorld | AutomationHints.Destructive );
 
 		files.Add( "open_folder", "Open a folder",
 			"Opens a local folder inside the vault in the desktop's file manager.",
 			static s => s.Path( "Absolute local folder path inside the vault", required: true ),
-			( a, _ ) =>
-			{
+			( a, _ ) => {
 				string path = ValidateVaultPath( a.RequiredString( "path" ) );
 				LockWorkflow( services, "Open Folder" );
 				return new { opened = services.EntryFiles.OpenFolder( path ) };
@@ -299,8 +291,7 @@ public static partial class CoreAutomationCommands
 		files.Add( "list_local", "List local folder",
 			"Files and subfolders physically present in a local folder inside the vault (no server call).",
 			static s => s.Path( "Absolute local folder path inside the vault (default: vault root)" ).Limit( 1000, "Maximum items", max: 10_000, min: 1 ),
-			static ( a, _ ) =>
-			{
+			static ( a, _ ) => {
 				string path = ValidateVaultPath( a.NonEmpty( "path" ) ?? PwaPaths.Vault );
 				DirectoryInfo dir = new( path );
 				if( !dir.Exists ) {
@@ -310,8 +301,7 @@ public static partial class CoreAutomationCommands
 				return dir.EnumerateFileSystemInfos( "*", FileOps.ShallowEnumOptions )
 					.Where( static i => !PwaPaths.IsReparsePointOrSymlink( i.FullName ) )
 					.Take( limit )
-					.Select( static i => new
-					{
+					.Select( static i => new {
 						name = i.Name,
 						path = i.FullName,
 						isDirectory = i is DirectoryInfo,
@@ -345,8 +335,7 @@ public static partial class CoreAutomationCommands
 					static item => item.Integer( "property_id", "", required: true )
 						.Enum<Operators>( "operator", "" )
 						.String( "value", "", required: true ) ),
-			async ( a, _, token ) =>
-			{
+			async ( a, _, token ) => {
 				EntrySearchQuery query = new(
 					a.String( "file_name" ) ?? "", a.String( "comparer" ) ?? "ilike",
 					a.Bool( "checked_out_to_me", false ), a.Bool( "deleted", false ), a.Bool( "local_only", false ),
@@ -367,8 +356,7 @@ public static partial class CoreAutomationCommands
 				+ "Returns nodes and links as the Dependency Graph page draws them.",
 			static s => s.EntryIds( "Root hp.entry ids", required: true )
 				.Enum<GraphDirection>( "direction", "Children, Parents or Both", @default: "Children" ),
-			static async ( a, _, token ) =>
-			{
+			static async ( a, _, token ) => {
 				GraphDirection dir = a.Enum<GraphDirection>( "direction" ) ?? GraphDirection.Children;
 				return Unwrap( await DependencyGraphLoader
 					.LoadAsync( a.IntList( "entry_ids", required: true ), dir, token )
@@ -384,8 +372,7 @@ public static partial class CoreAutomationCommands
 			"Converts between a server path (hp.directory complete_name / entry path, backslash-separated, starting with the root folder name) "
 				+ "and the absolute local path in the vault. Give exactly one of server_path or local_path.",
 			static s => s.Strings( ("server_path", "Server-side path"), ("local_path", "Absolute local path") ),
-			static ( a, _ ) =>
-			{
+			static ( a, _ ) => {
 				if( a.NonEmpty( "server_path" ) is { } server )
 					return new { serverPath = server, localPath = PwaPaths.ToAbsolute( server ), relative = PwaPaths.ToRelative( server ) };
 				string local = a.RequiredString( "local_path" );
@@ -394,16 +381,13 @@ public static partial class CoreAutomationCommands
 
 		r.Group( "config", Read ).Add( "get", "Client configuration",
 			"Current client configuration: vault path, Odoo connection (no password), and HackPDM defaults.",
-			static ( _, _ ) =>
-			{
+			static ( _, _ ) => {
 				OdooDefaults odoo = OdooDefaults.Instance;
-				return new
-				{
+				return new {
 					vault = PwaPaths.Vault,
 					temporaryPath = PdmConstants.TemporaryPath,
 					hack = HackDefaults.Instance,
-					odoo = new
-					{
+					odoo = new {
 						odoo.OdooAddress,
 						odoo.OdooPort,
 						odoo.OdooUrl,
@@ -418,15 +402,13 @@ public static partial class CoreAutomationCommands
 				};
 			} );
 
-		if( services.Settings is { } settings )
-		{
+		if( services.Settings is { } settings ) {
 			CommandGroup cfg = r.Group( "settings", Read );
 
 			cfg.Add( "get", "Read a setting",
 				"Reads one key from the app settings store (settings.json). Security-sensitive keys (Automation*, Odoo connection, vault/temp paths, profiles, secrets) cannot be read via automation.",
 				static s => s.String( "key", "Setting key", required: true ),
-				( a, _ ) =>
-				{
+				( a, _ ) => {
 					string key = a.RequiredString( "key" );
 					if( IsBlockedSettingKey( key ) ) {
 						throw new AutomationException(
@@ -440,8 +422,7 @@ public static partial class CoreAutomationCommands
 				"Writes one key to the app settings store. Security-sensitive keys (Automation*, Odoo connection, vault/temp paths, profiles, secrets) cannot be modified via automation. Some settings only take effect after a restart or re-login.",
 				static s => s.String( "key", "Setting key", required: true )
 					.Any( "value", "New value (any JSON)", required: true ),
-				( a, ctx ) =>
-				{
+				( a, ctx ) => {
 					string key = a.RequiredString( "key" );
 					JsonElement value = a.Required( "value" );
 					if( IsBlockedSettingKey( key ) ) {
@@ -460,19 +441,18 @@ public static partial class CoreAutomationCommands
 			"The last lines of today's client log file (diagnostics, RPC errors, warnings). Secrets are redacted by the logger.",
 			static s => s.Integer( "lines", "Number of lines", @default: 200, minimum: 1, maximum: 5000 )
 				.String( "contains", "Only lines containing this (case-insensitive)" ),
-			static async ( a, _, token ) =>
-			{
+			static async ( a, _, token ) => {
 				await HackLogger.FlushAsync( token ).ConfigureAwait( false );
 				DirectoryInfo dir = new( HackLogger.LogDirectory );
 				FileInfo? latest = dir.Exists
 					? dir.GetFiles( "hackpdm-*.log" ).OrderByDescending( static f => f.LastWriteTimeUtc ).FirstOrDefault()
 					: null;
 				if( latest is null )
-					return new { file = (string?)null, lines = Array.Empty<string>() };
+					return new { file = ( string? )null, lines = Array.Empty<string>() };
 				string[] lines = await ReadTailLinesAsync(
 					latest.FullName, Math.Clamp( a.Int( "lines", 200 ), 1, 5000 ), a.String( "contains" ), token )
 					.ConfigureAwait( false );
-				return new { file = (string?)latest.FullName, lines };
+				return new { file = ( string? )latest.FullName, lines };
 			} );
 	}
 
@@ -484,12 +464,9 @@ public static partial class CoreAutomationCommands
 			throw AutomationException.Invalid( $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
 
 		string fullPath;
-		try
-		{
+		try {
 			fullPath = Path.GetFullPath( raw );
-		}
-		catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException )
-		{
+		} catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException ) {
 			throw AutomationException.Invalid( $"'{raw}' is not a valid vault path: {ex.Message}" );
 		}
 
@@ -643,8 +620,7 @@ public static partial class CoreAutomationCommands
 		await using FileStream fs = new( path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete );
 		using StreamReader reader = new( fs );
 		Queue<string> tail = new( keep );
-		while( await reader.ReadLineAsync( token ).ConfigureAwait( false ) is { } line )
-		{
+		while( await reader.ReadLineAsync( token ).ConfigureAwait( false ) is { } line ) {
 			if( contains is not null && !line.Contains( contains, StringComparison.OrdinalIgnoreCase ) )
 				continue;
 			if( tail.Count == keep )
@@ -665,7 +641,7 @@ public static partial class CoreAutomationCommands
 		string[] segments = a.PathSegments();
 		DirectoryNode node = segments.Length == 0 ? tree : tree.FindBySegments( segments )
 			?? throw AutomationException.NotFound( $"folder '{a.String( "path" )}' not found" );
-		return ( tree, node, segments );
+		return (tree, node, segments);
 	}
 
 	private static string RootName( DirectoryNode? tree )
@@ -674,16 +650,15 @@ public static partial class CoreAutomationCommands
 	private static async Task<(int? DirectoryId, string TreePath)> ResolveDirectoryAsync(
 		AutomationArgs a, CoreAutomationServices services, CancellationToken token )
 	{
-		if( a.Int( "directory_id" ) is int id )
-		{
+		if( a.Int( "directory_id" ) is int id ) {
 			DirectoryNode? tree = await services.DirectoryTree.LoadAsync( null, token ).ConfigureAwait( false );
 			string rootName = RootName( tree );
-			return ( id, ( tree is null ? null : FindPath( tree, id, rootName ) ) ?? rootName );
+			return (id, ( tree is null ? null : FindPath( tree, id, rootName ) ) ?? rootName);
 		}
 		(DirectoryNode loadedTree, DirectoryNode node, string[] segments) = await LoadTreeNodeAsync( a, services, token ).ConfigureAwait( false );
 		string root = RootName( loadedTree );
 		string treePath = segments.Length == 0 ? root : root + "\\" + string.Join( '\\', segments );
-		return ( node.DirectoryId == 0 ? null : node.DirectoryId, treePath );
+		return (node.DirectoryId == 0 ? null : node.DirectoryId, treePath);
 	}
 
 	private static string? FindPath( DirectoryNode node, int id, string path )
@@ -701,9 +676,8 @@ public static partial class CoreAutomationCommands
 			[ "existsLocally" ] = node.ExistsLocally,
 			[ "childCount" ] = node.Children.Count,
 		};
-		if( depth > 0 && node.Children.Count > 0 )
-		{
-			json[ "children" ] = AutomationJson.ToJsonArray( node.Children.Select( c => (JsonNode)TreeToJson(
+		if( depth > 0 && node.Children.Count > 0 ) {
+			json[ "children" ] = AutomationJson.ToJsonArray( node.Children.Select( c => ( JsonNode )TreeToJson(
 				c, path.Length == 0 ? c.Name : path + "/" + c.Name, depth - 1 ) ) );
 		}
 		return json;
@@ -722,30 +696,26 @@ public static partial class CoreAutomationCommands
 
 		Dictionary<int, SearchPropertiesRow> known = services.Search.GetSearchableProperties().ToDictionary( static p => p.ID );
 		List<SearchPropertiesRow> props = [];
-		foreach( JsonElement p in arr.EnumerateArray() )
-		{
+		foreach( JsonElement p in arr.EnumerateArray() ) {
 			if( p.ValueKind != JsonValueKind.Object )
 				throw AutomationArgs.Invalid( "properties", "an array of objects with property_id and value" );
 			if( !p.TryGetProperty( "property_id", out JsonElement idEl ) || idEl.ValueKind != JsonValueKind.Number || !idEl.TryGetInt32( out int id ) )
 				throw AutomationArgs.Invalid( "properties", "objects with an integer 'property_id'" );
 			AutomationArgs item = new( p );
 			Operators op = Operators.ILike;
-			if( item.TryGet( "operator", out JsonElement o ) )
-			{
+			if( item.TryGet( "operator", out JsonElement o ) ) {
 				string? rawOp = o.ValueKind == JsonValueKind.String ? o.GetString() : null;
 				if( string.IsNullOrWhiteSpace( rawOp )
 					|| !Enum.TryParse( rawOp, true, out op )
 					|| !Enum.IsDefined( op )
-					|| !string.Equals( Enum.GetName( op ), rawOp.Trim(), StringComparison.OrdinalIgnoreCase ) )
-				{
+					|| !string.Equals( Enum.GetName( op ), rawOp.Trim(), StringComparison.OrdinalIgnoreCase ) ) {
 					throw AutomationArgs.Invalid(
 						"properties",
 						$"valid operator ({string.Join( ", ", Enum.GetNames<Operators>() )})" );
 				}
 			}
 			SearchPropertiesRow? meta = known.GetValueOrDefault( id );
-			props.Add( new SearchPropertiesRow
-			{
+			props.Add( new SearchPropertiesRow {
 				ID = id,
 				Name = meta?.Name,
 				Comparer = op,

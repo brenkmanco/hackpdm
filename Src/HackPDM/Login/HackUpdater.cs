@@ -337,9 +337,8 @@ internal static class HackUpdater
 			fileInfoPtr = Marshal.AllocCoTaskMem( Marshal.SizeOf<WintrustFileInfo>() );
 			Marshal.StructureToPtr( fileInfo, fileInfoPtr, fDeleteOld: false );
 
-			data = new WintrustData
-			{
-				cbStruct = (uint)Marshal.SizeOf<WintrustData>(),
+			data = new WintrustData {
+				cbStruct = ( uint )Marshal.SizeOf<WintrustData>(),
 				dwUIChoice = WtdUiNone,
 				fdwRevocationChecks = WtdRevokeWholeChain,
 				dwUnionChoice = WtdChoiceFile,

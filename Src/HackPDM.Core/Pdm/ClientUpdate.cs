@@ -104,8 +104,7 @@ public static partial class ClientUpdate
 	[GeneratedRegex( @"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", RegexOptions.CultureInvariant )]
 	private static partial Regex OwnerRepoRegex();
 
-	private static SocketsHttpHandler CreateSocketsHandler() => new()
-	{
+	private static SocketsHttpHandler CreateSocketsHandler() => new() {
 		AllowAutoRedirect = false,
 		AutomaticDecompression = DecompressionMethods.None,
 		ConnectTimeout = TimeSpan.FromSeconds( 15 ),
@@ -769,7 +768,7 @@ public static partial class ClientUpdate
 				token: timeoutCts.Token ).ConfigureAwait( false );
 
 			if( !response.IsSuccessStatusCode ) {
-				return Result<string>.Fail( $"could not download the installer from {safeLogUrl}: HTTP {(int)response.StatusCode}" );
+				return Result<string>.Fail( $"could not download the installer from {safeLogUrl}: HTTP {( int )response.StatusCode}" );
 			}
 
 			if( response.Content.Headers.ContentLength is { } contentLength && contentLength > maxBytes ) {
@@ -978,7 +977,7 @@ public static partial class ClientUpdate
 				} ).ConfigureAwait( false );
 
 			if( !resp.IsSuccessStatusCode ) {
-				return Result<UpdateInfo?>.Fail( $"GitHub release check returned HTTP {(int)resp.StatusCode}." );
+				return Result<UpdateInfo?>.Fail( $"GitHub release check returned HTTP {( int )resp.StatusCode}." );
 			}
 
 			byte[] jsonBytes = await ReadBoundedBytesAsync( resp, maxMetadataBytes, timeoutCts.Token ).ConfigureAwait( false );
@@ -1027,7 +1026,7 @@ public static partial class ClientUpdate
 				configureRequest: static req => req.Headers.UserAgent.Add( new ProductInfoHeaderValue( "HackPDM", CurrentText ) ) ).ConfigureAwait( false );
 
 			if( !shaResp.IsSuccessStatusCode ) {
-				return Result<UpdateInfo?>.Fail( $"Release {tag} checksum download returned HTTP {(int)shaResp.StatusCode}." );
+				return Result<UpdateInfo?>.Fail( $"Release {tag} checksum download returned HTTP {( int )shaResp.StatusCode}." );
 			}
 
 			byte[] shaBytes = await ReadBoundedBytesAsync( shaResp, maxChecksumBytes, timeoutCts.Token ).ConfigureAwait( false );
@@ -1345,10 +1344,10 @@ public static partial class ClientUpdate
 	{
 		foreach( (string op, Func<ParsedVersion, ParsedVersion, bool> match) in s_versionOperators ) {
 			if( clause.StartsWith( op, StringComparison.Ordinal ) ) {
-				return ( match, clause[ op.Length.. ].Trim() );
+				return (match, clause[ op.Length.. ].Trim());
 			}
 		}
-		return ( s_versionOperators[ 2 ].Match, clause );
+		return (s_versionOperators[ 2 ].Match, clause);
 	}
 
 	private static Version Normalize( Version v )
@@ -1491,8 +1490,7 @@ public static partial class ClientUpdate
 
 		byte[] bytes = ip.GetAddressBytes();
 		if( ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ) {
-			return bytes[ 0 ] switch
-			{
+			return bytes[ 0 ] switch {
 				0 => true,
 				10 => true,
 				127 => true,
@@ -1665,13 +1663,13 @@ public static partial class ClientUpdate
 
 				if( name.EndsWith( suffix, StringComparison.OrdinalIgnoreCase ) ) {
 					if( downloadName is not null ) {
-						return ( null, null, $"Release {tag} contains multiple ambiguous packages for this platform ({suffix})." );
+						return (null, null, $"Release {tag} contains multiple ambiguous packages for this platform ({suffix}).");
 					}
 					if( !IsSafeInstallerFileName( name, OperatingSystem.IsWindows() ) ) {
-						return ( null, null, $"Release {tag} package filename '{name}' is unsafe." );
+						return (null, null, $"Release {tag} package filename '{name}' is unsafe.");
 					}
 					if( !IsSafeHttpsUrl( url, out Uri? safeAssetUri, AllowedGitHubAssetHosts ) ) {
-						return ( null, null, $"Release {tag} package URL is not an allowed GitHub HTTPS URL." );
+						return (null, null, $"Release {tag} package URL is not an allowed GitHub HTTPS URL.");
 					}
 					downloadName = name;
 					downloadUrl = safeAssetUri!.AbsoluteUri;
@@ -1684,20 +1682,20 @@ public static partial class ClientUpdate
 		}
 
 		if( downloadName is null || downloadUrl is null ) {
-			return ( null, null, $"Release {tag} does not include a verified package for this platform ({suffix})." );
+			return (null, null, $"Release {tag} does not include a verified package for this platform ({suffix}).");
 		}
 
 		string expectedShaName = downloadName + ".sha256";
 		if( duplicateShaAssets.Contains( expectedShaName ) ) {
-			return ( null, null, $"Release {tag} contains duplicate checksum files for '{downloadName}'." );
+			return (null, null, $"Release {tag} contains duplicate checksum files for '{downloadName}'.");
 		}
 		if( !shaAssets.TryGetValue( expectedShaName, out string? rawShaUrl ) || string.IsNullOrWhiteSpace( rawShaUrl ) ) {
-			return ( null, null, $"Release {tag} does not include a matching checksum file ({expectedShaName})." );
+			return (null, null, $"Release {tag} does not include a matching checksum file ({expectedShaName}).");
 		}
 		if( !IsSafeHttpsUrl( rawShaUrl, out Uri? safeShaUri, AllowedGitHubAssetHosts ) ) {
-			return ( null, null, $"Release {tag} checksum URL is not an allowed GitHub HTTPS URL." );
+			return (null, null, $"Release {tag} checksum URL is not an allowed GitHub HTTPS URL.");
 		}
 
-		return ( downloadUrl, safeShaUri, null );
+		return (downloadUrl, safeShaUri, null);
 	}
 }
