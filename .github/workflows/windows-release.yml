@@ -94,6 +94,30 @@ jobs:
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
 
+      - name: Report failed tests
+        if: failure()
+        shell: pwsh
+        run: |
+          $path = "TestResults/windows-tests.trx"
+          if (-not (Test-Path $path -PathType Leaf)) {
+            Write-Host "::warning::Test results file not found: $path"
+            exit 0
+          }
+          [xml]$trx = Get-Content -Path $path -Raw -Encoding UTF8
+          $failed = $trx.SelectNodes("//*[local-name()='UnitTestResult' and @outcome='Failed']")
+          foreach ($result in $failed) {
+            $name = $result.GetAttribute("testName")
+            if ([string]::IsNullOrWhiteSpace($name)) { $name = "<unknown>" }
+            $msgNode = $result.SelectSingleNode("./*[local-name()='Output']/*[local-name()='ErrorInfo']/*[local-name()='Message']")
+            $rawMsg = if ($null -ne $msgNode) { [string]$msgNode.InnerText } else { "" }
+            $firstLine = ($rawMsg -split "\r\n|\r|\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" } | Select-Object -First 1)
+            if ([string]::IsNullOrEmpty($firstLine)) { $firstLine = "(no error message)" }
+            if ($firstLine.Length -gt 500) { $firstLine = $firstLine.Substring(0, 500) }
+            $escapedName = $name.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            $escapedMsg = $firstLine.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            Write-Host "::error::$escapedName :: $escapedMsg"
+          }
+
       - name: Publish (Release, self-contained single-file win-x64)
         run: >-
           dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
@@ -198,6 +222,30 @@ jobs:
           "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           "-p:HackPdmNumericVersion=$env:HACKPDM_NUMERIC_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
+
+      - name: Report failed tests
+        if: failure()
+        shell: pwsh
+        run: |
+          $path = "TestResults/windows-tests.trx"
+          if (-not (Test-Path $path -PathType Leaf)) {
+            Write-Host "::warning::Test results file not found: $path"
+            exit 0
+          }
+          [xml]$trx = Get-Content -Path $path -Raw -Encoding UTF8
+          $failed = $trx.SelectNodes("//*[local-name()='UnitTestResult' and @outcome='Failed']")
+          foreach ($result in $failed) {
+            $name = $result.GetAttribute("testName")
+            if ([string]::IsNullOrWhiteSpace($name)) { $name = "<unknown>" }
+            $msgNode = $result.SelectSingleNode("./*[local-name()='Output']/*[local-name()='ErrorInfo']/*[local-name()='Message']")
+            $rawMsg = if ($null -ne $msgNode) { [string]$msgNode.InnerText } else { "" }
+            $firstLine = ($rawMsg -split "\r\n|\r|\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" } | Select-Object -First 1)
+            if ([string]::IsNullOrEmpty($firstLine)) { $firstLine = "(no error message)" }
+            if ($firstLine.Length -gt 500) { $firstLine = $firstLine.Substring(0, 500) }
+            $escapedName = $name.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            $escapedMsg = $firstLine.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            Write-Host "::error::$escapedName :: $escapedMsg"
+          }
 
       - name: Publish (Release, self-contained single-file win-x64)
         run: >-
