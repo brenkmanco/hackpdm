@@ -106,6 +106,9 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	public void SetMinimalMode( bool minimal )
 	{
+		if( this._isMinimal != minimal ) {
+			this.CloseOpenDropdownsAndFlyouts();
+		}
 		_isMinimal = minimal;
 		IsMinimalMode = minimal;
 		IsFullMode = !minimal;
@@ -130,9 +133,10 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	private void EnsureFullSearchWired()
 	{
 		if( EntryTableView.WireSelection<SearchRow>(
-			OdooSearchResults, ref _wiredResultsTable, rows => ViewModel.SelectedResults = rows ) ) {
+			OdooSearchResults, ref _wiredResultsTable, rows => ViewModel.SelectedResults = rows )
+			&& OdooSearchResults is { } resultsTable ) {
 			EntryTableView.OnRowDoubleTapped(
-				OdooSearchResults!, () => _ = LocateRowSafeAsync( OdooSearchResults!.SelectedItem as SearchRow ) );
+				resultsTable, () => _ = this.LocateRowSafeAsync( resultsTable.SelectedItem as SearchRow ) );
 			ResetResponsiveCache();
 		}
 		EntryTableView.WireSelection<SearchPropertiesRow>(
@@ -217,8 +221,33 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 	{
 		CtsHelper.CancelAndDispose( ref _loadCts );
 		ViewModel.SearchCompleted -= OnSearchCompleted;
-		if( MiniResultsCombo is not null )
-			MiniResultsCombo.IsDropDownOpen = false;
+		this.CloseOpenDropdownsAndFlyouts();
+	}
+
+	private void CloseOpenDropdownsAndFlyouts()
+	{
+		CloseComboDropDown( this.MiniResultsCombo );
+		CloseComboDropDown( this.MiniMatchCombo );
+		CloseComboDropDown( this.FullMatchCombo );
+		CloseComboDropDown( this.PropertyCombo );
+		CloseComboDropDown( this.ComparerCombo );
+		try {
+			this.SearchResultsContextFlyout?.Hide();
+		} catch( Exception ex ) {
+			HackLogger.Debug( "Search", $"Hiding search context flyout failed: {ex.Message}", ex );
+		}
+	}
+
+	private static void CloseComboDropDown( ComboBox? combo )
+	{
+		if( combo is not { IsDropDownOpen: true } ) {
+			return;
+		}
+		try {
+			combo.IsDropDownOpen = false;
+		} catch( Exception ex ) {
+			HackLogger.Debug( "Search", $"Closing search dropdown failed: {ex.Message}", ex );
+		}
 	}
 
 	private void OnSearchCompleted( int count )
@@ -230,7 +259,11 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			MiniLocateBtn.IsEnabled = false;
 		} );
 
-		if( count > 0 && this.IsLoaded ) {
+		if( count == 0 ) {
+			CloseComboDropDown( this.MiniResultsCombo );
+			return;
+		}
+		if( this.IsLoaded ) {
 			void TryOpenDropDown()
 			{
 				if( !this._isMinimal || !this.IsLoaded
@@ -321,28 +354,38 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private void OpenFullSearch_Click( object sender, RoutedEventArgs e )
 	{
-		if( MiniResultsCombo is not null )
-			MiniResultsCombo.IsDropDownOpen = false;
+		this.CloseOpenDropdownsAndFlyouts();
 		AppComposition.Dialogs.ShowFullSearchWindow();
 	}
 
 	private async void MiniResultsCombo_SelectionChanged( object sender, SelectionChangedEventArgs e )
 	{
-		if( MiniResultsCombo is null || MiniLocateBtn is null )
-			return;
-		SearchRow? row = MiniResultsCombo.SelectedItem as SearchRow;
-		MiniLocateBtn.IsEnabled = row is not null;
-		if( !_suppressComboNavigate && row is not null )
-			await LocateRowSafeAsync( row );
+		try {
+			if( this.MiniResultsCombo is null || this.MiniLocateBtn is null ) {
+				return;
+			}
+			SearchRow? row = this.MiniResultsCombo.SelectedItem as SearchRow;
+			this.MiniLocateBtn.IsEnabled = row is not null;
+			if( !this._suppressComboNavigate && row is not null ) {
+				await this.LocateRowSafeAsync( row );
+			}
+		} catch( Exception ex ) {
+			HackLogger.Warn( "Search", $"Handling minimal search result selection failed: {ex.Message}", ex );
+		}
 	}
 
 	private async void MiniLocate_Click( object sender, RoutedEventArgs e )
-		=> await LocateRowSafeAsync( MiniResultsCombo?.SelectedItem as SearchRow );
+	{
+		try {
+			await this.LocateRowSafeAsync( this.MiniResultsCombo?.SelectedItem as SearchRow );
+		} catch( Exception ex ) {
+			HackLogger.Warn( "Search", $"Locating minimal search result failed: {ex.Message}", ex );
+		}
+	}
 
 	private void OdooCancel_Click( object sender, RoutedEventArgs e )
 	{
-		if( MiniResultsCombo is not null )
-			MiniResultsCombo.IsDropDownOpen = false;
+		this.CloseOpenDropdownsAndFlyouts();
 		if( Frame?.CanGoBack is true )
 			Frame.GoBack();
 		else if( _parentWindow is not null )
@@ -353,16 +396,30 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private void SearchResultsContextFlyout_Opening( object? sender, object e )
 	{
-		if( OdooSearchResults is not null )
-			ViewModel.SelectedResults = OdooSearchResults.SelectedItems.ExtractSelected<SearchRow>();
-		ViewModel.RefreshContextMenuState();
-		if( SearchLocateItem is not null )
-			SearchLocateItem.IsEnabled = ViewModel.CanLocateSelected;
-		HackFileManagerView.SyncMenuFlyoutEnabledStates( sender as MenuFlyout ?? SearchResultsContextFlyout );
+		MenuFlyout? flyout = sender as MenuFlyout ?? this.SearchResultsContextFlyout;
+		try {
+			if( !this.IsLoaded || this._isMinimal || this.OdooSearchResults is not { IsLoaded: true } table ) {
+				flyout?.Hide();
+				return;
+			}
+			this.ViewModel.SelectedResults = table.SelectedItems.ExtractSelected<SearchRow>();
+			HackFileManagerView.SyncMenuFlyoutEnabledStates( flyout );
+		} catch( Exception ex ) {
+			HackLogger.Warn( "Search", $"Preparing search context menu failed: {ex.Message}", ex );
+		}
 	}
 
 	private async void LocateSelected_Click( object sender, RoutedEventArgs e )
-		=> await LocateRowSafeAsync( OdooSearchResults.SelectedItem as SearchRow );
+	{
+		try {
+			if( this.OdooSearchResults is not { } table ) {
+				return;
+			}
+			await this.LocateRowSafeAsync( table.SelectedItem as SearchRow );
+		} catch( Exception ex ) {
+			HackLogger.Warn( "Search", $"Locating selected search result failed: {ex.Message}", ex );
+		}
+	}
 
 	private async Task LocateRowSafeAsync( SearchRow? row )
 	{
@@ -383,6 +440,8 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			return;
 		}
 		if( this.MiniResultsCombo?.IsDropDownOpen == true
+			|| this.MiniMatchCombo?.IsDropDownOpen == true
+			|| this.FullMatchCombo?.IsDropDownOpen == true
 			|| this.PropertyCombo?.IsDropDownOpen == true
 			|| this.ComparerCombo?.IsDropDownOpen == true
 			|| ( this.XamlRoot is { } root && VisualTreeHelper.GetOpenPopupsForXamlRoot( root ).Count > 0 ) ) {
