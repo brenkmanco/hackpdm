@@ -17,8 +17,8 @@ public readonly record struct OutboxBatchFile(
 public sealed class TelemetryOutboxStore
 {
 	public const long DefaultMaxBytes = 5L * 1024 * 1024;
-	private const string CrashPrefix = "crash-";
-	private const string BatchPrefix = "evt-";
+	private const string CrashKind = "crash";
+	private const string BatchKind = "evt";
 	private const string FileExtension = ".json";
 
 	private static readonly JsonSerializerOptions s_jsonOptions = new()
@@ -33,6 +33,7 @@ public sealed class TelemetryOutboxStore
 	private readonly Lock _gate = new();
 	private readonly string _directory;
 	private readonly long _maxBytes;
+	private long _sequence;
 
 	public string DirectoryPath => this._directory;
 	public long MaxBytes => this._maxBytes;
@@ -89,9 +90,10 @@ public sealed class TelemetryOutboxStore
 					return false;
 				}
 
-				string prefix = isCrash ? CrashPrefix : BatchPrefix;
+				long seq = ++this._sequence;
+				string kind = isCrash ? CrashKind : BatchKind;
 				DateTimeOffset now = DateTimeOffset.UtcNow;
-				string fileName = $"{prefix}{now:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString( "N" )[ ..8 ]}{FileExtension}";
+				string fileName = $"{now:yyyyMMddHHmmssfff}-{seq:D8}-{kind}-{Guid.NewGuid().ToString( "N" )[ ..8 ]}{FileExtension}";
 				string filePath = Path.Combine( this._directory, fileName );
 
 				AtomicFileStore.WriteAtomic(
@@ -100,7 +102,7 @@ public sealed class TelemetryOutboxStore
 					flushToDisk: flushToDisk,
 					unixMode: s_privateFileMode );
 
-				this.EnforceQuotaLocked();
+				this.EnforceQuotaLocked( filePath );
 				return true;
 			}
 		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException ) {
@@ -197,7 +199,7 @@ public sealed class TelemetryOutboxStore
 		}
 	}
 
-	private void EnforceQuotaLocked()
+	private void EnforceQuotaLocked( string? protectedFilePath = null )
 	{
 		List<FileInfo> files = this.EnumerateSafeFiles();
 		long totalBytes = 0;
@@ -213,6 +215,10 @@ public sealed class TelemetryOutboxStore
 		foreach( FileInfo file in files ) {
 			if( totalBytes <= this._maxBytes ) {
 				break;
+			}
+			if( protectedFilePath is not null
+				&& string.Equals( file.FullName, protectedFilePath, PwaPaths.PathComparison ) ) {
+				continue;
 			}
 
 			long size = file.Length;

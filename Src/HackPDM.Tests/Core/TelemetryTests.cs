@@ -273,6 +273,48 @@ public sealed class TelemetryTests
 		Assert.Contains( remaining, b => b.Events.Any( e => e.Fingerprint == ev3.Fingerprint ) );
 	}
 
+	[Fact]
+	public void TelemetryOutboxStore_EnforcesFifoOrder_WhenTimestampsTieBetweenEventsAndCrashes()
+	{
+		using TempDir dir = new( "telemetry-fifo-tie" );
+		TelemetryOutboxStore orderStore = new( dir.Path, maxBytes: 100_000 );
+
+		TelemetryEvent ev1 = MakeEvent( new string( '1', 64 ), message: new string( 'a', 350 ) );
+		TelemetryEvent ev2 = MakeEvent( new string( '2', 64 ), message: new string( 'b', 350 ) );
+		TelemetryEvent ev3 = MakeEvent( new string( '3', 64 ), TelemetryEventLevel.Crash, message: new string( 'c', 350 ) );
+
+		Assert.True( orderStore.TryEnqueue( [ ev1 ] ) );
+		Assert.True( orderStore.TryEnqueue( [ ev2 ] ) );
+		Assert.True( orderStore.TryEnqueueCrash( ev3 ) );
+
+		DateTime tiedTime = new( 2026, 12, 22, 12, 0, 0, DateTimeKind.Utc );
+		foreach( string path in Directory.GetFiles( dir.Path, "*.json" ) ) {
+			File.SetLastWriteTimeUtc( path, tiedTime );
+		}
+
+		IReadOnlyList<OutboxBatchFile> ordered = orderStore.PeekBatches( 10 );
+		Assert.Equal( 3, ordered.Count );
+		Assert.Equal( ev1.Fingerprint, ordered[ 0 ].Events[ 0 ].Fingerprint );
+		Assert.Equal( ev2.Fingerprint, ordered[ 1 ].Events[ 0 ].Fingerprint );
+		Assert.Equal( ev3.Fingerprint, ordered[ 2 ].Events[ 0 ].Fingerprint );
+
+		long twoBatchCap = ordered[ 1 ].SizeBytes + ordered[ 2 ].SizeBytes;
+		using TempDir quotaDir = new( "telemetry-fifo-quota" );
+		TelemetryOutboxStore quotaStore = new( quotaDir.Path, maxBytes: twoBatchCap );
+
+		Assert.True( quotaStore.TryEnqueue( [ ev1 ] ) );
+		Assert.True( quotaStore.TryEnqueue( [ ev2 ] ) );
+		foreach( string path in Directory.GetFiles( quotaDir.Path, "*.json" ) ) {
+			File.SetLastWriteTimeUtc( path, tiedTime );
+		}
+		Assert.True( quotaStore.TryEnqueueCrash( ev3 ) );
+
+		IReadOnlyList<OutboxBatchFile> kept = quotaStore.PeekBatches( 10 );
+		Assert.Equal( 2, kept.Count );
+		Assert.Equal( ev2.Fingerprint, kept[ 0 ].Events[ 0 ].Fingerprint );
+		Assert.Equal( ev3.Fingerprint, kept[ 1 ].Events[ 0 ].Fingerprint );
+	}
+
 	[SymlinkFact]
 	public void TelemetryOutboxStore_SkipsSymlinkedFiles()
 	{
