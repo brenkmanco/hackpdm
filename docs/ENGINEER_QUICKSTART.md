@@ -6,13 +6,13 @@
 - **Windows (`x64`, primary target):** Download `HackPDM-<version>-win-x64-setup.exe` from your administrator's release link or [GitHub Releases](https://github.com/moonxbears/wyrmpdm/releases) and run it. It installs per-user under `%LOCALAPPDATA%\Programs\HackPDM` (no local Administrator rights required) and preserves existing settings and OS keychain credentials across upgrades. (A portable `HackPDM-<version>-win-x64.zip` archive is also published.)
 - **Linux (`x64`):** Extract `HackPDM-<version>-linux-x64.tar.gz` and run `./install-desktop-entry.sh` from the extracted `HackPDM/` folder to register the desktop launcher (`${XDG_DATA_HOME:-~/.local/share}/applications/hackpdm.desktop`) and icon (`${XDG_DATA_HOME:-~/.local/share}/icons/hicolor/256x256/apps/hackpdm.png`), then launch **HackPDM**.
   - Software Skia rendering is used by default for X11 stability; if needed, override with `HACKPDM_X11_RENDERER=software|opengl|vulkan` (or legacy `HACKPDM_X11_OPENGL=1`).
-- **macOS (`arm64` / `x64`):** Extract `HackPDM-<version>-osx-arm64.tar.gz` or `HackPDM-<version>-osx-x64.tar.gz` and run `HackPDM`.
+- **macOS (`arm64` / `x64`):** Extract `HackPDM-<version>-osx-arm64.tar.gz` or `HackPDM-<version>-osx-x64.tar.gz` (yielding the `HackPDM.app` bundle, `com.hackpdm.client`, macOS `12.0+`, Developer ID signed and notarized when Apple secrets are configured) and launch **HackPDM**.
 
 ### Staying Up to Date
 - On **Odoo Login**, HackPDM evaluates the server's configured update policy: Schema-1 multi-platform `hp.settings.client_releases_json` (selecting your platform's package under `editions.lite` with fallback to `full`, and fallback to legacy scalar `client_version` / `client_latest_version` / `client_download_url` / `client_download_sha256`).
 - Every update download is verified with a streaming SHA-256 checksum (`IncrementalHash`) before handoff; mismatched or failed downloads are deleted immediately.
-- **Windows:** Clicking **Download & Install** verifies the `.exe` installer checksum, launches it with `/CLOSEAPPLICATIONS`, shuts down HackPDM cleanly, and exits automatically.
-- **Linux & macOS:** HackPDM downloads and SHA-256 verifies the `.tar.gz` archive, opens the download folder, and prompts you to close HackPDM and extract/install manually.
+- **Windows:** Clicking **Download & Install** verifies the `.exe` (or `.msi`) installer checksum, locks and re-verifies SHA-256 and Authenticode signature before launch (unsigned installers are blocked in Release builds and permitted only in `DEBUG`), prepares graceful shutdown, launches the installer (`.exe` with `/CLOSEAPPLICATIONS` or `.msi` via `msiexec.exe /i`), finishes teardown, and exits automatically.
+- **Linux & macOS:** HackPDM downloads and SHA-256 verifies the `.tar.gz` archive (`HackPDM/` on Linux, `HackPDM.app/` on macOS), opens the download folder, and prompts you to close HackPDM and extract/replace your existing installation manually.
 - You can check for updates anytime under **Settings (`Ctrl+5`) -> About & Updates -> Check for Updates** (checks Odoo `hp.settings` first, then falls back to GitHub Releases).
 
 ---
