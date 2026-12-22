@@ -257,8 +257,13 @@ public sealed partial class HackFileManagerView
 			? GroupByToolbarFlyout?.Items
 			: EntryGroupBy?.Items;
 		if( items is { Count: 0 } ) {
-			foreach( string field in EntryRowKeys.Names )
-				items.Add( new MenuFlyoutItem { Text = field, Command = ViewModel.GroupByCommand, CommandParameter = field } );
+			foreach( string field in EntryRowKeys.Names ) {
+				items.Add( new MenuFlyoutItem {
+					Text = EntryListRules.FormatGroupFieldLabel( field ),
+					Command = this.ViewModel.GroupByCommand,
+					CommandParameter = field,
+				} );
+			}
 		}
 		if( !isToolbar ) {
 			if( !IsUsingGroupedList && OdooEntryList is not null )
@@ -308,28 +313,52 @@ public sealed partial class HackFileManagerView
 
 	private void EntryTable_ContainerContentChanging( ListViewBase sender, ContainerContentChangingEventArgs args )
 	{
-		if( args.ItemContainer is not Control container )
+		if( args.ItemContainer is not Control container ) {
 			return;
-		if( !args.InRecycleQueue && args.Item is EntryRow entry && StatusBrushes.ForTableRow( entry.Status ) is { } brush ) {
-			if( !ReferenceEquals( container.Background, brush ) )
+		}
+		ApplyTableRowStatusBrush( container, args.InRecycleQueue ? null : args.Item as EntryRow );
+	}
+
+	private static void ApplyTableRowStatusBrush( Control container, EntryRow? entry )
+	{
+		if( entry is not null && StatusBrushes.ForTableRow( entry.Status ) is { } brush ) {
+			if( !ReferenceEquals( container.Background, brush ) ) {
 				container.Background = brush;
+			}
 		} else if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue ) {
 			container.ClearValue( Control.BackgroundProperty );
 		}
 	}
 
+	private void RefreshEntryRowStatusBrushes()
+	{
+		static void RefreshTable( EntryTableView? table )
+		{
+			table?.ForEachRealizedRow( static ( row, item ) => ApplyTableRowStatusBrush( row, item as EntryRow ) );
+		}
+
+		RefreshTable( this.OdooEntryList );
+		RefreshTable( this.HackChangesList );
+		RefreshTable( this.OdooChangesList );
+	}
+
 	private void GroupedEntryList_ContainerContentChanging( ListViewBase sender, ContainerContentChangingEventArgs args )
 	{
-		if( args.ItemContainer is not Control container )
-			return;
-		if( args.InRecycleQueue ) {
-			_realizedGroupedContainers.Remove( container );
-			if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue )
-				container.ClearValue( Control.BackgroundProperty );
+		if( args.ItemContainer is not Control container ) {
 			return;
 		}
-		_realizedGroupedContainers.Add( container );
-		ApplyGroupedRowBackground( container, args.Item as EntryRow, EntryTableView.GetAlternateRowBrush( container ) );
+		if( args.InRecycleQueue ) {
+			this._realizedGroupedContainers.Remove( container );
+			if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue ) {
+				container.ClearValue( Control.BackgroundProperty );
+			}
+			return;
+		}
+		this._realizedGroupedContainers.Add( container );
+		if( container is ListViewItem listItem ) {
+			RowSizing.RefreshListItemIfStale( listItem );
+		}
+		this.ApplyGroupedRowBackground( container, args.Item as EntryRow, EntryTableView.GetAlternateRowBrush( container ) );
 	}
 
 	private void RefreshGroupedAlternateRows()
@@ -363,7 +392,11 @@ public sealed partial class HackFileManagerView
 	private void OnGroupingChanged()
 	{
 #if WINDOWS
-		EntryListGrouping.Apply( this.OdooEntryList, this.ViewModel.Entries, this.ViewModel.ActiveGroupKey );
+		EntryListGrouping.Apply(
+			this.OdooEntryList,
+			this.ViewModel.Entries,
+			this.ViewModel.ActiveGroupKey,
+			this.ViewModel.ActiveGroupFieldName );
 		this.RestoreSortArrow();
 #else
 		bool showGrouped = this.ViewModel.ActiveGroupKey is not null;
@@ -449,6 +482,7 @@ public sealed partial class HackFileManagerView
 		List<EntryRow> entriesSnapshot = [ .. this.ViewModel.Entries ];
 		HashSet<string> collapsedSnapshot = [ .. this._collapsedGroupKeys ];
 		HashSet<string> expandedSnapshot = [ .. this._expandedGroupKeys ];
+		string activeGroupField = this.ViewModel.ActiveGroupFieldName;
 		bool defaultCollapsed = this._groupDefaultCollapsed ?? UIStorage.ColumnsInfo.GroupCollapsed;
 
 		try {
@@ -456,7 +490,7 @@ public sealed partial class HackFileManagerView
 				if( token.IsCancellationRequested )
 					return ((List<EntryGroupHeader> Groups, List<object> Flat, HashSet<EntryRow> AlternateRows)?)null;
 				List<EntryGroupHeader> built = EntryListGrouping.BuildGroups(
-					entriesSnapshot, groupKey, collapsedSnapshot, defaultCollapsed, expandedSnapshot );
+					entriesSnapshot, groupKey, collapsedSnapshot, defaultCollapsed, expandedSnapshot, activeGroupField );
 				if( token.IsCancellationRequested )
 					return null;
 				return (built, EntryListGrouping.FlattenVisible( built ), EntryListGrouping.CollectAlternateRows( built ));
@@ -642,9 +676,10 @@ public sealed partial class HackFileManagerView
 			return;
 		}
 
+		string activeGroupField = this.ViewModel.ActiveGroupFieldName;
 		HashSet<string> pendingKeys = new( StringComparer.Ordinal );
 		for( int i = 0; i < rows.Count; i++ ) {
-			pendingKeys.Add( EntryListGrouping.FormatGroupKey( groupKey( rows[ i ] ) ) );
+			pendingKeys.Add( EntryListGrouping.FormatGroupKey( groupKey( rows[ i ] ), activeGroupField ) );
 		}
 
 		// Expanding a TableViewGroupInfo rebuilds CollectionGroups, so re-read after each expand.
@@ -753,7 +788,7 @@ public sealed partial class HackFileManagerView
 		foreach( UIElement child in this.GroupedSortHeaderGrid.Children ) {
 			if( child is not Button { Tag: string colField } btn )
 				continue;
-			string label = colField switch { "LocalDate" => "Local Date", "RemoteDate" => "Remote Date", _ => colField };
+			string label = EntryListRules.FormatGroupFieldLabel( colField );
 			bool active = sort is (string activeField, _) && string.Equals( activeField, colField, StringComparison.Ordinal );
 			string desiredContent = active ? $"{label} {( sort!.Value.Descending ? "▼" : "▲" )}" : label;
 			Windows.UI.Text.FontWeight desiredWeight = active

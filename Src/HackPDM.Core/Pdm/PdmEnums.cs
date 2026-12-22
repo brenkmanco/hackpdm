@@ -149,8 +149,7 @@ public static class PdmConstants
 	public const string RestrictTypesKey = "restrict_types";
 	public const string EnforceSandboxIsolationKey = "enforce_sandbox_isolation";
 
-	public static string TemporaryPath
-	{
+	public static string TemporaryPath {
 		get => field ??= Path.Combine( Path.GetTempPath(), AppName );
 		set;
 	}
@@ -159,19 +158,27 @@ public static class PdmConstants
 /// <summary>Human-readable binary byte size formatting.</summary>
 public static class ByteSize
 {
-	private static readonly string[] Units = [ "B", "KB", "MB", "GB", "TB" ];
+	private static readonly string[] s_units = [ "B", "KB", "MB", "GB", "TB", "PB", "EB" ];
 
 	public static string Format( long bytes, string separator = " " )
 	{
-		if( bytes is < 1024 or > 1125899906842624 )
+		if( bytes <= 0 ) {
+			return $"0{separator}B";
+		}
+		if( bytes < 1024 ) {
 			return $"{bytes}{separator}B";
+		}
+
 		int unit = 0;
 		double value = bytes;
-		while( value >= 1024 && unit < Units.Length - 1 )
-		{
+		while( value >= 1024 && unit < s_units.Length - 1 ) {
 			value /= 1024;
 			unit++;
 		}
-		return $"{value:.##}{separator}{Units[ unit ]}";
+		if( Math.Round( value, 2, MidpointRounding.AwayFromZero ) >= 1024 && unit < s_units.Length - 1 ) {
+			value /= 1024;
+			unit++;
+		}
+		return $"{value:0.##}{separator}{s_units[ unit ]}";
 	}
 }

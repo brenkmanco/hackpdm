@@ -22,11 +22,10 @@ internal static class ColumnRules
 	private const double DefaultFixedWidth = 100;
 	private const double DefaultDateWidth = 180;
 
-	public static double MinVisibleWidth( string property ) => property switch
-	{
+	public static double MinVisibleWidth( string property ) => property switch {
 		nameof( EntryRow.Type ) => 74,
 		nameof( EntryRow.Size ) => 90,
-		nameof( EntryRow.Status ) => 70,
+		nameof( EntryRow.Status ) => 80,
 		nameof( EntryRow.Checkout ) => 106,
 		nameof( EntryRow.LocalDate ) or nameof( EntryRow.RemoteDate ) => DefaultDateWidth,
 		_ => 0,
@@ -40,8 +39,7 @@ internal static class ColumnRules
 
 		bool anyAutoSize = false;
 		List<OdooEntryColumn> remaining = [];
-		foreach( OdooEntryColumnID? entry in savedColumns.Values )
-		{
+		foreach( OdooEntryColumnID? entry in savedColumns.Values ) {
 			if( entry?.Column is not { } col )
 				continue;
 			if( col.AutoSize )
@@ -51,15 +49,13 @@ internal static class ColumnRules
 
 		if( !anyAutoSize
 			&& savedColumns.TryGetValue( nameof( EntryRow.Name ), out OdooEntryColumnID? nameEntry )
-			&& nameEntry?.Column is { } nameCol )
-		{
+			&& nameEntry?.Column is { } nameCol ) {
 			nameCol.AutoSize = true;
 		}
 
 		remaining.Sort( static ( a, b ) => a.DisplayIndex.CompareTo( b.DisplayIndex ) );
 		int nextIndex = 0;
-		foreach( OdooEntryColumn col in remaining )
-		{
+		foreach( OdooEntryColumn col in remaining ) {
 			if( col.DisplayIndex >= 0 )
 				col.DisplayIndex = nextIndex++;
 		}
@@ -73,8 +69,7 @@ internal static class ColumnRules
 		string header = cfg?.Header is { Length: > 0 } h ? h : property;
 		int displayIndex = cfg?.DisplayIndex ?? -1;
 
-		if( cfg is { AutoSize: true } )
-		{
+		if( cfg is { AutoSize: true } ) {
 			double minWidth = cfg.Width >= MinSavedWidth ? cfg.Width : DefaultAutoMinWidth;
 			return new ResolvedColumnSpec( header, displayIndex, AutoSize: true, Width: minWidth, MinWidth: minWidth );
 		}
@@ -104,10 +99,8 @@ internal static class ColumnRules
 		if( string.IsNullOrEmpty( property ) )
 			return;
 
-		if( !map.TryGetValue( property, out OdooEntryColumnID? entry ) || entry is null )
-		{
-			entry = new OdooEntryColumnID
-			{
+		if( !map.TryGetValue( property, out OdooEntryColumnID? entry ) || entry is null ) {
+			entry = new OdooEntryColumnID {
 				BindingPath = property,
 				Column = new OdooEntryColumn { Header = !string.IsNullOrEmpty( header ) ? header : property },
 			};
@@ -118,13 +111,10 @@ internal static class ColumnRules
 		colCfg.DisplayIndex = order is >= 0 ? order.Value : fallbackIndex;
 
 		double measuredWidth = isAbsolute && widthValue >= MinMeasuredWidth ? widthValue : actualWidth;
-		if( !isStar && measuredWidth >= MinMeasuredWidth )
-		{
+		if( !isStar && measuredWidth >= MinMeasuredWidth ) {
 			colCfg.AutoSize = false;
 			colCfg.Width = Math.Round( isAbsolute ? toNormalWidth( measuredWidth ) : measuredWidth );
-		}
-		else if( isStar )
-		{
+		} else if( isStar ) {
 			colCfg.AutoSize = true;
 			if( colCfg.Width < MinSavedWidth )
 				colCfg.Width = Math.Max( DefaultAutoMinWidth, minWidth ?? DefaultAutoMinWidth );

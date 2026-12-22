@@ -34,7 +34,7 @@ public sealed partial class HackFileManagerViewModel
 
 	private void InitializeWatcher()
 		=> _watcherCooldownTimer = new Timer(
-			static s => UiDispatcher.Post( () => _ = ( (HackFileManagerViewModel)s! ).DrainWatcherQueueAsync() ),
+			static s => UiDispatcher.Post( () => _ = ( ( HackFileManagerViewModel )s! ).DrainWatcherQueueAsync() ),
 			this,
 			Timeout.Infinite,
 			Timeout.Infinite );
@@ -294,9 +294,9 @@ public sealed partial class HackFileManagerViewModel
 			if( update is { } live && this.IsLoadCurrent( generation ) && this.IsListLoaded
 				&& PwaPaths.SameTreePath( this.LastSelectedNodePath, listed ) ) {
 				if( this._state.Sort != sort
-					&& this._state.Sort is (string latestField, bool latestDesc)
-					&& EntryRowKeys.TryGetSortKey( latestField, out Func<EntryRow, IComparable?>? latestKey ) ) {
-					List<EntryRow> resorted = EntryListRules.SortRows( live.Result.Rows, latestKey!, latestDesc );
+					&& this._state.Sort is (string latestField, bool latestDesc )
+					&& EntryListRules.ResolveSortKeySelector( latestField ) is { } latestKey ) {
+					List<EntryRow> resorted = EntryListRules.SortRows( live.Result.Rows, latestKey, latestDesc );
 					(List<EntryRow> localPending, List<EntryRow> remotePending, int modifiedCount) = EntryListRules.CollectChangeBuckets( resorted );
 					live = new LiveBatchUpdate(
 						live.Result with { Rows = resorted },
@@ -436,8 +436,7 @@ public sealed partial class HackFileManagerViewModel
 		await Parallel.ForEachAsync(
 			Enumerable.Range( 0, workItems.Length ),
 			new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp( workItems.Length, 1, 8 ), CancellationToken = token },
-			async ( i, ct ) =>
-			{
+			async ( i, ct ) => {
 				refreshedRows[ i ] = await _entryList.RefreshRowAsync(
 					workItems[ i ].OldRow, workItems[ i ].LocalPath, filterUnknownTypes: true, ct ).ConfigureAwait( false );
 			} );
@@ -470,8 +469,8 @@ public sealed partial class HackFileManagerViewModel
 		}
 
 		List<EntryRow> updatedRows = [ .. currentEntries.Where( ( _, i ) => !removedIndices.Contains( i ) ), .. addedRows ];
-		if( sort is (string field, bool descending) && EntryRowKeys.TryGetSortKey( field, out Func<EntryRow, IComparable?>? sortKey ) ) {
-			updatedRows = EntryListRules.SortRows( updatedRows, sortKey!, descending );
+		if( sort is (string field, bool descending ) && EntryListRules.ResolveSortKeySelector( field ) is { } sortKey ) {
+			updatedRows = EntryListRules.SortRows( updatedRows, sortKey, descending );
 		}
 
 		int remoteCount = 0;

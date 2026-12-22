@@ -58,8 +58,7 @@ public sealed class EntryDetailStore( IQueryEntryDetails details )
 		if( IsTabLoaded( tabName, entry ) )
 			return Task.CompletedTask;
 		var key = (entry.Id, entry.LatestId, entry.FullName);
-		return tabName switch
-		{
+		return tabName switch {
 			PdmConstants.HistoryTab => LoadAsync( tabName, key, History, _details.GetHistoryAsync( entry, token ), token, canApply ),
 			PdmConstants.ParentTab => LoadAsync( tabName, key, Parents, _details.GetParentsAsync( entry, token ), token, canApply ),
 			PdmConstants.ChildTab => LoadAsync( tabName, key, Children, _details.GetChildrenAsync( entry, token ), token, canApply ),
@@ -77,8 +76,7 @@ public sealed class EntryDetailStore( IQueryEntryDetails details )
 		if( token.IsCancellationRequested || canApply?.Invoke() == false )
 			return;
 		target.ReplaceAll( rows );
-		if( _loadedEntryKey != key )
-		{
+		if( _loadedEntryKey != key ) {
 			_loadedEntryKey = key;
 			_loadedTabs.Clear();
 		}
@@ -93,7 +91,8 @@ internal readonly record struct TableColumnSpec(
 	double Width = 0,
 	double MinWidth = 0,
 	string? SortMemberPath = null,
-	bool CanSort = true );
+	bool CanSort = true,
+	string? HeaderStyleKey = null );
 
 /// <summary>Populates <see cref="TableView"/> template columns from compact <see cref="TableColumnSpec"/> tables.</summary>
 internal static class TableColumns
@@ -104,8 +103,7 @@ internal static class TableColumns
 		params ReadOnlySpan<TableColumnSpec> specs )
 	{
 		table.Columns.Clear();
-		foreach( TableColumnSpec spec in specs )
-		{
+		foreach( TableColumnSpec spec in specs ) {
 			TableViewTemplateColumn column = new()
 			{
 				Header = spec.Header,
@@ -117,20 +115,29 @@ internal static class TableColumns
 				column.MinWidth = spec.MinWidth;
 			if( spec.SortMemberPath is not null )
 				column.SortMemberPath = spec.SortMemberPath;
+			if( spec.HeaderStyleKey is { Length: > 0 } styleKey
+				&& TryResolveResource<Style>( localResources, styleKey ) is { } headerStyle ) {
+				column.HeaderStyle = headerStyle;
+			}
 			table.Columns.Add( column );
 		}
 	}
 
 	private static DataTemplate ResolveTemplate( ResourceDictionary? localResources, string key )
 	{
+		return TryResolveResource<DataTemplate>( localResources, key )
+			?? throw new KeyNotFoundException( $"DataTemplate resource '{key}' was not found." );
+	}
+
+	private static T? TryResolveResource<T>( ResourceDictionary? localResources, string key ) where T : class
+	{
 		if( localResources is not null
 			&& localResources.TryGetValue( key, out object? local )
-			&& local is DataTemplate localTemplate )
-		{
-			return localTemplate;
+			&& local is T localValue ) {
+			return localValue;
 		}
-		if( Application.Current.Resources.TryGetValue( key, out object? app ) && app is DataTemplate appTemplate )
-			return appTemplate;
-		throw new KeyNotFoundException( $"DataTemplate resource '{key}' was not found." );
+		return Application.Current.Resources.TryGetValue( key, out object? app ) && app is T appValue
+			? appValue
+			: null;
 	}
 }

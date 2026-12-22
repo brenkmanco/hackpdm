@@ -13,6 +13,7 @@ using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
+using HackPDM.FileManager;
 using HackPDM.Storage;
 using HackPDM.Windowing;
 
@@ -115,27 +116,22 @@ public static partial class Assets
 
 	private static void LoadLocalOverridesCore()
 	{
-		try
-		{
+		try {
 			string folder = LocalImagesFolder;
 			if( !Directory.Exists( folder ) )
 				return;
 
 			Dictionary<string, string>? overrides = null;
-			foreach( string file in Directory.EnumerateFiles( folder ) )
-			{
+			foreach( string file in Directory.EnumerateFiles( folder ) ) {
 				overrides ??= new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
 				overrides[ Path.GetFileNameWithoutExtension( file ) ] = new Uri( file ).AbsoluteUri;
 			}
 
-			if( overrides is { Count: > 0 } )
-			{
+			if( overrides is { Count: > 0 } ) {
 				Volatile.Write( ref _localOverrides, overrides );
 				UiDispatcher.RunOrPost( EntryIcons.InvalidateAllCache );
 			}
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
+		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
 			HackLogger.Warn( nameof( Assets ), $"Local image assets not loaded: {e.Message}", e );
 		}
 	}
@@ -163,7 +159,7 @@ public static class EntryIcons
 
 	private static int _targetTypeDipSize = ResolveInitialTypeDipSize();
 
-	private static int TargetStatusDipSize => Math.Max( MinIconDipSize, (int)Math.Ceiling( _targetTypeDipSize * StatusToTypeRatio ) );
+	private static int TargetStatusDipSize => Math.Max( MinIconDipSize, ( int )Math.Ceiling( _targetTypeDipSize * StatusToTypeRatio ) );
 
 	public static ImageSource? Asset( string key ) => Asset( key, isStatus: false );
 
@@ -184,8 +180,7 @@ public static class EntryIcons
 	}
 
 #if WINDOWS
-	private static SvgImageSource CreateSvgSource( string uri, int rasterPixels ) => new( new Uri( uri ) )
-	{
+	private static SvgImageSource CreateSvgSource( string uri, int rasterPixels ) => new( new Uri( uri ) ) {
 		RasterizePixelWidth = rasterPixels,
 		RasterizePixelHeight = rasterPixels,
 	};
@@ -274,14 +269,11 @@ public static class EntryIcons
 
 	private static int ResolveInitialTypeDipSize()
 	{
-		try
-		{
+		try {
 			double rowH = UIStorage.GlobalData.Accessibility.RowHeight(
 				Math.Clamp( UIStorage.ColumnsInfo.RowHeight, AccessibilitySettings.MinRowHeight, AccessibilitySettings.MaxRowHeight ) );
-			return Math.Clamp( (int)Math.Round( rowH - IconVerticalPadTotal ), MinIconDipSize, MaxIconDipSize );
-		}
-		catch
-		{
+			return Math.Clamp( ( int )Math.Round( rowH - IconVerticalPadTotal ), MinIconDipSize, MaxIconDipSize );
+		} catch {
 			return DefaultTypeIconDipSize;
 		}
 	}
@@ -297,8 +289,7 @@ public static class EntryIcons
 		double scale = GetDisplayScale();
 		int typePixels = ComputeRasterPixels( _targetTypeDipSize, scale );
 		int statusPixels = ComputeRasterPixels( TargetStatusDipSize, scale );
-		foreach( KeyValuePair<string, ImageSource?> kv in Cache )
-		{
+		foreach( KeyValuePair<string, ImageSource?> kv in Cache ) {
 			if( kv.Value is not SvgImageSource svg )
 				continue;
 			int px = kv.Key.StartsWith( StatusKeyPrefix, StringComparison.Ordinal ) ? statusPixels : typePixels;
@@ -350,12 +341,11 @@ public static class EntryIcons
 	public static ImageSource? ForStatus( FileStatus status )
 	{
 		int idx = (int)status;
-		if( (uint)idx < StatusCount && StatusCached[ idx ] )
+		if( ( uint )idx < StatusCount && StatusCached[ idx ] )
 			return StatusCache[ idx ];
 
 		ImageSource? icon = Asset( status.ToString().ToLowerInvariant(), isStatus: true );
-		if( (uint)idx < StatusCount )
-		{
+		if( ( uint )idx < StatusCount ) {
 			StatusCache[ idx ] = icon;
 			StatusCached[ idx ] = true;
 		}
@@ -403,12 +393,9 @@ public static class EntryIcons
 #if WINDOWS
 	private static async Task LoadBitmapBytesAsync( BitmapImage image, byte[] bytes )
 	{
-		try
-		{
+		try {
 			await BitmapImageLoader.LoadFromBytesAsync( image, bytes );
-		}
-		catch( Exception e )
-		{
+		} catch( Exception e ) {
 			HackLogger.Debug( nameof( EntryIcons ), $"Type icon failed to decode: {e.Message}", e );
 		}
 	}
@@ -429,22 +416,10 @@ public sealed partial class StatusIconConverter : OneWayConverter
 
 public sealed partial class FileStatusDescriptionConverter : OneWayConverter
 {
-	public static string Describe( FileStatus status ) => status switch
+	public static string Describe( FileStatus status )
 	{
-		FileStatus.Lo => "Lo — Local Only",
-		FileStatus.Ro => "Ro — Remote Only",
-		FileStatus.Ok => "Ok — Latest (In Sync)",
-		FileStatus.Nv => "Nv — Newer on Server",
-		FileStatus.Lm => "Lm — Modified Locally",
-		FileStatus.Dt => "Dt — Deleted on Server",
-		FileStatus.Ds => "Ds — Destroyed",
-		FileStatus.If => "If — Ignored by Filter",
-		FileStatus.Ft => "Ft — Unregistered Type",
-		FileStatus.Cm => "Cm — Checked Out (Me)",
-		FileStatus.Co => "Co — Checked Out (Other)",
-		FileStatus.NoVersions => "No Versions",
-		_ => status.ToString(),
-	};
+		return EntryListRules.DescribeStatus( status );
+	}
 
 	public override object? Convert( object? value, Type targetType, object? parameter, string language )
 		=> value is FileStatus status ? Describe( status ) : string.Empty;

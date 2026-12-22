@@ -469,8 +469,9 @@ public sealed partial class HackFileManagerView
 
 	private void OnThemeChanged()
 	{
-		FoldersPaneCard.SyncThemeBranchLines();
-		RefreshGroupedAlternateRows();
+		this.FoldersPaneCard.SyncThemeBranchLines();
+		this.RefreshEntryRowStatusBrushes();
+		this.RefreshGroupedAlternateRows();
 	}
 
 	private void NavigateUp_Click( object sender, RoutedEventArgs e )

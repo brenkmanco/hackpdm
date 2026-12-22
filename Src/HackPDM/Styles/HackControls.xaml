@@ -58,6 +58,8 @@
 	</Style>
 	<Style x:Key="DetailCellTextBlockStyle" TargetType="TextBlock">
 		<Setter Property="VerticalAlignment" Value="Center" />
+		<Setter Property="TextWrapping" Value="NoWrap" />
+		<Setter Property="MaxLines" Value="1" />
 	</Style>
 	<Style
 		x:Key="CompactCellTextBlockStyle"
@@ -292,7 +294,7 @@
 		TargetType="Button">
 		<Setter Property="MinHeight" Value="0" />
 		<Setter Property="MinWidth" Value="0" />
-		<Setter Property="Padding" Value="2,1" />
+		<Setter Property="Padding" Value="0,2" />
 		<Setter Property="CornerRadius" Value="4" />
 		<Setter Property="FontSize" Value="12" />
 		<Setter Property="FontWeight" Value="Medium" />
@@ -343,7 +345,21 @@
 		TargetType="tv:TableViewColumnHeader">
 		<Setter Property="FontSize" Value="12" />
 		<Setter Property="FontWeight" Value="Medium" />
-		<Setter Property="Padding" Value="8,0" />
+		<Setter Property="Padding" Value="6,0" />
+	</Style>
+	<Style
+		x:Key="RightAlignedTableViewColumnHeaderStyle"
+		BasedOn="{StaticResource CompactTableViewColumnHeaderStyle}"
+		TargetType="tv:TableViewColumnHeader">
+		<Setter Property="HorizontalContentAlignment" Value="Right" />
+	</Style>
+	<Style
+		x:Key="CompactTableViewCellStyle"
+		BasedOn="{StaticResource DefaultTableViewCellStyle}"
+		TargetType="tv:TableViewCell">
+		<Setter Property="HorizontalContentAlignment" Value="Stretch" />
+		<Setter Property="VerticalContentAlignment" Value="Center" />
+		<Setter Property="Padding" Value="6,0" />
 	</Style>
 	<Style
 		x:Key="CompactTableViewStyle"
@@ -357,6 +373,7 @@
 		<Setter Property="GridLinesVisibility" Value="None" />
 		<Setter Property="HeaderGridLinesVisibility" Value="None" />
 		<Setter Property="ColumnHeaderStyle" Value="{StaticResource CompactTableViewColumnHeaderStyle}" />
+		<Setter Property="CellStyle" Value="{StaticResource CompactTableViewCellStyle}" />
 	</Style>
 	<Style
 		x:Key="HackReadOnlyTableStyle"

@@ -18,18 +18,15 @@ public struct Vector4<T>( T x, T y, T z, T w )
 	public T w { get; set; } = w;
 	public readonly int Length => 4;
 
-	public T this[ int index ]
-	{
-		readonly get => index switch
-		{
+	public T this[ int index ] {
+		readonly get => index switch {
 			0 => x,
 			1 => y,
 			2 => z,
 			3 => w,
 			_ => throw new IndexOutOfRangeException(),
 		};
-		set => _ = index switch
-		{
+		set => _ = index switch {
 			0 => x = value,
 			1 => y = value,
 			2 => z = value,
@@ -47,18 +44,14 @@ public sealed class Vector4IntJsonConverter : JsonConverter<Vector4<int>>
 {
 	public override Vector4<int> Read( ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options )
 	{
-		if( reader.TokenType == JsonTokenType.String )
-		{
-			if( reader.GetString() is { Length: > 0 } raw )
-			{
+		if( reader.TokenType == JsonTokenType.String ) {
+			if( reader.GetString() is { Length: > 0 } raw ) {
 				ReadOnlySpan<char> span = raw.AsSpan().Trim( "()[] " );
 				Span<int> coords = stackalloc int[ 4 ];
 				int count = 0;
-				foreach( Range part in span.Split( ',' ) )
-				{
+				foreach( Range part in span.Split( ',' ) ) {
 					ReadOnlySpan<char> partSpan = span[ part ].Trim();
-					if( count >= 4 || !int.TryParse( partSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out coords[ count++ ] ) )
-					{
+					if( count >= 4 || !int.TryParse( partSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out coords[ count++ ] ) ) {
 						count = 0;
 						break;
 					}
@@ -69,17 +62,22 @@ public sealed class Vector4IntJsonConverter : JsonConverter<Vector4<int>>
 			return default;
 		}
 
-		if( reader.TokenType == JsonTokenType.StartObject )
-		{
+		if( reader.TokenType == JsonTokenType.StartObject ) {
 			int x = 0, y = 0, z = 0, w = 0;
-			while( TryReadIntProperty( ref reader, out string? prop, out int val ) )
-			{
-				switch( prop?.ToLowerInvariant() )
-				{
-					case "x": x = val; break;
-					case "y": y = val; break;
-					case "z": z = val; break;
-					case "w": w = val; break;
+			while( TryReadIntProperty( ref reader, out string? prop, out int val ) ) {
+				switch( prop?.ToLowerInvariant() ) {
+					case "x":
+					x = val;
+					break;
+					case "y":
+					y = val;
+					break;
+					case "z":
+					z = val;
+					break;
+					case "w":
+					w = val;
+					break;
 				}
 			}
 			return new( x, y, z, w );
@@ -92,8 +90,7 @@ public sealed class Vector4IntJsonConverter : JsonConverter<Vector4<int>>
 	internal static bool TryReadIntProperty( ref Utf8JsonReader reader, out string? name, out int value )
 	{
 		value = 0;
-		while( reader.Read() && reader.TokenType != JsonTokenType.EndObject )
-		{
+		while( reader.Read() && reader.TokenType != JsonTokenType.EndObject ) {
 			if( reader.TokenType != JsonTokenType.PropertyName )
 				continue;
 			name = reader.GetString();
@@ -118,25 +115,29 @@ public sealed class ArgbColorJsonConverter : JsonConverter<ArgbColor>
 {
 	public override ArgbColor Read( ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options )
 	{
-		if( reader.TokenType == JsonTokenType.String )
-		{
+		if( reader.TokenType == JsonTokenType.String ) {
 			string? raw = reader.GetString();
 			return ArgbColor.TryParse( raw, out ArgbColor parsed ) ? parsed
 				: ColorNames.TryParse( raw, out uint argb ) ? ArgbColor.FromPacked( argb ) : default;
 		}
 
-		if( reader.TokenType == JsonTokenType.StartObject )
-		{
+		if( reader.TokenType == JsonTokenType.StartObject ) {
 			byte a = 255, r = 0, g = 0, b = 0;
-			while( Vector4IntJsonConverter.TryReadIntProperty( ref reader, out string? prop, out int rawVal ) )
-			{
+			while( Vector4IntJsonConverter.TryReadIntProperty( ref reader, out string? prop, out int rawVal ) ) {
 				byte val = (uint)rawVal <= byte.MaxValue ? (byte)rawVal : (byte)0;
-				switch( prop )
-				{
-					case "A" or "a": a = val; break;
-					case "R" or "r": r = val; break;
-					case "G" or "g": g = val; break;
-					case "B" or "b": b = val; break;
+				switch( prop ) {
+					case "A" or "a":
+					a = val;
+					break;
+					case "R" or "r":
+					r = val;
+					break;
+					case "G" or "g":
+					g = val;
+					break;
+					case "B" or "b":
+					b = val;
+					break;
 				}
 			}
 			return new( a, r, g, b );
@@ -208,8 +209,7 @@ public static class WindowPresetKeys
 public sealed class GroupByField
 {
 	public string FieldName { get; set => field = value ?? string.Empty; } = string.Empty;
-	public EntrySortDirection SortDirection
-	{
+	public EntrySortDirection SortDirection {
 		get;
 		set => field = EnumPresets.ValidOr( value, EntrySortDirection.Ascending );
 	} = EntrySortDirection.Ascending;
@@ -237,7 +237,7 @@ public sealed class OdooEntryColumns
 	/// <summary>Entry list row height (36px, 14px text).</summary>
 	public double RowHeight { get; set; } = 36;
 	public double FontSize { get; set; } = 14;
-	public bool GroupingEnabled { get; set; } = true;
+	public bool GroupingEnabled { get; set; }
 	public bool GroupCollapsed { get; set; }
 	public GroupByField GroupBy { get; set => field = value ?? DefaultGroupBy(); } = DefaultGroupBy();
 
@@ -246,12 +246,11 @@ public sealed class OdooEntryColumns
 	private static GroupByField DefaultGroupBy()
 		=> new() { FieldName = nameof( EntryRow.Status ), SortDirection = EntrySortDirection.Ascending };
 
-	private static Dictionary<string, OdooEntryColumnID?> DefaultColumns() => new()
-	{
+	private static Dictionary<string, OdooEntryColumnID?> DefaultColumns() => new() {
 		[ nameof( EntryRow.Name ) ] = Column( nameof( EntryRow.Name ), 0, "Name", 200, autoSize: true ),
 		[ nameof( EntryRow.Type ) ] = Column( nameof( EntryRow.Type ), 1, "Type", 74 ),
 		[ nameof( EntryRow.Size ) ] = Column( nameof( EntryRow.Size ), 2, "Size", 90 ),
-		[ nameof( EntryRow.Status ) ] = Column( nameof( EntryRow.Status ), 3, "Status", 70 ),
+		[ nameof( EntryRow.Status ) ] = Column( nameof( EntryRow.Status ), 3, "Status", 80 ),
 		[ nameof( EntryRow.Checkout ) ] = Column( nameof( EntryRow.Checkout ), 4, "Checkout", 106 ),
 		[ nameof( EntryRow.LocalDate ) ] = Column( nameof( EntryRow.LocalDate ), 5, "Local Date", 180 ),
 		[ nameof( EntryRow.RemoteDate ) ] = Column( nameof( EntryRow.RemoteDate ), 6, "Remote Date", 180 ),
@@ -279,12 +278,11 @@ public sealed class ColorSettingsData
 public sealed class WindowConfigData
 {
 	public string Title { get; set => field = value ?? "Window"; } = "Window";
-	public Vector4<int> PositionAndSize { get; set; } = ( 0, 0, 900, 620 );
+	public Vector4<int> PositionAndSize { get; set; } = (0, 0, 900, 620);
 	public bool HasSavedPosition { get; set; }
 	public bool HasSavedSize { get; set; }
 	public bool IsMaximized { get; set; }
-	public WindowKind WindowKind
-	{
+	public WindowKind WindowKind {
 		get;
 		set => field = EnumPresets.ValidOr( value, WindowKind.Overlapped );
 	} = WindowKind.Overlapped;
@@ -293,8 +291,7 @@ public sealed class WindowConfigData
 public sealed class WindowSettingsData
 {
 	[JsonPropertyName( "Windows" )]
-	public Dictionary<string, WindowConfigData> PresetWindowConfig
-	{
+	public Dictionary<string, WindowConfigData> PresetWindowConfig {
 		get;
 		set => field = SanitizePresets( value );
 	} = DefaultPresets();
@@ -310,14 +307,12 @@ public sealed class WindowSettingsData
 		foreach( var (key, def) in defaults )
 			value.TryAdd( key, def );
 
-		foreach( var (key, cfg) in value )
-		{
+		foreach( var (key, cfg) in value ) {
 			defaults.TryGetValue( key, out WindowConfigData? fallback );
-			if( cfg.PositionAndSize.z <= 0 || cfg.PositionAndSize.w <= 0 )
-			{
+			if( cfg.PositionAndSize.z <= 0 || cfg.PositionAndSize.w <= 0 ) {
 				int repairedW = cfg.PositionAndSize.z > 0 ? cfg.PositionAndSize.z : ( fallback?.PositionAndSize.z ?? 900 );
 				int repairedH = cfg.PositionAndSize.w > 0 ? cfg.PositionAndSize.w : ( fallback?.PositionAndSize.w ?? 620 );
-				cfg.PositionAndSize = ( cfg.PositionAndSize.x, cfg.PositionAndSize.y, repairedW, repairedH );
+				cfg.PositionAndSize = (cfg.PositionAndSize.x, cfg.PositionAndSize.y, repairedW, repairedH);
 				cfg.HasSavedSize = false;
 				cfg.HasSavedPosition = false;
 				cfg.IsMaximized = false;
@@ -331,10 +326,9 @@ public sealed class WindowSettingsData
 	}
 
 	private static WindowConfigData Preset( string title, int width, int height, bool maximized = false )
-		=> new() { Title = title, PositionAndSize = ( 0, 0, width, height ), IsMaximized = maximized };
+		=> new() { Title = title, PositionAndSize = (0, 0, width, height), IsMaximized = maximized };
 
-	private static Dictionary<string, WindowConfigData> DefaultPresets() => new()
-	{
+	private static Dictionary<string, WindowConfigData> DefaultPresets() => new() {
 		[ WindowPresetKeys.MainWindow ] = Preset( "HackPDM", 1280, 820 ),
 		[ WindowPresetKeys.ProfileManager ] = Preset( "Profile Manager", 1000, 600 ),
 		[ WindowPresetKeys.OdooSettings ] = Preset( "Odoo Settings", 660, 560 ),
@@ -361,16 +355,14 @@ public sealed class WindowSettingsData
 public sealed class WorkspaceLayoutSettings
 {
 	public bool ShowFoldersPane { get; set; } = true;
-	public FolderDockSide FoldersDock
-	{
+	public FolderDockSide FoldersDock {
 		get;
 		set => field = EnumPresets.ValidOr( value, FolderDockSide.Left );
 	} = FolderDockSide.Left;
 	public double FoldersPaneWidth { get; set; } = 278;
 
 	public bool ShowDetailsPane { get; set; } = true;
-	public DetailsDockPosition DetailsDock
-	{
+	public DetailsDockPosition DetailsDock {
 		get;
 		set => field = EnumPresets.ValidOr( value, DetailsDockPosition.Bottom );
 	} = DetailsDockPosition.Bottom;
@@ -378,8 +370,7 @@ public sealed class WorkspaceLayoutSettings
 	public double DetailsRightWidth { get; set; } = 460;
 
 	public bool ShowPreviewPane { get; set; } = true;
-	public PreviewDockPlacement PreviewPlacement
-	{
+	public PreviewDockPlacement PreviewPlacement {
 		get;
 		set => field = EnumPresets.ValidOr( value, PreviewDockPlacement.AfterDetails );
 	} = PreviewDockPlacement.AfterDetails;
@@ -394,20 +385,17 @@ public sealed class WorkspaceLayoutSettings
 	public int GraphMaxBreadth { get; set => field = Math.Clamp( value, 0, 999 ); }
 	public int GraphMaxBranchDepth { get; set => field = Math.Clamp( value, 0, 99 ); }
 
-	public FolderDockSide SearchDock
-	{
+	public FolderDockSide SearchDock {
 		get;
 		set => field = EnumPresets.ValidOr( value, FolderDockSide.Right );
 	} = FolderDockSide.Right;
 	public double SearchDrawerWidth { get; set; } = 460;
 	public double StatusDrawerHeight { get; set; } = 280;
-	public double StatusTopSplitRatio
-	{
+	public double StatusTopSplitRatio {
 		get;
 		set => field = ClampSplitRatio( value, 0.6 );
 	} = 0.6;
-	public double StatusLeftSplitRatio
-	{
+	public double StatusLeftSplitRatio {
 		get;
 		set => field = ClampSplitRatio( value, 0.5 );
 	} = 0.5;
@@ -419,29 +407,28 @@ public sealed class WorkspaceLayoutSettings
 
 	public void ApplyPreset( WorkspaceLayoutPreset preset )
 	{
-		switch( preset )
-		{
+		switch( preset ) {
 			case WorkspaceLayoutPreset.Balanced or WorkspaceLayoutPreset.RightSidebar:
-				ShowFoldersPane = true;
-				FoldersDock = preset == WorkspaceLayoutPreset.RightSidebar ? FolderDockSide.Right : FolderDockSide.Left;
-				FoldersPaneWidth = 278;
-				ShowDetailsPane = true;
-				DetailsDock = DetailsDockPosition.Bottom;
-				DetailsPaneHeight = 250;
-				ShowPreviewPane = true;
-				PreviewPlacement = PreviewDockPlacement.AfterDetails;
-				PreviewPaneSize = 264;
-				break;
+			ShowFoldersPane = true;
+			FoldersDock = preset == WorkspaceLayoutPreset.RightSidebar ? FolderDockSide.Right : FolderDockSide.Left;
+			FoldersPaneWidth = 278;
+			ShowDetailsPane = true;
+			DetailsDock = DetailsDockPosition.Bottom;
+			DetailsPaneHeight = 250;
+			ShowPreviewPane = true;
+			PreviewPlacement = PreviewDockPlacement.AfterDetails;
+			PreviewPaneSize = 264;
+			break;
 			case WorkspaceLayoutPreset.RightInspector:
-				( ShowFoldersPane, FoldersDock, FoldersPaneWidth ) = ( true, FolderDockSide.Left, 256 );
-				( ShowDetailsPane, DetailsDock, DetailsRightWidth ) = ( true, DetailsDockPosition.Right, 460 );
-				( ShowPreviewPane, PreviewPlacement, PreviewPaneSize ) = ( true, PreviewDockPlacement.BeforeDetails, 220 );
-				break;
+			(ShowFoldersPane, FoldersDock, FoldersPaneWidth) = (true, FolderDockSide.Left, 256);
+			(ShowDetailsPane, DetailsDock, DetailsRightWidth) = (true, DetailsDockPosition.Right, 460);
+			(ShowPreviewPane, PreviewPlacement, PreviewPaneSize) = (true, PreviewDockPlacement.BeforeDetails, 220);
+			break;
 			case WorkspaceLayoutPreset.FocusEntries:
-				ShowFoldersPane = false;
-				( ShowDetailsPane, DetailsDock, DetailsPaneHeight ) = ( true, DetailsDockPosition.Bottom, 220 );
-				ShowPreviewPane = false;
-				break;
+			ShowFoldersPane = false;
+			(ShowDetailsPane, DetailsDock, DetailsPaneHeight) = (true, DetailsDockPosition.Bottom, 220);
+			ShowPreviewPane = false;
+			break;
 		}
 	}
 }
@@ -494,14 +481,12 @@ public sealed class AccessibilitySettings
 	/// <summary>Taller rows in the folder tree, entry lists and tables (<see cref="ComfortableRowExtra"/> more each).</summary>
 	public bool ComfortableRowSpacing { get; set; }
 
-	public UiFontFamily FontFamily
-	{
+	public UiFontFamily FontFamily {
 		get;
 		set => field = EnumPresets.ValidOr( value, UiFontFamily.Inter );
 	} = UiFontFamily.Inter;
 
-	public TextSize TextSize
-	{
+	public TextSize TextSize {
 		get;
 		set => field = EnumPresets.ValidOr( value, TextSize.Medium );
 	} = TextSize.Medium;
@@ -513,17 +498,15 @@ public sealed class AccessibilitySettings
 	public double? CellPadX { get; set => field = ClampOpt( value, MinCellPadX, MaxCellPadX ); }
 	public double? Tracking { get; set => field = ClampOpt( value, MinTracking, MaxTracking ); }
 
-	public static TypographyPreset PresetFor( TextSize size ) => size switch
-	{
+	public static TypographyPreset PresetFor( TextSize size ) => size switch {
 		TextSize.ExtraSmall => new( MinListFont, MinChromeFont, MinRowHeight, MinTreeRowHeight, MinCellPadX, 0.015 ),
-		TextSize.Small      => new( 11.0, 11.5, 24, 22, 4, 0.005 ),
-		TextSize.Large      => new( 16.0, 16.0, 43, 38, 9, 0.0 ),
+		TextSize.Small => new( 11.0, 11.5, 24, 22, 4, 0.005 ),
+		TextSize.Large => new( 16.0, 16.0, 43, 38, 9, 0.0 ),
 		TextSize.ExtraLarge => new( MaxListFont, MaxChromeFont, MaxRowHeight, MaxTreeRowHeight, MaxCellPadX, 0.0 ),
-		_                   => new( DefaultListFont, DefaultChromeFont, DefaultRowHeight, DefaultTreeRowHeight, 6, 0.0 ),
+		_ => new( DefaultListFont, DefaultChromeFont, DefaultRowHeight, DefaultTreeRowHeight, 6, 0.0 ),
 	};
 
-	public static double TextScaleFor( TextSize size ) => size switch
-	{
+	public static double TextScaleFor( TextSize size ) => size switch {
 		TextSize.Large => 1.25,
 		TextSize.ExtraLarge => 1.5,
 		_ => 1.0,
@@ -543,9 +526,10 @@ public sealed class AccessibilitySettings
 	[JsonIgnore] public double EffectiveTreeRowHeight => TreeRowHeight ?? PresetFor( TextSize ).TreeRowHeight;
 	[JsonIgnore] public double EffectiveCellPadX => CellPadX ?? PresetFor( TextSize ).CellPadX;
 	[JsonIgnore] public double EffectiveTracking => Tracking ?? PresetFor( TextSize ).Tracking;
-	[JsonIgnore] public int CharacterSpacing => (int)Math.Round( EffectiveTracking * 1000.0 );
+	[JsonIgnore] public int CharacterSpacing => ( int )Math.Round( EffectiveTracking * 1000.0 );
 	[JsonIgnore] public double ColumnScale => Math.Clamp( EffectiveListFontSize / DefaultListFont, 0.72, 1.35 );
-	[JsonIgnore] public bool HasCustomOverrides
+	[JsonIgnore]
+	public bool HasCustomOverrides
 		=> ListFontSize is not null || ChromeFontSize is not null || RowHeightOverride is not null
 		|| TreeRowHeight is not null || CellPadX is not null || Tracking is not null;
 

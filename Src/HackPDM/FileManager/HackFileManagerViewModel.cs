@@ -30,7 +30,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private const int EntrySliceSize = 24;
 	private const int EntrySliceBudgetMs = 4;
 	private const int FlatImmediateReplaceThreshold = 200;
-	private static readonly Func<EntryRow, IComparable?> GroupByStatus = static row => row.Status;
+	private static readonly Func<EntryRow, IComparable?> s_defaultGroupKey =
+		EntryListRules.ResolveGroupKeySelector( nameof( EntryRow.Status ) )!;
 
 	private readonly FileManagerState _state;
 	private readonly IPdmWorkflowService _workflow;
@@ -58,7 +59,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private TaskCompletionSource _treeLoadedTcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
 	private TaskCompletionSource _listLoadedTcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
 	private IReadOnlyList<string> _selectionToRestore;
-	private Func<EntryRow, IComparable?> _groupKey = GroupByStatus;
+	private Func<EntryRow, IComparable?> _groupKey = s_defaultGroupKey;
 	private int _entriesLoadGeneration;
 	private int _entriesMutationEpoch;
 	private long _resumableDownloadGeneration;
@@ -105,22 +106,20 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 			Timeout.Infinite );
 		InitializeWatcher();
 
-		_restoring = true;
-		if( state.GroupField is null ) {
-			state.IsGroupingEnabled = UIStorage.ColumnsInfo.GroupingEnabled;
-			string? configuredGroup = UIStorage.ColumnsInfo.GroupBy?.FieldName;
-			state.GroupField = !string.IsNullOrWhiteSpace( configuredGroup ) && EntryRowKeys.TryGetGroupKey( configuredGroup, out _ )
-				? configuredGroup
-				: nameof( EntryRow.Status );
-		}
-		ShowInactive = state.ShowInactive;
-		IsGroupingEnabled = state.IsGroupingEnabled;
-		GroupField = state.GroupField;
-		if( EntryRowKeys.TryGetGroupKey( state.GroupField, out Func<EntryRow, IComparable?>? groupKey ) )
-			_groupKey = groupKey!;
-		_selectionToRestore = state.SelectedEntryNames;
-		_selectionFolder = state.SelectedPath;
-		_restoring = false;
+		this._restoring = true;
+		(bool initialGroupingEnabled, string initialGroupField) = EntryListRules.ResolveInitialGrouping(
+			UIStorage.ColumnsInfo,
+			state.GroupField is not null ? state.IsGroupingEnabled : null,
+			state.GroupField );
+		state.IsGroupingEnabled = initialGroupingEnabled;
+		state.GroupField = initialGroupField;
+		this.ShowInactive = state.ShowInactive;
+		this.IsGroupingEnabled = initialGroupingEnabled;
+		this.GroupField = initialGroupField;
+		this._groupKey = EntryListRules.ResolveGroupKeySelector( initialGroupField ) ?? s_defaultGroupKey;
+		this._selectionToRestore = state.SelectedEntryNames;
+		this._selectionFolder = state.SelectedPath;
+		this._restoring = false;
 
 		IsOperationBusy = LockGate.IsLocked;
 		ActiveOperationName = _workflow.OperationLock.ActiveOperation;
@@ -264,12 +263,13 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	[ObservableProperty] public partial bool IsGroupingEnabled { get; set; }
 	partial void OnIsGroupingEnabledChanged( bool value )
 	{
-		if( _restoring )
+		if( this._restoring ) {
 			return;
-		_state.IsGroupingEnabled = value;
+		}
+		this._state.IsGroupingEnabled = value;
 		UIStorage.ColumnsInfo.GroupingEnabled = value;
-		ScheduleSettingsSave();
-		GroupingChanged?.Invoke();
+		UIStorage.SaveSafe();
+		this.GroupingChanged?.Invoke();
 	}
 
 	[ObservableProperty]
@@ -278,12 +278,13 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	partial void OnGroupFieldChanged( string? value )
 	{
-		if( _restoring )
+		if( this._restoring ) {
 			return;
-		_state.GroupField = value;
+		}
+		this._state.GroupField = value;
 		if( !string.IsNullOrWhiteSpace( value ) ) {
 			UIStorage.ColumnsInfo.GroupBy.FieldName = value;
-			ScheduleSettingsSave();
+			UIStorage.SaveSafe();
 		}
 	}
 
@@ -300,7 +301,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public Func<EntryRow, IComparable?>? ActiveGroupKey => IsGroupingEnabled ? _groupKey : null;
 	public string ActiveGroupFieldName => GroupField ?? nameof( EntryRow.Status );
-	public string GroupedByLabelText => $"Grouped by {ActiveGroupFieldName}";
+	public string GroupedByLabelText => $"Grouped by {EntryListRules.FormatGroupFieldLabel( this.ActiveGroupFieldName )}";
 	public IReadOnlySet<string> ExpandedPaths => _state.ExpandedPaths;
 	public (string Field, bool Descending)? EntrySort => _state.Sort;
 
@@ -1039,21 +1040,24 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	[RelayCommand( CanExecute = nameof( IsNotOperationBusy ) )]
 	private void GroupBy( string? propertyName )
 	{
-		if( !EntryRowKeys.TryGetGroupKey( propertyName, out Func<EntryRow, IComparable?>? key ) )
+		if( EntryListRules.ResolveGroupKeySelector( propertyName ) is not { } key ) {
 			return;
-		if( IsGroupingEnabled && string.Equals( GroupField, propertyName, StringComparison.Ordinal ) )
+		}
+		if( this.IsGroupingEnabled && string.Equals( this.GroupField, propertyName, StringComparison.Ordinal ) ) {
 			return;
-		_groupKey = key!;
-		GroupField = propertyName;
-		if( !IsGroupingEnabled )
-			IsGroupingEnabled = true;
-		else
-			GroupingChanged?.Invoke();
+		}
+		this._groupKey = key;
+		this.GroupField = propertyName;
+		if( !this.IsGroupingEnabled ) {
+			this.IsGroupingEnabled = true;
+		} else {
+			this.GroupingChanged?.Invoke();
+		}
 	}
 
 	public Task SortEntriesAsync( string? fieldName, bool descending )
 	{
-		if( this.IsDisposed || !EntryRowKeys.TryGetSortKey( fieldName, out Func<EntryRow, IComparable?>? key ) ) {
+		if( this.IsDisposed || EntryListRules.ResolveSortKeySelector( fieldName ) is not { } key ) {
 			return Task.CompletedTask;
 		}
 

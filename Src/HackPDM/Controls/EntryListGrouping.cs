@@ -1,13 +1,11 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Globalization;
+
+using CommunityToolkit.Mvvm.ComponentModel;
 
 using HackPDM.Core.Services;
 using HackPDM.FileManager;
-using HackPDM.Infrastructure;
-
-using CommunityToolkit.Mvvm.ComponentModel;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -56,26 +54,27 @@ public sealed partial class EntryGroupTemplateSelector : DataTemplateSelector
 /// <summary>Applies TableView grouping on Windows and builds flattened group lists on non-Windows Uno Desktop.</summary>
 internal static class EntryListGrouping
 {
-	private const string EmptyGroupLabel = "(None)";
-
-	public static void Apply( TableView grid, IList rows, Func<EntryRow, IComparable?>? groupKey )
+	public static void Apply( TableView grid, IList rows, Func<EntryRow, IComparable?>? groupKey, string? groupField = null )
 	{
 		bool sourceChanged = !ReferenceEquals( grid.ItemsSource, rows );
-		if( sourceChanged )
+		if( sourceChanged ) {
 			grid.ItemsSource = rows;
+		}
 #if WINDOWS
-		if( groupKey is null )
-		{
-			if( grid.GroupDescriptions.Count > 0 )
+		if( groupKey is null ) {
+			if( grid.GroupDescriptions.Count > 0 ) {
 				grid.GroupDescriptions.Clear();
+			}
 			return;
 		}
-		if( grid.GroupDescriptions is [ SelectorGroupDescription current ] && ReferenceEquals( current.Selector, groupKey ) )
-		{
+		if( grid.GroupDescriptions is [ SelectorGroupDescription current ]
+			&& ReferenceEquals( current.Selector, groupKey )
+			&& string.Equals( current.GroupField, groupField, StringComparison.Ordinal ) ) {
 			// TableView's CollectionView already re-groups automatically on ItemsSource Reset/collection updates;
 			// skip redundant RefreshGrouping() teardown/rebuilds unless the ItemsSource itself changed.
-			if( sourceChanged )
+			if( sourceChanged ) {
 				grid.RefreshGrouping();
+			}
 			return;
 		}
 
@@ -83,7 +82,8 @@ internal static class EntryListGrouping
 		grid.GroupDescriptions.Add(
 			new SelectorGroupDescription(
 				groupKey,
-				item => item is EntryRow row ? FormatGroupKey( groupKey( row ) ) : EmptyGroupLabel ) );
+				groupField,
+				item => item is EntryRow row ? FormatGroupKey( groupKey( row ), groupField ) : EntryListRules.EmptyGroupLabel ) );
 #endif
 	}
 
@@ -92,17 +92,16 @@ internal static class EntryListGrouping
 		Func<EntryRow, IComparable?> groupKey,
 		IReadOnlySet<string>? collapsedKeys = null,
 		bool defaultCollapsed = false,
-		IReadOnlySet<string>? expandedKeys = null )
+		IReadOnlySet<string>? expandedKeys = null,
+		string? groupField = null )
 	{
 		List<(object? Key, string DisplayKey, List<EntryRow> Items)> buckets = [];
 		Dictionary<string, int> byDisplay = new( StringComparer.Ordinal );
 
-		foreach( EntryRow row in rows )
-		{
+		foreach( EntryRow row in rows ) {
 			object? raw = groupKey( row );
-			string display = FormatGroupKey( raw );
-			if( !byDisplay.TryGetValue( display, out int index ) )
-			{
+			string display = FormatGroupKey( raw, groupField );
+			if( !byDisplay.TryGetValue( display, out int index ) ) {
 				index = buckets.Count;
 				byDisplay[ display ] = index;
 				buckets.Add( (raw, display, []) );
@@ -113,8 +112,7 @@ internal static class EntryListGrouping
 		buckets.Sort( static ( a, b ) => SafeComparableComparer.Instance.Compare( a.Key, b.Key ) );
 
 		List<EntryGroupHeader> result = new( buckets.Count );
-		foreach( var (key, display, items) in buckets )
-		{
+		foreach( (object? key, string display, List<EntryRow> items) in buckets ) {
 			bool collapsed = collapsedKeys?.Contains( display ) == true
 				|| ( expandedKeys?.Contains( display ) != true && defaultCollapsed );
 			result.Add( new EntryGroupHeader( key, display, items, isExpanded: !collapsed ) );
@@ -125,19 +123,19 @@ internal static class EntryListGrouping
 	public static List<object> FlattenVisible( IReadOnlyList<EntryGroupHeader> groups )
 	{
 		int total = groups.Count;
-		for( int i = 0; i < groups.Count; i++ )
-		{
-			if( groups[ i ].IsExpanded )
+		for( int i = 0; i < groups.Count; i++ ) {
+			if( groups[ i ].IsExpanded ) {
 				total += groups[ i ].Items.Count;
+			}
 		}
 
 		List<object> flat = new( total );
-		for( int i = 0; i < groups.Count; i++ )
-		{
+		for( int i = 0; i < groups.Count; i++ ) {
 			EntryGroupHeader group = groups[ i ];
 			flat.Add( group );
-			if( group.IsExpanded )
+			if( group.IsExpanded ) {
 				flat.AddRange( group.Items );
+			}
 		}
 		return flat;
 	}
@@ -146,30 +144,26 @@ internal static class EntryListGrouping
 	public static HashSet<EntryRow> CollectAlternateRows( IReadOnlyList<EntryGroupHeader> groups )
 	{
 		HashSet<EntryRow> alternate = new( ReferenceEqualityComparer.Instance );
-		for( int g = 0; g < groups.Count; g++ )
-		{
+		for( int g = 0; g < groups.Count; g++ ) {
 			IReadOnlyList<EntryRow> items = groups[ g ].Items;
-			for( int i = 1; i < items.Count; i += 2 )
+			for( int i = 1; i < items.Count; i += 2 ) {
 				alternate.Add( items[ i ] );
+			}
 		}
 		return alternate;
 	}
 
-	public static string FormatGroupKey( object? value ) => value switch
+	public static string FormatGroupKey( object? value, string? groupField = null )
 	{
-		null => EmptyGroupLabel,
-		string s when string.IsNullOrWhiteSpace( s ) => EmptyGroupLabel,
-		DateTime dt when dt.Year <= 1 => EmptyGroupLabel,
-		DateTime dt => ( dt.Kind == DateTimeKind.Local ? dt : DateTime.SpecifyKind( dt, DateTimeKind.Utc ).ToLocalTime() )
-			.ToString( "yyyy-MM-dd", CultureInfo.InvariantCulture ),
-		_ => value.ToString() is { Length: > 0 } text ? text : EmptyGroupLabel,
-	};
+		return EntryListRules.FormatGroupKey( value, groupField );
+	}
 
 #if WINDOWS
-	private sealed class SelectorGroupDescription( object selector, Func<object?, object?> valueDelegate )
+	private sealed class SelectorGroupDescription( object selector, string? groupField, Func<object?, object?> valueDelegate )
 		: GroupDescription( null, SortDirection.Ascending, SafeComparableComparer.Instance, valueDelegate )
 	{
 		public object Selector { get; } = selector;
+		public string? GroupField { get; } = groupField;
 	}
 #endif
 }

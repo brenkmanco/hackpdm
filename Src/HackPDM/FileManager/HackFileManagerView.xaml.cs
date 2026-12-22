@@ -47,16 +47,16 @@ public sealed partial class HackFileManagerView : Page
 	[
 		new( "File Name", "ChangesNameCellTemplate", 130, CanSort: false ),
 		new( "Status", "ChangesStatusCellTemplate", CanSort: false ),
-		new( "Size", "ChangesSizeCellTemplate", 78, CanSort: false ),
-		new( "Local Date", "EntryLocalDateCellTemplate", 152, CanSort: false ),
+		new( "Size", "ChangesSizeCellTemplate", 90, CanSort: false, HeaderStyleKey: "RightAlignedTableViewColumnHeaderStyle" ),
+		new( "Local Date", "EntryLocalDateCellTemplate", 180, CanSort: false ),
 	];
 
 	private static readonly TableColumnSpec[] RemoteChangesCols =
 	[
 		new( "File Name", "ChangesNameCellTemplate", 130, CanSort: false ),
 		new( "Status", "ChangesStatusCellTemplate", CanSort: false ),
-		new( "Size", "ChangesSizeCellTemplate", 78, CanSort: false ),
-		new( "Remote Date", "EntryRemoteDateCellTemplate", 152, CanSort: false ),
+		new( "Size", "ChangesSizeCellTemplate", 90, CanSort: false, HeaderStyleKey: "RightAlignedTableViewColumnHeaderStyle" ),
+		new( "Remote Date", "EntryRemoteDateCellTemplate", 180, CanSort: false ),
 	];
 
 	private readonly CancellationTokenSource _leaveCts = new();
@@ -302,7 +302,11 @@ public sealed partial class HackFileManagerView : Page
 		} );
 	}
 
-	internal void CaptureLayoutState() => SaveColumnSettings();
+	internal void CaptureLayoutState()
+	{
+		this.SaveColumnSettings();
+		this.ViewModel.FlushPendingSettingsSave();
+	}
 
 	private void OnRefreshRequested( FileManagerRefresh what )
 	{
@@ -639,7 +643,7 @@ public sealed partial class HackFileManagerView : Page
 			await this.RunLeaveGuardedAsync( "Opening file type manager", async token => {
 				(OdooFileTypeManagerView Page, Window Window)? created = await WindowHelper.TryCreateWindowAndPageAsync<OdooFileTypeManagerView>(
 					presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: token );
-				if( created is not (OdooFileTypeManagerView page, Window window) ) {
+				if( created is not (OdooFileTypeManagerView page, Window window ) ) {
 					return;
 				}
 				if( this._left || token.IsCancellationRequested ) {
