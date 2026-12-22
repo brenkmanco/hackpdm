@@ -7,6 +7,7 @@ using HackPDM.Core.Pdm;
 using HackPDM.Core.Theming;
 using HackPDM.FileManager;
 using HackPDM.Storage;
+using HackPDM.Themes;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Data;
@@ -103,8 +104,7 @@ public static class StatusBrushes
 	private static readonly Brush?[] TableRowCache = new Brush?[ StatusCount ];
 	private static readonly Brush?[] GroupedRowCache = new Brush?[ StatusCount ];
 	private static readonly SolidColorBrush?[] TextCache = new SolidColorBrush?[ StatusCount ];
-	private static SolidColorBrush? s_fallbackDarkText;
-	private static SolidColorBrush? s_fallbackLightText;
+	private static SolidColorBrush? s_defaultTextBrush;
 	private static bool _cachedDark;
 	private static bool _themeSubscribed;
 
@@ -113,6 +113,7 @@ public static class StatusBrushes
 		Array.Clear( TableRowCache );
 		Array.Clear( GroupedRowCache );
 		Array.Clear( TextCache );
+		s_defaultTextBrush = null;
 	}
 
 	public static Brush? ForTableRow( FileStatus status ) => GetRowGradient( status, doublePainted: true );
@@ -120,36 +121,24 @@ public static class StatusBrushes
 
 	public static Brush DefaultTextBrush()
 	{
-		bool dark = AppComposition.Theme.IsDarkActive;
-		SolidColorBrush fallback = dark
-			? ( s_fallbackDarkText ??= new SolidColorBrush( Color.FromArgb( 0xFF, 0xE6, 0xE6, 0xEA ) ) )
-			: ( s_fallbackLightText ??= new SolidColorBrush( Color.FromArgb( 0xFF, 0x1A, 0x1B, 0x21 ) ) );
-		return ThemeResources.GetBrush(
-			"OnSurfaceBrush",
-			fallback,
-			"TextFillColorPrimaryBrush" );
+		_ = TryStatusIndex( FileStatus.Ok, out _ );
+		if( s_defaultTextBrush is { } cached ) {
+			return cached;
+		}
+		uint argb = ThemeRules.ResolveDefaultStatusTextColor( AppComposition.Theme.GetDisplayScheme(), _cachedDark );
+		return s_defaultTextBrush = new SolidColorBrush( UiColors.ToUiColor( argb ) );
 	}
 
 	public static SolidColorBrush? TextBrush( FileStatus status )
 	{
-		if( !TryStatusIndex( status, out int idx ) )
+		if( !TryStatusIndex( status, out int idx ) ) {
 			return null;
-		if( TextCache[ idx ] is { } cached )
+		}
+		if( TextCache[ idx ] is { } cached ) {
 			return cached;
-
-		(uint dark, uint light)? pair = status switch
-		{
-			FileStatus.Lo => ( 0xFFF5B971u, 0xFFB85D00u ),
-			FileStatus.Ro => ( 0xFF79C8E8u, 0xFF0B67A3u ),
-			FileStatus.Dt or FileStatus.Ds => ( 0xFFF47B7Bu, 0xFFB81D1Du ),
-			FileStatus.Cm => ( 0xFF7CD67Cu, 0xFF247424u ),
-			FileStatus.Co => ( 0xFFA4D16Fu, 0xFF4A6B1Bu ),
-			FileStatus.Lm => ( 0xFFE8C85Au, 0xFF996D00u ),
-			FileStatus.Nv => ( 0xFFB49AF7u, 0xFF5B3DB8u ),
-			_ => null,
-		};
-		return pair is var (d, l)
-			? TextCache[ idx ] = new SolidColorBrush( UiColors.ToUiColor( _cachedDark ? d : l ) )
+		}
+		return ThemeRules.TryResolveStatusTextColor( status, _cachedDark, out uint argb )
+			? TextCache[ idx ] = new SolidColorBrush( UiColors.ToUiColor( argb ) )
 			: null;
 	}
 

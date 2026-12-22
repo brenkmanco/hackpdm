@@ -124,6 +124,9 @@ public sealed partial class ThemeEditorView : Page
 		} );
 	}
 
+	private void Picker_Loaded( object sender, RoutedEventArgs e )
+		=> ShowInPicker( ArgbColor.TryParse( ViewModel.SelectedColor?.Hex, out ArgbColor c ) ? c : null );
+
 	private void Picker_ColorChanged( ColorPicker sender, ColorChangedEventArgs args )
 	{
 		if( !_syncingPicker )

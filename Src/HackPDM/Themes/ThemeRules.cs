@@ -3,13 +3,17 @@ using System.Collections.Generic;
 using System.Linq;
 
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Pdm;
 using HackPDM.Core.Theming;
 
 namespace HackPDM.Themes;
 
-/// <summary>Pure WinUI-free scheme calculation, settings comparison/cloning, and override pruning rules.</summary>
+/// <summary>Pure WinUI-free scheme calculation, settings comparison/cloning, status text colors, and override pruning rules.</summary>
 internal static class ThemeRules
 {
+	public const uint DefaultDarkStatusText = 0xFFE6E6EAu;
+	public const uint DefaultLightStatusText = 0xFF1A1B21u;
+	public const double MinWcagTextContrast = 4.5;
 	public static IReadOnlyDictionary<string, uint> EffectiveScheme( AppPalette palette, IReadOnlyDictionary<string, string>? overrides )
 	{
 		if( overrides is null || overrides.Count == 0 )
@@ -81,4 +85,43 @@ internal static class ThemeRules
 
 	public static bool PresetApplies( PaletteName palette, bool startupDark ) => !NeedsRestart( palette, startupDark );
 	public static bool StyleNeedsRestart( FormName form, FormName startupForm ) => form != startupForm;
+	public static string ResolveActiveThemeDictionaryKey( bool isDark ) => isDark ? "Dark" : "Light";
+
+	public static bool TryResolveStatusTextColor( FileStatus status, bool isDark, out uint argb )
+	{
+		(uint dark, uint light)? pair = status switch {
+			FileStatus.Lo => ( 0xFFF5B971u, 0xFF9E4F00u ),
+			FileStatus.Ro => ( 0xFF79C8E8u, 0xFF0B67A3u ),
+			FileStatus.Dt or FileStatus.Ds => ( 0xFFF47B7Bu, 0xFFB81D1Du ),
+			FileStatus.Cm => ( 0xFF7CD67Cu, 0xFF247424u ),
+			FileStatus.Co => ( 0xFFA4D16Fu, 0xFF4A6B1Bu ),
+			FileStatus.Lm => ( 0xFFE8C85Au, 0xFF805A00u ),
+			FileStatus.Nv => ( 0xFFB49AF7u, 0xFF5B3DB8u ),
+			_ => null,
+		};
+		if( pair is var (d, l) ) {
+			argb = isDark ? d : l;
+			return true;
+		}
+		argb = 0;
+		return false;
+	}
+
+	public static uint ResolveDefaultStatusTextColor( IReadOnlyDictionary<string, uint> displayScheme, bool isDark )
+	{
+		ArgumentNullException.ThrowIfNull( displayScheme );
+		uint fallback = isDark ? DefaultDarkStatusText : DefaultLightStatusText;
+		if( !displayScheme.TryGetValue( MaterialRoles.OnSurface, out uint onSurface ) ) {
+			return fallback;
+		}
+		uint opaqueText = onSurface | 0xFF000000u;
+		if( displayScheme.TryGetValue( MaterialRoles.Surface, out uint surface ) ) {
+			uint opaqueSurface = surface | 0xFF000000u;
+			double textContrast = ThemePresets.Contrast( opaqueText, opaqueSurface );
+			if( textContrast < MinWcagTextContrast && ThemePresets.Contrast( fallback, opaqueSurface ) >= textContrast ) {
+				return fallback;
+			}
+		}
+		return opaqueText;
+	}
 }
